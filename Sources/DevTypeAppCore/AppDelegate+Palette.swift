@@ -17,8 +17,14 @@ extension AppDelegate {
     ) {
         // Ephemeral rows are built from the query text, so their ids are unique per keystroke
         // and resolve to nothing in the catalogue. Recording them grew the stats file forever.
+        // Speech playback controls record usage only when active playback was actually controlled.
         if !command.isEphemeral {
-            CommandUsageStatsStore.shared.recordUsage(for: command.id)
+            switch command.action {
+            case .togglePauseSpeaking, .stopSpeaking:
+                break
+            default:
+                CommandUsageStatsStore.shared.recordUsage(for: command.id)
+            }
         }
 
         switch command.action {
@@ -84,7 +90,10 @@ extension AppDelegate {
             runPaletteSpeakSelection(sourceApp: sourceApp, selection: selection)
 
         case .togglePauseSpeaking, .stopSpeaking:
-            handleModeIndependentPaletteCommand(command.action, sourceApp: sourceApp)
+            if handleModeIndependentPaletteCommand(command.action, sourceApp: sourceApp),
+               !command.isEphemeral {
+                CommandUsageStatsStore.shared.recordUsage(for: command.id)
+            }
 
         case .navigate(let target):
             handlePaletteNavigation(target, sourceApp: sourceApp, selection: selection)
@@ -129,10 +138,10 @@ extension AppDelegate {
             openTranscriptionStudio(nil)
 
         case .togglePauseSpeaking, .stopSpeaking:
-            if !command.isEphemeral {
+            if handleModeIndependentPaletteCommand(command.action, sourceApp: sourceApp),
+               !command.isEphemeral {
                 CommandUsageStatsStore.shared.recordUsage(for: command.id)
             }
-            handleModeIndependentPaletteCommand(command.action, sourceApp: sourceApp)
 
         case .ignore:
             let message: String
@@ -152,6 +161,10 @@ extension AppDelegate {
         }
     }
 
+    private var hasActiveSpeechPlayback: Bool {
+        speechController.playbackState.isActive || speechPlaybackState.isActive
+    }
+
     /// Executes mode-independent playback control commands identically from insert and copy palette modes.
     @discardableResult
     private func handleModeIndependentPaletteCommand(
@@ -160,11 +173,19 @@ extension AppDelegate {
     ) -> Bool {
         switch action {
         case .togglePauseSpeaking:
+            guard hasActiveSpeechPlayback else {
+                sourceApp?.activate()
+                return false
+            }
             togglePauseSpeaking(nil)
             sourceApp?.activate()
             return true
 
         case .stopSpeaking:
+            guard hasActiveSpeechPlayback else {
+                sourceApp?.activate()
+                return false
+            }
             speechSelectionGeneration &+= 1
             speechController.stop()
             sourceApp?.activate()
@@ -196,7 +217,15 @@ extension AppDelegate {
                 .make(fromCapturedText: selection.result?.text)
             presentNewSnippet(draft: draft)
         case .createSnippetFromClipboard:
-            let clipboardText = NSPasteboard.general.string(forType: .string)
+            guard case .text(let clipboardText) = readClipboardForSnippetDraft() else {
+                DevTypeAlert.info(
+                    title: loc.s("palette.command.createSnippetFromClipboard"),
+                    message: loc.s("toast.clipboard.private")
+                ) {
+                    sourceApp?.activate()
+                }
+                return
+            }
             guard let draft = SnippetManagerViewController.SelectionSnippetDraft
                 .make(fromCapturedText: clipboardText) else {
                 DevTypeAlert.info(
@@ -208,6 +237,8 @@ extension AppDelegate {
                 return
             }
             presentNewSnippet(draft: draft)
+        case .editLastExpandedSnippet:
+            editLastExpandedSnippet(nil)
         case .toggleExpansion:
             toggleEngine(NSMenuItem())
         case .importLibrary:

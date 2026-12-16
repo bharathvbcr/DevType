@@ -14,7 +14,7 @@
     ]
   },
   "globalHotkeys": {
-    "count": 7,
+    "count": 11,
     "items": [
       { "id": "inlineSearch", "title": "Command Palette", "defaultShortcut": "⌘/" },
       { "id": "aiPalette", "title": "AI Action Palette", "defaultShortcut": "⌘⌥A" },
@@ -22,7 +22,11 @@
       { "id": "speakSelection", "title": "Speak Selection", "defaultShortcut": "⌘⌥S" },
       { "id": "pauseResumeSpeech", "title": "Pause or Resume Speech", "defaultShortcut": null },
       { "id": "toggleExpansion", "title": "Pause or Resume Expansion", "defaultShortcut": null },
-      { "id": "toggleMuteFrontmostApp", "title": "Mute or Unmute Frontmost App", "defaultShortcut": null }
+      { "id": "toggleMuteFrontmostApp", "title": "Mute or Unmute Frontmost App", "defaultShortcut": null },
+      { "id": "newSnippetFromSelection", "title": "New Snippet from Selection", "defaultShortcut": null },
+      { "id": "newSnippetFromClipboard", "title": "New Snippet from Clipboard", "defaultShortcut": null },
+      { "id": "editLastExpandedSnippet", "title": "Edit Last Expanded Snippet", "defaultShortcut": null },
+      { "id": "cancelActiveTask", "title": "Cancel Active Task", "defaultShortcut": null }
     ]
   },
   "importers": {
@@ -38,6 +42,18 @@
       { "id": "alfred", "name": "Alfred" },
       { "id": "macOSTextReplacement", "name": "macOS Text Replacements" },
       { "id": "batch", "name": "Multiple Sources" }
+    ]
+  },
+  "exporters": {
+    "count": 7,
+    "formats": [
+      { "id": "devTypePackage", "name": "DevType Package" },
+      { "id": "devTypePackageZip", "name": "DevType Package Archive" },
+      { "id": "devTypeArchive", "name": "DevType Archive" },
+      { "id": "json", "name": "DevType JSON" },
+      { "id": "espansoYAML", "name": "Espanso YAML" },
+      { "id": "espansoDirectory", "name": "Espanso Folder" },
+      { "id": "csv", "name": "CSV" }
     ]
   },
   "onboardingSteps": {

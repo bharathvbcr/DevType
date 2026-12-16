@@ -4,7 +4,7 @@ import AVFAudio
 /// Abstraction over `AVSpeechSynthesizer` so `SpeechSynthesisCoordinator` can be tested
 /// deterministically without audio hardware.
 public protocol SpeechSynthesizingBackend: Sendable {
-    func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?)
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?)
     func availableVoices() -> [SynthesisVoiceCandidate]
     func speak(
         text: String,
@@ -30,19 +30,25 @@ public extension SpeechSynthesizingBackend {
 /// Live `AVFAudio` backend wrapping `AVSpeechSynthesizer`.
 ///
 /// Utterances are kept strictly in volatile memory and tagged with their `SessionGeneration`
-/// so delegate callbacks carry the exact generation that produced them.
+/// and monotonic per-generation sequence number so delegate callbacks are delivered in strict
+/// FIFO order.
 public final class AVSpeechSynthesizerBackend: NSObject, SpeechSynthesizingBackend, AVSpeechSynthesizerDelegate, @unchecked Sendable {
     private let lock = UnfairLock()
+    private let deliveryQueue = DispatchQueue(
+        label: "com.devtype.speech.backend.events",
+        qos: .userInteractive
+    )
     private var synthesizer = AVSpeechSynthesizer()
-    private var eventHandler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?
+    private var eventHandler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?
     private var utteranceGenerations: [ObjectIdentifier: SessionGeneration] = [:]
+    private var generationSequences: [SessionGeneration: UInt64] = [:]
 
     public override init() {
         super.init()
         synthesizer.delegate = self
     }
 
-    public func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
+    public func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) {
         lock.withLock {
             eventHandler = handler
         }
@@ -71,6 +77,9 @@ public final class AVSpeechSynthesizerBackend: NSObject, SpeechSynthesizingBacke
 
         let currentSynthesizer: AVSpeechSynthesizer = lock.withLock {
             utteranceGenerations[ObjectIdentifier(utterance)] = generation
+            if generationSequences[generation] == nil {
+                generationSequences[generation] = 0
+            }
             return synthesizer
         }
         currentSynthesizer.speak(utterance)
@@ -99,6 +108,7 @@ public final class AVSpeechSynthesizerBackend: NSObject, SpeechSynthesizingBacke
         let oldSynthesizer: AVSpeechSynthesizer = lock.withLock {
             let old = synthesizer
             utteranceGenerations.removeAll()
+            generationSequences.removeAll()
             let replacement = AVSpeechSynthesizer()
             replacement.delegate = self
             synthesizer = replacement
@@ -148,15 +158,23 @@ public final class AVSpeechSynthesizerBackend: NSObject, SpeechSynthesizingBacke
         removeTracking: Bool
     ) {
         let key = ObjectIdentifier(utterance)
-        let resolved: (generation: SessionGeneration, handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void))? = lock.withLock {
+        lock.withLock {
             let generation = removeTracking
                 ? utteranceGenerations.removeValue(forKey: key)
                 : utteranceGenerations[key]
-            guard let generation, let eventHandler else { return nil }
-            return (generation, eventHandler)
+            guard let generation, let handler = eventHandler else { return }
+            let nextSequence = (generationSequences[generation] ?? 0) &+ 1
+            if removeTracking {
+                generationSequences.removeValue(forKey: generation)
+            } else {
+                generationSequences[generation] = nextSequence
+            }
+            // Enqueue under `lock` so serial FIFO delivery strictly matches sequence order
+            // without holding `lock` while invoking the handler.
+            deliveryQueue.async {
+                handler(generation, nextSequence, event)
+            }
         }
-        guard let resolved else { return }
-        resolved.handler(resolved.generation, event)
     }
 
     private static func clampedRate(_ rate: Float) -> Float {

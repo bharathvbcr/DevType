@@ -235,8 +235,11 @@
 "palette.command.createSnippet" = "Create Snippet";
 "palette.command.createSnippetFromClipboard" = "Create Snippet from Clipboard";
 "palette.command.createSnippetFromClipboard.detail" = "Save current clipboard text as a new snippet";
+"palette.command.editLastExpandedSnippet" = "Edit Last Expanded Snippet";
+"palette.command.editLastExpandedSnippet.detail" = "Open the editor for the snippet you most recently expanded";
 "palette.action.run" = "Run Snippet";
 "palette.action.copy" = "Copy to Clipboard";
+"palette.action.readAloud" = "Read Aloud";
 "palette.action.pin" = "Pin Snippet";
 "palette.action.unpin" = "Unpin Snippet";
 "palette.snippet.pinned.toast" = "Pinned “%@”";
@@ -272,6 +275,7 @@
 /* Speech Triggers */
 "palette.speech.speak" = "Speak Selection";
 "palette.speech.speak.detail" = "Read the selected text aloud";
+"palette.speech.disabled" = "Read Aloud is disabled in Voice preferences";
 "palette.speech.togglePause" = "Pause / Resume Speaking";
 "palette.speech.togglePause.detail" = "Pause active speech or resume where it left off";
 "palette.speech.stop" = "Stop Speaking";

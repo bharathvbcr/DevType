@@ -233,8 +233,11 @@
 "palette.command.createSnippet" = "스니펫 만들기";
 "palette.command.createSnippetFromClipboard" = "클립보드에서 스니펫 만들기";
 "palette.command.createSnippetFromClipboard.detail" = "현재 클립보드 텍스트를 새 스니펫으로 저장";
+"palette.command.editLastExpandedSnippet" = "마지막으로 확장한 스니펫 편집";
+"palette.command.editLastExpandedSnippet.detail" = "가장 최근에 확장한 스니펫의 편집기 열기";
 "palette.action.run" = "스니펫 실행";
 "palette.action.copy" = "클립보드에 복사";
+"palette.action.readAloud" = "소리 내어 읽기";
 "palette.action.pin" = "스니펫 고정";
 "palette.action.unpin" = "스니펫 고정 해제";
 "palette.snippet.pinned.toast" = "“%@” 고정됨";
@@ -270,6 +273,7 @@
 /* Speech Triggers */
 "palette.speech.speak" = "선택 항목 말하기";
 "palette.speech.speak.detail" = "선택한 텍스트를 음성으로 읽기";
+"palette.speech.disabled" = "음성 환경설정에서 소리 내어 읽기가 꺼져 있습니다";
 "palette.speech.togglePause" = "말하기 일시정지 / 재개";
 "palette.speech.togglePause.detail" = "재생 중인 말하기를 일시정지하거나 이어서 재생";
 "palette.speech.stop" = "말하기 중지";

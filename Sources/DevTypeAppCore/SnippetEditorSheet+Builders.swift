@@ -131,18 +131,13 @@ extension SnippetEditorController {
     }
 
     func effectiveTriggerForDraft(rawTrigger: String) -> String {
-        let trimmed = rawTrigger.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty,
-              !(regexChip?.isOn ?? false),
-              !(ignoreGroupAffixesChip?.isOn ?? false),
-              let groupID = selectedGroup?.id else {
-            return trimmed
-        }
-        let affixes = SnippetGroupTree(groups: groups).resolvedAffixes(for: groupID)
-        guard !affixes.prefix.isEmpty || !affixes.suffix.isEmpty else {
-            return trimmed
-        }
-        return affixes.prefix + trimmed + affixes.suffix
+        SnippetTriggerAuthoringEvaluator.effectiveTrigger(
+            rawTrigger: rawTrigger,
+            isRegexTrigger: regexChip?.isOn ?? false,
+            ignoreGroupAffixes: ignoreGroupAffixesChip?.isOn ?? false,
+            groupID: selectedGroup?.id,
+            groups: groups
+        )
     }
 
     func inheritedGroupDelimiterMode() -> ExpansionDelimiterMode {

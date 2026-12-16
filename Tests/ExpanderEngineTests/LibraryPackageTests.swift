@@ -421,6 +421,144 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertNil(defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey))
     }
 
+    func testSyncedPreferencesChangeReportsOnlyEffectiveKeyChangesAndPreservesLegacyListeners() throws {
+        let store = SyncedPreferencesStore(defaults: defaults, localDirectory: try makeSubdir("diff-local"))
+        var receivedChanges: [SyncedPreferencesChange] = []
+        var legacyFireCount = 0
+
+        let typedToken = store.addChangeListener { change in
+            receivedChanges.append(change)
+        }
+        let legacyToken = store.addListener {
+            legacyFireCount += 1
+        }
+
+        // `ttsEnabledKey` defaults to `true` when absent, so applying `true` must not mark it changed.
+        let matchingDefaultsSnapshot = SyncedPreferencesSnapshot(
+            expansionUndoEnabled: true,
+            conflictDetectionEnabled: true,
+            speechSynthesisEnabled: true,
+            speechVoiceIdentifier: "",
+            speechAutoDetectLanguage: true,
+            speechRate: VoicePreferences.defaultSpeechRate,
+            speechPitch: VoicePreferences.defaultSpeechPitch,
+            speechVolume: VoicePreferences.defaultSpeechVolume
+        )
+        store.applySnapshot(matchingDefaultsSnapshot, persistToDisk: false)
+
+        XCTAssertEqual(legacyFireCount, 1)
+        XCTAssertEqual(receivedChanges.count, 1)
+        XCTAssertEqual(receivedChanges[0].snapshot, matchingDefaultsSnapshot)
+        XCTAssertTrue(
+            receivedChanges[0].changedKeys.isEmpty,
+            "Applying values identical to effective defaults must produce an empty changedKeys set"
+        )
+
+        // Disabling Read Aloud changes the effective value of `ttsEnabledKey` from true to false.
+        let disableSpeechSnapshot = SyncedPreferencesSnapshot(speechSynthesisEnabled: false)
+        store.applySnapshot(disableSpeechSnapshot, persistToDisk: false)
+
+        XCTAssertEqual(legacyFireCount, 2)
+        XCTAssertEqual(receivedChanges.count, 2)
+        XCTAssertEqual(receivedChanges[1].snapshot, disableSpeechSnapshot)
+        XCTAssertEqual(receivedChanges[1].changedKeys, [VoicePreferences.ttsEnabledKey])
+
+        // Re-applying `false` (or `nil`) must not report `ttsEnabledKey` as changed again.
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: false), persistToDisk: false)
+        XCTAssertEqual(receivedChanges.count, 3)
+        XCTAssertTrue(receivedChanges[2].changedKeys.isEmpty)
+
+        store.applySnapshot(SyncedPreferencesSnapshot(), persistToDisk: false)
+        XCTAssertEqual(receivedChanges.count, 4)
+        XCTAssertTrue(receivedChanges[3].changedKeys.isEmpty)
+
+        // Updating unrelated portable keys reports only those keys, never `ttsEnabledKey`.
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(
+                expansionUndoEnabled: false,
+                conflictDetectionEnabled: false,
+                speechVoiceIdentifier: "com.apple.voice.compact.en-US.Samantha",
+                speechRate: 9.5,
+                macroCounters: ["Invoice": 3]
+            ),
+            persistToDisk: false
+        )
+        XCTAssertEqual(receivedChanges.count, 5)
+        XCTAssertEqual(
+            receivedChanges[4].changedKeys,
+            [
+                TextInjectionPipeline.expansionUndoEnabledDefaultsKey,
+                SnippetStore.conflictDetectionDisabledDefaultsKey,
+                VoicePreferences.ttsVoiceIdentifierKey,
+                VoicePreferences.ttsRateKey,
+                MacroCounterStore.defaultDefaultsKey
+            ]
+        )
+
+        // Clamped equivalent rate and normalized equivalent counters report no changes.
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(
+                speechRate: VoicePreferences.clampSpeechRate(9.5),
+                macroCounters: ["invoice": 3]
+            ),
+            persistToDisk: false
+        )
+        XCTAssertEqual(receivedChanges.count, 6)
+        XCTAssertTrue(receivedChanges[5].changedKeys.isEmpty)
+
+        // Removing listeners stops further callbacks for both typed and legacy registrations.
+        store.removeListener(typedToken)
+        store.removeListener(legacyToken)
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: true), persistToDisk: false)
+        XCTAssertEqual(receivedChanges.count, 6)
+        XCTAssertEqual(legacyFireCount, 6)
+    }
+
+    func testSyncedPreferencesStoreExcludesLocalVoiceOverrideFromExportAndImport() throws {
+        XCTAssertTrue(
+            SyncedPreferencesStore.excludedDeviceLocalKeys.contains(VoicePreferences.ttsLocalVoiceOverrideKey)
+        )
+        XCTAssertFalse(
+            SyncedPreferencesStore.portableDefaultsKeys.contains(VoicePreferences.ttsLocalVoiceOverrideKey)
+        )
+
+        let pkg = LibraryPackage.packageURL(in: try makeSubdir("local-voice-override-pkg"))
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+
+        defaults.set("com.apple.voice.premium.en-US.Ava", forKey: VoicePreferences.ttsVoiceIdentifierKey)
+        defaults.set("", forKey: VoicePreferences.ttsLocalVoiceOverrideKey)
+
+        let store = SyncedPreferencesStore(defaults: defaults, localDirectory: try makeSubdir("local-voice-override-local"))
+        store.adoptLibraryDirectory(pkg, migrateExisting: true)
+
+        let snapshot = store.currentSnapshot()
+        XCTAssertEqual(snapshot.speechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+
+        let persistedData = try Data(contentsOf: store.activeFileURL)
+        let persistedJSON = try XCTUnwrap(String(data: persistedData, encoding: .utf8))
+        XCTAssertFalse(persistedJSON.contains("localVoiceOverride"))
+
+        // Applying a remote synced voice updates the synced key while leaving the local override untouched.
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(speechVoiceIdentifier: "com.apple.voice.enhanced.ja-JP.Otoya"),
+            persistToDisk: false
+        )
+        XCTAssertEqual(
+            defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey),
+            "com.apple.voice.enhanced.ja-JP.Otoya"
+        )
+        XCTAssertEqual(defaults.string(forKey: VoicePreferences.ttsLocalVoiceOverrideKey), "")
+
+        // Applying a remote pinned voice also preserves a pinned local voice override.
+        defaults.set("com.apple.voice.compact.en-US.Samantha", forKey: VoicePreferences.ttsLocalVoiceOverrideKey)
+        store.applySnapshot(SyncedPreferencesSnapshot(speechVoiceIdentifier: ""), persistToDisk: false)
+        XCTAssertNil(defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+        XCTAssertEqual(
+            defaults.string(forKey: VoicePreferences.ttsLocalVoiceOverrideKey),
+            "com.apple.voice.compact.en-US.Samantha"
+        )
+    }
+
     // MARK: - 4. ImageAttachmentStore Evicted iCloud Prefetch
 
     func testPrefetchReferencedImagesTriggersUbiquitousDownloadForEvictedPlaceholders() throws {
@@ -550,7 +688,7 @@ final class LibraryPackageTests: XCTestCase {
             groups = doc.transactionGroups
             return true
         }
-        SecretSyncVault.recordLocalDeletion(id: secret2.id, at: t3)
+        SecretSyncVault.recordLocalDeletion(id: secret2.id, packageURL: pkg, at: t3, secretStore: secretStoreB)
         _ = try SecretSyncVault.reconcileFromPackage(
             at: pkg,
             passphrase: passphrase,
@@ -577,7 +715,7 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertEqual(storeA.loadSecrets().map(\.id), [secret1.id])
 
         // Disabling secret sync removes secrets.syncvault without deleting local secrets.
-        try SecretSyncVault.disableSync(in: pkg)
+        try SecretSyncVault.disableSync(in: pkg, secretStore: secretStoreA)
         XCTAssertFalse(SecretSyncVault.hasSyncVault(in: pkg))
         XCTAssertEqual(secretStoreA.secret(for: secret1.id), "value-v2")
         XCTAssertEqual(storeA.loadSecrets().map(\.id), [secret1.id])
@@ -1010,7 +1148,7 @@ final class LibraryPackageTests: XCTestCase {
             now: t2
         )
         XCTAssertEqual(SecretSyncVault.lastKnownVaultDigest(for: pkg), remoteDigest)
-        try SecretSyncVault.disableSync(in: pkg)
+        try SecretSyncVault.disableSync(in: pkg, secretStore: secretStore)
         XCTAssertNil(SecretSyncVault.lastKnownVaultDigest(for: pkg))
         XCTAssertFalse(SecretSyncVault.hasExternalVaultChange(in: pkg))
     }
@@ -1260,5 +1398,71 @@ final class LibraryPackageTests: XCTestCase {
             passphrase: "correct-horse-battery-staple"
         )
         XCTAssertEqual(Set(payload.records.map(\.id)), Set(secrets.map(\.id)))
+    }
+
+    func testRelocationLocksPreviousPackageAndReportsLockedSecretSyncVault() throws {
+        let fastIterations = SecretSyncVault.minimumIterations
+        let passphrase = "relocation-secret-sync-passphrase"
+
+        let dirA = try makeSubdir("pkg-a-host")
+        let dirB = try makeSubdir("pkg-b-host")
+        let dirC = try makeSubdir("pkg-c-host")
+
+        let pkgA = LibraryPackage.packageURL(in: dirA)
+        let pkgB = LibraryPackage.packageURL(in: dirB)
+        let pkgC = LibraryPackage.packageURL(in: dirC)
+        try LibraryPackage.ensurePackageStructure(at: pkgA)
+        try LibraryPackage.ensurePackageStructure(at: pkgB)
+        try LibraryPackage.ensurePackageStructure(at: pkgC)
+
+        // Seed pkgB and pkgC with valid snippets.json files, and put a secrets.syncvault only in pkgB.
+        let emptyLibrary = try SnippetStore.encodeLibrary([])
+        try emptyLibrary.write(to: LibraryPackage.snippetsFileURL(in: pkgB))
+        try emptyLibrary.write(to: LibraryPackage.snippetsFileURL(in: pkgC))
+        let remoteSecret = SecretModel(id: UUID(), title: "Remote", label: "r")
+        let vaultBBytes = try SecretSyncVault.encrypt(
+            records: [.live(secret: remoteSecret, value: "remote-val")],
+            passphrase: passphrase,
+            iterations: fastIterations
+        )
+        try SecretSyncVault.writeEncryptedVault(vaultBBytes, in: pkgB)
+
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let store = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkgA), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+        let localSecret = SecretModel(id: UUID(), title: "Local", label: "l")
+        _ = secretStore.store("local-val", for: localSecret.id)
+        _ = store.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = [localSecret]
+            groups = doc.transactionGroups
+            return true
+        }
+
+        _ = try SecretSyncVault.enableSync(
+            in: pkgA,
+            passphrase: passphrase,
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: fastIterations
+        )
+        XCTAssertTrue(SecretSyncVault.isUnlocked(for: pkgA))
+
+        // Link to pkgB (contains a locked secrets.syncvault): pkgA must be locked and flag must be true.
+        let linkBResult = store.linkToSnippets(at: pkgB)
+        XCTAssertTrue(linkBResult.success)
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: pkgA), "Previous package must be locked on relocation")
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: pkgB), "Passphrase must never carry across packages")
+        XCTAssertTrue(linkBResult.hasLockedSecretSyncVault)
+
+        // Link to pkgC (no secrets.syncvault): flag must be false.
+        let linkCResult = store.linkToSnippets(at: pkgC)
+        XCTAssertTrue(linkCResult.success)
+        XCTAssertFalse(linkCResult.hasLockedSecretSyncVault)
     }
 }

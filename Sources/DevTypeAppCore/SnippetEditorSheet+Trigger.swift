@@ -114,84 +114,29 @@ extension SnippetEditorController {
         aliasTopConstraint?.constant = isAllowed ? 4 : 0
     }
 
+    /// Purely evaluates the current trigger field and behavior controls via the shared
+    /// `SnippetTriggerAuthoringEvaluator` without mutating any views.
+    func evaluateTriggerAuthoring() -> SnippetTriggerAuthoringEvaluator.Result {
+        let effectiveMode = effectiveDelimiterModeForDraft()
+        return SnippetTriggerAuthoringEvaluator.evaluate(
+            rawTrigger: triggerField.stringValue,
+            triggerAliases: currentTriggerAliases,
+            isCaseSensitive: caseChip?.isOn ?? false,
+            requireWordBoundary: effectiveMode.requiresDelimiter,
+            delimiterModeOverride: selectedDelimiterModeOverride,
+            isRegexTrigger: regexChip?.isOn ?? false,
+            enabled: enabledChip?.isOn ?? true,
+            excludingID: existing?.id,
+            groupID: selectedGroupID,
+            ignoreGroupAffixes: ignoreGroupAffixesChip?.isOn ?? false,
+            groups: groups
+        )
+    }
+
     /// Purely evaluates the current trigger field and behavior controls into a structured
     /// `SnippetEditorTriggerValidation` value without mutating any views.
     func evaluateTriggerValidation() -> SnippetEditorTriggerValidation {
-        let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
-        guard !trigger.isEmpty else {
-            return .empty
-        }
-        let isRegex = regexChip?.isOn ?? false
-        let ignoreAffixes = ignoreGroupAffixesChip?.isOn ?? false
-        let effectiveTrigger = effectiveTriggerForDraft(rawTrigger: trigger)
-        if isRegex {
-            if trigger.count > LinearRegex.maxPatternLength {
-                return .tooLong(limit: LinearRegex.maxPatternLength)
-            }
-            switch LinearRegex.compile(
-                pattern: trigger,
-                caseInsensitive: !(caseChip?.isOn ?? false)
-            ) {
-            case .success:
-                break
-            case .failure(let error):
-                if error.isUnsupportedLinearFeature {
-                    return .unsupportedRegexFeature(detail: error.detailDescription)
-                }
-                return .invalidRegex(detail: error.detailDescription)
-            }
-        } else if effectiveTrigger.count > AbbreviationMatcher.matchableTriggerLimit {
-            return .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
-        }
-        let effectiveMode = effectiveDelimiterModeForDraft()
-        // Literal, parameterized and regex triggers are mutually exclusive: with the Regex chip on,
-        // braces are regex quantifiers (`\d{2}`), never placeholders.
-        var isParameterized = false
-        if !isRegex, ParameterizedTriggerParser.containsPlaceholderSyntax(effectiveTrigger) {
-            switch ParameterizedTriggerParser.parse(effectiveTrigger) {
-            case .failure(let error):
-                return .invalidParameterizedTrigger(error)
-            case .success:
-                guard effectiveMode.requiresDelimiter else {
-                    return .parameterizedRequiresDelimiter
-                }
-                isParameterized = true
-            }
-        }
-        let activeAliases: [String] = (isRegex || isParameterized) ? [] : currentTriggerAliases
-        if activeAliases.count > SnippetModel.maxTriggerAliases {
-            return .tooManyAliases(limit: SnippetModel.maxTriggerAliases)
-        }
-        var seenDraftTriggers: Set<String> = [effectiveTrigger]
-        for alias in activeAliases {
-            let effectiveAlias = effectiveTriggerForDraft(rawTrigger: alias)
-            if effectiveAlias.count > AbbreviationMatcher.matchableTriggerLimit {
-                return .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
-            }
-            if !seenDraftTriggers.insert(effectiveAlias).inserted {
-                return .duplicate(trigger: effectiveAlias)
-            }
-        }
-        if let conflict = SnippetTriggerAuthoringValidator.conflict(
-            trigger: trigger,
-            triggerAliases: activeAliases,
-            caseSensitive: caseChip?.isOn ?? false,
-            requireWordBoundary: effectiveMode.requiresDelimiter,
-            isRegexTrigger: isRegex,
-            delimiterModeOverride: selectedDelimiterModeOverride,
-            groupID: selectedGroupID,
-            enabled: enabledChip?.isOn ?? true,
-            excludingID: existing?.id,
-            groups: groups,
-            isParameterizedTrigger: isParameterized,
-            ignoreGroupAffixes: ignoreAffixes
-        ) {
-            return SnippetEditorTriggerValidation.fromConflict(
-                conflict,
-                fallbackTrigger: effectiveTrigger
-            )
-        }
-        return .valid
+        evaluateTriggerAuthoring().validation
     }
 
     /// Single state reducer entry point: reduces `formState` and renders it in one pass.

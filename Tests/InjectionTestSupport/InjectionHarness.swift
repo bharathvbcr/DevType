@@ -304,7 +304,8 @@ final class InjectionHarness {
         selectionConfirmer: SelectionReplacementGuard.Confirmer = SelectionReplacementGuard.Confirmer(),
         trusted: Bool = true,
         secureInput: Bool = false,
-        telemetry: InjectTelemetryLog = InjectTelemetryLog()
+        telemetry: InjectTelemetryLog = InjectTelemetryLog(),
+        policyStore: AppInjectionPolicyStore = .shared
     ) throws {
         self.trusted = trusted
         self.secureInput = secureInput
@@ -362,7 +363,11 @@ final class InjectionHarness {
             ) == nil
         }
         broker = PasteboardBroker(
-            hid: poster, verifier: verifier, timing: InjectTimingStore(), environment: brokerEnvironment
+            hid: poster,
+            verifier: verifier,
+            timing: InjectTimingStore(),
+            policyStore: policyStore,
+            environment: brokerEnvironment
         )
         eraser = EraseExecutor(
             hid: poster, textAccess: page.eraseAccess(),
@@ -420,6 +425,7 @@ final class InjectionHarness {
             hid: poster,
             eraser: eraser,
             telemetry: telemetry,
+            policyStore: policyStore,
             imageStore: imageStore
         )
         keeper = { [weak self] text in

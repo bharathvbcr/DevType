@@ -231,9 +231,16 @@ final class ExpansionAccessibilityAnnouncerTests: XCTestCase {
             LocalizationManager.shared.s("ax.announce.expansion.refused.pipelineFailedSilent")
         )
 
-        // `.postedUnverified` must not be announced as either a failure or a confirmed success.
+        // `.postedUnverified` announces secret-safe unverified delivery rather than confirmed success or failure.
         delegate.handleSearchExpansionInjectOutcome(.postedUnverified, snippet: secretSnippet, announcer: announcer)
-        XCTAssertEqual(posted().count, 2)
+        XCTAssertEqual(posted().count, 3)
+        XCTAssertEqual(posted()[2].priority, .medium)
+        XCTAssertEqual(
+            posted()[2].message,
+            LocalizationManager.shared.s("ax.announce.expansion.secretPostedUnverified")
+        )
+        XCTAssertFalse(posted()[2].message.contains("top-secret-payload-123"))
+        XCTAssertFalse(posted()[2].message.contains("Vault Secret"))
 
         let aiSnippet = SnippetModel(
             title: "AI Transform",
@@ -242,32 +249,38 @@ final class ExpansionAccessibilityAnnouncerTests: XCTestCase {
         )
 
         delegate.handleAIReplacementInjectOutcome(.succeeded, snippet: aiSnippet, announcer: announcer)
-        XCTAssertEqual(posted().count, 3)
-        XCTAssertEqual(posted()[2].priority, .medium)
-        XCTAssertEqual(
-            posted()[2].message,
-            LocalizationManager.shared.s("ax.announce.expansion.succeededWithTitle", "AI Transform")
-        )
-        XCTAssertFalse(posted()[2].message.contains("Sensitive rewritten"))
-
-        delegate.handleAIReplacementInjectOutcome(.refused("focus changed"), snippet: aiSnippet, announcer: announcer)
         XCTAssertEqual(posted().count, 4)
-        XCTAssertEqual(posted()[3].priority, .high)
+        XCTAssertEqual(posted()[3].priority, .medium)
         XCTAssertEqual(
             posted()[3].message,
-            LocalizationManager.shared.s("ax.announce.expansion.refused.pipelineRefused")
+            LocalizationManager.shared.s("ax.announce.expansion.succeededWithTitle", "AI Transform")
         )
+        XCTAssertFalse(posted()[3].message.contains("Sensitive rewritten"))
 
-        delegate.handleAIReplacementInjectOutcome(.failedSilent, snippet: aiSnippet, announcer: announcer)
+        delegate.handleAIReplacementInjectOutcome(.refused("focus changed"), snippet: aiSnippet, announcer: announcer)
         XCTAssertEqual(posted().count, 5)
         XCTAssertEqual(posted()[4].priority, .high)
         XCTAssertEqual(
             posted()[4].message,
+            LocalizationManager.shared.s("ax.announce.expansion.refused.pipelineRefused")
+        )
+
+        delegate.handleAIReplacementInjectOutcome(.failedSilent, snippet: aiSnippet, announcer: announcer)
+        XCTAssertEqual(posted().count, 6)
+        XCTAssertEqual(posted()[5].priority, .high)
+        XCTAssertEqual(
+            posted()[5].message,
             LocalizationManager.shared.s("ax.announce.expansion.refused.pipelineFailedSilent")
         )
 
         delegate.handleAIReplacementInjectOutcome(.postedUnverified, snippet: aiSnippet, announcer: announcer)
-        XCTAssertEqual(posted().count, 5)
+        XCTAssertEqual(posted().count, 7)
+        XCTAssertEqual(posted()[6].priority, .medium)
+        XCTAssertEqual(
+            posted()[6].message,
+            LocalizationManager.shared.s("ax.announce.expansion.postedUnverifiedWithTitle", "AI Transform")
+        )
+        XCTAssertFalse(posted()[6].message.contains("Sensitive rewritten"))
     }
 
     func testDeliveryPathsWireInjectOutcomeHandlers() throws {
@@ -453,6 +466,9 @@ final class ExpansionAccessibilityAnnouncerTests: XCTestCase {
             "ax.announce.expansion.succeeded",
             "ax.announce.expansion.succeededWithTitle",
             "ax.announce.expansion.secretSucceeded",
+            "ax.announce.expansion.postedUnverified",
+            "ax.announce.expansion.postedUnverifiedWithTitle",
+            "ax.announce.expansion.secretPostedUnverified",
             "ax.announce.expansion.refused.secureInput",
             "ax.announce.expansion.refused.gate",
             "ax.announce.expansion.refused.focusMoved",

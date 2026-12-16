@@ -233,8 +233,11 @@
 "palette.command.createSnippet" = "スニペットを作成";
 "palette.command.createSnippetFromClipboard" = "クリップボードからスニペットを作成";
 "palette.command.createSnippetFromClipboard.detail" = "現在のクリップボードのテキストを新しいスニペットとして保存";
+"palette.command.editLastExpandedSnippet" = "最後に展開したスニペットを編集";
+"palette.command.editLastExpandedSnippet.detail" = "直前に展開したスニペットのエディタを開く";
 "palette.action.run" = "スニペットを実行";
 "palette.action.copy" = "クリップボードにコピー";
+"palette.action.readAloud" = "読み上げ";
 "palette.action.pin" = "スニペットをピン留め";
 "palette.action.unpin" = "スニペットのピン留めを解除";
 "palette.snippet.pinned.toast" = "「%@」をピン留めしました";
@@ -270,6 +273,7 @@
 /* Speech Triggers */
 "palette.speech.speak" = "選択テキストを読み上げ";
 "palette.speech.speak.detail" = "選択したテキストを音声で読み上げる";
+"palette.speech.disabled" = "音声設定で読み上げが無効になっています";
 "palette.speech.togglePause" = "読み上げを一時停止 / 再開";
 "palette.speech.togglePause.detail" = "再生中の読み上げを一時停止または再開";
 "palette.speech.stop" = "読み上げを停止";

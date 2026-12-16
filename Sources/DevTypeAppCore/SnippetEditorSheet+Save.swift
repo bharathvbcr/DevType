@@ -10,9 +10,10 @@ extension SnippetEditorController {
         let aiTransformKind = selectedAITransformKind
         let isBuiltInAI = aiTransformKind != nil && aiTransformKind != .custom
         let isCustomAI = aiTransformKind == .custom
+        let triggerEvaluation = evaluateTriggerAuthoring()
         dispatch(
             .submitAttempted(
-                triggerValidation: evaluateTriggerValidation(),
+                triggerValidation: triggerEvaluation.validation,
                 hasImage: hasImage,
                 replacement: replacement,
                 aiTransformKind: aiTransformKind
@@ -40,7 +41,7 @@ extension SnippetEditorController {
         // Literal, parameterized and regex are exclusive: with the Regex chip on, braces are
         // regex quantifiers, so brace syntax never makes a regex trigger parameterized.
         snippet.isRegexTrigger = regexChip.isOn
-        snippet.isParameterizedTrigger = !regexChip.isOn && ParameterizedTriggerParser.isValid(trigger)
+        snippet.isParameterizedTrigger = triggerEvaluation.isParameterizedTrigger
         snippet.triggerAliases = (snippet.isRegexTrigger || snippet.isParameterizedTrigger)
             ? []
             : currentTriggerAliases

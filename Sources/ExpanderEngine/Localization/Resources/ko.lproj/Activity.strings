@@ -8,6 +8,7 @@
 "menu.stopSpeaking" = "말하기 중지";
 "menu.requireTouchID" = "%@ 요구";
 "menu.requireTouchID.generic" = "인증 요구";
+"menu.lockSecretsNow" = "비밀 지금 잠그기";
 "menu.searchSecrets" = "비밀 검색…";
 "menu.searchSecrets.placeholder" = "복사할 비밀 검색…";
 "menu.copySecret.empty" = "비밀이 없습니다";
@@ -363,6 +364,12 @@
 "home.hotkeys.pauseResumeSpeech" = "말하기 일시정지 또는 재개";
 "home.hotkeys.toggleExpansion" = "확장 일시정지 또는 재개";
 "home.hotkeys.toggleMuteFrontmostApp" = "최상위 앱 음소거 전환";
+"home.hotkeys.newSnippetFromSelection" = "선택 항목에서 새 스니펫 만들기";
+"home.hotkeys.newSnippetFromClipboard" = "클립보드에서 새 스니펫 만들기";
+"home.hotkeys.editLastExpandedSnippet" = "마지막으로 확장한 스니펫 편집";
+"toast.recentSnippet.none" = "아직 편집할 최근 확장 스니펫이 없습니다.";
+"toast.clipboard.private" = "클립보드에 암호 등 비공개 항목이 있어 스니펫으로 저장하지 않습니다.";
+"home.hotkeys.cancelActiveTask" = "실행 중인 작업 취소";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "실행 중인 작업";
@@ -392,6 +399,7 @@
 "prefs.general.updates.checking" = "확인 중…";
 "ax.activity.hud.title" = "실행 중인 작업";
 "ax.activity.cancel" = "%@ 취소";
+"ax.toast.panel.title" = "알림";
 "menu.transcriptionStudio" = "전사 스튜디오…";
 
 /* Crash Reporter & Local Crash History */

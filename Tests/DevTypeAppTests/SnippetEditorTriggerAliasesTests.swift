@@ -134,7 +134,8 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
             groupID: group.id,
             excludingID: nil,
             groups: [group],
-            detectionEnabled: true
+            detectionEnabled: true,
+            ignoreGroupAffixes: false
         )
         XCTAssertEqual(conflict?.kind, .duplicateTrigger)
         XCTAssertEqual(conflict?.trigger, ":email")
