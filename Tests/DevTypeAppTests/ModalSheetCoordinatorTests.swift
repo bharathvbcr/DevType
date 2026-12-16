@@ -1854,6 +1854,63 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertTrue(actionPanel.contains("VoiceOverAnnouncementCoordinator("))
     }
 
+    func testAIPreviewPolicyRoutesToggleDiffAndToggleDiffModeShortcuts() throws {
+        XCTAssertTrue(ModalSheetKeyboardPolicy.aiPreview.supportedShortcuts.contains(.toggleDiff))
+        XCTAssertTrue(ModalSheetKeyboardPolicy.aiPreview.supportedShortcuts.contains(.toggleDiffMode))
+
+        let panel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+
+        var triggered: [ModalSheetShortcut] = []
+        let handlers = ModalSheetKeyboardHandlers(
+            shortcut: { shortcut, _ in
+                triggered.append(shortcut)
+                return true
+            }
+        )
+
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(
+                try keyEvent(keyCode: 2, characters: "d", modifiers: [.command, .capsLock]),
+                in: panel,
+                handlers: handlers
+            ),
+            .handled
+        )
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(
+                try keyEvent(keyCode: 2, characters: "D", modifiers: [.command, .shift, .capsLock]),
+                in: panel,
+                handlers: handlers
+            ),
+            .handled
+        )
+        XCTAssertEqual(triggered, [.toggleDiff, .toggleDiffMode])
+
+        // Declining the shortcut from the handler passes through cleanly.
+        let decliningHandlers = ModalSheetKeyboardHandlers(shortcut: { _, _ in false })
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(
+                try keyEvent(keyCode: 2, characters: "d", modifiers: .command),
+                in: panel,
+                handlers: decliningHandlers
+            ),
+            .passthrough
+        )
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(
+                try keyEvent(keyCode: 2, characters: "D", modifiers: [.command, .shift]),
+                in: panel,
+                handlers: decliningHandlers
+            ),
+            .passthrough
+        )
+    }
+
     // MARK: - PopoverFocusPresenter, VaultRecoverySheet, and SecretManager focus contracts
 
     func testPopoverFocusPresenterFocusesFirstEnabledControlRestoresOnCloseAndSkipsOnHandoff() {

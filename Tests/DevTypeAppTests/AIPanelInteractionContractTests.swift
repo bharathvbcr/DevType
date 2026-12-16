@@ -871,4 +871,284 @@ final class AIPanelInteractionContractTests: XCTestCase {
         XCTAssertFalse(actionsButton.isAccessibilityExpanded())
         XCTAssertTrue(InlineSearchPanel.isOpen)
     }
+
+    // MARK: - Presentation state machine, Diff shortcuts, failure recovery, and sandbox undo
+
+    func testPreviewPanelDiffShortcutsToggleDiffAndSwitchModesAndExposeHints() throws {
+        let loc = LocalizationManager.shared
+        AIPreviewPanel.present(
+            input: "**bold** text",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            onReplace: { _, _ in }
+        )
+
+        let panel = try openFormKeyablePanel()
+        spin(0.05)
+        let content = try XCTUnwrap(panel.contentView)
+        let views = descendants(of: content)
+
+        let diffButton = try XCTUnwrap(try button(action: "diffTapped", in: panel) as? CapsuleButton)
+        XCTAssertTrue(diffButton.isEnabled)
+        XCTAssertEqual(diffButton.shortcutHint, "⌘D")
+
+        let diffModeControl = try XCTUnwrap(views.compactMap { $0 as? NSSegmentedControl }.first)
+        XCTAssertEqual(diffModeControl.accessibilityHelp(), "⇧⌘D")
+
+        let diffListView = try XCTUnwrap(views.compactMap { $0 as? AIPreviewDiffListView }.first)
+        XCTAssertTrue(diffListView.isHidden)
+
+        // ⌘D enters Unified Diff mode.
+        let cmdD = try keyEvent(
+            keyCode: UInt16(kVK_ANSI_D),
+            characters: "d",
+            modifiers: .command,
+            windowNumber: panel.windowNumber
+        )
+        XCTAssertTrue(panel.performKeyEquivalent(with: cmdD))
+        XCTAssertFalse(diffListView.isHidden)
+        XCTAssertFalse(diffModeControl.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(diffModeControl.selectedSegment, 0)
+        XCTAssertEqual(diffButton.title, loc.s("ai.preview.result"))
+
+        // ⇧⌘D switches from Unified to Split diff mode.
+        let shiftCmdD = try keyEvent(
+            keyCode: UInt16(kVK_ANSI_D),
+            characters: "D",
+            modifiers: [.command, .shift],
+            windowNumber: panel.windowNumber
+        )
+        XCTAssertTrue(panel.performKeyEquivalent(with: shiftCmdD))
+        XCTAssertTrue(diffListView.isHidden)
+        XCTAssertEqual(diffModeControl.selectedSegment, 1)
+
+        // ⇧⌘D switches back to Unified diff mode.
+        XCTAssertTrue(panel.performKeyEquivalent(with: shiftCmdD))
+        XCTAssertFalse(diffListView.isHidden)
+        XCTAssertEqual(diffModeControl.selectedSegment, 0)
+
+        // ⌘D returns to plain result view.
+        XCTAssertTrue(panel.performKeyEquivalent(with: cmdD))
+        XCTAssertTrue(diffListView.isHidden)
+        XCTAssertTrue(diffModeControl.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(diffButton.title, loc.s("ai.preview.diff"))
+
+        // Non-diffable result (unchanged text) gates both ⌘D and ⇧⌘D.
+        AIPreviewPanel.present(
+            input: "plain text",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            onReplace: { _, _ in }
+        )
+        let unchangedPanel = try openFormKeyablePanel()
+        spin(0.05)
+        XCTAssertFalse(try button(action: "diffTapped", in: unchangedPanel).isEnabled)
+        XCTAssertFalse(
+            unchangedPanel.performKeyEquivalent(
+                with: try keyEvent(
+                    keyCode: UInt16(kVK_ANSI_D),
+                    characters: "d",
+                    modifiers: .command,
+                    windowNumber: unchangedPanel.windowNumber
+                )
+            )
+        )
+        XCTAssertFalse(
+            unchangedPanel.performKeyEquivalent(
+                with: try keyEvent(
+                    keyCode: UInt16(kVK_ANSI_D),
+                    characters: "D",
+                    modifiers: [.command, .shift],
+                    windowNumber: unchangedPanel.windowNumber
+                )
+            )
+        )
+    }
+
+    func testPreviewPanelEmptyFailureShowsCenteredFailureViewAndFocusesRetryButton() throws {
+        var deliverPartial: (@Sendable (String?) -> Void)?
+        var deliverCompletion: (@Sendable (Result<String, AITransformError>) -> Void)?
+
+        AIPreviewPanel.present(
+            input: "Original input text",
+            kind: .rewrite,
+            sourceApp: nil,
+            onReplace: { _, _ in },
+            generationRunner: { _, _, _, _, onPartial, _, completion in
+                deliverPartial = onPartial
+                deliverCompletion = completion
+                return AITransformDiscardHandle.unattached()
+            }
+        )
+
+        let panel = try openFormKeyablePanel()
+        let content = try XCTUnwrap(panel.contentView)
+        let retryButton = try button(action: "retryTapped", in: panel)
+        let failureView = try XCTUnwrap(
+            descendants(of: content).first { $0.identifier?.rawValue == "ai.preview.failureView" }
+        )
+        XCTAssertTrue(failureView.isHidden)
+
+        // Transition .loading -> .emptyFailure must show centered failureView and focus retryButton.
+        try XCTUnwrap(deliverCompletion)(.failure(.rateLimited))
+        spin(0.05)
+
+        XCTAssertFalse(failureView.isHidden)
+        XCTAssertTrue(retryButton.isEnabled)
+        XCTAssertFalse(try button(action: "replaceTapped", in: panel).isEnabled)
+        XCTAssertTrue(
+            panel.firstResponder === retryButton,
+            "Empty failure must hand focus directly to retryButton"
+        )
+
+        // Transition .streaming -> .refusal (.emptyFailure) must also focus retryButton.
+        AIPreviewPanel.present(
+            input: "Original input text",
+            kind: .rewrite,
+            sourceApp: nil,
+            onReplace: { _, _ in },
+            generationRunner: { _, _, _, _, onPartial, _, completion in
+                deliverPartial = onPartial
+                deliverCompletion = completion
+                return AITransformDiscardHandle.unattached()
+            }
+        )
+        let refusalPanel = try openFormKeyablePanel()
+        let refusalContent = try XCTUnwrap(refusalPanel.contentView)
+        let refusalRetry = try button(action: "retryTapped", in: refusalPanel)
+        let refusalFailureView = try XCTUnwrap(
+            descendants(of: refusalContent).first { $0.identifier?.rawValue == "ai.preview.failureView" }
+        )
+
+        try XCTUnwrap(deliverPartial)("Streamed chunk")
+        spin(0.05)
+        XCTAssertTrue(refusalFailureView.isHidden)
+
+        try XCTUnwrap(deliverCompletion)(.failure(.refusal))
+        spin(0.05)
+        XCTAssertFalse(refusalFailureView.isHidden)
+        XCTAssertTrue(
+            refusalPanel.firstResponder === refusalRetry,
+            "Refusal clearing streamed output must hand focus to retryButton"
+        )
+    }
+
+    func testPreviewPanelPartialFailureKeepsScrollViewVisibleAboveCompactErrorLabel() throws {
+        var deliverPartial: (@Sendable (String?) -> Void)?
+        var deliverCompletion: (@Sendable (Result<String, AITransformError>) -> Void)?
+
+        AIPreviewPanel.present(
+            input: "Original input text",
+            kind: .rewrite,
+            sourceApp: nil,
+            onReplace: { _, _ in },
+            generationRunner: { _, _, _, _, onPartial, _, completion in
+                deliverPartial = onPartial
+                deliverCompletion = completion
+                return AITransformDiscardHandle.unattached()
+            }
+        )
+
+        let panel = try openFormKeyablePanel()
+        let content = try XCTUnwrap(panel.contentView)
+        let views = descendants(of: content)
+        let failureView = try XCTUnwrap(
+            views.first { $0.identifier?.rawValue == "ai.preview.failureView" }
+        )
+        let resultTextView = try XCTUnwrap(views.compactMap { $0 as? NSTextView }.first)
+
+        try XCTUnwrap(deliverPartial)("Partial rewrite")
+        spin(0.05)
+        try XCTUnwrap(deliverCompletion)(.failure(.rateLimited))
+        spin(0.05)
+
+        XCTAssertTrue(failureView.isHidden, "Partial failure must not show centered empty-failure view")
+        XCTAssertFalse(
+            resultTextView.enclosingScrollView?.isHidden ?? true,
+            "Partial failure must keep scrollView visible"
+        )
+        let expectedMessage = AITransformFlow.localizedError(.rateLimited, loc: LocalizationManager.shared)
+        let visibleErrorLabels = descendants(of: content)
+            .compactMap { $0 as? NSTextField }
+            .filter { !$0.isHidden && $0.stringValue == expectedMessage }
+        XCTAssertEqual(visibleErrorLabels.count, 1)
+        XCTAssertTrue(try button(action: "replaceTapped", in: panel).isEnabled)
+        XCTAssertTrue(try button(action: "retryTapped", in: panel).isEnabled)
+    }
+
+    func testAISandboxSheetSupportsCommandZAndMenuBarUndoAndClearsOnClose() throws {
+        AIUndoStore.clear()
+        AISandboxSheet.dismiss()
+        defer {
+            AISandboxSheet.dismiss()
+            AIUndoStore.clear()
+        }
+
+        let originalText = "**bold** sample"
+        let transformedText = "bold sample"
+
+        weak var weakSheet: AISandboxSheet?
+        autoreleasepool {
+            AISandboxSheet.present(
+                from: nil,
+                initialText: originalText,
+                readinessText: "Ready",
+                isAIEnabled: true,
+                launchTransform: { _, _, onComplete, _ in
+                    onComplete(transformedText)
+                }
+            )
+            let sheet = AISandboxSheet.activeControllerForTesting
+            weakSheet = sheet
+            XCTAssertNotNil(sheet)
+            guard let sheet else { return }
+
+            // 1. Accepting a transform registers an NSTextView undo action for ⌘Z.
+            sheet.tryTransformTapped()
+            XCTAssertEqual(sheet.editorTextView.string, transformedText)
+            XCTAssertTrue(sheet.editorTextView.undoManager?.canUndo == true)
+            sheet.editorTextView.undoManager?.undo()
+            XCTAssertEqual(sheet.editorTextView.string, originalText)
+
+            // 2. Accepting via AIPreviewPanel with .inAppEditor stashes an in-app undo entry
+            //    that AppDelegate.performUndoLastAI executes while the sandbox stays open.
+            sheet.tryTransformTapped()
+            XCTAssertEqual(sheet.editorTextView.string, transformedText)
+
+            AIPreviewPanel.present(
+                input: originalText,
+                kind: .removeMarkdown,
+                sourceApp: nil,
+                deliveryContext: .inAppEditor(undoAction: { [weak sheet] in
+                    sheet?.undoLastTransformFromMenu()
+                }),
+                onReplace: { _, _ in }
+            )
+            let previewPanel = NSApp.windows
+                .compactMap { $0 as? FormKeyablePanel }
+                .first { $0.isVisible && $0.keyboardPolicy == .aiPreview }
+            XCTAssertNotNil(previewPanel)
+            if let previewPanel {
+                spin(0.05)
+                if let replaceBtn = try? button(action: "replaceTapped", in: previewPanel) {
+                    replaceBtn.performClick(nil)
+                }
+            }
+            XCTAssertTrue(AIUndoStore.hasUndo)
+
+            let appDelegate = AppDelegate()
+            appDelegate.performUndoLastAI(sourceApp: nil)
+            XCTAssertEqual(sheet.editorTextView.string, originalText)
+            XCTAssertFalse(AIUndoStore.hasUndo)
+
+            // 3. Dismissing AISandboxSheet clears any registered in-app undo entry.
+            AIUndoStore.stashInAppEditor(originalText, undoAction: { [weak sheet] in
+                sheet?.undoLastTransformFromMenu()
+            })
+            XCTAssertTrue(AIUndoStore.hasUndo)
+            AISandboxSheet.dismiss()
+            XCTAssertFalse(AIUndoStore.hasUndo)
+        }
+        XCTAssertNil(weakSheet, "Closing AISandboxSheet must not retain the controller via AIUndoStore")
+    }
 }

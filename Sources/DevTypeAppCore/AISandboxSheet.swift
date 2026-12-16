@@ -141,6 +141,8 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     private let keyViewLoop = KeyViewLoopCoordinator()
     private var copyFeedbackResetWorkItem: DispatchWorkItem?
     private var hasActiveTransformSession = false
+    private var lastPreTransformText: String?
+    private var lastTransformedText: String?
 
     let editorTextView = FormMultilineTextView()
     private let statusLabel = DevTypeTheme.makeLabel(
@@ -423,6 +425,9 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     func teardown() {
         copyFeedbackResetWorkItem?.cancel()
         copyFeedbackResetWorkItem = nil
+        AIUndoStore.clearInAppEditorUndo()
+        lastPreTransformText = nil
+        lastTransformedText = nil
         if hasActiveTransformSession {
             hasActiveTransformSession = false
             AIActionPanel.close()
@@ -464,7 +469,9 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         let handleComplete: (String) -> Void = { [weak self] transformed in
             guard let self else { return }
             self.hasActiveTransformSession = false
-            self.editorTextView.string = transformed
+            self.lastPreTransformText = currentText
+            self.lastTransformedText = transformed
+            self.replaceEditorTextWithUndo(transformed)
             self.statusLabel.stringValue = self.loc.s("home.aiSandbox.status.transformed")
             self.hideCopyFeedback()
             self.updateActionStates()
@@ -488,12 +495,43 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
                 checklistStore: checklistStore,
                 aboveWindow: view.window,
                 onComplete: handleComplete,
-                onCancel: handleCancel
+                onCancel: handleCancel,
+                onUndo: { [weak self] in
+                    self?.undoLastTransformFromMenu()
+                }
             )
         }
     }
 
+    private func replaceEditorTextWithUndo(_ replacement: String) {
+        let fullRange = NSRange(location: 0, length: (editorTextView.string as NSString).length)
+        if editorTextView.shouldChangeText(in: fullRange, replacementString: replacement) {
+            editorTextView.replaceCharacters(in: fullRange, with: replacement)
+            editorTextView.didChangeText()
+        } else {
+            editorTextView.string = replacement
+        }
+    }
+
+    func undoLastTransformFromMenu() {
+        if let undoManager = editorTextView.undoManager,
+           undoManager.canUndo,
+           editorTextView.string == lastTransformedText {
+            undoManager.undo()
+        } else if let previous = lastPreTransformText {
+            replaceEditorTextWithUndo(previous)
+        }
+        lastPreTransformText = nil
+        lastTransformedText = nil
+        statusLabel.stringValue = readinessText
+        hideCopyFeedback()
+        updateActionStates()
+        restoreFocusToEditor()
+    }
+
     @objc func resetSampleTapped() {
+        lastPreTransformText = nil
+        lastTransformedText = nil
         editorTextView.string = loc.s("home.try.aiSample")
         statusLabel.stringValue = readinessText
         hideCopyFeedback()
