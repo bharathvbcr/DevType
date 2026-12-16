@@ -1115,7 +1115,11 @@ public enum MarkdownRichTextCompiler {
                 advanceRawToStart(of: range)
             }
             if includeHTML {
-                htmlParts.append("\n")
+                // A snippet's line breaks are content: plain text and the attributed string keep
+                // the newline, so the pasteboard HTML must too. CommonMark renders a soft break as
+                // a bare newline, which an HTML target collapses to a space and pastes the
+                // snippet as one line; emit the hard-break form instead.
+                htmlParts.append("<br />\n")
             }
             emitPlainAndAttributedSeparator("\n")
             if let range = softBreak.range {

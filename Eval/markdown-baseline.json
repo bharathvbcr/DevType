@@ -1,8 +1,8 @@
 {
   "categories" : {
     "ATX headings" : {
-      "baselinePassRate" : 0.8333,
-      "minPassRate" : 0.8333,
+      "baselinePassRate" : 0.9444,
+      "minPassRate" : 0.9444,
       "suite" : "commonmark"
     },
     "Autolinks" : {
@@ -11,8 +11,8 @@
       "suite" : "commonmark"
     },
     "Backslash escapes" : {
-      "baselinePassRate" : 0.3076,
-      "minPassRate" : 0.3076,
+      "baselinePassRate" : 0.6153,
+      "minPassRate" : 0.6153,
       "suite" : "commonmark"
     },
     "Blank lines" : {
@@ -21,8 +21,8 @@
       "suite" : "commonmark"
     },
     "Block quotes" : {
-      "baselinePassRate" : 0.4,
-      "minPassRate" : 0.4,
+      "baselinePassRate" : 0.6,
+      "minPassRate" : 0.6,
       "suite" : "commonmark"
     },
     "Code spans" : {
@@ -36,8 +36,8 @@
       "suite" : "commonmark"
     },
     "Entity and numeric character references" : {
-      "baselinePassRate" : 0.4117,
-      "minPassRate" : 0.4117,
+      "baselinePassRate" : 0.5294,
+      "minPassRate" : 0.5294,
       "suite" : "commonmark"
     },
     "Fenced code blocks" : {
@@ -86,8 +86,8 @@
       "suite" : "commonmark"
     },
     "Indented code blocks" : {
-      "baselinePassRate" : 0.9166,
-      "minPassRate" : 0.9166,
+      "baselinePassRate" : 0.8333,
+      "minPassRate" : 0.8333,
       "suite" : "commonmark"
     },
     "Inlines" : {
@@ -96,8 +96,8 @@
       "suite" : "commonmark"
     },
     "Link reference definitions" : {
-      "baselinePassRate" : 0.1481,
-      "minPassRate" : 0.1481,
+      "baselinePassRate" : 0.1851,
+      "minPassRate" : 0.1851,
       "suite" : "commonmark"
     },
     "Links" : {
@@ -106,13 +106,13 @@
       "suite" : "commonmark"
     },
     "List items" : {
-      "baselinePassRate" : 0.5208,
-      "minPassRate" : 0.5208,
+      "baselinePassRate" : 0.7291,
+      "minPassRate" : 0.7291,
       "suite" : "commonmark"
     },
     "Lists" : {
-      "baselinePassRate" : 0.2692,
-      "minPassRate" : 0.2692,
+      "baselinePassRate" : 0.3461,
+      "minPassRate" : 0.3461,
       "suite" : "commonmark"
     },
     "Mermaid Diagrams" : {
@@ -121,8 +121,8 @@
       "suite" : "mermaid"
     },
     "Paragraphs" : {
-      "baselinePassRate" : 1,
-      "minPassRate" : 1,
+      "baselinePassRate" : 0.5,
+      "minPassRate" : 0.5,
       "suite" : "commonmark"
     },
     "Precedence" : {
@@ -136,18 +136,18 @@
       "suite" : "commonmark"
     },
     "Setext headings" : {
-      "baselinePassRate" : 0.3333,
-      "minPassRate" : 0.3333,
+      "baselinePassRate" : 0.6296,
+      "minPassRate" : 0.6296,
       "suite" : "commonmark"
     },
     "Soft line breaks" : {
-      "baselinePassRate" : 1,
-      "minPassRate" : 1,
+      "baselinePassRate" : 0,
+      "minPassRate" : 0,
       "suite" : "commonmark"
     },
     "Tabs" : {
-      "baselinePassRate" : 0.1818,
-      "minPassRate" : 0.1818,
+      "baselinePassRate" : 0.909,
+      "minPassRate" : 0.909,
       "suite" : "commonmark"
     },
     "Textual content" : {
@@ -156,8 +156,8 @@
       "suite" : "commonmark"
     },
     "Thematic breaks" : {
-      "baselinePassRate" : 0.9473,
-      "minPassRate" : 0.9473,
+      "baselinePassRate" : 0.8947,
+      "minPassRate" : 0.8947,
       "suite" : "commonmark"
     }
   },

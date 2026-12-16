@@ -996,6 +996,16 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         XCTAssertTrue(preview.html.contains("<pre><code class=\"language-mermaid\">flowchart LR\n    A --&gt; B\n</code></pre>"))
     }
 
+    func testSoftLineBreaksStayVisibleInPasteboardHTML() throws {
+        // A rich-text target collapses a bare newline inside <p> to a space, so a multi-line
+        // snippet would paste as one line while its plain-text flavor kept the line breaks.
+        let compiled = MarkdownRichTextCompiler.compile("Dear team,\nthe build is green.\nThanks")
+        let html = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+        XCTAssertEqual(html, "<p>Dear team,<br />\nthe build is green.<br />\nThanks</p>")
+        XCTAssertEqual(compiled.plainText, "Dear team,\nthe build is green.\nThanks")
+        XCTAssertEqual(compiled.attributedString.string, compiled.plainText)
+    }
+
     func testCommonMarkHTMLFixesForInfoStringsLinkTitlesSoftAndHardBreaks() throws {
         let infoSource = "```swift startline=3 extra\nlet x = 1\n```"
         let infoHTML = try XCTUnwrap(String(data: MarkdownRichTextCompiler.compile(infoSource).html, encoding: .utf8))
@@ -1008,8 +1018,10 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
             linkHTML
         )
 
+        // Soft breaks deliberately diverge from CommonMark's bare newline: see
+        // testSoftLineBreaksStayVisibleInPasteboardHTML.
         let softBreakHTML = try XCTUnwrap(String(data: MarkdownRichTextCompiler.compile("foo\nbaz").html, encoding: .utf8))
-        XCTAssertEqual(softBreakHTML, "<p>foo\nbaz</p>")
+        XCTAssertEqual(softBreakHTML, "<p>foo<br />\nbaz</p>")
 
         let hardBreakHTML = try XCTUnwrap(String(data: MarkdownRichTextCompiler.compile("foo  \nbaz").html, encoding: .utf8))
         XCTAssertEqual(hardBreakHTML, "<p>foo<br />\nbaz</p>")
