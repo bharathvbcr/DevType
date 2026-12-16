@@ -706,6 +706,87 @@ final class AIPanelInteractionContractTests: XCTestCase {
         )
     }
 
+    func testActionPanelRendersCommandDigitHintsCleanPlaceholderAndBoundedFooter() throws {
+        let loc = LocalizationManager.shared
+        AIActionPanel.present(
+            input: "Some selected text",
+            source: .live,
+            loc: loc,
+            onPick: { _, _ in }
+        )
+
+        spin(0.05)
+        let panel = try openFormKeyablePanel()
+        let content = try XCTUnwrap(panel.contentView)
+        content.layoutSubtreeIfNeeded()
+        let views = descendants(of: content)
+
+        // Footer keycap advertises ⌘1–9 (not bare 1-9), uses concise Run copy,
+        // truncates labels at the tail, and stays within the panel's trailing margin.
+        let keyCaps = views.compactMap { $0 as? KeyCapView }
+        let footerQuickCap = try XCTUnwrap(
+            keyCaps.first { $0.text == "⌘1–9" },
+            "Footer must advertise ⌘1–9 quick-pick hint"
+        )
+        XCTAssertFalse(
+            keyCaps.contains { $0.text == "1-9" },
+            "Footer must not advertise bare 1-9 keycap"
+        )
+
+        let footerStack = try XCTUnwrap(
+            views.compactMap { $0 as? NSStackView }
+                .first { $0.arrangedSubviews.contains(footerQuickCap) }
+        )
+        XCTAssertEqual(footerStack.contentCompressionResistancePriority(for: .horizontal), .defaultLow)
+        let footerLabels = footerStack.arrangedSubviews.compactMap { $0 as? NSTextField }
+        XCTAssertTrue(
+            footerLabels.contains { $0.stringValue == loc.s("search.hint.expand") },
+            "Footer must use concise search.hint.expand label"
+        )
+        XCTAssertFalse(
+            footerLabels.contains { $0.stringValue == loc.s("ai.palette.hint.pick") },
+            "Footer must not embed verbose ai.palette.hint.pick copy"
+        )
+        for label in footerLabels {
+            XCTAssertEqual(label.lineBreakMode, .byTruncatingTail)
+        }
+        let footerSuperview = try XCTUnwrap(footerStack.superview)
+        footerSuperview.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(footerStack.frame.width, 0)
+        XCTAssertLessThanOrEqual(
+            footerStack.frame.maxX,
+            footerSuperview.bounds.maxX - 16 + 0.5,
+            "footerStack must stay within the panel trailing margin"
+        )
+
+        // Custom instruction field shows clean ai.panel.customPrompt placeholder
+        // while retaining ai.palette.hint.pick in VoiceOver help.
+        let customField = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }
+                .first { !($0 is NSSearchField) && $0.accessibilityLabel() == loc.s("ai.panel.customPromptLabel") }
+        )
+        XCTAssertEqual(customField.placeholderString, loc.s("ai.panel.customPrompt"))
+        XCTAssertEqual(customField.accessibilityHelp(), loc.s("ai.palette.hint.pick"))
+
+        // First row displays ⌘1 keycap and announces Command-digit shortcut in VoiceOver help.
+        let tableView = try XCTUnwrap(views.compactMap { $0 as? NSTableView }.first)
+        XCTAssertGreaterThan(tableView.numberOfRows, 0)
+        tableView.layoutSubtreeIfNeeded()
+        let firstRowCell = try XCTUnwrap(tableView.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        let firstRowKeyCap = try XCTUnwrap(descendants(of: firstRowCell).compactMap { $0 as? KeyCapView }.first)
+        XCTAssertFalse(firstRowKeyCap.isHidden)
+        XCTAssertEqual(firstRowKeyCap.text, "⌘1")
+        XCTAssertEqual(firstRowCell.accessibilityHelp(), loc.s("ai.palette.row.axHelp", "⌘1"))
+
+        // Rows beyond index 8 hide the shortcut badge and fall back to axHelpNoShortcut.
+        if tableView.numberOfRows > 9 {
+            let tenthRowCell = try XCTUnwrap(tableView.view(atColumn: 0, row: 9, makeIfNecessary: true))
+            let tenthRowKeyCap = try XCTUnwrap(descendants(of: tenthRowCell).compactMap { $0 as? KeyCapView }.first)
+            XCTAssertTrue(tenthRowKeyCap.isHidden)
+            XCTAssertEqual(tenthRowCell.accessibilityHelp(), loc.s("ai.palette.row.axHelpNoShortcut"))
+        }
+    }
+
     // MARK: - InlineSearchPanel popover Return activation, key trapping, and AX attributes
 
     func testInlineSearchPanelActionsButtonReturnOpensPopoverTrapsKeysAndExposesAXStates() throws {
