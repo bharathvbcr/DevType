@@ -168,11 +168,18 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private let permissionActionBar = PermissionActionBar()
     private let sandboxTestExpansionButton = CapsuleButton(title: "", style: .secondary)
     private var sandboxStarterSnippets: [SnippetModel] = []
+    private struct SandboxChipFeedback {
+        let message: String
+        let showsRecovery: Bool
+    }
+
     private var selectedSandboxTrigger: String?
     private var hasPreparedDoneSandbox = false
     private var didVerifySandboxExpansion = false
     private var isSandboxLiveListeningActive = false
     private var lastSandboxLiveListeningActive: Bool?
+    private var lastSandboxPermissionSnapshot: PermissionSnapshot?
+    private var sandboxChipFeedback: SandboxChipFeedback?
     private var checklistObserver: NSObjectProtocol?
     private var sandboxTextObserver: NSObjectProtocol?
     private var primaryButton: CapsuleButton?
@@ -956,6 +963,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         if !isDone {
             hasPreparedDoneSandbox = false
             lastSandboxLiveListeningActive = nil
+            lastSandboxPermissionSnapshot = nil
+            sandboxChipFeedback = nil
         }
         secondaryButton.isHidden = false
         secondaryButton.isEnabled = true
@@ -1764,7 +1773,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             object: sandboxField,
             queue: .main
         ) { [weak self] _ in
-            self?.checkSandboxFieldForExpansion()
+            self?.handleSandboxFieldTextDidChange()
         }
     }
 
@@ -1814,8 +1823,14 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         liveListeningActive: Bool
     ) {
         let becameActive = (lastSandboxLiveListeningActive == false) && liveListeningActive
+        let permissionStateChanged = (lastSandboxPermissionSnapshot != nil && lastSandboxPermissionSnapshot != snapshot)
+            || (lastSandboxLiveListeningActive != nil && lastSandboxLiveListeningActive != liveListeningActive)
+        if permissionStateChanged || !liveListeningActive {
+            sandboxChipFeedback = nil
+        }
         isSandboxLiveListeningActive = liveListeningActive
         lastSandboxLiveListeningActive = liveListeningActive
+        lastSandboxPermissionSnapshot = snapshot
 
         sandboxTitleLabel.stringValue = loc.s("onboarding.sandbox.title")
         sandboxVerifiedLabel.stringValue = loc.s("onboarding.sandbox.verified")
@@ -1826,6 +1841,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         sandboxTestExpansionButton.title = loc.s("onboarding.testExpansion")
 
         let recoveryTargetKind = PermissionActionBar.targetKind(for: snapshot)
+            ?? (sandboxChipFeedback?.showsRecovery == true ? .accessibility : nil)
         permissionActionBar.configure(
             for: recoveryTargetKind,
             isRequestInFlight: requestInFlight,
@@ -1852,10 +1868,15 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         sandboxActionsStack.isHidden = (recoveryTargetKind == nil) && !showSandboxTestExpansion
 
         if liveListeningActive {
-            sandboxHintLabel.stringValue = sandboxStarterSnippets.isEmpty
-                ? loc.s("onboarding.sandbox.empty")
-                : loc.s("onboarding.sandbox.hint")
-            sandboxHintLabel.textColor = DevTypeTheme.textSecondary
+            if let feedback = sandboxChipFeedback {
+                sandboxHintLabel.stringValue = feedback.message
+                sandboxHintLabel.textColor = DevTypeTheme.statusOrange
+            } else {
+                sandboxHintLabel.stringValue = sandboxStarterSnippets.isEmpty
+                    ? loc.s("onboarding.sandbox.empty")
+                    : loc.s("onboarding.sandbox.hint")
+                sandboxHintLabel.textColor = DevTypeTheme.textSecondary
+            }
             updateSandboxPlaceholder()
             if becameActive {
                 focusSandboxFieldIfActive()
@@ -1882,6 +1903,41 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         }
     }
 
+    private func showSandboxChipFeedback(
+        _ message: String,
+        snapshot: PermissionSnapshot,
+        showsRecovery: Bool = false
+    ) {
+        sandboxChipFeedback = SandboxChipFeedback(message: message, showsRecovery: showsRecovery)
+        sandboxHintLabel.stringValue = message
+        sandboxHintLabel.textColor = DevTypeTheme.statusOrange
+        let recoveryTargetKind = PermissionActionBar.targetKind(for: snapshot)
+            ?? (showsRecovery ? .accessibility : nil)
+        permissionActionBar.configure(
+            for: recoveryTargetKind,
+            isRequestInFlight: requestInFlight,
+            localization: loc
+        )
+        let showSandboxTestExpansion = snapshot.canUseAX && !isSandboxLiveListeningActive
+        sandboxActionsStack.isHidden = (recoveryTargetKind == nil) && !showSandboxTestExpansion
+        DevTypeAccessibility.announce(message)
+    }
+
+    private func clearSandboxChipFeedbackIfNeeded() {
+        guard sandboxChipFeedback != nil else { return }
+        sandboxChipFeedback = nil
+        guard step == .done else { return }
+        refreshSandboxState(
+            snapshot: permissionSnapshotProvider(),
+            liveListeningActive: isSandboxLiveListeningActive
+        )
+    }
+
+    private func handleSandboxFieldTextDidChange() {
+        clearSandboxChipFeedbackIfNeeded()
+        checkSandboxFieldForExpansion()
+    }
+
     @objc private func sandboxChipTapped(_ sender: StarterTriggerChipButton) {
         guard isSandboxLiveListeningActive else { return }
         selectedSandboxTrigger = sender.snippet.triggerKeyword
@@ -1891,20 +1947,27 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         updateSandboxPlaceholder()
         view.window?.makeFirstResponder(sandboxField)
 
+        let snapshot = permissionSnapshotProvider()
         let snippets = store.loadSnippets()
         let resolved = MacroRenderer.expand(
             content: sender.snippet.replacementText,
             lookup: NestedSnippetResolver(snippets: snippets).lookup
         )
-        guard resolved.failure == nil, !resolved.needsFillIn else {
+        if resolved.failure != nil {
+            showSandboxChipFeedback(loc.s("onboarding.sandbox.chip.macroFailed"), snapshot: snapshot)
+            return
+        }
+        if resolved.needsFillIn {
+            showSandboxChipFeedback(loc.s("onboarding.sandbox.chip.fillIn"), snapshot: snapshot)
             return
         }
         let expected = resolved.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !expected.isEmpty else {
+            showSandboxChipFeedback(loc.s("onboarding.sandbox.chip.empty"), snapshot: snapshot)
             return
         }
         let plan = InjectionPlanner().plan(
-            snapshot: permissionSnapshotProvider(),
+            snapshot: snapshot,
             isTerminal: false,
             needsCursorHID: InjectionPlanner.needsCursorHID(
                 cursorOffset: resolved.cursorOffset,
@@ -1913,19 +1976,61 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             isMultiLine: resolved.text.contains(where: \.isNewline)
         )
         if case .refuse = plan {
+            showSandboxChipFeedback(
+                loc.s("onboarding.sandbox.chip.refused"),
+                snapshot: snapshot,
+                showsRecovery: true
+            )
             return
         }
 
+        clearSandboxChipFeedbackIfNeeded()
+        let previousText = sandboxField.stringValue
         sandboxField.stringValue = ""
         view.window?.makeFirstResponder(sandboxField)
 
         let handleOutcome: (PermissionCoordinator.InjectOutcome) -> Void = { [weak self] outcome in
             guard let self, self.step == .done else { return }
-            guard outcome.isConfirmedSuccess else { return }
+            guard outcome.isConfirmedSuccess else {
+                if self.sandboxField.stringValue.isEmpty, !previousText.isEmpty {
+                    self.sandboxField.stringValue = previousText
+                }
+                let latestSnapshot = self.permissionSnapshotProvider()
+                switch outcome {
+                case .refused:
+                    self.showSandboxChipFeedback(
+                        self.loc.s("onboarding.sandbox.chip.refused"),
+                        snapshot: latestSnapshot,
+                        showsRecovery: true
+                    )
+                case .postedUnverified:
+                    self.showSandboxChipFeedback(
+                        self.loc.s("onboarding.sandbox.chip.unverified"),
+                        snapshot: latestSnapshot
+                    )
+                case .failedSilent:
+                    self.showSandboxChipFeedback(
+                        self.loc.s("onboarding.sandbox.chip.missingText"),
+                        snapshot: latestSnapshot
+                    )
+                case .succeeded, .degradedAXOnly:
+                    break
+                }
+                return
+            }
             let current = self.sandboxField.stringValue
             if current.contains(expected) {
+                self.clearSandboxChipFeedbackIfNeeded()
                 self.checklistStore.markLiveExpansionCompleted(inSetup: true)
                 self.markSandboxVerified()
+            } else {
+                if current.isEmpty, !previousText.isEmpty {
+                    self.sandboxField.stringValue = previousText
+                }
+                self.showSandboxChipFeedback(
+                    self.loc.s("onboarding.sandbox.chip.missingText"),
+                    snapshot: self.permissionSnapshotProvider()
+                )
             }
         }
 
@@ -1976,6 +2081,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     }
 
     private func markSandboxVerified() {
+        clearSandboxChipFeedbackIfNeeded()
         guard !didVerifySandboxExpansion else { return }
         didVerifySandboxExpansion = true
         sandboxInactiveBadge.isHidden = true
@@ -1993,7 +2099,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             return false
         }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            if didVerifySandboxExpansion, primaryButton?.isEnabled == true {
+            let isSandboxEmpty = sandboxField.stringValue
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty
+            if primaryButton?.isEnabled == true, didVerifySandboxExpansion || isSandboxEmpty {
                 primaryButton?.performClick(nil)
             }
             return true
