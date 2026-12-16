@@ -151,7 +151,7 @@ final class TriggerAliasesTests: XCTestCase {
         XCTAssertEqual(sig.triggerAliases, [":signature", ":sign"])
         XCTAssertEqual(sig.replacementText, "Best regards")
 
-        let exportedYAML = SnippetExporter.renderEspansoYAML(groups: imported.groups)
+        let exportedYAML = try SnippetExporter.espansoYAML(from: imported.groups)
         XCTAssertTrue(exportedYAML.contains("triggers:"))
         XCTAssertTrue(exportedYAML.contains(":sig"))
         XCTAssertTrue(exportedYAML.contains(":signature"))
@@ -254,7 +254,7 @@ final class TriggerAliasesTests: XCTestCase {
         let hits = SnippetSearch.run(
             query: ":signature",
             in: groups,
-            usageStats: stats
+            boost: { stats.rankBoost(for: $0) }
         )
         XCTAssertEqual(hits.count, 1)
         XCTAssertEqual(hits[0].snippet.id, snippet.id)
@@ -267,7 +267,7 @@ final class TriggerAliasesTests: XCTestCase {
         let sharedPrefixHits = SnippetSearch.run(
             query: ":sig",
             in: groups,
-            usageStats: stats
+            boost: { stats.rankBoost(for: $0) }
         )
         let matchingIDs = sharedPrefixHits.filter { $0.snippet.id == snippet.id }
         XCTAssertEqual(matchingIDs.count, 1)
