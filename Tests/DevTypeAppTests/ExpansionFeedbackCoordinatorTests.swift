@@ -116,8 +116,7 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
             verbosityProvider: { .all }
         )
         let coordinator = ExpansionFeedbackCoordinator(
-            announcer: announcer,
-            observeAppActivation: false
+            announcer: announcer
         )
 
         let secretSnippet = SnippetModel(
@@ -204,8 +203,7 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
                 capturedTone = tone
                 capturedPreempt = preempt
                 capturedAnnounce = announce
-            },
-            observeAppActivation: false
+            }
         )
 
         spyCoordinator.presentErrorToast("Authentication failed", detail: "Try again")
@@ -243,8 +241,7 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
                 spoken.append((message, priority))
             },
             clock: { now },
-            hudToastCollisionWindow: 0.35,
-            observeAppActivation: false
+            hudToastCollisionWindow: 0.35
         )
 
         coordinator.announceToast(
@@ -342,64 +339,61 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
         )
         defer { center.finish(id: opID) }
 
-        let coordinator = ExpansionFeedbackCoordinator(observeAppActivation: false)
+        let coordinator = ExpansionFeedbackCoordinator()
 
-        // Dictation takes precedence over speech and HUD.
+        // Dictation takes precedence over speech.
+        var speechAsked = false
         XCTAssertTrue(
             coordinator.handleEscapeKey(
                 dictationCanceller: { true },
-                speechCanceller: { false },
-                operationCenter: center,
-                keyWindowProvider: { nil }
+                speechCanceller: { speechAsked = true; return true }
             )
         )
+        XCTAssertFalse(speechAsked, "Escape that cancelled dictation must not also stop speech")
         XCTAssertFalse(hudCancelled)
 
-        // Speech takes precedence over HUD.
+        // Speech is next.
         XCTAssertTrue(
             coordinator.handleEscapeKey(
                 dictationCanceller: { false },
-                speechCanceller: { true },
-                operationCenter: center,
-                keyWindowProvider: { nil }
+                speechCanceller: { true }
             )
         )
         XCTAssertFalse(hudCancelled)
 
-        // Another DevType key window prevents HUD from consuming Escape.
-        let otherWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
-            styleMask: [.titled],
-            backing: .buffered,
-            defer: false
-        )
+        // The global event tap never claims Escape for a HUD task: returning true would
+        // swallow Escape in every app whenever a cancellable task is running. HUD tasks are
+        // cancelled by the HUD's local monitor, the cancelActiveTask hotkey and opt-in focus.
         XCTAssertFalse(
             coordinator.handleEscapeKey(
                 dictationCanceller: { false },
-                speechCanceller: { false },
-                operationCenter: center,
-                keyWindowProvider: { otherWindow }
+                speechCanceller: { false }
             )
         )
         XCTAssertFalse(hudCancelled)
+        XCTAssertTrue(center.foregroundOperations.contains { $0.id == opID && $0.isCancellable })
 
-        // With no competing DevType key window, Escape cancels the HUD task.
-        XCTAssertTrue(
-            coordinator.handleEscapeKey(
+        // Off the main thread (where the event tap delivers Escape) the HUD task is not claimed either.
+        let offMain = expectation(description: "off-main Escape")
+        var offMainResult = true
+        DispatchQueue.global().async {
+            offMainResult = coordinator.handleEscapeKey(
                 dictationCanceller: { false },
-                speechCanceller: { false },
-                operationCenter: center,
-                keyWindowProvider: { nil }
+                speechCanceller: { false }
             )
-        )
-        XCTAssertTrue(hudCancelled)
+            offMain.fulfill()
+        }
+        wait(for: [offMain], timeout: 5)
+        XCTAssertFalse(offMainResult)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(hudCancelled)
     }
 
     // MARK: - ActivityStatusHUDPanel Opt-In Keyboard Focus & Key-View Loop
 
     func testActivityStatusHUDPanelOptInKeyboardFocusAndCancelLoop() throws {
         let center = AsyncOperationCenter()
-        let coordinator = ExpansionFeedbackCoordinator(observeAppActivation: false)
+        let coordinator = ExpansionFeedbackCoordinator()
         let panel = ActivityStatusHUDPanel(
             operationCenter: center,
             feedbackCoordinator: coordinator

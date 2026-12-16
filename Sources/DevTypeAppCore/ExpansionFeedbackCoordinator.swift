@@ -34,9 +34,6 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
     private let hudToastCollisionWindow: TimeInterval
 
     private var lastToastAnnouncement: TimedAnnouncement?
-    private var cachedTopmostCancellableHUDTaskID: UUID?
-    private var isAppActive = false
-    private var appActivationObservers: [NSObjectProtocol] = []
 
     init(
         announcer: ExpansionAccessibilityAnnouncer = ExpansionAccessibilityAnnouncer(),
@@ -55,8 +52,7 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
             DevTypeAccessibility.announce(message, priority: priority)
         },
         clock: @escaping () -> Date = Date.init,
-        hudToastCollisionWindow: TimeInterval = 0.35,
-        observeAppActivation: Bool = true
+        hudToastCollisionWindow: TimeInterval = 0.35
     ) {
         self.announcer = announcer
         self.toastPresenter = toastPresenter
@@ -64,31 +60,6 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
         self.clock = clock
         self.hudToastCollisionWindow = hudToastCollisionWindow
 
-        if observeAppActivation {
-            let center = NotificationCenter.default
-            let becomeActive = center.addObserver(
-                forName: NSApplication.didBecomeActiveNotification,
-                object: nil,
-                queue: nil
-            ) { [weak self] _ in
-                self?.setAppActive(true)
-            }
-            let resignActive = center.addObserver(
-                forName: NSApplication.didResignActiveNotification,
-                object: nil,
-                queue: nil
-            ) { [weak self] _ in
-                self?.setAppActive(false)
-            }
-            appActivationObservers = [becomeActive, resignActive]
-        }
-    }
-
-    deinit {
-        let center = NotificationCenter.default
-        for observer in appActivationObservers {
-            center.removeObserver(observer)
-        }
     }
 
     // MARK: - Toast Presentation & Error Toasts
@@ -126,7 +97,7 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
         toastPresenter(message, detail, symbol, .error, duration, true, announce)
     }
 
-    // MARK: - HUD Announcements & Task Cache
+    // MARK: - HUD Announcements
 
     /// Announces that a foreground HUD operation has started.
     func announceHUDTaskStarted(_ message: String) {
@@ -142,15 +113,6 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
         guard !trimmed.isEmpty else { return }
         guard !hasRecentToastAnnouncement() else { return }
         speechPoster(trimmed, .medium)
-    }
-
-    /// Mirrors the topmost cancellable foreground operation ID for lock-protected access
-    /// from the `EventTapEngine` Escape callback thread.
-    func syncForegroundHUDTasks(_ operations: [AsyncOperation]) {
-        let topmostID = operations.first(where: \.isCancellable)?.id
-        lock.lock()
-        cachedTopmostCancellableHUDTaskID = topmostID
-        lock.unlock()
     }
 
     // MARK: - HUD Cancellation & Keyboard Focus
@@ -189,48 +151,20 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
 
     /// Handles an Escape key press from `EventTapEngine.shared.onEscapeKey`.
     ///
-    /// Order of precedence:
-    /// 1. Active voice dictation
-    /// 2. Active speech playback
-    /// 3. Topmost cancellable foreground HUD operation (when no other DevType window is key)
+    /// The event tap sees Escape aimed at every app, and returning `true` swallows it
+    /// system-wide. Only DevType's own modal voice activities may take it: active voice
+    /// dictation first, then active speech playback. A cancellable HUD task never claims
+    /// Escape here, or a background AI transform would steal Escape from whatever app the
+    /// user is typing in; HUD tasks are cancelled by the HUD's local Escape monitor (while
+    /// DevType is active), the `cancelActiveTask` hotkey, and the opt-in HUD keyboard focus.
     func handleEscapeKey(
         dictationCanceller: () -> Bool = { VoiceDictationController.shared.cancelActiveDictationIfNeeded() },
-        speechCanceller: () -> Bool = { VoiceSpeechController.shared.cancelActiveSpeechIfNeeded() },
-        operationCenter: AsyncOperationCenter? = nil,
-        keyWindowProvider: (@MainActor () -> NSWindow?)? = nil
+        speechCanceller: () -> Bool = { VoiceSpeechController.shared.cancelActiveSpeechIfNeeded() }
     ) -> Bool {
         if dictationCanceller() {
             return true
         }
-        if speechCanceller() {
-            return true
-        }
-        if Thread.isMainThread {
-            return MainActor.assumeIsolated {
-                let keyWindow = keyWindowProvider?() ?? NSApp?.keyWindow
-                guard ActivityStatusHUDPanel.mayConsumeEscape(keyWindow: keyWindow) else {
-                    return false
-                }
-                return cancelTopmostActiveTask(in: operationCenter ?? .shared)
-            }
-        }
-
-        lock.lock()
-        let appActive = isAppActive
-        let taskID = cachedTopmostCancellableHUDTaskID
-        lock.unlock()
-
-        guard !appActive, let taskID else {
-            return false
-        }
-        Task { @MainActor in
-            let targetCenter = operationCenter ?? .shared
-            guard ActivityStatusHUDPanel.mayConsumeEscape(keyWindow: NSApp?.keyWindow) else {
-                return
-            }
-            _ = targetCenter.cancel(id: taskID)
-        }
-        return true
+        return speechCanceller()
     }
 
     // MARK: - Delivery Outcome Dispatch
@@ -263,14 +197,6 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
     func resetStateForTesting() {
         lock.lock()
         lastToastAnnouncement = nil
-        cachedTopmostCancellableHUDTaskID = nil
-        isAppActive = false
-        lock.unlock()
-    }
-
-    private func setAppActive(_ active: Bool) {
-        lock.lock()
-        isAppActive = active
         lock.unlock()
     }
 

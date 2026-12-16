@@ -291,7 +291,6 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         renderedOperations = foreground
 
         let currentIDs = Set(foreground.map(\.id))
-        feedbackCoordinator.syncForegroundHUDTasks(foreground)
         let newlyAdded = foreground.filter { !lastAnnouncedOperationIDs.contains($0.id) }
         lastAnnouncedOperationIDs = currentIDs
         for op in newlyAdded {
