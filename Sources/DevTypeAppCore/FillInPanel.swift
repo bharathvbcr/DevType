@@ -42,7 +42,9 @@ enum FillInPanel {
         let restoredDraft = draftStore.restore(for: draftKey)
 
         let initialWidth = preview == nil ? singlePaneWidth : splitPaneWidth
-        let resolvedTitle = title.isEmpty ? loc.s("fillin.title") : title
+        let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? loc.s("fillin.title")
+            : title
         let panel = FormKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: initialWidth, height: 240),
             styleMask: [.borderless, .nonactivatingPanel],
