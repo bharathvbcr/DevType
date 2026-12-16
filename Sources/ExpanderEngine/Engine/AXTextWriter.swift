@@ -191,6 +191,29 @@ public final class AXTextWriter {
         return AXUIElementSetAttributeValue(axElement, kAXSelectedTextRangeAttribute as CFString, caretValue) == .success
     }
 
+    /// Moves a collapsed caret forward by `byUTF16Offset` UTF-16 code units using AX selected-text range.
+    ///
+    /// Used when undoing a mid-text `{{cursor}}` expansion to return the caret to the end of the
+    /// injected text before erasing. Returns `false` when the selection is non-empty, the reported
+    /// range is unusable/overflowing, or a readable `AXValue` is shorter than the target location
+    /// so callers can fall back to HID right arrows.
+    @discardableResult
+    public func attemptAXAdvanceCaret(byUTF16Offset utf16Offset: Int, focus: FocusedElementSource) -> Bool {
+        guard utf16Offset > 0 else { return true }
+        guard let axElement = focus.element else { return false }
+        guard let range = access.selectedRange(axElement),
+              Self.isUsableAXRange(range),
+              range.length == 0 else {
+            return false
+        }
+        let (newLocation, overflow) = range.location.addingReportingOverflow(utf16Offset)
+        guard !overflow, newLocation <= Self.maxPlausibleAXUTF16Units else { return false }
+        if let value = access.value(axElement), newLocation > value.utf16.count {
+            return false
+        }
+        return access.setSelectedRange(axElement, CFRange(location: newLocation, length: 0)) == .success
+    }
+
     // MARK: - Range replace
 
     /// Transactional AX replace.
