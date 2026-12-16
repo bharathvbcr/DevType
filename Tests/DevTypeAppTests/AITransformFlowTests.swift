@@ -985,6 +985,9 @@ final class AITransformFlowTests: XCTestCase {
             defer: false
         )
         hostWindow.level = .modalPanel
+        // Swift owns this window; AppKit's default release-on-close would free it a second
+        // time when the test's autorelease pool drains (signal 11 under XCTMemoryChecker).
+        hostWindow.isReleasedWhenClosed = false
         defer {
             FillInPanel.dismissFromOutsideInteraction()
             hostWindow.close()
