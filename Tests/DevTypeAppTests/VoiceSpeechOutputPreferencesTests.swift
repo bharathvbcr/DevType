@@ -71,6 +71,7 @@ private final class MockSpeechSynthesizer: SpeechSynthesizing {
     var voices: [SpeechVoiceDescriptor]
     private(set) var isSpeaking: Bool = false
     var onSpeakingStateChanged: ((Bool) -> Void)?
+    var onLifecycleStateChanged: ((SpeechUtteranceLifecycleState) -> Void)?
 
     private(set) var spokenUtterances: [(text: String, configuration: SpeechOutputConfiguration)] = []
     private(set) var stopCallCount = 0
@@ -92,6 +93,7 @@ private final class MockSpeechSynthesizer: SpeechSynthesizing {
         spokenUtterances.append((text: text, configuration: configuration))
         isSpeaking = true
         onSpeakingStateChanged?(true)
+        onLifecycleStateChanged?(.speaking)
         return true
     }
 
@@ -101,6 +103,7 @@ private final class MockSpeechSynthesizer: SpeechSynthesizing {
         isSpeaking = false
         if wasSpeaking {
             onSpeakingStateChanged?(false)
+            onLifecycleStateChanged?(.finished)
         }
     }
 
@@ -108,6 +111,13 @@ private final class MockSpeechSynthesizer: SpeechSynthesizing {
         guard isSpeaking else { return }
         isSpeaking = false
         onSpeakingStateChanged?(false)
+        onLifecycleStateChanged?(.finished)
+    }
+
+    func simulateLifecycleState(_ state: SpeechUtteranceLifecycleState) {
+        isSpeaking = state.isActive
+        onSpeakingStateChanged?(state.isActive)
+        onLifecycleStateChanged?(state)
     }
 }
 
@@ -1589,5 +1599,229 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
 
         speechController.stop()
         try await Task.sleep(nanoseconds: 50_000_000)
+    }
+
+    func testSpeechPreviewErrorLabelIsHiddenByDefaultAndPlacedBelowActionsRow() {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.stringValue.isEmpty)
+        XCTAssertTrue(controller.speechControlsContainer.detachesHiddenViews)
+        XCTAssertTrue(
+            controller.speechControlsContainer.arrangedSubviews.last === controller.speechPreviewErrorLabel,
+            "Inline error label must be placed below actionsRow inside speechControlsContainer"
+        )
+    }
+
+    func testSpeechPreviewLifecycleFailureShowsLocalizedErrorAndAnnouncesAtHighPriority() throws {
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        defer { DevTypeAccessibility.announcementObserverForTesting = previousObserver }
+
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announcements.append((message, priority))
+        }
+
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        let previewButton = try XCTUnwrap(controller.voiceSpeechPreviewButton)
+        let loc = LocalizationManager.shared
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.stopPreview"))
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        mock.simulateLifecycleState(.failed(.outputDeviceUnavailable))
+
+        let expectedMessage = loc.s(SpeechSynthesisFailure.outputDeviceUnavailable.localizationKey)
+        XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.preview"))
+        XCTAssertFalse(controller.speechPreviewErrorLabel.isHidden)
+        XCTAssertEqual(controller.speechPreviewErrorLabel.stringValue, expectedMessage)
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertEqual(announcements.first?.message, expectedMessage)
+        XCTAssertEqual(announcements.first?.priority, .high)
+    }
+
+    func testSpeechPreviewFinishedAndPreemptedResetButtonWithoutShowingError() throws {
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        defer { DevTypeAccessibility.announcementObserverForTesting = previousObserver }
+
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announcements.append((message, priority))
+        }
+
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        let previewButton = try XCTUnwrap(controller.voiceSpeechPreviewButton)
+        let loc = LocalizationManager.shared
+
+        controller.voiceSpeechPreviewButtonTapped()
+        mock.simulateLifecycleState(.preempted)
+        XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.preview"))
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+        XCTAssertTrue(announcements.isEmpty)
+
+        controller.voiceSpeechPreviewButtonTapped()
+        mock.simulateLifecycleState(.finished)
+        XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.preview"))
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+        XCTAssertTrue(announcements.isEmpty)
+    }
+
+    func testSpeechPreviewErrorClearsOnLifecycleTransitionsEditsResetDisableAndRetire() {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        func triggerError() {
+            mock.simulateLifecycleState(.failed(.synthesizerUnavailable))
+            XCTAssertFalse(controller.speechPreviewErrorLabel.isHidden)
+        }
+
+        triggerError()
+        mock.simulateLifecycleState(.pending)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        mock.simulateLifecycleState(.speaking)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechVoicePopup.selectItem(at: 1)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechAutoDetectLanguageSwitch.state = .off
+        controller.voiceSpeechAutoDetectLanguageChanged()
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechRatePresetsControl.selectedSegment = 2
+        controller.voiceSpeechRatePresetChanged(controller.voiceSpeechRatePresetsControl)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechRateSlider.doubleValue = 0.6
+        controller.voiceSpeechRateSliderChanged(controller.voiceSpeechRateSlider)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechPitchSlider.doubleValue = 1.2
+        controller.voiceSpeechPitchSliderChanged(controller.voiceSpeechPitchSlider)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechVolumeSlider.doubleValue = 0.8
+        controller.voiceSpeechVolumeSliderChanged(controller.voiceSpeechVolumeSlider)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechResetButtonTapped()
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.retireLiveOperations()
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechEnabledSwitch.state = .off
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+    }
+
+    func testStartSpeechPreviewSynchronousVoiceNotPermittedShowsInlineErrorAndAnnounces() throws {
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        defer { DevTypeAccessibility.announcementObserverForTesting = previousObserver }
+
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announcements.append((message, priority))
+        }
+
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        controller.handleSpeechPreviewLifecycleState(.failed(.voiceNotPermitted))
+
+        let loc = LocalizationManager.shared
+        let expectedMessage = loc.s(SpeechSynthesisFailure.voiceNotPermitted.localizationKey)
+        XCTAssertEqual(
+            try XCTUnwrap(controller.voiceSpeechPreviewButton).title,
+            loc.s("prefs.voice.speech.preview")
+        )
+        XCTAssertFalse(controller.speechPreviewErrorLabel.isHidden)
+        XCTAssertEqual(controller.speechPreviewErrorLabel.stringValue, expectedMessage)
+        XCTAssertEqual(announcements.last?.message, expectedMessage)
+        XCTAssertEqual(announcements.last?.priority, .high)
+
+        controller.handleSpeechPreviewLifecycleState(.failed(.privacyRouteDenied))
+        let privacyMessage = loc.s(SpeechSynthesisFailure.privacyRouteDenied.localizationKey)
+        XCTAssertFalse(controller.speechPreviewErrorLabel.isHidden)
+        XCTAssertEqual(controller.speechPreviewErrorLabel.stringValue, privacyMessage)
+        XCTAssertEqual(announcements.last?.message, privacyMessage)
+        XCTAssertEqual(announcements.last?.priority, .high)
+    }
+
+    func testCoordinatorBackedPreviewFailureDisplaysInlineErrorWithoutShowingHUD() async throws {
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        defer { DevTypeAccessibility.announcementObserverForTesting = previousObserver }
+
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announcements.append((message, priority))
+        }
+
+        let backend = PreviewTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        let previewSynth = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        let controller = VoicePreferencesViewController(speechSynthesizer: previewSynth)
+        _ = controller.view
+        controller.reload()
+
+        controller.voiceSpeechPreviewButtonTapped()
+
+        let deadline = Date().addingTimeInterval(2)
+        while controller.speechPreviewErrorLabel.isHidden && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let loc = LocalizationManager.shared
+        let expectedMessage = loc.s(SpeechSynthesisFailure.secureInputActive.localizationKey)
+        XCTAssertFalse(controller.speechPreviewErrorLabel.isHidden)
+        XCTAssertEqual(controller.speechPreviewErrorLabel.stringValue, expectedMessage)
+        XCTAssertEqual(
+            try XCTUnwrap(controller.voiceSpeechPreviewButton).title,
+            loc.s("prefs.voice.speech.preview")
+        )
+        XCTAssertFalse(hud.isVisible, "VoiceHUDPanel must stay suppressed during Preferences preview failures")
+        XCTAssertTrue(announcements.contains { $0.message == expectedMessage && $0.priority == .high })
     }
 }

@@ -118,13 +118,17 @@ extension VoicePreferencesViewController {
         actionsRow.spacing = 8
         actionsRow.translatesAutoresizingMaskIntoConstraints = false
 
-        speechSynthesizer.onSpeakingStateChanged = { [weak self] isSpeaking in
-            self?.updateSpeechPreviewButton(isSpeaking: isSpeaking)
+        speechPreviewErrorLabel.translatesAutoresizingMaskIntoConstraints = false
+        speechPreviewErrorLabel.isHidden = true
+
+        speechSynthesizer.onLifecycleStateChanged = { [weak self] state in
+            self?.handleSpeechPreviewLifecycleState(state)
         }
 
         speechControlsContainer.orientation = .vertical
         speechControlsContainer.alignment = .width
         speechControlsContainer.spacing = 8
+        speechControlsContainer.detachesHiddenViews = true
         speechControlsContainer.translatesAutoresizingMaskIntoConstraints = false
         for subview in [
             speechHint,
@@ -134,7 +138,8 @@ extension VoicePreferencesViewController {
             rateSection,
             pitchRow,
             volumeRow,
-            actionsRow
+            actionsRow,
+            speechPreviewErrorLabel
         ] {
             speechControlsContainer.addArrangedSubview(subview)
         }
@@ -298,6 +303,9 @@ extension VoicePreferencesViewController {
         )
         speechControlsContainer.isHidden = !isEnabled
         speechDisabledNoticeLabel.isHidden = isEnabled
+        if !isEnabled {
+            clearSpeechPreviewError()
+        }
         if isViewLoaded {
             view.needsLayout = true
         }
@@ -343,6 +351,7 @@ extension VoicePreferencesViewController {
         speechPreviewRestartWorkItem = nil
         speechSynthesizer.stop()
         updateSpeechPreviewButton(isSpeaking: false)
+        clearSpeechPreviewError()
     }
 
     func startSpeechPreview() {
@@ -368,11 +377,11 @@ extension VoicePreferencesViewController {
             resolvedVoiceID = nil
         case .success:
             resolvedVoiceID = nil
-        case .failure(.voiceNotPermitted), .failure(.privacyRouteDenied):
+        case .failure(let failure) where failure == .voiceNotPermitted || failure == .privacyRouteDenied:
             if speechSynthesizer.isSpeaking {
                 speechSynthesizer.stop()
             }
-            updateSpeechPreviewButton(isSpeaking: false)
+            handleSpeechPreviewLifecycleState(.failed(failure))
             return
         case .failure:
             resolvedVoiceID = nil
@@ -419,6 +428,35 @@ extension VoicePreferencesViewController {
         )
     }
 
+    func handleSpeechPreviewLifecycleState(_ state: SpeechUtteranceLifecycleState) {
+        updateSpeechPreviewButton(isSpeaking: state.isActive)
+        switch state {
+        case .pending, .speaking, .paused, .finished, .preempted:
+            clearSpeechPreviewError()
+        case .failed(let failure):
+            presentSpeechPreviewError(failure)
+        }
+    }
+
+    func presentSpeechPreviewError(_ failure: SpeechSynthesisFailure) {
+        let message = loc.s(failure.localizationKey)
+        speechPreviewErrorLabel.stringValue = message
+        speechPreviewErrorLabel.isHidden = false
+        if isViewLoaded {
+            view.needsLayout = true
+        }
+        DevTypeAccessibility.announce(message, priority: .high)
+    }
+
+    func clearSpeechPreviewError() {
+        let wasVisible = !speechPreviewErrorLabel.isHidden || !speechPreviewErrorLabel.stringValue.isEmpty
+        speechPreviewErrorLabel.stringValue = ""
+        speechPreviewErrorLabel.isHidden = true
+        if wasVisible, isViewLoaded {
+            view.needsLayout = true
+        }
+    }
+
     func updateSpeechPreviewButton(isSpeaking: Bool) {
         guard let button = voiceSpeechPreviewButton else { return }
         let title = loc.s(isSpeaking ? "prefs.voice.speech.stopPreview" : "prefs.voice.speech.preview")
@@ -461,6 +499,7 @@ extension VoicePreferencesViewController {
     }
 
     @objc func voiceSpeechVoicePopupChanged(_ sender: NSPopUpButton) {
+        clearSpeechPreviewError()
         let selectedIdentifier = sender.selectedItem?.representedObject as? String
         if let resolvedID = speechSynthesizer.resolveVoiceIdentifier(
             selectedIdentifier,
@@ -478,11 +517,13 @@ extension VoicePreferencesViewController {
     }
 
     @objc func voiceSpeechAutoDetectLanguageChanged() {
+        clearSpeechPreviewError()
         VoicePreferences.isAutoDetectSpeechLanguageEnabled = voiceSpeechAutoDetectLanguageSwitch.state == .on
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
     }
 
     @objc func voiceSpeechRatePresetChanged(_ sender: NSSegmentedControl) {
+        clearSpeechPreviewError()
         let index = sender.selectedSegment
         guard SpeechRatePreset.allCases.indices.contains(index) else { return }
         let preset = SpeechRatePreset.allCases[index]
@@ -493,6 +534,7 @@ extension VoicePreferencesViewController {
     }
 
     @objc func voiceSpeechRateSliderChanged(_ sender: NSSlider) {
+        clearSpeechPreviewError()
         VoicePreferences.speechRate = Float(sender.doubleValue)
         applySpeechRatePresentation(VoicePreferences.speechRate)
         notifySpeechSliderPreferenceChanged()
@@ -500,6 +542,7 @@ extension VoicePreferencesViewController {
     }
 
     @objc func voiceSpeechPitchSliderChanged(_ sender: NSSlider) {
+        clearSpeechPreviewError()
         VoicePreferences.speechPitch = Float(sender.doubleValue)
         applySpeechPitchPresentation(VoicePreferences.speechPitch)
         notifySpeechSliderPreferenceChanged()
@@ -507,6 +550,7 @@ extension VoicePreferencesViewController {
     }
 
     @objc func voiceSpeechVolumeSliderChanged(_ sender: NSSlider) {
+        clearSpeechPreviewError()
         VoicePreferences.speechVolume = Float(sender.doubleValue)
         applySpeechVolumePresentation(VoicePreferences.speechVolume)
         notifySpeechSliderPreferenceChanged()
