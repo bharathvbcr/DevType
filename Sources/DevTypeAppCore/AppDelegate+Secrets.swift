@@ -40,6 +40,17 @@ extension AppDelegate {
             clearClipboard.image = DevTypeTheme.menuIcon("trash")
             secretsSubmenu.addItem(clearClipboard)
         }
+        let biometricGate = secretVaultOperationCoordinator.biometricGate
+        if case .unlocked = biometricGate.lockState(defaults: secretVaultOperationCoordinator.defaults) {
+            let lockNow = NSMenuItem(
+                title: loc.s("menu.lockSecretsNow"),
+                action: #selector(lockSecretsNow(_:)),
+                keyEquivalent: ""
+            )
+            lockNow.target = self
+            lockNow.image = DevTypeTheme.menuIcon("lock.fill")
+            secretsSubmenu.addItem(lockNow)
+        }
         secretsSubmenu.addItem(.separator())
         let allEnabled = SnippetStore.shared.loadSecrets().filter(\.enabled)
         let secrets = SecretMenuFlow.secretMenuEntries(from: allEnabled.map(\.snippetAdapter))
@@ -114,6 +125,27 @@ extension AppDelegate {
                 self.offerSecretMigration(for: snippet, pendingCount: pendingCount, completion: completion)
             }
         )
+    }
+
+    func bindBiometricLockMenuObserver() {
+        cancelBiometricLockMenuObservers?()
+        let gate = secretVaultOperationCoordinator.biometricGate
+        let coordinator = secretAccessCoordinator
+        let gateToken = gate.addStateObserver { [weak self] _ in
+            self?.rebuildSecretsMenu()
+        }
+        let lockToken = coordinator.addLockObserver { [weak self] in
+            self?.rebuildSecretsMenu()
+        }
+        cancelBiometricLockMenuObservers = {
+            gate.removeStateObserver(gateToken)
+            coordinator.removeLockObserver(lockToken)
+        }
+    }
+
+    @objc func lockSecretsNow(_ sender: Any?) {
+        secretVaultOperationCoordinator.biometricGate.invalidate()
+        rebuildSecretsMenu()
     }
 
     static func defaultSecretResolver(

@@ -36,10 +36,19 @@ final class SecretProtectionPopoverController: NSViewController {
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
+    private let lockNowButton = CapsuleButton(
+        title: "",
+        symbol: "lock.fill",
+        style: .secondary,
+        target: nil,
+        action: nil
+    )
     private let openPreferencesButton = DevTypeTheme.makeButton(title: "", target: nil, action: nil)
     private var coordinatorObserver: UUID?
+    private var biometricObserver: UUID?
 
     var toggleSwitchForTesting: NSSwitch { requireBiometrySwitch }
+    var lockNowButtonForTesting: NSButton { lockNowButton }
     var openPreferencesButtonForTesting: NSButton { openPreferencesButton }
     var descriptionTextForTesting: String { descriptionLabel.stringValue }
     var scopeTextForTesting: String { scopeLabel.stringValue }
@@ -67,6 +76,9 @@ final class SecretProtectionPopoverController: NSViewController {
     deinit {
         if let coordinatorObserver {
             coordinator.removeStateObserver(coordinatorObserver)
+        }
+        if let biometricObserver {
+            biometricGate.removeStateObserver(biometricObserver)
         }
     }
 
@@ -111,6 +123,13 @@ final class SecretProtectionPopoverController: NSViewController {
         scopeLabel.stringValue = loc.s("prefs.secrets.note.scope")
         scopeLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        lockNowButton.title = loc.s("secrets.protection.lockNow")
+        lockNowButton.target = self
+        lockNowButton.action = #selector(lockNowTapped)
+        lockNowButton.identifier = .init("secrets.protection.lockNow")
+        lockNowButton.setAccessibilityLabel(loc.s("secrets.protection.lockNow"))
+        lockNowButton.translatesAutoresizingMaskIntoConstraints = false
+
         openPreferencesButton.title = loc.s("secrets.protection.openPreferences")
         openPreferencesButton.target = self
         openPreferencesButton.action = #selector(openPreferencesTapped)
@@ -128,6 +147,7 @@ final class SecretProtectionPopoverController: NSViewController {
             toggleRow,
             descriptionLabel,
             scopeLabel,
+            lockNowButton,
             openPreferencesButton
         ])
         stack.orientation = .vertical
@@ -150,8 +170,10 @@ final class SecretProtectionPopoverController: NSViewController {
             scopeLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
 
-        KeyViewLoop.connect([requireBiometrySwitch, openPreferencesButton])
         coordinatorObserver = coordinator.addStateObserver { [weak self] _ in
+            self?.refreshState()
+        }
+        biometricObserver = biometricGate.addStateObserver { [weak self] _ in
             self?.refreshState()
         }
         refreshState()
@@ -170,6 +192,15 @@ final class SecretProtectionPopoverController: NSViewController {
         requireBiometrySwitch.state = required ? .on : .off
         requireBiometrySwitch.isEnabled = availability.canGate && !coordinator.isBusy
 
+        let isUnlocked: Bool
+        if case .unlocked = biometricGate.lockState(defaults: defaults) {
+            isUnlocked = true
+        } else {
+            isUnlocked = false
+        }
+        lockNowButton.isHidden = !isUnlocked
+        lockNowButton.isEnabled = isUnlocked && !coordinator.isBusy
+
         switch availability {
         case .biometry(let name):
             descriptionLabel.stringValue = loc.s("prefs.secrets.note.biometry", name)
@@ -178,6 +209,12 @@ final class SecretProtectionPopoverController: NSViewController {
         case .unavailable:
             descriptionLabel.stringValue = loc.s("prefs.secrets.note.unavailable")
         }
+        KeyViewLoop.connect([requireBiometrySwitch, lockNowButton, openPreferencesButton])
+    }
+
+    @objc private func lockNowTapped() {
+        biometricGate.invalidate()
+        onDismiss()
     }
 
     @objc private func requireBiometryToggled() {
