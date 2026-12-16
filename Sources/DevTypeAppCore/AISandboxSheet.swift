@@ -28,17 +28,20 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     static var isOpen: Bool { presenter.isOpen }
     static var activeControllerForTesting: AISandboxSheet? { activeController }
     var hasActiveTransformSessionForTesting: Bool { hasActiveTransformSession }
+    var statusSymbolNameForTesting: String { isAIEnabled ? "checkmark.seal" : "exclamationmark.triangle.fill" }
 
     static func present(
         from hostWindow: NSWindow?,
         initialText: String,
         readinessText: String,
+        isAIEnabled: Bool = true,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
         clipboardWriter: @escaping (String) -> Bool = {
             PasteboardBroker.shared.writeUserClipboardString($0)
         },
         launchTransform: SandboxTransformRunner? = nil,
+        onOpenAIPreferences: (() -> Void)? = nil,
         onTransformCompleted: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
@@ -54,14 +57,17 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         let controller = AISandboxSheet(
             initialText: initialText,
             readinessText: readinessText,
+            isAIEnabled: isAIEnabled,
             loc: loc,
             checklistStore: checklistStore,
             clipboardWriter: clipboardWriter,
             launchTransform: launchTransform,
+            onOpenAIPreferences: onOpenAIPreferences,
             onTransformCompleted: onTransformCompleted,
-            onRequestDismiss: {
+            onRequestDismiss: { afterDismiss in
                 presenter.dismiss {
                     finishOnce()
+                    afterDismiss?()
                 }
             }
         )
@@ -123,12 +129,14 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
 
     private let initialText: String
     private let readinessText: String
+    private let isAIEnabled: Bool
     private let loc: LocalizationManager
     private let checklistStore: OnboardingChecklistStore
     private let clipboardWriter: (String) -> Bool
     private let launchTransform: SandboxTransformRunner?
+    private let onOpenAIPreferences: (() -> Void)?
     private let onTransformCompleted: (() -> Void)?
-    private let onRequestDismiss: () -> Void
+    private let onRequestDismiss: ((() -> Void)?) -> Void
 
     private let keyViewLoop = KeyViewLoopCoordinator()
     private var copyFeedbackResetWorkItem: DispatchWorkItem?
@@ -146,6 +154,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         weight: .medium,
         color: DevTypeTheme.accentBright
     )
+    private var openPreferencesButton: CapsuleButton!
     private var resetSampleButton: CapsuleButton!
     private var copyButton: CapsuleButton!
     private var doneButton: CapsuleButton!
@@ -154,21 +163,27 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     init(
         initialText: String,
         readinessText: String,
+        isAIEnabled: Bool = true,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
         clipboardWriter: @escaping (String) -> Bool = {
             PasteboardBroker.shared.writeUserClipboardString($0)
         },
         launchTransform: SandboxTransformRunner? = nil,
+        onOpenAIPreferences: (() -> Void)? = nil,
         onTransformCompleted: (() -> Void)? = nil,
-        onRequestDismiss: @escaping () -> Void = {}
+        onRequestDismiss: @escaping ((() -> Void)?) -> Void = { afterDismiss in
+            afterDismiss?()
+        }
     ) {
         self.initialText = initialText
         self.readinessText = readinessText
+        self.isAIEnabled = isAIEnabled
         self.loc = loc
         self.checklistStore = checklistStore
         self.clipboardWriter = clipboardWriter
         self.launchTransform = launchTransform
+        self.onOpenAIPreferences = onOpenAIPreferences
         self.onTransformCompleted = onTransformCompleted
         self.onRequestDismiss = onRequestDismiss
         super.init(nibName: nil, bundle: nil)
@@ -240,14 +255,15 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
 
         let statusIcon = NSImageView(
             image: DevTypeTheme.tintedSymbol(
-                "checkmark.seal",
+                isAIEnabled ? "checkmark.seal" : "exclamationmark.triangle.fill",
                 size: 13,
                 weight: .medium,
-                color: DevTypeTheme.accent
+                color: isAIEnabled ? DevTypeTheme.accent : DevTypeTheme.statusOrange
             ) ?? NSImage()
         )
         statusIcon.translatesAutoresizingMaskIntoConstraints = false
         statusIcon.dtSetAccessibilityElement(false)
+        statusIcon.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.statusIcon")
 
         statusLabel.stringValue = readinessText
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -265,13 +281,26 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         copyFeedbackLabel.isHidden = true
         copyFeedbackLabel.setContentHuggingPriority(.required, for: .horizontal)
 
+        openPreferencesButton = CapsuleButton(
+            title: loc.s("home.aiSandbox.action.openPreferences"),
+            style: .secondary,
+            target: self,
+            action: #selector(openPreferencesTapped)
+        )
+        openPreferencesButton.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.openPreferences")
+        openPreferencesButton.controlSize = .small
+        openPreferencesButton.isHidden = isAIEnabled
+        openPreferencesButton.setContentHuggingPriority(.required, for: .horizontal)
+        openPreferencesButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         let statusSpacer = NSView()
         statusSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let statusRow = NSStackView(views: [statusLeft, statusSpacer, copyFeedbackLabel])
+        let statusRow = NSStackView(views: [statusLeft, statusSpacer, copyFeedbackLabel, openPreferencesButton])
         statusRow.orientation = .horizontal
         statusRow.alignment = .centerY
         statusRow.spacing = 8
+        statusRow.detachesHiddenViews = true
         statusRow.translatesAutoresizingMaskIntoConstraints = false
 
         let footerDivider = DevTypeTheme.makeHairline()
@@ -373,6 +402,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         keyViewLoop.update(
             sections: [
                 [editorTextView],
+                [openPreferencesButton],
                 [resetSampleButton, copyButton, doneButton, tryTransformButton]
             ],
             in: panel,
@@ -408,8 +438,9 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
 
     func updateActionStates() {
         let hasText = !editorTextView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        tryTransformButton?.isEnabled = hasText
+        tryTransformButton?.isEnabled = isAIEnabled && hasText
         copyButton?.isEnabled = hasText
+        openPreferencesButton?.isHidden = isAIEnabled
         keyViewLoop.apply(
             to: view.window as? FormKeyablePanel,
             preferredInitialFirstResponder: editorTextView
@@ -424,6 +455,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     }
 
     @objc func tryTransformTapped() {
+        guard isAIEnabled else { return }
         let currentText = editorTextView.string
         guard !currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
 
@@ -487,8 +519,15 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: workItem)
     }
 
+    @objc func openPreferencesTapped() {
+        let openPrefs = onOpenAIPreferences ?? {
+            (NSApp.delegate as? AppDelegate)?.openPreferences(nil, tab: .ai)
+        }
+        onRequestDismiss(openPrefs)
+    }
+
     @objc func doneTapped() {
-        onRequestDismiss()
+        onRequestDismiss(nil)
     }
 
     private func hideCopyFeedback() {
