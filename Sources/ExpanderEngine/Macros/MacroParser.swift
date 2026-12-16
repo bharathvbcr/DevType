@@ -256,9 +256,12 @@ public enum MacroParser {
     /// as the Fill-In Builder composes them: `%fillpart:name=P:default=yes%%fillcond:…%`,
     /// `%filltext:name=X%%fillbranch:B%`, `…%%fillcondend%`, `…%%fillpartend%`. A `%%` followed
     /// by one is a terminator and the next macro, not an escaped percent; `50%%off` still escapes.
+    /// The bare `%selection` and `%clipboard` tokens follow a body the same way
+    /// (`%case:upper%%selection%caseend%`): a literal `%selection` inside a body is not a thing
+    /// anyone writes, while the case block around the selection is the documented composition.
     private static let sectionMarkersAfterBody = [
         "fillbranch:", "fillcond:", "fillcondend%", "fillpart:", "fillpartend%",
-        "filltext:", "fillarea:", "fillpopup:"
+        "filltext:", "fillarea:", "fillpopup:", "selection", "clipboard"
     ]
 
     /// True when `text` (the characters after a `%%` pair) starts one of `sectionMarkersAfterBody`.

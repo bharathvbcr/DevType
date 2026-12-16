@@ -123,6 +123,26 @@ final class SelectionVariableTests: XCTestCase {
         XCTAssertEqual(expanded.text, "HELLO WORLD / keep-me")
     }
 
+    /// A bare token right after a fixed-body macro is the next macro, not an escaped percent;
+    /// an escaped percent inside a body that is followed by anything else still escapes.
+    func testBareTokensDirectlyAfterACaseMarkerStillParse() {
+        let clipboard = MacroRenderer.expand(
+            content: "%case:upper%%clipboard%caseend%!",
+            clipboardText: "keep-me",
+            selectedText: ""
+        )
+        XCTAssertEqual(clipboard.text, "KEEP-ME!")
+
+        XCTAssertEqual(
+            MacroParser.parse("%case:upper%%selection%caseend%"),
+            [.caseStart(.upper), .selection, .caseEnd]
+        )
+        XCTAssertEqual(
+            MacroParser.parse("%snippet:50%%off%"),
+            [.snippet(abbreviation: "50%off")]
+        )
+    }
+
     func testFillInPreviewRendersLiveSelectionFromRenderContext() {
         let context = MacroRenderContext(clipboardText: "https://devtype.app", selectedText: "DevType")
         let preview = MacroRenderer.preview(
