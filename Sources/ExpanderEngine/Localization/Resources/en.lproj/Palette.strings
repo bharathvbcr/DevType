@@ -237,6 +237,7 @@
 "palette.command.createSnippetFromClipboard.detail" = "Save current clipboard text as a new snippet";
 "palette.action.run" = "Run Snippet";
 "palette.action.copy" = "Copy to Clipboard";
+"palette.action.readAloud" = "Read Aloud";
 "palette.action.pin" = "Pin Snippet";
 "palette.action.unpin" = "Unpin Snippet";
 "palette.snippet.pinned.toast" = "Pinned “%@”";

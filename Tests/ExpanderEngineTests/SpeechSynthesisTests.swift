@@ -15,12 +15,14 @@ final class FakeSpeechSynthesizerBackend: SpeechSynthesizingBackend, @unchecked 
 
     private let lock = UnfairLock()
     private var voices: [SynthesisVoiceCandidate]
-    private var eventHandler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?
+    private var eventHandler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?
+    private var generationSequences: [SessionGeneration: UInt64] = [:]
     private var spokenCallsStorage: [SpokenCall] = []
     private var pauseCountStorage = 0
     private var resumeCountStorage = 0
     private var stopCountStorage = 0
     private var routeResetCountStorage = 0
+    private var operationsStorage: [String] = []
     var speakShouldSucceed = true
     var pauseShouldSucceed = true
     var resumeShouldSucceed = true
@@ -55,10 +57,35 @@ final class FakeSpeechSynthesizerBackend: SpeechSynthesizingBackend, @unchecked 
         lock.withLock { routeResetCountStorage }
     }
 
-    func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
+    var operations: [String] {
+        lock.withLock { operationsStorage }
+    }
+
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) {
         lock.withLock {
             eventHandler = handler
         }
+    }
+
+    func emit(
+        _ event: SpeechSynthesisDelegateEvent,
+        generation: SessionGeneration,
+        sequence: UInt64? = nil
+    ) {
+        let resolved: (UInt64, (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) = lock.withLock {
+            let nextSeq: UInt64
+            if let sequence {
+                nextSeq = sequence
+                if sequence > (generationSequences[generation] ?? 0) {
+                    generationSequences[generation] = sequence
+                }
+            } else {
+                nextSeq = (generationSequences[generation] ?? 0) &+ 1
+                generationSequences[generation] = nextSeq
+            }
+            return (nextSeq, eventHandler)
+        }
+        resolved.1?(generation, resolved.0, event)
     }
 
     func availableVoices() -> [SynthesisVoiceCandidate] {
@@ -74,6 +101,7 @@ final class FakeSpeechSynthesizerBackend: SpeechSynthesizingBackend, @unchecked 
         generation: SessionGeneration
     ) -> Bool {
         lock.withLock {
+            operationsStorage.append("speak")
             spokenCallsStorage.append(SpokenCall(
                 text: text,
                 voiceIdentifier: voiceIdentifier,
@@ -110,6 +138,7 @@ final class FakeSpeechSynthesizerBackend: SpeechSynthesizingBackend, @unchecked 
 
     func resetForRouteChange() {
         lock.withLock {
+            operationsStorage.append("resetForRouteChange")
             routeResetCountStorage += 1
             stopCountStorage += 1
         }
@@ -184,6 +213,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -218,6 +248,16 @@ final class SpeechSynthesisTests: XCTestCase {
         let paused = await coordinator.pause()
         XCTAssertTrue(paused)
         XCTAssertEqual(backend.pauseCount, 1)
+        let pausingState = await coordinator.currentState
+        XCTAssertEqual(
+            pausingState,
+            .pausing(
+                generation: gen,
+                progress: SpeechSynthesisProgress(utf16Location: 6, utf16Length: 7, totalUTF16Length: 13)
+            )
+        )
+
+        await coordinator.handleDelegateEvent(.didPause, generation: gen)
         let pausedState = await coordinator.currentState
         XCTAssertEqual(
             pausedState,
@@ -230,6 +270,16 @@ final class SpeechSynthesisTests: XCTestCase {
         let resumed = await coordinator.resume()
         XCTAssertTrue(resumed)
         XCTAssertEqual(backend.resumeCount, 1)
+        let resumingState = await coordinator.currentState
+        XCTAssertEqual(
+            resumingState,
+            .resuming(
+                generation: gen,
+                progress: SpeechSynthesisProgress(utf16Location: 6, utf16Length: 7, totalUTF16Length: 13)
+            )
+        )
+
+        await coordinator.handleDelegateEvent(.didContinue, generation: gen)
         let resumedState = await coordinator.currentState
         XCTAssertEqual(
             resumedState,
@@ -249,6 +299,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -347,6 +398,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             providerDescriptor: cloudDescriptor,
             isEnabledProvider: { true }
@@ -371,6 +423,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: recorder,
             isEnabledProvider: { true }
         )
@@ -416,6 +469,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true }
         )
@@ -440,6 +494,7 @@ final class SpeechSynthesisTests: XCTestCase {
                 maximumUTF8Bytes: 64,
                 isSecureContext: { false }
             ),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true }
         )
@@ -731,6 +786,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: recorder,
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -844,6 +900,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -896,6 +953,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -953,6 +1011,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -974,6 +1033,91 @@ final class SpeechSynthesisTests: XCTestCase {
 
         XCTAssertFalse(service.isSpeaking)
         XCTAssertTrue(backend.spokenCalls.isEmpty)
+    }
+
+    func testAVSpeechOutputServiceForwardsFullLifecycleStatesOnMainThread() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let service = AVSpeechOutputService(
+            coordinator: coordinator,
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+
+        let lock = UnfairLock()
+        var observedStates: [SpeechUtteranceLifecycleState] = []
+        var allMainThread = true
+
+        let speakingExpectation = expectation(description: "reaches speaking")
+        let preemptedExpectation = expectation(description: "reaches preempted")
+        service.onLifecycleStateChanged = { state in
+            let onMain = Thread.isMainThread
+            lock.withLock {
+                if !onMain {
+                    allMainThread = false
+                }
+                observedStates.append(state)
+            }
+            if state == .speaking {
+                speakingExpectation.fulfill()
+            } else if state == .preempted {
+                preemptedExpectation.fulfill()
+            }
+        }
+
+        XCTAssertTrue(service.speak("Preview utterance", configuration: .defaults))
+        await fulfillment(of: [speakingExpectation], timeout: 2.0)
+
+        _ = try await coordinator.speak("Replacement utterance")
+        await fulfillment(of: [preemptedExpectation], timeout: 2.0)
+
+        let statesAfterPreempt = lock.withLock { observedStates }
+        XCTAssertEqual(statesAfterPreempt.first, .pending)
+        XCTAssertTrue(statesAfterPreempt.contains(.speaking))
+        XCTAssertEqual(statesAfterPreempt.last, .preempted)
+        XCTAssertFalse(service.isSpeaking)
+
+        // Verify .failed(failure) is forwarded without collapsing.
+        let failingCoordinator = SpeechSynthesisCoordinator(
+            backend: FakeSpeechSynthesizerBackend(),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let failingService = AVSpeechOutputService(
+            coordinator: failingCoordinator,
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+
+        var failureStates: [SpeechUtteranceLifecycleState] = []
+        let failedExpectation = expectation(description: "reaches failed")
+        failingService.onLifecycleStateChanged = { state in
+            let onMain = Thread.isMainThread
+            lock.withLock {
+                if !onMain {
+                    allMainThread = false
+                }
+                failureStates.append(state)
+            }
+            if case .failed = state {
+                failedExpectation.fulfill()
+            }
+        }
+
+        XCTAssertTrue(failingService.speak("Blocked preview", configuration: .defaults))
+        await fulfillment(of: [failedExpectation], timeout: 2.0)
+
+        let recordedFailures = lock.withLock { failureStates }
+        XCTAssertEqual(recordedFailures.first, .pending)
+        XCTAssertEqual(recordedFailures.last, .failed(.secureInputActive))
+        XCTAssertTrue(lock.withLock { allMainThread })
+        XCTAssertFalse(failingService.isSpeaking)
     }
 
     // MARK: - Output Lease Arbitration & Mid-Utterance Route Recovery
@@ -1200,6 +1344,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let paused = await coordinator.pause()
         XCTAssertTrue(paused)
         XCTAssertEqual(backend.pauseCount, 1)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen1)
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
 
@@ -1266,9 +1411,10 @@ final class SpeechSynthesisTests: XCTestCase {
             maximumRouteRecoveryAttempts: 3
         )
 
-        _ = try await coordinator.speak("Hello world from DevType speech")
+        let gen1 = try await coordinator.speak("Hello world from DevType speech")
         let paused = await coordinator.pause()
         XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen1)
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeUSB))
         let deadline = Date().addingTimeInterval(2)
@@ -1309,6 +1455,7 @@ final class SpeechSynthesisTests: XCTestCase {
         await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 4), generation: gen1)
         let paused = await coordinator.pause()
         XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen1)
 
         // Emit three distinct route changes while paused, letting each debounce settle.
         for switchIndex in 1...3 {
@@ -1373,9 +1520,10 @@ final class SpeechSynthesisTests: XCTestCase {
         )
 
         let privateText = "Confidential paused speech text"
-        _ = try await coordinator.speak(privateText)
+        let gen1 = try await coordinator.speak(privateText)
         let paused = await coordinator.pause()
         XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen1)
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
 
@@ -1419,9 +1567,10 @@ final class SpeechSynthesisTests: XCTestCase {
             maximumRouteRecoveryAttempts: 3
         )
 
-        _ = try await coordinator.speak("Hello world from DevType speech")
+        let gen1 = try await coordinator.speak("Hello world from DevType speech")
         let paused = await coordinator.pause()
         XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen1)
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
         let deadline = Date().addingTimeInterval(2)
@@ -1722,6 +1871,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: recorder,
             isEnabledProvider: { false },
             preferredLanguageProvider: { "en-US" }
@@ -2031,6 +2181,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -2059,6 +2210,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -2144,6 +2296,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             voiceResolutionPolicy: policy,
             isEnabledProvider: { true },
@@ -2172,6 +2325,75 @@ final class SpeechSynthesisTests: XCTestCase {
         let snapshot = SyncedPreferencesStore(defaults: .standard, localDirectory: syncDirectory).currentSnapshot()
         XCTAssertEqual(snapshot.speechVoiceIdentifier, "com.apple.voice.enhanced.en-US.RemovedVoice")
         VoicePreferences.speechSynthesisVoiceIdentifier = nil
+    }
+
+    func testCoordinatorAppliesLocalVoiceOverrideAheadOfSyncedVoiceAndRestoresOnClear() async throws {
+        let standard = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let premium = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.premium.en-US.Ava",
+            name: "Ava",
+            language: "en-US",
+            quality: 3
+        )
+        let japanese = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.ja-JP.Kyoko",
+            name: "Kyoko",
+            language: "ja-JP",
+            quality: 1
+        )
+        let backend = FakeSpeechSynthesizerBackend(voices: [standard, premium, japanese])
+        let policy = VoiceResolutionPolicy(languageDetector: StubLanguageDetector(result: nil))
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            voiceResolutionPolicy: policy,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            autoDetectLanguageProvider: { false }
+        )
+
+        defer { VoicePreferences.resetSpeechOutputDefaults() }
+
+        // 1. Local .systemDefault overrides an installed synced voice without modifying the synced key.
+        VoicePreferences.speechSynthesisVoiceIdentifier = japanese.identifier
+        VoicePreferences.localSpeechVoiceOverride = .systemDefault
+
+        _ = try await coordinator.speak("Hello local system default")
+        XCTAssertEqual(backend.spokenCalls.last?.voiceIdentifier, premium.identifier)
+        XCTAssertEqual(VoicePreferences.speechSynthesisVoiceIdentifier, japanese.identifier)
+
+        // 2. Local .voice(...) overrides a synced voice (and stays pinned when synced voice changes).
+        VoicePreferences.localSpeechVoiceOverride = .voice(standard.identifier)
+        VoicePreferences.speechSynthesisVoiceIdentifier = premium.identifier
+
+        _ = try await coordinator.speak("Hello local pinned voice")
+        XCTAssertEqual(backend.spokenCalls.last?.voiceIdentifier, standard.identifier)
+        XCTAssertEqual(VoicePreferences.speechSynthesisVoiceIdentifier, premium.identifier)
+
+        // 3. Clearing the local override restores resolution against the synced voice immediately.
+        VoicePreferences.localSpeechVoiceOverride = nil
+        _ = try await coordinator.speak("Hello synced voice restored")
+        XCTAssertEqual(backend.spokenCalls.last?.voiceIdentifier, premium.identifier)
+
+        // 4. Shared resolveConfiguredVoice enforces strict Apple-only admission on local overrides too.
+        let rejected = policy.resolveConfiguredVoice(
+            localOverride: .voice("com.example.thirdparty.Voice"),
+            syncedVoiceIdentifier: premium.identifier,
+            candidates: [standard, premium],
+            preferredLanguage: "en-US",
+            autoDetectLanguage: false
+        )
+        if case .failure(let failure) = rejected {
+            XCTAssertEqual(failure, .voiceNotPermitted)
+        } else {
+            XCTFail("Expected .voiceNotPermitted for non-Apple local override, got \(rejected)")
+        }
     }
 
     func testLanguageAutoSwitchOverridesPinnedVoiceWhenEnabledAndPreservesWhenDisabled() async throws {
@@ -2205,6 +2427,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             voiceResolutionPolicy: policy,
             isEnabledProvider: { true },
@@ -2247,6 +2470,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             voiceResolutionPolicy: VoiceResolutionPolicy(
                 languageDetector: StubLanguageDetector(
@@ -2289,6 +2513,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -3037,6 +3262,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             speechRenderer: renderer,
             snippetLookup: { abbrev in
                 abbrev == "sig" ? "Thanks, **Support**" : nil
@@ -3090,6 +3316,7 @@ final class SpeechSynthesisTests: XCTestCase {
                 maximumUTF8Bytes: 32,
                 isSecureContext: { false }
             ),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             snippetLookup: lookup,
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true }
@@ -3205,9 +3432,10 @@ final class SpeechSynthesisTests: XCTestCase {
             preferredLanguageProvider: { "en-US" }
         )
 
-        _ = try await coordinator.speak("Paused utterance before disabling Read Aloud")
+        let gen = try await coordinator.speak("Paused utterance before disabling Read Aloud")
         let paused = await coordinator.pause()
         XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen)
         let leaseActiveWhilePaused = await arbitrator.isOutputLeaseActive
         XCTAssertTrue(leaseActiveWhilePaused)
 
@@ -3281,7 +3509,7 @@ final class SpeechSynthesisTests: XCTestCase {
     func testPreemptionAdvancesGenerationBeforeStoppingAndDiscardsStaleDidCancelWithoutIdle() async throws {
         final class AsyncCancelBackend: SpeechSynthesizingBackend, @unchecked Sendable {
             private let lock = UnfairLock()
-            private var eventHandler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?
+            private var eventHandler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?
             private var lastGeneration: SessionGeneration?
             private var spokenTextsStorage: [String] = []
             private var stopCountStorage = 0
@@ -3289,7 +3517,7 @@ final class SpeechSynthesisTests: XCTestCase {
             var spokenTexts: [String] { lock.withLock { spokenTextsStorage } }
             var stopCount: Int { lock.withLock { stopCountStorage } }
 
-            func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
+            func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) {
                 lock.withLock { eventHandler = handler }
             }
 
@@ -3325,14 +3553,14 @@ final class SpeechSynthesisTests: XCTestCase {
             @discardableResult
             func stopImmediately() -> Bool {
                 let (gen, handler) = lock.withLock {
-                    () -> (SessionGeneration?, (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) in
+                    () -> (SessionGeneration?, (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) in
                     stopCountStorage += 1
                     return (lastGeneration, eventHandler)
                 }
                 // Simulate AVSpeechSynthesizer emitting an async `didCancel` for the superseded
                 // generation right as stopImmediately() runs during preemption.
                 if let gen, let handler {
-                    handler(gen, .didCancel)
+                    handler(gen, 1, .didCancel)
                 }
                 return true
             }
@@ -3393,6 +3621,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -3424,5 +3653,891 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertTrue(currentState.isActive, "Deallocating a preempted AVSpeechOutputService must not stop active speech")
 
         await coordinator.stop()
+    }
+
+    // MARK: - Persistent Idle Route Observer & Eager Backend Reset
+
+    func testIdleOutputRouteChangeResetsBackendAfterDebounceWithoutLeavingIdle() async throws {
+        VoicePreferences.isVoiceTracingEnabled = true
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 25_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        // Complete an initial utterance so the coordinator is wired and back in .idle.
+        let gen1 = try await coordinator.speak("Initial utterance")
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen1)
+        let idleBefore = await coordinator.currentState
+        let leaseBefore = await arbitrator.isOutputLeaseActive
+        XCTAssertEqual(idleBefore, .idle)
+        XCTAssertFalse(leaseBefore)
+        XCTAssertEqual(backend.routeResetCount, 0)
+
+        let observedStates = LockedSynthesisArray<SpeechSynthesisState>()
+        let observerID = await coordinator.addStateChangeObserver { state, _ in
+            observedStates.append(state)
+        }
+        defer {
+            Task { await coordinator.removeStateChangeObserver(observerID) }
+        }
+
+        // Switching to Bluetooth headphones while idle must reset the backend after debounce.
+        inspector.emitRouteChange(
+            AudioDeviceRoute(deviceID: 42, transportType: kAudioDeviceTransportTypeBluetooth)
+        )
+
+        let deadline = Date().addingTimeInterval(2)
+        while backend.routeResetCount < 1 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertEqual(backend.routeResetCount, 1)
+        let stateAfterReset = await coordinator.currentState
+        XCTAssertEqual(stateAfterReset, .idle)
+        XCTAssertTrue(observedStates.values.isEmpty, "Idle route reset must not change state from .idle")
+
+        // Next utterance starts without paying another backend reset on the speak path.
+        _ = try await coordinator.speak("After idle headphone switch")
+        XCTAssertEqual(backend.routeResetCount, 1)
+        XCTAssertEqual(backend.spokenCalls.count, 2)
+        await coordinator.stop()
+    }
+
+    // MARK: - Delegate-Authoritative Transition States & Event Sequences
+
+    func testOutOfOrderAndDuplicateSequenceEventsAreRejected() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        let text = "Alpha beta gamma delta"
+        let gen = try await coordinator.speak(text)
+
+        // Sequence 5 advances progress to "beta" (offset 6).
+        await coordinator.handleDelegateEvent(
+            .willSpeak(utf16Location: 6, utf16Length: 4),
+            generation: gen,
+            sequence: 5
+        )
+        let afterSeq5 = await coordinator.currentState
+        XCTAssertEqual(
+            afterSeq5,
+            .speaking(
+                generation: gen,
+                progress: SpeechSynthesisProgress(utf16Location: 6, utf16Length: 4, totalUTF16Length: text.utf16.count)
+            )
+        )
+
+        // Older sequence (3) and duplicate sequence (5) must be dropped, including terminal events.
+        await coordinator.handleDelegateEvent(
+            .willSpeak(utf16Location: 11, utf16Length: 5),
+            generation: gen,
+            sequence: 3
+        )
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen, sequence: 5)
+        await coordinator.handleDelegateEvent(.didCancel, generation: gen, sequence: 0)
+
+        let afterStale = await coordinator.currentState
+        XCTAssertEqual(afterStale, afterSeq5)
+
+        // Strictly newer sequence (6) is accepted.
+        await coordinator.handleDelegateEvent(
+            .willSpeak(utf16Location: 11, utf16Length: 5),
+            generation: gen,
+            sequence: 6
+        )
+        let afterSeq6 = await coordinator.currentState
+        XCTAssertEqual(
+            afterSeq6,
+            .speaking(
+                generation: gen,
+                progress: SpeechSynthesisProgress(utf16Location: 11, utf16Length: 5, totalUTF16Length: text.utf16.count)
+            )
+        )
+
+        await coordinator.stop()
+    }
+
+    func testRapidIdleOutputRouteChangesCoalesceIntoSingleBackendReset() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 60_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let gen1 = try await coordinator.speak("Warm up")
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen1)
+        let idleState = await coordinator.currentState
+        XCTAssertEqual(idleState, .idle)
+
+        // Emit rapid Bluetooth settling events inside the 60 ms debounce window.
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeUSB))
+        try await Task.sleep(nanoseconds: 10_000_000)
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 30, transportType: kAudioDeviceTransportTypeBluetooth))
+        try await Task.sleep(nanoseconds: 10_000_000)
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 30, transportType: kAudioDeviceTransportTypeBluetoothLE))
+
+        let deadline = Date().addingTimeInterval(2)
+        while backend.routeResetCount < 1 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        // Wait past another debounce interval to ensure no duplicate resets fire.
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertEqual(backend.routeResetCount, 1, "Rapid idle route changes must coalesce into one reset")
+        let finalState = await coordinator.currentState
+        XCTAssertEqual(finalState, .idle)
+    }
+
+    func testSpeakBeforeIdleDebounceFinishesCancelsPendingTaskAndResetsSynchronouslyBeforeSpeaking() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 300_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let gen1 = try await coordinator.speak("First utterance")
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen1)
+        XCTAssertEqual(backend.operations, ["speak"])
+
+        // Trigger an idle route change with a long (300 ms) debounce window.
+        inspector.emitRouteChange(
+            AudioDeviceRoute(deviceID: 55, transportType: kAudioDeviceTransportTypeBluetooth)
+        )
+        // Give the arbitrator Task a brief moment to deliver the event to the coordinator.
+        try await Task.sleep(nanoseconds: 25_000_000)
+        XCTAssertEqual(backend.routeResetCount, 0, "Idle reset must still be debouncing")
+
+        // Speak before the debounce elapses: must cancel pending task and reset synchronously before speak.
+        _ = try await coordinator.speak("Speak immediately on new route")
+        XCTAssertEqual(backend.routeResetCount, 1)
+        XCTAssertEqual(backend.operations, ["speak", "resetForRouteChange", "speak"])
+
+        // Wait past the original 300 ms debounce window to confirm the cancelled idle task never fires.
+        try await Task.sleep(nanoseconds: 350_000_000)
+        XCTAssertEqual(backend.routeResetCount, 1, "Cancelled idle reset task must not run while active")
+
+        await coordinator.stop()
+    }
+
+    func testSpeakFailsWithOutputDeviceUnavailableAndReleasesLeaseWhenNoOutputDevice() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: nil, transportType: nil)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        do {
+            _ = try await coordinator.speak("Should fail without output device")
+            XCTFail("Expected outputDeviceUnavailable failure")
+        } catch let error as SpeechSynthesisFailure {
+            XCTAssertEqual(error, .outputDeviceUnavailable)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertTrue(backend.spokenCalls.isEmpty, "backend.speak must not be invoked when no output device exists")
+        let leaseActive = await arbitrator.isOutputLeaseActive
+        let currentState = await coordinator.currentState
+        XCTAssertFalse(leaseActive, "OutputLease must be released on outputDeviceUnavailable")
+        XCTAssertEqual(currentState, .idle)
+
+        let diagnostics = recorder.recentTerminalDiagnostics()
+        XCTAssertEqual(diagnostics.count, 1)
+        XCTAssertEqual(diagnostics.first?.stage, .synthesis)
+        XCTAssertEqual(diagnostics.first?.code, .failure(.deviceChangeInterrupted))
+        XCTAssertEqual(diagnostics.first?.recoverability, .userActionRequired)
+    }
+
+    func testIdleDisconnectToNilOutputDeviceEmitsNoFailureOrTerminalDiagnosticUntilSpeak() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 20_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let playbackFailures = LockedSynthesisArray<SpeechSynthesisFailure>()
+        let terminalDiagnostics = LockedSynthesisArray<VoiceTerminalDiagnostic>()
+        await coordinator.setOnPlaybackFailure { playbackFailures.append($0) }
+        await coordinator.setOnTerminalDiagnostic { terminalDiagnostics.append($0) }
+
+        let gen1 = try await coordinator.speak("Before disconnect")
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen1)
+
+        // Unplug the only output device while idle.
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertTrue(playbackFailures.values.isEmpty, "Idle disconnect must not emit onPlaybackFailure")
+        XCTAssertTrue(terminalDiagnostics.values.isEmpty, "Idle disconnect must not emit terminal diagnostics")
+        XCTAssertTrue(recorder.recentTerminalDiagnostics().isEmpty)
+        XCTAssertEqual(backend.routeResetCount, 0)
+
+        // Attempting to speak now must fail with outputDeviceUnavailable and record the diagnostic.
+        do {
+            _ = try await coordinator.speak("After idle disconnect")
+            XCTFail("Expected outputDeviceUnavailable failure")
+        } catch let error as SpeechSynthesisFailure {
+            XCTAssertEqual(error, .outputDeviceUnavailable)
+        }
+
+        XCTAssertEqual(backend.spokenCalls.count, 1)
+        XCTAssertEqual(terminalDiagnostics.values.count, 1)
+        XCTAssertEqual(recorder.recentTerminalDiagnostics().count, 1)
+        let leaseActive = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(leaseActive)
+    }
+
+    func testEphemeralCoordinatorDeallocatesCleanlyAfterRegisteringPersistentRouteObserver() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+
+        weak var weakCoordinator: SpeechSynthesisCoordinator?
+        do {
+            let ephemeral = SpeechSynthesisCoordinator(
+                backend: backend,
+                admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+                audioArbitrator: arbitrator,
+                diagnosticsRecorder: recorder,
+                isEnabledProvider: { true },
+                preferredLanguageProvider: { "en-US" }
+            )
+            weakCoordinator = ephemeral
+            let gen = try await ephemeral.speak("Ephemeral utterance")
+            await ephemeral.handleDelegateEvent(.didFinish, generation: gen)
+        }
+
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertNil(weakCoordinator, "Persistent route observer must not retain SpeechSynthesisCoordinator")
+
+        // Emitting a route change after deallocation must be a safe no-op.
+        inspector.emitRouteChange(
+            AudioDeviceRoute(deviceID: 77, transportType: kAudioDeviceTransportTypeBluetooth)
+        )
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(backend.routeResetCount, 0)
+    }
+
+    func testPostLeaseDisablementFinishesUtteranceObserverAndResetsOutputService() async throws {
+        final class EnabledFlag: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var value = true
+            var isEnabled: Bool {
+                get { lock.withLock { value } }
+                set { lock.withLock { value = newValue } }
+            }
+        }
+
+        final class LifecycleRecorder: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage: [SpeechUtteranceLifecycleState] = []
+            var states: [SpeechUtteranceLifecycleState] { lock.withLock { storage } }
+            func record(_ state: SpeechUtteranceLifecycleState) {
+                lock.withLock { storage.append(state) }
+            }
+        }
+
+        // Direct coordinator path: per-utterance observer receives `.failed(.disabled)` and is removed.
+        let enabledFlag = EnabledFlag()
+        let lifecycleRecorder = LifecycleRecorder()
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { enabledFlag.isEnabled },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        let captureLease = try await arbitrator.acquireCaptureLease(
+            for: SessionGeneration(rawValue: 1),
+            playStartCue: false
+        )
+
+        let utteranceID = UUID()
+        await coordinator.registerUtteranceObserver(for: utteranceID) { state in
+            lifecycleRecorder.record(state)
+        }
+
+        let speakTask = Task {
+            try await coordinator.speak("Disabled while waiting for lease", utteranceID: utteranceID)
+        }
+
+        let prepareDeadline = Date().addingTimeInterval(2)
+        while Date() < prepareDeadline {
+            if case .preparing = await coordinator.currentState {
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let observerCountWhilePreparing = await coordinator.registeredUtteranceObserverCountForTesting
+        XCTAssertEqual(observerCountWhilePreparing, 1)
+
+        enabledFlag.isEnabled = false
+        await arbitrator.releaseCaptureLease(captureLease)
+
+        do {
+            _ = try await speakTask.value
+            XCTFail("Expected disabled failure after lease acquisition")
+        } catch let failure as SpeechSynthesisFailure {
+            XCTAssertEqual(failure, .disabled)
+        }
+
+        XCTAssertEqual(lifecycleRecorder.states, [.failed(.disabled)])
+        let observerCountAfterDisable = await coordinator.registeredUtteranceObserverCountForTesting
+        let stateAfterDisable = await coordinator.currentState
+        let leaseActiveAfterDisable = await arbitrator.isOutputLeaseActive
+        let retainsUtteranceAfterDisable = await coordinator.hasRetainedUtteranceForTesting
+        XCTAssertEqual(observerCountAfterDisable, 0)
+        XCTAssertEqual(stateAfterDisable, .idle)
+        XCTAssertFalse(leaseActiveAfterDisable)
+        XCTAssertFalse(retainsUtteranceAfterDisable)
+        XCTAssertTrue(backend.spokenCalls.isEmpty)
+
+        // AVSpeechOutputService path: `isSpeaking` resets to `false` and coordinator observer is cleaned up.
+        enabledFlag.isEnabled = true
+        let appleVoice = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US"
+        )
+        let service = AVSpeechOutputService(
+            coordinator: coordinator,
+            availableVoicesProvider: { [appleVoice] }
+        )
+        let captureLease2 = try await arbitrator.acquireCaptureLease(
+            for: SessionGeneration(rawValue: 2),
+            playStartCue: false
+        )
+
+        XCTAssertTrue(service.speak("Service disabled after lease", configuration: .defaults))
+        let servicePrepareDeadline = Date().addingTimeInterval(2)
+        while Date() < servicePrepareDeadline {
+            if case .preparing = await coordinator.currentState {
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let serviceObserverCountWhilePreparing = await coordinator.registeredUtteranceObserverCountForTesting
+        XCTAssertEqual(serviceObserverCountWhilePreparing, 1)
+
+        enabledFlag.isEnabled = false
+        await arbitrator.releaseCaptureLease(captureLease2)
+
+        let serviceStopDeadline = Date().addingTimeInterval(2)
+        while Date() < serviceStopDeadline {
+            let coordinatorState = await coordinator.currentState
+            if !service.isSpeaking && coordinatorState == .idle { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertFalse(service.isSpeaking)
+        let serviceObserverCountAfterDisable = await coordinator.registeredUtteranceObserverCountForTesting
+        let serviceStateAfterDisable = await coordinator.currentState
+        let serviceLeaseAfterDisable = await arbitrator.isOutputLeaseActive
+        XCTAssertEqual(serviceObserverCountAfterDisable, 0)
+        XCTAssertEqual(serviceStateAfterDisable, .idle)
+        XCTAssertFalse(serviceLeaseAfterDisable)
+        XCTAssertTrue(backend.spokenCalls.isEmpty)
+    }
+
+    func testDeferredRouteRecoveryWithNilSliceFinishesObserverAndResetsOutputService() async throws {
+        final class LifecycleRecorder: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage: [SpeechUtteranceLifecycleState] = []
+            var states: [SpeechUtteranceLifecycleState] { lock.withLock { storage } }
+            func record(_ state: SpeechUtteranceLifecycleState) {
+                lock.withLock { storage.append(state) }
+            }
+        }
+
+        // Direct coordinator path: deferred recovery with nil slice finishes and removes observer.
+        let lifecycleRecorder = LifecycleRecorder()
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let utteranceID = UUID()
+        await coordinator.registerUtteranceObserver(for: utteranceID) { state in
+            lifecycleRecorder.record(state)
+        }
+
+        let text = "Short utterance"
+        let gen1 = try await coordinator.speak(text, utteranceID: utteranceID)
+        await coordinator.handleDelegateEvent(
+            .willSpeak(utf16Location: text.utf16.count, utf16Length: 0),
+            generation: gen1
+        )
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen1)
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
+        let resetDeadline = Date().addingTimeInterval(2)
+        while backend.routeResetCount < 1 && Date() < resetDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(backend.routeResetCount, 1)
+
+        let resumed = await coordinator.resume()
+        XCTAssertFalse(resumed)
+        XCTAssertEqual(lifecycleRecorder.states, [.speaking, .paused, .finished])
+        let observerCount = await coordinator.registeredUtteranceObserverCountForTesting
+        let state = await coordinator.currentState
+        let leaseActive = await arbitrator.isOutputLeaseActive
+        let retainsUtterance = await coordinator.hasRetainedUtteranceForTesting
+        XCTAssertEqual(observerCount, 0)
+        XCTAssertEqual(state, .idle)
+        XCTAssertFalse(leaseActive)
+        XCTAssertFalse(retainsUtterance)
+
+        // AVSpeechOutputService path: `isSpeaking` resets to `false` instead of stranding at `true`.
+        let serviceRecorder = makeIsolatedRecorder()
+        let serviceInspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let serviceArbitrator = makeArbitrator(inspector: serviceInspector, recorder: serviceRecorder)
+        let appleVoice = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US"
+        )
+        let serviceBackend = FakeSpeechSynthesizerBackend(voices: [appleVoice])
+        let serviceCoordinator = SpeechSynthesisCoordinator(
+            backend: serviceBackend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: serviceArbitrator,
+            diagnosticsRecorder: serviceRecorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+        let service = AVSpeechOutputService(
+            coordinator: serviceCoordinator,
+            availableVoicesProvider: { [appleVoice] }
+        )
+
+        let previewText = "Short preview"
+        XCTAssertTrue(service.speak(previewText, configuration: .defaults))
+        let startDeadline = Date().addingTimeInterval(2)
+        while serviceBackend.spokenCalls.isEmpty && Date() < startDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(serviceBackend.spokenCalls.count, 1)
+
+        let serviceGen = await serviceCoordinator.currentGeneration
+        await serviceCoordinator.handleDelegateEvent(
+            .willSpeak(utf16Location: previewText.utf16.count, utf16Length: 0),
+            generation: serviceGen
+        )
+        let servicePaused = await serviceCoordinator.pause()
+        XCTAssertTrue(servicePaused)
+        await serviceCoordinator.handleDelegateEvent(.didPause, generation: serviceGen)
+
+        serviceInspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
+        let serviceResetDeadline = Date().addingTimeInterval(2)
+        while serviceBackend.routeResetCount < 1 && Date() < serviceResetDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(serviceBackend.routeResetCount, 1)
+
+        let serviceResumed = await serviceCoordinator.resume()
+        XCTAssertFalse(serviceResumed)
+
+        let serviceStopDeadline = Date().addingTimeInterval(2)
+        while service.isSpeaking && Date() < serviceStopDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(service.isSpeaking)
+        let serviceObserverCount = await serviceCoordinator.registeredUtteranceObserverCountForTesting
+        let serviceState = await serviceCoordinator.currentState
+        let serviceLeaseActive = await serviceArbitrator.isOutputLeaseActive
+        XCTAssertEqual(serviceObserverCount, 0)
+        XCTAssertEqual(serviceState, .idle)
+        XCTAssertFalse(serviceLeaseActive)
+    }
+
+    func testDeferredRouteRecoveryRestartNotifiesUtteranceObserverSpeaking() async throws {
+        final class LifecycleRecorder: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage: [SpeechUtteranceLifecycleState] = []
+            var states: [SpeechUtteranceLifecycleState] { lock.withLock { storage } }
+            func record(_ state: SpeechUtteranceLifecycleState) {
+                lock.withLock { storage.append(state) }
+            }
+        }
+
+        let lifecycleRecorder = LifecycleRecorder()
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let utteranceID = UUID()
+        await coordinator.registerUtteranceObserver(for: utteranceID) { state in
+            lifecycleRecorder.record(state)
+        }
+
+        let text = "Hello world from DevType speech"
+        let gen1 = try await coordinator.speak(text, utteranceID: utteranceID)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 5), generation: gen1)
+
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen1)
+        XCTAssertEqual(lifecycleRecorder.states, [.speaking, .paused])
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
+        let resetDeadline = Date().addingTimeInterval(2)
+        while backend.routeResetCount < 1 && Date() < resetDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(backend.routeResetCount, 1)
+
+        let resumed = await coordinator.resume()
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(lifecycleRecorder.states, [.speaking, .paused, .speaking])
+        let observerCountWhileSpeaking = await coordinator.registeredUtteranceObserverCountForTesting
+        XCTAssertEqual(observerCountWhileSpeaking, 1)
+
+        await coordinator.stop()
+        XCTAssertEqual(lifecycleRecorder.states, [.speaking, .paused, .speaking, .finished])
+        let observerCountAfterStop = await coordinator.registeredUtteranceObserverCountForTesting
+        XCTAssertEqual(observerCountAfterStop, 0)
+    }
+
+    func testLateDidPauseIgnoredWhileSpeakingAndMonotonicWillSpeakEnforced() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        let text = "One two three four five"
+        let gen = try await coordinator.speak(text)
+
+        await coordinator.handleDelegateEvent(
+            .willSpeak(utf16Location: 8, utf16Length: 5),
+            generation: gen,
+            sequence: 1
+        )
+
+        // Backward willSpeak location must be rejected even with a newer sequence number.
+        await coordinator.handleDelegateEvent(
+            .willSpeak(utf16Location: 4, utf16Length: 3),
+            generation: gen,
+            sequence: 2
+        )
+        let stateAfterBackward = await coordinator.currentState
+        XCTAssertEqual(
+            stateAfterBackward,
+            .speaking(
+                generation: gen,
+                progress: SpeechSynthesisProgress(utf16Location: 8, utf16Length: 5, totalUTF16Length: text.utf16.count)
+            )
+        )
+
+        // A late `.didPause` while `.speaking` must never revert coordinator state to `.paused`.
+        await coordinator.handleDelegateEvent(.didPause, generation: gen, sequence: 3)
+        let stateAfterLatePause = await coordinator.currentState
+        XCTAssertEqual(stateAfterLatePause, stateAfterBackward)
+
+        await coordinator.stop()
+    }
+
+    func testRapidPauseResumeTogglingReconcilesIntentInOrder() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            transitionTimeoutNanoseconds: 5_000_000_000
+        )
+
+        let gen = try await coordinator.speak("Rapid toggle test phrase")
+
+        // First press: speaking -> pausing.
+        let didPause = await coordinator.pause()
+        XCTAssertTrue(didPause)
+        XCTAssertEqual(backend.pauseCount, 1)
+        XCTAssertEqual(backend.resumeCount, 0)
+        let stateAfterPause = await coordinator.currentState
+        guard case .pausing(let pausingGen, _) = stateAfterPause else {
+            return XCTFail("Expected .pausing, got \(stateAfterPause)")
+        }
+        XCTAssertEqual(pausingGen, gen)
+
+        // Second press while still pausing: queues resume without calling backend.resume() prematurely.
+        let queuedResume = await coordinator.resume()
+        XCTAssertTrue(queuedResume)
+        XCTAssertEqual(backend.resumeCount, 0)
+
+        // When `.didPause` arrives, coordinator commits `.paused` and immediately starts `.resuming`.
+        await coordinator.handleDelegateEvent(.didPause, generation: gen, sequence: 1)
+        XCTAssertEqual(backend.resumeCount, 1)
+        let stateAfterDidPause = await coordinator.currentState
+        guard case .resuming(let resumingGen, _) = stateAfterDidPause else {
+            return XCTFail("Expected .resuming after queued resume reconciled, got \(stateAfterDidPause)")
+        }
+        XCTAssertEqual(resumingGen, gen)
+
+        // Press pause again while resuming: queues pause until `.didContinue` confirms.
+        let queuedPause = await coordinator.pause()
+        XCTAssertTrue(queuedPause)
+        XCTAssertEqual(backend.pauseCount, 1)
+
+        // `.didContinue` commits `.speaking` and immediately invokes the queued pause.
+        await coordinator.handleDelegateEvent(.didContinue, generation: gen, sequence: 2)
+        XCTAssertEqual(backend.pauseCount, 2)
+        let stateAfterDidContinue = await coordinator.currentState
+        guard case .pausing = stateAfterDidContinue else {
+            return XCTFail("Expected .pausing after queued pause reconciled, got \(stateAfterDidContinue)")
+        }
+
+        // Confirm final pause.
+        await coordinator.handleDelegateEvent(.didPause, generation: gen, sequence: 3)
+        let finalPaused = await coordinator.currentState
+        guard case .paused = finalPaused else {
+            return XCTFail("Expected .paused, got \(finalPaused)")
+        }
+
+        await coordinator.stop()
+    }
+
+    func testMissingDidPauseAndDidContinueCallbacksRecoverViaBoundedWatchdogTimeout() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            transitionTimeoutNanoseconds: 30_000_000
+        )
+
+        _ = try await coordinator.speak("Watchdog recovery phrase")
+
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        let immediatePauseState = await coordinator.currentState
+        guard case .pausing = immediatePauseState else {
+            return XCTFail("Expected .pausing immediately after pause(), got \(immediatePauseState)")
+        }
+
+        // Without `.didPause`, the bounded watchdog must resolve `.pausing` -> `.paused`.
+        let resolvedPaused = await waitForCoordinatorState(coordinator) { state in
+            if case .paused = state { return true }
+            return false
+        }
+        guard case .paused = resolvedPaused else {
+            return XCTFail("Expected watchdog to resolve .paused, got \(resolvedPaused)")
+        }
+
+        let resumed = await coordinator.resume()
+        XCTAssertTrue(resumed)
+        let immediateResumeState = await coordinator.currentState
+        guard case .resuming = immediateResumeState else {
+            return XCTFail("Expected .resuming immediately after resume(), got \(immediateResumeState)")
+        }
+
+        // Without `.didContinue`, the bounded watchdog must resolve `.resuming` -> `.speaking`.
+        let resolvedSpeaking = await waitForCoordinatorState(coordinator) { state in
+            if case .speaking = state { return true }
+            return false
+        }
+        guard case .speaking = resolvedSpeaking else {
+            return XCTFail("Expected watchdog to resolve .speaking, got \(resolvedSpeaking)")
+        }
+
+        await coordinator.stop()
+    }
+
+    func testBackendEventHandlerDeliversEventsInFIFOOrderThroughAsyncStream() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            transitionTimeoutNanoseconds: 5_000_000_000
+        )
+
+        let text = "First second third fourth"
+        let gen = try await coordinator.speak(text)
+
+        // Emit rapid sequence of events through the backend event handler (FIFO AsyncStream).
+        backend.emit(.willSpeak(utf16Location: 0, utf16Length: 5), generation: gen)
+        backend.emit(.willSpeak(utf16Location: 6, utf16Length: 6), generation: gen)
+        backend.emit(.willSpeak(utf16Location: 13, utf16Length: 5), generation: gen)
+        // Out-of-order lower sequence must be rejected by the coordinator.
+        backend.emit(.willSpeak(utf16Location: 19, utf16Length: 6), generation: gen, sequence: 2)
+
+        let settled = await waitForCoordinatorState(coordinator) { state in
+            if case .speaking(_, let progress) = state {
+                return progress.utf16Location == 13
+            }
+            return false
+        }
+        XCTAssertEqual(
+            settled,
+            .speaking(
+                generation: gen,
+                progress: SpeechSynthesisProgress(utf16Location: 13, utf16Length: 5, totalUTF16Length: text.utf16.count)
+            )
+        )
+
+        await coordinator.stop()
+    }
+
+    func testCoordinatorForwardsUTF16ProgressRangesToObserversAndCleansUpOnFinish() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        let lock = UnfairLock()
+        var globalEvents: [(UUID, SpeechSynthesisProgress)] = []
+        var perUtteranceEvents: [SpeechSynthesisProgress] = []
+
+        let globalToken = await coordinator.addUtteranceProgressObserver { id, progress in
+            lock.withLock { globalEvents.append((id, progress)) }
+        }
+        defer {
+            Task { await coordinator.removeUtteranceProgressObserver(globalToken) }
+        }
+
+        let utteranceID = UUID()
+        await coordinator.registerUtteranceProgressObserver(for: utteranceID) { progress in
+            lock.withLock { perUtteranceEvents.append(progress) }
+        }
+
+        let gen = try await coordinator.speak("Hello DevType world", utteranceID: utteranceID)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 0, utf16Length: 5), generation: gen)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 7), generation: gen)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 14, utf16Length: 5), generation: gen)
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen)
+
+        // Stale event after completion must be ignored.
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 0, utf16Length: 5), generation: gen)
+
+        let recordedPerUtterance = lock.withLock { perUtteranceEvents }
+        let recordedGlobal = lock.withLock { globalEvents }
+
+        XCTAssertEqual(
+            recordedPerUtterance,
+            [
+                SpeechSynthesisProgress(utf16Location: 0, utf16Length: 0, totalUTF16Length: 19),
+                SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: 19),
+                SpeechSynthesisProgress(utf16Location: 6, utf16Length: 7, totalUTF16Length: 19),
+                SpeechSynthesisProgress(utf16Location: 14, utf16Length: 5, totalUTF16Length: 19)
+            ]
+        )
+        XCTAssertEqual(recordedGlobal.count, 4)
+        XCTAssertTrue(recordedGlobal.allSatisfy { $0.0 == utteranceID })
     }
 }

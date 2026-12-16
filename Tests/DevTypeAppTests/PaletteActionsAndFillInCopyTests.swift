@@ -9,7 +9,11 @@ final class PaletteActionsAndFillInCopyTests: XCTestCase {
     func testOrdinarySnippetExposesFullActionSetInInsertMode() {
         let snippet = SnippetModel(title: "Greeting", triggerKeyword: ";hi", replacementText: "Hello")
         XCTAssertEqual(
-            InlineSearchPanel.availableActions(for: snippet, mode: .insert),
+            InlineSearchPanel.availableActions(for: snippet, mode: .insert, isSpeechEnabled: true),
+            [.expand, .copy, .readAloud, .togglePin, .edit, .duplicate, .delete]
+        )
+        XCTAssertEqual(
+            InlineSearchPanel.availableActions(for: snippet, mode: .insert, isSpeechEnabled: false),
             [.expand, .copy, .togglePin, .edit, .duplicate, .delete]
         )
     }
@@ -17,8 +21,31 @@ final class PaletteActionsAndFillInCopyTests: XCTestCase {
     func testOrdinarySnippetOmitsExpandInCopyMode() {
         let snippet = SnippetModel(title: "Greeting", triggerKeyword: ";hi", replacementText: "Hello")
         XCTAssertEqual(
-            InlineSearchPanel.availableActions(for: snippet, mode: .copy),
-            [.copy, .togglePin, .edit, .duplicate, .delete]
+            InlineSearchPanel.availableActions(for: snippet, mode: .copy, isSpeechEnabled: true),
+            [.copy, .readAloud, .togglePin, .edit, .duplicate, .delete]
+        )
+    }
+
+    func testImageAndAITransformSnippetsOmitReadAloud() {
+        let imageSnippet = SnippetModel(
+            title: "Diagram",
+            triggerKeyword: ";img",
+            replacementText: "",
+            imagePath: "diagram.png"
+        )
+        XCTAssertFalse(
+            InlineSearchPanel.availableActions(for: imageSnippet, mode: .insert, isSpeechEnabled: true)
+                .contains(.readAloud)
+        )
+        let aiSnippet = SnippetModel(
+            title: "Polish",
+            triggerKeyword: ";pol",
+            replacementText: "",
+            aiTransform: "rewrite"
+        )
+        XCTAssertFalse(
+            InlineSearchPanel.availableActions(for: aiSnippet, mode: .insert, isSpeechEnabled: true)
+                .contains(.readAloud)
         )
     }
 

@@ -31,8 +31,13 @@ final class QuickSearchMuteAndDeliveryGuardTests: XCTestCase {
     func testAvailableActionsOmitsExpandForOutOfScopeSnippets() {
         let regular = SnippetModel(title: "Deploy", triggerKeyword: ";dep", replacementText: "./deploy.sh")
         XCTAssertEqual(
-            InlineSearchPanel.availableActions(for: regular, mode: .insert, isOutOfScope: true),
-            [.copy, .togglePin, .edit, .duplicate, .delete]
+            InlineSearchPanel.availableActions(
+                for: regular,
+                mode: .insert,
+                isOutOfScope: true,
+                isSpeechEnabled: true
+            ),
+            [.copy, .readAloud, .togglePin, .edit, .duplicate, .delete]
         )
 
         let secret = SnippetModel(title: "Token", triggerKeyword: ";tok", replacementText: "", isSecret: true)
