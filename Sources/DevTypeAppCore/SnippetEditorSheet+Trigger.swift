@@ -33,92 +33,89 @@ extension SnippetEditorController {
 
     // MARK: - Trigger aliases
 
-    /// Ordered trigger aliases currently present as chips in the editor.
+    /// Ordered trigger aliases currently committed as tokens in the editor.
     var currentTriggerAliases: [String] {
-        aliasChips.map(\.title)
+        aliasTokenField.committedTokens
     }
 
     func configureAliasSection() {
-        newAliasField.translatesAutoresizingMaskIntoConstraints = false
-        newAliasField.placeholderString = loc.s("editor.aliases.add.placeholder")
-        newAliasField.dtBindFont(style: .caption2, weight: .medium, family: .monospaced)
-        newAliasField.isBordered = false
-        newAliasField.drawsBackground = false
-        newAliasField.focusRingType = .none
-        newAliasField.target = self
-        newAliasField.action = #selector(newAliasEntered)
-        newAliasField.setAccessibilityLabel(loc.s("editor.aliases.add.placeholder"))
-        newAliasField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        newAliasField.widthAnchor.constraint(equalToConstant: 120).isActive = true
-
-        guard let aliasChipsRow else { return }
-        for alias in seed?.triggerAliases ?? [] {
-            let chip = makeAliasChip(alias)
-            aliasChips.append(chip)
-            aliasChipsRow.addArrangedSubview(chip)
-        }
-        aliasChipsRow.addArrangedSubview(newAliasField)
+        aliasTokenField.delegate = self
+        // Literal triggers may contain commas, so only Return/newline tokenizes aliases.
+        aliasTokenField.tokenizingCharacterSet = .newlines
+        aliasTokenField.placeholderString = loc.s("editor.aliases.add.placeholder")
+        aliasTokenField.setThemedPlaceholder(loc.s("editor.aliases.add.placeholder"))
+        aliasTokenField.target = self
+        aliasTokenField.action = #selector(aliasTokensAction)
+        aliasTokenField.setAccessibilityLabel(loc.s("ax.editor.aliases"))
+        aliasTokenField.setAccessibilityPlaceholderValue(loc.s("editor.aliases.add.placeholder"))
+        aliasTokenField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        aliasTokenField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let initialAliases = seed?.triggerAliases ?? []
+        aliasTokenField.objectValue = initialAliases
+        lastKnownAliases = currentTriggerAliases
     }
 
-    private func makeAliasChip(_ alias: String) -> ToggleChip {
-        ToggleChip(
-            title: alias,
-            symbol: "xmark.circle",
-            isOn: true,
-            help: loc.s("editor.aliases.chip.help"),
-            target: self,
-            action: #selector(aliasChipTapped(_:))
-        )
+    @objc func aliasTokensAction() {
+        syncAliasTokensChange()
     }
 
-    /// Return in the inline alias field. Adds the alias chip and runs live validation so
-    /// conflicts, duplicates, overlong triggers, or excess aliases immediately surface inline
-    /// and block Save until resolved.
-    @objc func newAliasEntered() {
-        let raw = newAliasField.stringValue
-        guard addTriggerAlias(raw) else {
-            NSSound.beep()
-            announcement(loc.s("ax.announce.editor.aliasRejected"))
-            return
+    func syncAliasTokensChange() {
+        let updated = currentTriggerAliases
+        var remainingCounts: [String: Int] = [:]
+        for alias in updated {
+            remainingCounts[alias, default: 0] += 1
         }
-        newAliasField.stringValue = ""
+        for previous in lastKnownAliases {
+            if let count = remainingCounts[previous], count > 0 {
+                remainingCounts[previous] = count - 1
+            } else {
+                announcement(loc.s("ax.announce.editor.aliasRemoved", previous))
+            }
+        }
+        lastKnownAliases = updated
+        triggerDidChange()
     }
 
     @discardableResult
     func addTriggerAlias(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let chip = makeAliasChip(trimmed)
-        aliasChips.append(chip)
-        if let row = aliasChipsRow, let index = row.arrangedSubviews.firstIndex(of: newAliasField) {
-            row.insertArrangedSubview(chip, at: index)
-        } else {
-            aliasChipsRow?.addArrangedSubview(chip)
-        }
+        var aliases = currentTriggerAliases
+        aliases.append(trimmed)
+        aliasTokenField.objectValue = aliases
+        lastKnownAliases = aliases
         triggerDidChange()
         return true
     }
 
     func removeTriggerAlias(at index: Int) {
-        guard aliasChips.indices.contains(index) else { return }
-        let chip = aliasChips.remove(at: index)
-        aliasChipsRow?.removeArrangedSubview(chip)
-        chip.removeFromSuperview()
-        announcement(loc.s("ax.announce.editor.aliasRemoved", chip.title))
+        var aliases = currentTriggerAliases
+        guard aliases.indices.contains(index) else { return }
+        let removed = aliases.remove(at: index)
+        aliasTokenField.objectValue = aliases
+        lastKnownAliases = aliases
+        announcement(loc.s("ax.announce.editor.aliasRemoved", removed))
         triggerDidChange()
     }
 
-    @objc private func aliasChipTapped(_ sender: ToggleChip) {
-        guard let index = aliasChips.firstIndex(where: { $0 === sender }) else { return }
-        removeTriggerAlias(at: index)
+    /// Commits any pending alias text before save validation when editing ended or in headless tests.
+    func finalizeAliasTokensForSave() {
+        let uncommitted = aliasTokenField.uncommittedEditorText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !uncommitted.isEmpty {
+            var aliases = aliasTokenField.liveCommittedTokens
+            aliases.append(uncommitted)
+            aliasTokenField.objectValue = aliases
+        }
+        if currentTriggerAliases != lastKnownAliases {
+            syncAliasTokensChange()
+        }
     }
 
     func refreshAliasSectionVisibility(isAllowed: Bool) {
         guard let aliasScrollView else { return }
         aliasScrollView.isHidden = !isAllowed
-        let targetHeight = isAllowed
-            ? (aliasRowHeightConstraint?.constant ?? SnippetEditorSheet.chipRowHeight)
-            : 0
+        let targetHeight = isAllowed ? aliasExpandedHeight : 0
         aliasScrollHeightConstraint?.constant = targetHeight
         aliasTopConstraint?.constant = isAllowed ? 4 : 0
     }
@@ -331,9 +328,8 @@ extension SnippetEditorController {
         if let macroButton { setControlEnabled(macroButton, isEnabled: editable) }
         if let fillInButton { setControlEnabled(fillInButton, isEnabled: editable) }
         if let imageButton { setControlEnabled(imageButton, isEnabled: editable) }
-        setControlEnabled(newTagField, isEnabled: editable)
-        setControlEnabled(newAliasField, isEnabled: editable)
-        for chip in aliasChips { setControlEnabled(chip, isEnabled: editable) }
+        setControlEnabled(tagTokenField, isEnabled: editable)
+        setControlEnabled(aliasTokenField, isEnabled: editable)
         if let enabledChip { setControlEnabled(enabledChip, isEnabled: editable) }
         if let caseChip { setControlEnabled(caseChip, isEnabled: editable) }
         if let propagateCaseChip { setControlEnabled(propagateCaseChip, isEnabled: editable) }
@@ -341,7 +337,6 @@ extension SnippetEditorController {
         if let ignoreGroupAffixesChip { setControlEnabled(ignoreGroupAffixesChip, isEnabled: editable) }
         if let plainChip { setControlEnabled(plainChip, isEnabled: editable) }
         if let appScopeChip { setControlEnabled(appScopeChip, isEnabled: editable) }
-        for chip in existingTagChips { setControlEnabled(chip, isEnabled: editable) }
         for chip in suggestionChips { setControlEnabled(chip, isEnabled: editable) }
         if let helpButton { setControlEnabled(helpButton, isEnabled: editable) }
         if let markdownPreviewToggle { setControlEnabled(markdownPreviewToggle, isEnabled: editable) }

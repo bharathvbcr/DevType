@@ -152,11 +152,12 @@ enum SnippetEditorSheet {
 
 // MARK: - Controller
 
-final class SnippetEditorController: AccessiblePanelController, NSTextViewDelegate, NSTextFieldDelegate, ModalSheetDirtyStateChecking, ThemeReactive {
+final class SnippetEditorController: AccessiblePanelController, NSTextViewDelegate, NSTokenFieldDelegate, ModalSheetDirtyStateChecking, ThemeReactive {
     private struct DraftSnapshot: Equatable {
         let title: String
         let trigger: String
         let triggerAliases: [String]
+        let pendingAliasInput: String
         let groupID: UUID?
         let body: String
         let enabled: Bool
@@ -170,6 +171,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let aiTransform: String
         let delimiterModeOverride: ExpansionDelimiterMode?
         let tags: [String]
+        let pendingTagInput: String
         let appScope: SnippetAppScope
         let attachedImagePath: String
         let pickedImageURL: URL?
@@ -358,10 +360,6 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     /// The chips currently offering the suggestion, so a new suggestion can replace them
     /// without disturbing the permanent option chips they sit beside.
     var suggestionChips: [ToggleChip] = []
-    /// One chip per tag the snippet already carries, each switched on. Switching one off
-    /// removes that tag at save — until now a tag could be written (by an Espanso import, or
-    /// by a suggestion) but never seen or taken back.
-    var existingTagChips: [ToggleChip] = []
     /// The chip offering the suggested group, if one was offered.
     weak var groupSuggestionChip: ToggleChip?
     /// Per-app scope, edited in `SnippetAppScopeSheet` and written at save. Seeded from the
@@ -369,18 +367,16 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     var appScope: SnippetAppScope = .unscoped
     weak var appScopeChip: ActionChip?
 
-    /// Free-form tag entry. Lives at the end of the chip row, so it costs no vertical space in
-    /// a panel whose height is fixed — the row already scrolls horizontally when it overflows.
-    let newTagField = FocusRingTextField()
-    /// Inline trigger alias chips (ordered, excluding the primary trigger).
-    var aliasChips: [ToggleChip] = []
-    weak var aliasChipsRow: NSStackView?
+    /// Custom tags token field. Lives at the trailing end of the chip row, so it costs no
+    /// vertical space in a panel whose height is fixed — the row already scrolls horizontally.
+    let tagTokenField = GlassTokenField(style: .caption2, weight: .medium)
+    /// Inline trigger aliases token field (ordered, excluding the primary trigger).
+    let aliasTokenField = GlassTokenField(style: .caption2, weight: .medium, family: .monospaced)
+    var lastKnownAliases: [String] = []
     weak var aliasScrollView: NSScrollView?
-    var aliasRowHeightConstraint: NSLayoutConstraint?
+    var aliasExpandedHeight: CGFloat = SnippetEditorSheet.chipRowHeight
     var aliasScrollHeightConstraint: NSLayoutConstraint?
     var aliasTopConstraint: NSLayoutConstraint?
-    /// Free-form trigger alias entry sitting at the trailing end of the inline alias strip.
-    let newAliasField = FocusRingTextField()
     /// The group selected before the group chip was switched on, restored if it is switched
     /// back off — accepting a suggestion and then changing your mind must not strand you on it.
     var groupSelectionBeforeSuggestion: UUID?
@@ -580,12 +576,6 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         root.addSubview(groupPopup)
 
         // Inline trigger aliases strip (literal triggers only; collapses on regex/parameterized)
-        let aliasChipsRow = NSStackView()
-        aliasChipsRow.orientation = .horizontal
-        aliasChipsRow.alignment = .centerY
-        aliasChipsRow.spacing = 6
-        aliasChipsRow.translatesAutoresizingMaskIntoConstraints = false
-        self.aliasChipsRow = aliasChipsRow
         configureAliasSection()
 
         let aliasScroll = NSScrollView()
@@ -599,17 +589,16 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         aliasScroll.horizontalScrollElasticity = .allowed
         aliasScroll.verticalScrollElasticity = .none
         aliasScroll.automaticallyAdjustsContentInsets = false
-        aliasScroll.documentView = aliasChipsRow
+        aliasScroll.documentView = aliasTokenField
         aliasScroll.setAccessibilityLabel(loc.s("ax.editor.aliases"))
         self.aliasScrollView = aliasScroll
         root.addSubview(aliasScroll)
 
-        let aliasRowHeight = aliasChipsRow.heightAnchor.constraint(equalToConstant: SnippetEditorSheet.chipRowHeight)
-        aliasRowHeightConstraint = aliasRowHeight
         NSLayoutConstraint.activate([
-            aliasChipsRow.leadingAnchor.constraint(equalTo: aliasScroll.contentView.leadingAnchor),
-            aliasChipsRow.topAnchor.constraint(equalTo: aliasScroll.contentView.topAnchor),
-            aliasRowHeight
+            aliasTokenField.leadingAnchor.constraint(equalTo: aliasScroll.contentView.leadingAnchor),
+            aliasTokenField.topAnchor.constraint(equalTo: aliasScroll.contentView.topAnchor),
+            aliasTokenField.widthAnchor.constraint(equalTo: aliasScroll.contentView.widthAnchor),
+            aliasTokenField.heightAnchor.constraint(equalTo: aliasScroll.contentView.heightAnchor)
         ])
 
         // Replacement — the macro palette and image picker live in the
@@ -716,10 +705,6 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         // Suggestion chips are appended to this same row rather than given a row of their own:
         // the panel is a fixed 690pt and this one already scrolls horizontally when it overflows.
         self.chipsRow = chipsRow
-        for tag in seed?.tags ?? [] {
-            existingTagChips.append(makeExistingTagChip(tag))
-        }
-        for chip in existingTagChips { chipsRow.addArrangedSubview(chip) }
         appScope = SnippetAppScope(
             includeApps: seed?.includeApps ?? [],
             excludeApps: seed?.excludeApps ?? [],
@@ -738,8 +723,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         )
         appScopeChip = scopeChip
         chipsRow.addArrangedSubview(scopeChip)
-        configureNewTagField()
-        chipsRow.addArrangedSubview(newTagField)
+        configureTagTokenField()
+        chipsRow.addArrangedSubview(tagTokenField)
         chipsRow.orientation = .horizontal
         chipsRow.alignment = .centerY
         chipsRow.spacing = 8
@@ -1103,7 +1088,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let rowHeight = max(SnippetEditorSheet.chipRowHeight, chipLineHeight + 12)
         chipsRowHeightConstraint?.constant = rowHeight
         chipsScrollHeightConstraint?.constant = rowHeight + SnippetEditorSheet.chipScrollerBand
-        aliasRowHeightConstraint?.constant = rowHeight
+        aliasExpandedHeight = rowHeight
         if aliasScrollView?.isHidden == false {
             aliasScrollHeightConstraint?.constant = rowHeight
         }
@@ -1140,8 +1125,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             guideSection.append(contentsOf: guideView.starterButtons)
         }
         var formTopSection: [NSView] = [titleField, triggerField]
-        if aliasScrollView?.isHidden == false, let aliasViews = aliasChipsRow?.arrangedSubviews {
-            formTopSection.append(contentsOf: aliasViews)
+        if aliasScrollView?.isHidden == false {
+            formTopSection.append(aliasTokenField)
         }
         formTopSection.append(contentsOf: [groupPopup, aiTransformPopup])
         var composerSection: [NSView] = []
@@ -1161,7 +1146,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
 
         let delimiterSection: [NSView] = [delimiterModePopup]
         let chipsSection: [NSView] = chipsRow?.arrangedSubviews ?? [
-            enabledChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip
+            enabledChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip, tagTokenField
         ].compactMap { $0 }
         let footerSection: [NSView] = [cancelButton, saveButton].compactMap { $0 }
 
@@ -1257,8 +1242,26 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     func controlTextDidChange(_ notification: Notification) {
-        guard notification.object as? NSTextField === triggerField else { return }
-        triggerDidChange()
+        if notification.object as? NSTextField === triggerField {
+            triggerDidChange()
+            return
+        }
+        if notification.object as? NSTokenField === aliasTokenField {
+            syncAliasTokensChange()
+        }
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        if notification.object as? NSTokenField === aliasTokenField {
+            syncAliasTokensChange()
+        }
+    }
+
+    func control(_ control: NSControl, textShouldEndEditing fieldEditor: NSText) -> Bool {
+        if control === tagTokenField {
+            return validateUncommittedTags(in: fieldEditor.string)
+        }
+        return true
     }
     // MARK: Actions
 
@@ -1391,6 +1394,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             title: titleField.stringValue,
             trigger: triggerField.stringValue,
             triggerAliases: currentTriggerAliases,
+            pendingAliasInput: aliasTokenField.uncommittedEditorText,
             groupID: selectedGroupID,
             body: replacementView.string,
             enabled: enabledChip.isOn,
@@ -1407,6 +1411,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
                 kept: keptExistingTags,
                 accepted: acceptance?.tagsToApply ?? []
             ),
+            pendingTagInput: tagTokenField.uncommittedEditorText,
             appScope: appScope,
             attachedImagePath: attachedImagePath,
             pickedImageURL: pickedImageURL
