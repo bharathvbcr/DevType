@@ -284,9 +284,8 @@ extension AppDelegate {
             window.dtRestoreFrame(named: "DevTypeSecretsWindow")
             window.isReleasedWhenClosed = false
             secretWindowController = NSWindowController(window: window)
-        } else if highlightSetup,
-                  let controller = secretWindowController?.contentViewController as? SecretManagerViewController {
-            controller.setHighlightSetup(true)
+        } else if let controller = secretWindowController?.contentViewController as? SecretManagerViewController {
+            controller.setHighlightSetup(highlightSetup)
         }
         AppActivationPolicyCoordinator.shared.trackWindow(secretWindowController?.window)
         NSApp.activate(ignoringOtherApps: true)
