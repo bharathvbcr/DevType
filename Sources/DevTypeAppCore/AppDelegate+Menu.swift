@@ -710,6 +710,7 @@ extension AppDelegate {
             highlighted: statusItemContext.menuIsOpen,
             // Urgent, but not a failure: a guard refused and the engine is fine.
             injectIssueIsSafeRefusal: urgentInject && !offersEngineRestart,
+            onboardingPosture: ProcessIdentity.onboardingPosture(defaults: onboardingDefaults),
             loc: loc
         )
         let name = presentation.statusName
