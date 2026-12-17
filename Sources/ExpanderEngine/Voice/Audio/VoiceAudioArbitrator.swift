@@ -143,6 +143,8 @@ public actor VoiceAudioArbitrator {
     private var isObservingOutput = false
     private var lastObservedOutputRoute: AudioDeviceRoute?
     private var outputRouteObservers: [UUID: @Sendable (AudioDeviceRoute) async -> Void] = [:]
+    private var outputRouteContinuation: AsyncStream<AudioDeviceRoute>.Continuation?
+    private var outputRouteConsumerTask: Task<Void, Never>?
 
     public init(
         outputInspector: any OutputDeviceInspecting = OutputDeviceInspector.shared,
@@ -159,6 +161,14 @@ public actor VoiceAudioArbitrator {
             startCueSettlingNanoseconds,
             Self.maximumStartCueBudgetNanoseconds
         )
+    }
+
+    deinit {
+        if isObservingOutput {
+            outputInspector.stopObservingDefaultOutputChanges()
+        }
+        outputRouteContinuation?.finish()
+        outputRouteConsumerTask?.cancel()
     }
 
     /// Isolated no-op instance for unit tests that construct `VoiceSessionCoordinator` with
@@ -460,14 +470,29 @@ public actor VoiceAudioArbitrator {
         guard isObservingOutput else { return }
         isObservingOutput = false
         outputInspector.stopObservingDefaultOutputChanges()
+        outputRouteContinuation?.finish()
+        outputRouteContinuation = nil
+        outputRouteConsumerTask?.cancel()
+        outputRouteConsumerTask = nil
     }
 
     private func ensureOutputObservationStarted() {
         guard !isObservingOutput else { return }
         isObservingOutput = true
         lastObservedOutputRoute = outputInspector.currentOutputRoute()
-        outputInspector.startObservingDefaultOutputChanges { [weak self] route in
-            Task { await self?.handleOutputRouteChanged(route) }
+        let (stream, continuation) = AsyncStream.makeStream(
+            of: AudioDeviceRoute.self,
+            bufferingPolicy: .unbounded
+        )
+        outputRouteContinuation = continuation
+        outputRouteConsumerTask = Task { [weak self] in
+            for await route in stream {
+                guard !Task.isCancelled, let self else { break }
+                await self.handleOutputRouteChanged(route)
+            }
+        }
+        outputInspector.startObservingDefaultOutputChanges { route in
+            continuation.yield(route)
         }
     }
 

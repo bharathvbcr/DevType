@@ -181,6 +181,14 @@ private final class SynthesisMockOutputDeviceInspector: OutputDeviceInspecting, 
         }
         callback?(newRoute)
     }
+
+    func emitRouteChange(_ deliveredRoute: AudioDeviceRoute, liveRoute: AudioDeviceRoute) {
+        let callback: (@Sendable (AudioDeviceRoute) -> Void)? = lock.withLock {
+            route = liveRoute
+            return onChange
+        }
+        callback?(deliveredRoute)
+    }
 }
 
 private struct SynthesisNoOpCuePlayer: VoiceSoundCuePlaying {
@@ -4539,5 +4547,112 @@ final class SpeechSynthesisTests: XCTestCase {
         )
         XCTAssertEqual(recordedGlobal.count, 4)
         XCTAssertTrue(recordedGlobal.allSatisfy { $0.0 == utteranceID })
+    }
+
+    func testRapidDisconnectToFallbackDuringActiveSpeechRecoversInsteadOfAborting() async throws {
+        let builtIn = AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        let bluetooth = AudioDeviceRoute(deviceID: 30, transportType: kAudioDeviceTransportTypeBluetooth)
+        let nilRoute = AudioDeviceRoute(deviceID: nil, transportType: nil)
+
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(route: bluetooth)
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 30_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let playbackFailures = LockedSynthesisArray<SpeechSynthesisFailure>()
+        let terminalDiagnostics = LockedSynthesisArray<VoiceTerminalDiagnostic>()
+        await coordinator.setOnPlaybackFailure { playbackFailures.append($0) }
+        await coordinator.setOnTerminalDiagnostic { terminalDiagnostics.append($0) }
+
+        let text = "Hello world from DevType speech"
+        let gen1 = try await coordinator.speak(text)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 5), generation: gen1)
+
+        // Rapid disconnect-to-fallback burst during active speech must recover instead of aborting.
+        inspector.emitRouteChange(nilRoute)
+        inspector.emitRouteChange(builtIn)
+
+        let deadline = Date().addingTimeInterval(2)
+        while backend.spokenCalls.count < 2 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertTrue(playbackFailures.values.isEmpty, "Rapid disconnect-to-fallback must not abort speech")
+        XCTAssertTrue(terminalDiagnostics.values.isEmpty)
+        XCTAssertEqual(backend.routeResetCount, 1)
+        XCTAssertEqual(backend.spokenCalls.count, 2)
+        XCTAssertEqual(backend.spokenCalls[1].text, "world from DevType speech")
+        let stateAfterBurst = await coordinator.currentState
+        let leaseAfterBurst = await arbitrator.isOutputLeaseActive
+        XCTAssertTrue(stateAfterBurst.isActive)
+        XCTAssertTrue(leaseAfterBurst)
+
+        // Even if a stale nil-device route is delivered while a live fallback device already exists,
+        // performRouteRecovery() must query the live route and recover rather than abort.
+        inspector.emitRouteChange(nilRoute, liveRoute: builtIn)
+
+        let staleDeadline = Date().addingTimeInterval(2)
+        while backend.spokenCalls.count < 3 && Date() < staleDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertTrue(playbackFailures.values.isEmpty, "Stale nil route with live fallback must not abort speech")
+        XCTAssertTrue(terminalDiagnostics.values.isEmpty)
+        XCTAssertEqual(backend.routeResetCount, 2)
+        XCTAssertEqual(backend.spokenCalls.count, 3)
+
+        await coordinator.stop()
+    }
+
+    func testRapidDisconnectToFallbackWhileIdlePreservesBackendResetBeforeNextSpeak() async throws {
+        let builtIn = AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        let bluetooth = AudioDeviceRoute(deviceID: 30, transportType: kAudioDeviceTransportTypeBluetooth)
+        let nilRoute = AudioDeviceRoute(deviceID: nil, transportType: nil)
+
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(route: bluetooth)
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 300_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let gen1 = try await coordinator.speak("First utterance")
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen1)
+        XCTAssertEqual(backend.operations, ["speak"])
+
+        // Rapid disconnect-to-fallback burst while idle followed by an out-of-order stale nil event
+        // must keep needsBackendResetBeforeNextSpeak set while a live fallback device exists.
+        inspector.emitRouteChange(nilRoute)
+        inspector.emitRouteChange(builtIn)
+        inspector.emitRouteChange(nilRoute, liveRoute: builtIn)
+
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(backend.routeResetCount, 0, "Idle reset must still be debouncing")
+
+        let gen2 = try await coordinator.speak("Speak immediately on fallback")
+        XCTAssertEqual(backend.routeResetCount, 1)
+        XCTAssertEqual(backend.operations, ["speak", "resetForRouteChange", "speak"])
+
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen2)
+        let finalState = await coordinator.currentState
+        XCTAssertEqual(finalState, .idle)
     }
 }
