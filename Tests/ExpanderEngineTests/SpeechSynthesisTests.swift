@@ -1959,6 +1959,207 @@ final class SpeechSynthesisTests: XCTestCase {
         await arbitrator.releaseCaptureLease(captureLease2)
     }
 
+    func testStaleArbitratorPreemptionIsIgnoredDuringPreparingAndSpeaking() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        // Start and stop an initial utterance to establish a superseded generation.
+        let staleGen = try await coordinator.speak("Initial utterance")
+        await coordinator.stop()
+        let stopCountAfterInitialStop = backend.stopCount
+
+        // Hold capture so the next speak() suspends in `.preparing` with `activeOutputLease == nil`.
+        let captureLease = try await arbitrator.acquireCaptureLease(
+            for: SessionGeneration(rawValue: 10),
+            playStartCue: false
+        )
+        let speakTask = Task {
+            try await coordinator.speak("Replacement utterance")
+        }
+
+        let preparingDeadline = Date().addingTimeInterval(2)
+        var preparingGen: SessionGeneration?
+        while Date() < preparingDeadline {
+            if case .preparing(let gen) = await coordinator.currentState {
+                preparingGen = gen
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let activePreparingGen = try XCTUnwrap(preparingGen, "Expected coordinator to enter .preparing")
+        XCTAssertNotEqual(activePreparingGen, staleGen)
+
+        // Stale preemption during `.preparing` must be ignored so the replacement utterance proceeds.
+        await coordinator.handleArbitratorPreemptionForTesting(for: staleGen)
+        let stateAfterStalePreparingPreempt = await coordinator.currentState
+        XCTAssertEqual(stateAfterStalePreparingPreempt, .preparing(generation: activePreparingGen))
+        XCTAssertEqual(backend.stopCount, stopCountAfterInitialStop)
+
+        // Release capture and verify the replacement utterance completes startup normally.
+        await arbitrator.releaseCaptureLease(captureLease)
+        let spokenGen = try await speakTask.value
+        XCTAssertEqual(spokenGen, activePreparingGen)
+        XCTAssertEqual(backend.spokenCalls.count, 2)
+        let outputActive = await arbitrator.isOutputLeaseActive
+        XCTAssertTrue(outputActive)
+
+        // Stale preemption during `.speaking` must also be ignored.
+        await coordinator.handleArbitratorPreemptionForTesting(for: staleGen)
+        let stateAfterStaleSpeakingPreempt = await coordinator.currentState
+        if case .speaking(let currentSpeakingGen, _) = stateAfterStaleSpeakingPreempt {
+            XCTAssertEqual(currentSpeakingGen, spokenGen)
+        } else {
+            XCTFail("Expected coordinator to remain .speaking, got \(stateAfterStaleSpeakingPreempt)")
+        }
+        let outputStillActive = await arbitrator.isOutputLeaseActive
+        let retainsUtterance = await coordinator.hasRetainedUtteranceForTesting
+        XCTAssertTrue(outputStillActive)
+        XCTAssertTrue(retainsUtterance)
+        XCTAssertEqual(backend.stopCount, stopCountAfterInitialStop)
+
+        await coordinator.stop()
+    }
+
+    func testMatchingArbitratorPreemptionCancelsPreparingUtterance() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        let captureLease = try await arbitrator.acquireCaptureLease(
+            for: SessionGeneration(rawValue: 1),
+            playStartCue: false
+        )
+        let speakTask = Task {
+            try await coordinator.speak("Interrupted while preparing")
+        }
+
+        let preparingDeadline = Date().addingTimeInterval(2)
+        var preparingGen: SessionGeneration?
+        while Date() < preparingDeadline {
+            if case .preparing(let gen) = await coordinator.currentState {
+                preparingGen = gen
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let activePreparingGen = try XCTUnwrap(preparingGen, "Expected coordinator to enter .preparing")
+
+        // Matching preemption during `.preparing` must cancel the pending utterance cleanly.
+        await coordinator.handleArbitratorPreemptionForTesting(for: activePreparingGen)
+
+        do {
+            _ = try await speakTask.value
+            XCTFail("Expected CancellationError when preempted during .preparing")
+        } catch is CancellationError {
+            // Expected.
+        }
+
+        let stateAfterPreempt = await coordinator.currentState
+        let retainsUtterance = await coordinator.hasRetainedUtteranceForTesting
+        XCTAssertEqual(stateAfterPreempt, .idle)
+        XCTAssertFalse(retainsUtterance)
+        XCTAssertTrue(backend.spokenCalls.isEmpty)
+
+        await arbitrator.releaseCaptureLease(captureLease)
+    }
+
+    func testMatchingArbitratorPreemptionStillStopsSpeakingAndPostRouteRecovery() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        // Matching preemption while actively speaking stops playback cleanly.
+        _ = try await coordinator.speak("First active speaking utterance")
+        let captureLease1 = try await arbitrator.acquireCaptureLease(
+            for: SessionGeneration(rawValue: 1),
+            playStartCue: false
+        )
+        let stateAfterFirstPreempt = await coordinator.currentState
+        let outputActiveAfterFirstPreempt = await arbitrator.isOutputLeaseActive
+        XCTAssertEqual(stateAfterFirstPreempt, .idle)
+        XCTAssertFalse(outputActiveAfterFirstPreempt)
+        await arbitrator.releaseCaptureLease(captureLease1)
+
+        // Start a new utterance and trigger route recovery, which advances generation while
+        // preserving `activeOutputLease.generation == initialGen`.
+        let initialGen = try await coordinator.speak("Hello world after route recovery test")
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 0, utf16Length: 5), generation: initialGen)
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
+
+        let recoveryDeadline = Date().addingTimeInterval(2)
+        var recoveredGen: SessionGeneration?
+        while Date() < recoveryDeadline {
+            if case .speaking(let gen, _) = await coordinator.currentState, gen != initialGen {
+                recoveredGen = gen
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let activeRecoveredGen = try XCTUnwrap(recoveredGen, "Expected performRouteRecovery to advance generation")
+        XCTAssertNotEqual(activeRecoveredGen, initialGen)
+
+        // Stale preemption callback for a non-matching generation is ignored after route recovery.
+        let staleGen = SessionGeneration(rawValue: 0)
+        await coordinator.handleArbitratorPreemptionForTesting(for: staleGen)
+        let stateAfterStalePostRecovery = await coordinator.currentState
+        if case .speaking(let gen, _) = stateAfterStalePostRecovery {
+            XCTAssertEqual(gen, activeRecoveredGen)
+        } else {
+            XCTFail("Expected coordinator to remain .speaking after stale preemption, got \(stateAfterStalePostRecovery)")
+        }
+
+        // Arbitrator capture preemption uses the original leased generation (`initialGen`) and must
+        // still stop the post-route-recovery utterance cleanly.
+        let captureLease2 = try await arbitrator.acquireCaptureLease(
+            for: SessionGeneration(rawValue: 2),
+            playStartCue: false
+        )
+        let stateAfterRecoveryPreempt = await coordinator.currentState
+        let outputActiveAfterRecoveryPreempt = await arbitrator.isOutputLeaseActive
+        let retainsUtteranceAfterRecoveryPreempt = await coordinator.hasRetainedUtteranceForTesting
+        XCTAssertEqual(stateAfterRecoveryPreempt, .idle)
+        XCTAssertFalse(outputActiveAfterRecoveryPreempt)
+        XCTAssertFalse(retainsUtteranceAfterRecoveryPreempt)
+
+        await arbitrator.releaseCaptureLease(captureLease2)
+    }
+
     func testAVSpeechOutputServiceRoutesThroughCoordinatorAndPreemptsOnCapture() async throws {
         let recorder = makeIsolatedRecorder()
         let inspector = SynthesisMockOutputDeviceInspector(

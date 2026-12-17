@@ -147,6 +147,10 @@ public actor SpeechSynthesisCoordinator {
     var hasRetainedUtteranceForTesting: Bool { activeUtterance != nil }
     var registeredUtteranceObserverCountForTesting: Int { perUtteranceObservers.count }
 
+    func handleArbitratorPreemptionForTesting(for leasedGeneration: SessionGeneration) async {
+        await handleArbitratorPreemption(for: leasedGeneration)
+    }
+
     public func setOnStateChange(_ handler: (@Sendable (SpeechSynthesisState, String) -> Void)?) {
         onStateChange = handler
     }
@@ -872,7 +876,10 @@ public actor SpeechSynthesisCoordinator {
     // MARK: - Arbitration & Output Route Recovery
 
     private func handleArbitratorPreemption(for leasedGeneration: SessionGeneration) async {
-        guard activeOutputLease?.generation == leasedGeneration || state.isActive else { return }
+        guard activeOutputLease?.generation == leasedGeneration
+            || state == .preparing(generation: leasedGeneration) else {
+            return
+        }
         pendingLeaseTask?.cancel()
         pendingLeaseTask = nil
         cancelTransitionWatchdog()
