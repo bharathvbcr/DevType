@@ -187,9 +187,227 @@ final class LibraryDiffReviewSheetTests: XCTestCase {
         _ = sheet.view
 
         XCTAssertNil(sheet.restoreSelectedButton)
+        XCTAssertNil(sheet.restoreFullLibraryButton)
+        XCTAssertNil(sheet.selectAllButton)
+        XCTAssertNil(sheet.clearSelectionButton)
+        XCTAssertNil(sheet.hiddenSelectionLabel)
         let headerRow = try XCTUnwrap(sheet.tableView(sheet.tableView, viewFor: nil, row: 0))
         XCTAssertTrue(headerRow.subviews.compactMap { $0 as? NSButton }.isEmpty)
         let changeRow = try XCTUnwrap(sheet.tableView(sheet.tableView, viewFor: nil, row: 1))
         XCTAssertTrue(changeRow.subviews.compactMap { $0 as? NSButton }.isEmpty)
+    }
+
+    private func makeBackup() -> SnippetStore.LibraryBackup {
+        SnippetStore.LibraryBackup(
+            url: URL(fileURLWithPath: "/tmp/2026-01-01-save.json"),
+            createdAt: Date(),
+            kind: .save,
+            snippetCount: 3
+        )
+    }
+
+    private func makeReturnKeyEvent(modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\r",
+                charactersIgnoringModifiers: "\r",
+                isARepeat: false,
+                keyCode: 36
+            )
+        )
+    }
+
+    func testSelectionPromotesRestoreSelectedAndDemotesRestoreFullLibrary() throws {
+        let diff = makeSampleDiff()
+        let sheet = LibraryDiffReviewSheet(
+            mode: .backupRestore(backup: makeBackup()),
+            diff: diff,
+            onAction: { _ in }
+        )
+        _ = sheet.view
+
+        let restoreSelectedBtn = try XCTUnwrap(sheet.restoreSelectedButton)
+        let restoreFullBtn = try XCTUnwrap(sheet.restoreFullLibraryButton)
+        let loc = LocalizationManager.shared
+
+        XCTAssertEqual(restoreFullBtn.title, loc.s("library.diff.restore.fullLibrary"))
+        XCTAssertEqual(restoreFullBtn.style, .primary)
+        XCTAssertEqual(restoreFullBtn.keyEquivalent, "\r")
+        XCTAssertFalse(restoreSelectedBtn.isEnabled)
+        XCTAssertEqual(restoreSelectedBtn.style, .secondary)
+        XCTAssertTrue(restoreSelectedBtn.keyEquivalent.isEmpty)
+
+        let firstID = try XCTUnwrap(diff.groups.first?.changes.first?.snippetID)
+        sheet.toggleSnippetSelection(firstID)
+
+        XCTAssertTrue(restoreSelectedBtn.isEnabled)
+        XCTAssertEqual(restoreSelectedBtn.style, .primary)
+        XCTAssertEqual(restoreSelectedBtn.keyEquivalent, "\r")
+        XCTAssertEqual(restoreSelectedBtn.title, loc.s("library.diff.restore.selected.count", 1))
+        XCTAssertEqual(restoreSelectedBtn.accessibilityLabel(), restoreSelectedBtn.title)
+        XCTAssertEqual(restoreFullBtn.style, .secondary)
+        XCTAssertTrue(restoreFullBtn.keyEquivalent.isEmpty)
+
+        // Unchecking the last selected snippet restores full-library default styling and shortcut.
+        sheet.toggleSnippetSelection(firstID)
+
+        XCTAssertTrue(sheet.selectedSnippetIDs.isEmpty)
+        XCTAssertFalse(restoreSelectedBtn.isEnabled)
+        XCTAssertEqual(restoreSelectedBtn.style, .secondary)
+        XCTAssertTrue(restoreSelectedBtn.keyEquivalent.isEmpty)
+        XCTAssertEqual(restoreSelectedBtn.title, loc.s("library.diff.restore.selected"))
+        XCTAssertEqual(restoreFullBtn.style, .primary)
+        XCTAssertEqual(restoreFullBtn.keyEquivalent, "\r")
+    }
+
+    func testReturnAndCommandReturnDispatchRespectSelectionState() throws {
+        let diff = makeSampleDiff()
+        let firstID = try XCTUnwrap(diff.groups.first?.changes.first?.snippetID)
+
+        // 1. Plain Return with zero snippets checked dispatches .restore.
+        do {
+            var capturedAction: LibraryDiffReviewSheet.Action?
+            let sheet = LibraryDiffReviewSheet(
+                mode: .backupRestore(backup: makeBackup()),
+                diff: diff,
+                onAction: { capturedAction = $0 }
+            )
+            let window = ModalSheetWindow(contentViewController: sheet)
+            window.isReleasedWhenClosed = false
+            sheet.configureSheetWindow(window)
+            window.makeFirstResponder(sheet.tableView)
+
+            XCTAssertTrue(window.performKeyEquivalent(with: try makeReturnKeyEvent()))
+            XCTAssertEqual(capturedAction, .restore)
+        }
+
+        // 2. Plain Return with a snippet checked dispatches .restoreSelected.
+        do {
+            var capturedAction: LibraryDiffReviewSheet.Action?
+            let sheet = LibraryDiffReviewSheet(
+                mode: .backupRestore(backup: makeBackup()),
+                diff: diff,
+                onAction: { capturedAction = $0 }
+            )
+            let window = ModalSheetWindow(contentViewController: sheet)
+            window.isReleasedWhenClosed = false
+            sheet.configureSheetWindow(window)
+            window.makeFirstResponder(sheet.tableView)
+
+            sheet.toggleSnippetSelection(firstID)
+            XCTAssertTrue(window.performKeyEquivalent(with: try makeReturnKeyEvent()))
+            XCTAssertEqual(capturedAction, .restoreSelected([firstID]))
+        }
+
+        // 3. Command+Return with zero snippets checked dispatches .restore.
+        do {
+            var capturedAction: LibraryDiffReviewSheet.Action?
+            let sheet = LibraryDiffReviewSheet(
+                mode: .backupRestore(backup: makeBackup()),
+                diff: diff,
+                onAction: { capturedAction = $0 }
+            )
+            let window = ModalSheetWindow(contentViewController: sheet)
+            window.isReleasedWhenClosed = false
+            sheet.configureSheetWindow(window)
+            window.makeFirstResponder(sheet.tableView)
+
+            XCTAssertTrue(window.performKeyEquivalent(with: try makeReturnKeyEvent(modifiers: .command)))
+            XCTAssertEqual(capturedAction, .restore)
+        }
+
+        // 4. Command+Return with a snippet checked dispatches .restoreSelected.
+        do {
+            var capturedAction: LibraryDiffReviewSheet.Action?
+            let sheet = LibraryDiffReviewSheet(
+                mode: .backupRestore(backup: makeBackup()),
+                diff: diff,
+                onAction: { capturedAction = $0 }
+            )
+            let window = ModalSheetWindow(contentViewController: sheet)
+            window.isReleasedWhenClosed = false
+            sheet.configureSheetWindow(window)
+            window.makeFirstResponder(sheet.tableView)
+
+            sheet.toggleSnippetSelection(firstID)
+            XCTAssertTrue(window.performKeyEquivalent(with: try makeReturnKeyEvent(modifiers: .command)))
+            XCTAssertEqual(capturedAction, .restoreSelected([firstID]))
+        }
+    }
+
+    func testBulkSelectionAndHiddenSelectionIndicatorAcrossFilterSwitches() throws {
+        let diff = makeSampleDiff()
+        let sheet = LibraryDiffReviewSheet(
+            mode: .backupRestore(backup: makeBackup()),
+            diff: diff,
+            onAction: { _ in }
+        )
+        _ = sheet.view
+
+        let selectAllBtn = try XCTUnwrap(sheet.selectAllButton)
+        let clearBtn = try XCTUnwrap(sheet.clearSelectionButton)
+        let hiddenLabel = try XCTUnwrap(sheet.hiddenSelectionLabel)
+        let restoreSelectedBtn = try XCTUnwrap(sheet.restoreSelectedButton)
+        let restoreFullBtn = try XCTUnwrap(sheet.restoreFullLibraryButton)
+
+        XCTAssertTrue(selectAllBtn.isEnabled)
+        XCTAssertFalse(clearBtn.isEnabled)
+        XCTAssertTrue(hiddenLabel.isHidden)
+        XCTAssertEqual(sheet.hiddenSelectionCount, 0)
+
+        let initialLoop = sheet.rebuildKeyViewLoop()
+        XCTAssertTrue(initialLoop.contains(where: { $0 === selectAllBtn }))
+        XCTAssertFalse(initialLoop.contains(where: { $0 === clearBtn }))
+
+        // Select All under .added selects the 2 added snippets.
+        sheet.selectFilter(.added)
+        let addedIDs = sheet.visibleSnippetIDs
+        XCTAssertEqual(addedIDs.count, 2)
+
+        sheet.selectAllVisibleTapped()
+        XCTAssertEqual(sheet.selectedSnippetIDs, addedIDs)
+        XCTAssertFalse(selectAllBtn.isEnabled)
+        XCTAssertTrue(clearBtn.isEnabled)
+        XCTAssertTrue(hiddenLabel.isHidden)
+        XCTAssertEqual(sheet.hiddenSelectionCount, 0)
+
+        // Switching to .modified hides the 2 selected .added snippets, shows the hidden indicator,
+        // and keeps Restore Selected as the primary default button.
+        sheet.selectFilter(.modified)
+        XCTAssertEqual(sheet.visibleChangeCount, 1)
+        XCTAssertEqual(sheet.hiddenSelectionCount, 2)
+        XCTAssertFalse(hiddenLabel.isHidden)
+        XCTAssertFalse(hiddenLabel.stringValue.isEmpty)
+        XCTAssertFalse((hiddenLabel.accessibilityLabel() ?? "").isEmpty)
+        XCTAssertTrue(selectAllBtn.isEnabled)
+        XCTAssertTrue(clearBtn.isEnabled)
+        XCTAssertEqual(restoreSelectedBtn.style, .primary)
+        XCTAssertEqual(restoreSelectedBtn.keyEquivalent, "\r")
+        XCTAssertEqual(restoreFullBtn.style, .secondary)
+        XCTAssertTrue(restoreFullBtn.keyEquivalent.isEmpty)
+
+        let loopWithSelection = sheet.rebuildKeyViewLoop()
+        XCTAssertTrue(loopWithSelection.contains(where: { $0 === selectAllBtn }))
+        XCTAssertTrue(loopWithSelection.contains(where: { $0 === clearBtn }))
+
+        // Clear Selection empties selections across all filters, hides the indicator, and restores
+        // full-library default button state.
+        sheet.clearSelectionTapped()
+        XCTAssertTrue(sheet.selectedSnippetIDs.isEmpty)
+        XCTAssertEqual(sheet.hiddenSelectionCount, 0)
+        XCTAssertTrue(hiddenLabel.isHidden)
+        XCTAssertFalse(clearBtn.isEnabled)
+        XCTAssertTrue(selectAllBtn.isEnabled)
+        XCTAssertFalse(restoreSelectedBtn.isEnabled)
+        XCTAssertEqual(restoreSelectedBtn.style, .secondary)
+        XCTAssertTrue(restoreSelectedBtn.keyEquivalent.isEmpty)
+        XCTAssertEqual(restoreFullBtn.style, .primary)
+        XCTAssertEqual(restoreFullBtn.keyEquivalent, "\r")
     }
 }

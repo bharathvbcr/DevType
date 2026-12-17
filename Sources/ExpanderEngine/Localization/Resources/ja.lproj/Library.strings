@@ -500,8 +500,15 @@
 "library.diff.filter.accessibility" = "変更フィルター";
 "library.diff.filter.announcement.other" = "%@、%d件の変更を表示中";
 "library.diff.row.groupHeader.other" = "%@、%d件の変更";
+"library.diff.restore.fullLibrary" = "ライブラリ全体を復元";
 "library.diff.restore.selected" = "選択項目を復元";
 "library.diff.restore.selected.count" = "選択項目を復元 (%d)";
+"library.diff.selection.selectAll" = "すべて選択";
+"library.diff.selection.selectAll.accessibility.other" = "表示中の%d件の変更をすべて選択";
+"library.diff.selection.clear" = "選択を解除";
+"library.diff.selection.clear.accessibility.other" = "選択中の%d件のスニペットを解除";
+"library.diff.selection.hidden" = "非表示の選択 %d件";
+"library.diff.selection.hidden.accessibility.other" = "現在のフィルターで非表示の選択中スニペット%d件";
 "library.diff.selectGroup.accessibility" = "グループ %@ を選択";
 "library.diff.selectSnippet.accessibility" = "スニペット %@ を選択";
 "library.banner.details" = "詳細…";
