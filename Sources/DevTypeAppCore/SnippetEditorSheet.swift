@@ -138,6 +138,7 @@ enum SnippetEditorSheet {
                 FillInBuilderSheet.dismiss()
                 controller?.stopAuditionSpeechIfNeeded()
                 controller?.tearDownMarkdownPreview()
+                controller?.clearRichTextSessionSnapshot()
             },
             initialFocus: {
                 controller.focusInitialField()
@@ -173,6 +174,30 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let appScope: SnippetAppScope
         let attachedImagePath: String
         let pickedImageURL: URL?
+
+        func withLoadedRTFD(body: String, rtfdData: Data?) -> DraftSnapshot {
+            DraftSnapshot(
+                title: title,
+                trigger: trigger,
+                triggerAliases: triggerAliases,
+                groupID: groupID,
+                body: body,
+                enabled: enabled,
+                isCaseSensitive: isCaseSensitive,
+                propagateCase: propagateCase,
+                isRegexTrigger: isRegexTrigger,
+                ignoreGroupAffixes: ignoreGroupAffixes,
+                isPlainText: isPlainText,
+                isRichText: isRichText,
+                rtfdData: rtfdData,
+                aiTransform: aiTransform,
+                delimiterModeOverride: delimiterModeOverride,
+                tags: tags,
+                appScope: appScope,
+                attachedImagePath: attachedImagePath,
+                pickedImageURL: pickedImageURL
+            )
+        }
     }
 
     let existing: SnippetModel?
@@ -221,7 +246,17 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     var richTextBar: NSView?
     var richTextBarRule: NSView?
     var richTextBarHeightConstraint: NSLayoutConstraint?
-    var richTextFormatButtons: [MarkdownIconButton] = []
+    var richTextFormatButtons: [NSButton] = []
+    weak var richTextBoldButton: RichTextToggleIconButton?
+    weak var richTextItalicButton: RichTextToggleIconButton?
+    weak var richTextUnderlineButton: RichTextToggleIconButton?
+    /// Inline status/recovery banner inside `editorContainer` (load failure recovery or stashed-formatting notice).
+    var richTextBanner: ThemedSurfaceView?
+    var richTextBannerRule: NSView?
+    var richTextBannerHeightConstraint: NSLayoutConstraint?
+    weak var richTextBannerIconView: NSImageView?
+    weak var richTextBannerLabel: NSTextField?
+    weak var rtfdRecoveryRetryButton: ThemedButton?
     weak var markdownPreviewToggle: MarkdownPreviewToggleButton?
     let markdownPreviewController = MarkdownPreviewWebController()
     var markdownPreviewView: NSView { markdownPreviewController.containerView }
@@ -289,9 +324,15 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     /// RTFD bytes of the document as loaded from `existing.rtfdPath`; an unchanged body reuses
     /// that package instead of writing a copy on every save.
     var loadedRTFDData: Data?
-    /// `existing.rtfdPath` could not be loaded (missing, evicted, invalid). The editor then shows
-    /// a stand-in, and saving must neither replace nor delete the package it never read.
+    /// `existing.rtfdPath` could not be loaded (missing, evicted, invalid). The editor then locks
+    /// the body to read-only, shows a recovery banner, and saving never replaces the unread package.
     var rtfdLoadFailed = false
+    /// Session-scoped rich-text snapshot stashed when leaving Rich Text mode; cleared on dismissal.
+    var stashedRichTextSnapshot: NSAttributedString?
+    /// Plain-text fallback of `stashedRichTextSnapshot`, used to detect diverged edits.
+    var stashedRichTextPlainFallback: String?
+    /// Tracks whether the user already confirmed dropping rich formatting on save in this session.
+    var didConfirmRTFDFormatConversion = false
     var imagePreviewBar: NSView!
     let imagePreviewView = ThemedImageView(
         border: { DevTypeTheme.hairline },
@@ -456,6 +497,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         // request whose answer nothing will read from holding the adapter warm.
         suggestionTask?.cancel()
         previewRefreshWorkItem?.cancel()
+        stashedRichTextSnapshot = nil
+        stashedRichTextPlainFallback = nil
         // Normally Cancel drains this before dismissal. This final best-effort pass covers app
         // teardown after a failed compensation without ever staging anything new.
         _ = resourceTransaction.cancel()
@@ -1118,11 +1161,13 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
                 )
             }
         }
+        updateRichTextBannerUI()
     }
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
         tearDownMarkdownPreview()
+        clearRichTextSessionSnapshot()
     }
 
     override var automaticallyFocusesOnAppear: Bool { false }
@@ -1150,6 +1195,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             composerSection.append(markdownPreviewToggle)
         }
         composerSection.append(contentsOf: richTextFormatButtons)
+        if let rtfdRecoveryRetryButton { composerSection.append(rtfdRecoveryRetryButton) }
         composerSection.append(replacementView)
         composerSection.append(markdownPreviewView)
         if let macroButton { composerSection.append(macroButton) }
@@ -1200,16 +1246,13 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             ) { [weak self] notification in
                 guard let self,
                       self.isRichTextMode,
-                      !self.hasUnsavedChanges,
+                      self.rtfdLoadFailed || !self.hasUnsavedChanges,
                       let expectedPath = self.seed?.rtfdPath,
                       !expectedPath.isEmpty,
                       let path = notification.userInfo?["path"] as? String,
                       path == expectedPath,
                       let loaded = RichTextDocumentStore.shared.loadAttributedString(path: path) else { return }
-                self.applyLoadedRTFDDocument(loaded)
-                self.loadedRTFDData = self.currentRTFDDataForDirtyCheck()
-                self.rtfdLoadFailed = false
-                self.initialSnapshot = self.currentSnapshot()
+                self.handleLoadedRTFDDocument(loaded)
             }
         }
         triggerDidChange()
@@ -1242,9 +1285,17 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             }
         }
         syncEditorMetadata()
+        if !isRichTextMode, stashedRichTextSnapshot != nil {
+            updateRichTextBannerUI()
+        }
         schedulePreviewRefresh()
         dispatch(.bodyEdited)
         scheduleTagSuggestion()
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard (notification.object as? NSTextView) === replacementView else { return }
+        syncRichTextToolbarStates()
     }
 
     /// Delegates Tab / Shift-Tab / Option-Tab handling (including `beforeTabTraversal`
@@ -1348,24 +1399,42 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     @objc func chipTapped(_ sender: ToggleChip) {
+        let wasRichText = isRichTextMode
         sender.isOn.toggle()
         if sender === caseChip { setViewVisibility(propagateCaseChip, isHidden: caseChip.isOn) }
         if sender === plainChip {
             if plainChip.isOn, richTextChip?.isOn == true {
+                if wasRichText {
+                    stashRichTextSessionSnapshotIfNeeded()
+                }
                 richTextChip.isOn = false
                 updateRichTextModeUI()
             }
             updateComposerModeUI()
             updateMarkdownBarVisibility()
+            updateRichTextBannerUI()
             refreshPreview()
         }
         if sender === richTextChip {
             if richTextChip.isOn {
+                if stashedRichTextSnapshot != nil, isStashedRichTextDiverged {
+                    richTextChip.isOn = false
+                    promptForDivergedRichTextRestore()
+                    return
+                }
                 plainChip.isOn = false
+                didConfirmRTFDFormatConversion = false
+                updateRichTextModeUI()
+                if stashedRichTextSnapshot != nil {
+                    restoreStashedRichTextSnapshot()
+                }
             } else {
+                if wasRichText {
+                    stashRichTextSessionSnapshotIfNeeded()
+                }
                 plainChip.isOn = true
+                updateRichTextModeUI()
             }
-            updateRichTextModeUI()
             updateComposerModeUI()
             updateMarkdownBarVisibility()
             refreshPreview()
@@ -1411,6 +1480,14 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             attachedImagePath: attachedImagePath,
             pickedImageURL: pickedImageURL
         )
+    }
+
+    func updateInitialSnapshotForLoadedRTFD(body: String, rtfdData: Data?) {
+        if let previous = initialSnapshot {
+            initialSnapshot = previous.withLoadedRTFD(body: body, rtfdData: rtfdData)
+        } else {
+            initialSnapshot = currentSnapshot()
+        }
     }
 
     var hasUnsavedChanges: Bool {
