@@ -312,22 +312,6 @@ extension AppDelegate {
         if status.tapRunning {
             lastTapStartFailed = false
         }
-        let identity = ProcessIdentity.shared
-        if ProcessIdentity.promoteDeferredOnboardingIfReady(
-            canUseAX: status.snapshot.canUseAX,
-            canListenTap: status.snapshot.canListenTap,
-            cdHash: identity.cachedCodeDirectoryHash,
-            path: identity.bundlePath,
-            designatedRequirement: identity.cachedDesignatedRequirementString,
-            cdHashLoadFinished: identity.hasResolvedIdentityForCurrentPath
-        ) {
-            DevTypeLog.permission.info(
-                "[Permission] deferred onboarding promoted to completed after live status refresh"
-            )
-            if PreferencesWindowController.shared.window?.isVisible == true {
-                PreferencesWindowController.shared.refreshPermissionState()
-            }
-        }
         ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: status.snapshot.canListenTap)
         if isPermissionRecoveryVisible,
            let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
@@ -340,21 +324,6 @@ extension AppDelegate {
     func presentOnboardingOrRecoveryIfNeeded() {
         let snapshot = PermissionProbe().snapshot()
         let identity = ProcessIdentity.shared
-        if ProcessIdentity.promoteDeferredOnboardingIfReady(
-            canUseAX: snapshot.canUseAX,
-            canListenTap: snapshot.canListenTap,
-            cdHash: identity.cachedCodeDirectoryHash,
-            path: identity.bundlePath,
-            designatedRequirement: identity.cachedDesignatedRequirementString,
-            cdHashLoadFinished: identity.hasResolvedIdentityForCurrentPath
-        ) {
-            DevTypeLog.permission.info(
-                "[Permission] deferred onboarding promoted to completed (Accessibility granted)"
-            )
-            if PreferencesWindowController.shared.window?.isVisible == true {
-                PreferencesWindowController.shared.refreshPermissionState()
-            }
-        }
         ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: snapshot.canListenTap)
 
         let posture = ProcessIdentity.onboardingPosture()
