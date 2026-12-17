@@ -461,6 +461,7 @@ extension CommandPaletteCatalog {
         } else if trimmed.isEmpty {
             // One locked copy of the stats instead of two lock round trips per comparison.
             let usageStats = UsageStatsStore.shared.allStats()
+            let groupTree = SnippetGroupTree(groups: groups)
             let rankedEmptyHits = groups
                 .filter { group in
                     guard group.enabled && group.includeInQuickSearch else { return false }
@@ -482,11 +483,17 @@ extension CommandPaletteCatalog {
                         }
                         .map { snippet in
                             let boost = usageBoost?(snippet.id) ?? UsageStatsStore.shared.rankBoost(for: snippet.id)
+                            let resolvedTriggers = groupTree.effectiveTriggers(for: snippet, in: group.id)
+                            let effectiveTrigger = resolvedTriggers.first
+                                ?? groupTree.effectiveTrigger(for: snippet, in: group.id)
                             return SearchHit(
                                 snippet: snippet,
                                 groupID: group.id,
                                 groupName: group.name,
-                                score: boost
+                                score: boost,
+                                highlights: [],
+                                effectiveTrigger: effectiveTrigger,
+                                effectiveTriggers: resolvedTriggers
                             )
                         }
                 }
@@ -550,7 +557,8 @@ extension CommandPaletteCatalog {
                             score: hit.score,
                             highlights: hit.highlights,
                             isOutOfScope: true,
-                            effectiveTrigger: hit.effectiveTrigger
+                            effectiveTrigger: hit.effectiveTrigger,
+                            effectiveTriggers: hit.effectiveTriggers
                         ))
                     }
                 }

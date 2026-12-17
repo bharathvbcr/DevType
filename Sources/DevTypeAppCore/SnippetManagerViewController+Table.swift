@@ -7,6 +7,7 @@ final class SnippetRowView: NSView {
     /// Longest trigger the pill may show before it truncates. Past this the row's
     /// title and preview would be starved of space.
     private static let maxPillWidth: CGFloat = 150
+    private static let maxCompactAliasedPillWidth: CGFloat = 116
     private static let maxVisibleTags = 3
 
     let enableSwitch = NSSwitch()
@@ -14,7 +15,8 @@ final class SnippetRowView: NSView {
     private let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
     private let previewLabel = MarqueeLabel(style: .caption2, color: DevTypeTheme.textSecondary)
     private let tagsStack = NSStackView()
-    private let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .caption2, weight: .bold, family: .monospaced, truncates: true)
+    let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .caption2, weight: .bold, family: .monospaced, truncates: true)
+    let aliasBadge = PillBadgeView(text: "", tint: DevTypeTheme.textSecondary, style: .micro, weight: .semibold, family: .monospaced, truncates: false)
     private let usageLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, family: .monospaced, color: DevTypeTheme.textTertiary)
     private let textStack = NSStackView()
     private let metricsStack = NSStackView()
@@ -89,8 +91,13 @@ final class SnippetRowView: NSView {
         metricsStack.setHuggingPriority(.required, for: .horizontal)
         usageLabel.setContentHuggingPriority(.required, for: .horizontal)
         usageLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        aliasBadge.setContentHuggingPriority(.required, for: .horizontal)
+        aliasBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        aliasBadge.isHidden = true
         metricsStack.addArrangedSubview(triggerPill)
+        metricsStack.addArrangedSubview(aliasBadge)
         metricsStack.addArrangedSubview(usageLabel)
+        metricsStack.setCustomSpacing(4, after: triggerPill)
 
         let separator = HairlineView(axis: .horizontal, color: { DevTypeTheme.rowSeparator })
 
@@ -274,6 +281,7 @@ final class SnippetRowView: NSView {
     func configure(
         with snippet: SnippetModel,
         effectiveTrigger: String? = nil,
+        effectiveAliases: [String] = [],
         usageCount: Int,
         isCompact: Bool = false
     ) {
@@ -325,11 +333,52 @@ final class SnippetRowView: NSView {
         // tint reads as "nothing set here", which is what it means.
         let displayTrigger = effectiveTrigger ?? snippet.triggerKeyword
         let hasTrigger = !displayTrigger.isEmpty
+        let rawAliases: [String]
+        if !effectiveAliases.isEmpty {
+            rawAliases = effectiveAliases
+        } else if effectiveTrigger == nil {
+            rawAliases = Array(snippet.allTriggers.dropFirst())
+        } else {
+            rawAliases = []
+        }
+
+        var seenTriggers: Set<String> = []
+        var allTriggers: [String] = []
+        if hasTrigger {
+            seenTriggers.insert(displayTrigger)
+            allTriggers.append(displayTrigger)
+        }
+        var uniqueAliases: [String] = []
+        if hasTrigger, !snippet.isSecret, snippet.isLiteralTrigger {
+            for alias in rawAliases {
+                let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, seenTriggers.insert(trimmed).inserted else { continue }
+                uniqueAliases.append(trimmed)
+                allTriggers.append(trimmed)
+            }
+        }
+
+        let allTriggersText = allTriggers.joined(separator: ", ")
+        triggerPill.maximumWidth = isCompact && !uniqueAliases.isEmpty
+            ? Self.maxCompactAliasedPillWidth
+            : Self.maxPillWidth
         triggerPill.update(
             text: hasTrigger ? displayTrigger : "—",
             tint: hasTrigger && snippet.enabled ? DevTypeTheme.accent : DevTypeTheme.statusGray
         )
-        triggerPill.toolTip = hasTrigger ? displayTrigger : loc.s("ax.noTrigger")
+        triggerPill.toolTip = hasTrigger ? allTriggersText : loc.s("ax.noTrigger")
+
+        if uniqueAliases.isEmpty {
+            aliasBadge.isHidden = true
+            aliasBadge.toolTip = nil
+        } else {
+            aliasBadge.update(
+                text: "+\(uniqueAliases.count)",
+                tint: snippet.enabled ? DevTypeTheme.textSecondary : DevTypeTheme.statusGray
+            )
+            aliasBadge.isHidden = false
+            aliasBadge.toolTip = allTriggersText
+        }
 
         usageLabel.stringValue = usageCount > 0 ? "×\(usageCount)" : ""
         usageLabel.isHidden = usageCount == 0
@@ -338,9 +387,9 @@ final class SnippetRowView: NSView {
         // §5.1: the NSSwitch had no label at all, so VoiceOver said "switch, on"
         // with no indication of *which* snippet it toggles. The row itself was
         // four unlabeled text fields in a plain NSView.
-        let spokenTrigger = displayTrigger.isEmpty
-            ? loc.s("ax.noTrigger")
-            : displayTrigger
+        let spokenTrigger = hasTrigger
+            ? allTriggersText
+            : loc.s("ax.noTrigger")
         enableSwitch.setAccessibilityLabel(loc.s("ax.snippetRow.toggle", snippet.displayTitle))
         enableSwitch.setAccessibilityValue(loc.s(snippet.enabled ? "ax.enabled" : "ax.disabled"))
         dtApplyRowAccessibility(
@@ -975,12 +1024,20 @@ extension SnippetManagerViewController {
         cell.pinButton.tag = row
         // §4.5: usage read from the store, not the legacy model field.
         let snippet = snippets[row]
-        let effectiveTrigger = groupTree.groupID(forSnippetID: snippet.id).map {
-            groupTree.effectiveTrigger(for: snippet, in: $0)
-        } ?? snippet.triggerKeyword
+        let resolvedTriggers: [String]
+        let effectiveTrigger: String
+        if let groupID = groupTree.groupID(forSnippetID: snippet.id) {
+            resolvedTriggers = groupTree.effectiveTriggers(for: snippet, in: groupID)
+            effectiveTrigger = resolvedTriggers.first ?? groupTree.effectiveTrigger(for: snippet, in: groupID)
+        } else {
+            resolvedTriggers = snippet.allTriggers
+            effectiveTrigger = snippet.triggerKeyword
+        }
+        let effectiveAliases = resolvedTriggers.count > 1 ? Array(resolvedTriggers.dropFirst()) : []
         cell.configure(
             with: snippet,
             effectiveTrigger: effectiveTrigger,
+            effectiveAliases: effectiveAliases,
             usageCount: library.usageCount(for: snippet),
             isCompact: isCompactDensity
         )

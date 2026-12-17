@@ -909,3 +909,4 @@
 "ax.editor.aliases" = "트리거 별칭";
 "ax.announce.editor.aliasRejected" = "비어 있지 않은 트리거 별칭을 입력하세요.";
 "ax.announce.editor.aliasRemoved" = "트리거 별칭 “%@”을(를) 제거했습니다.";
+"palette.preview.matchedAlias" = "%@ (일치)";
