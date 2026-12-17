@@ -833,4 +833,56 @@ final class StatusItemPresentationTests: XCTestCase {
         XCTAssertFalse(row.cancelButtonForTesting.isAccessibilityElement())
         XCTAssertNil(row.accessibilityCustomActions())
     }
+
+    func testDeferredOnboardingPostureRendersSetupIncompleteState() {
+        let loc = LocalizationManager.shared
+        let missingSnapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let deferredNeeds = StatusItemPresentation(
+            display: .needsPermissions,
+            snapshot: missingSnapshot,
+            isSecureInputActive: false,
+            urgentInject: false,
+            libraryUnhealthy: false,
+            differentiateWithoutColor: false,
+            highlighted: false,
+            onboardingPosture: .deferred,
+            loc: loc
+        )
+        XCTAssertEqual(deferredNeeds.statusName, loc.s("status.setupIncomplete"))
+        XCTAssertTrue(deferredNeeds.needsAttention)
+        XCTAssertEqual(deferredNeeds.title, " \(loc.s("status.setupIncomplete"))")
+        XCTAssertTrue(deferredNeeds.toolTip.contains(loc.s("status.tooltip.setupIncomplete", PermissionCopy.localized(using: loc).missingCapabilitiesSummary(missingSnapshot))))
+
+        // Even after permissions are granted externally, deferred posture still surfaces Setup Incomplete.
+        let deferredActive = StatusItemPresentation(
+            display: .active,
+            snapshot: snapshot,
+            isSecureInputActive: false,
+            urgentInject: false,
+            libraryUnhealthy: false,
+            differentiateWithoutColor: false,
+            highlighted: false,
+            onboardingPosture: .deferred,
+            loc: loc
+        )
+        XCTAssertEqual(deferredActive.statusName, loc.s("status.setupIncomplete"))
+        XCTAssertTrue(deferredActive.needsAttention)
+        XCTAssertEqual(deferredActive.title, " \(loc.s("status.setupIncomplete"))")
+        XCTAssertEqual(deferredActive.toolTip, loc.s("status.tooltip.setupIncomplete.generic"))
+
+        // Secure Input still prioritizes Copy Secret even when onboarding is deferred.
+        let deferredSecure = StatusItemPresentation(
+            display: .secure,
+            snapshot: missingSnapshot,
+            isSecureInputActive: true,
+            urgentInject: false,
+            libraryUnhealthy: false,
+            differentiateWithoutColor: false,
+            highlighted: false,
+            onboardingPosture: .deferred,
+            loc: loc
+        )
+        XCTAssertTrue(deferredSecure.offersCopySecret)
+        XCTAssertEqual(deferredSecure.title, " \(loc.s("menu.copySecret"))")
+    }
 }
