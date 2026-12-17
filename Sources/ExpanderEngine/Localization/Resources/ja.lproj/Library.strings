@@ -907,5 +907,7 @@
 "editor.aliases.chip.help" = "このスニペットのトリガーエイリアスです。クリックすると削除されます。";
 "editor.error.tooManyAliases" = "1 つのスニペットに設定できるトリガーエイリアスは最大 %d 個です。";
 "ax.editor.aliases" = "トリガーエイリアス";
+"ax.editor.aliases.remove" = "トリガーエイリアス「%@」を削除";
+"ax.announce.editor.aliasAdded" = "トリガーエイリアス「%@」を追加しました。";
 "ax.announce.editor.aliasRejected" = "空でないトリガーエイリアスを入力してください。";
 "ax.announce.editor.aliasRemoved" = "トリガーエイリアス「%@」を削除しました。";
