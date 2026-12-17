@@ -596,3 +596,15 @@
 "prefs.general.deliveryRules.forcePlainText.on" = "일반 텍스트 강제";
 "prefs.general.deliveryRules.inheritForcePlainText" = "기본값 사용";
 "prefs.general.deliveryRules.forcePlainText.help" = "마크다운 서식 스니펫을 RTF나 HTML 클립보드 서식 없이 일반 텍스트로 확장하여 손쉬운 사용 및 유니코드 입력 전달을 허용합니다.";
+"prefs.general.deliveryRules.keystrokeDelay" = "키 입력 지연 (ms)";
+"prefs.general.deliveryRules.backspaceDelay" = "백스페이스 지연 (ms)";
+"prefs.general.deliveryRules.appKeystrokeDelay" = "앱 키 입력 지연(밀리초)";
+"prefs.general.deliveryRules.appBackspaceDelay" = "앱 백스페이스 지연(밀리초)";
+"prefs.general.deliveryRules.keystrokeDelay.help" = "이 앱에서 유니코드 키 입력 사이의 지연 시간(0–50 ms)입니다. 비워 두면 기본 프리셋 또는 0 ms를 사용하며, 0을 입력하면 원격 프리셋을 비활성화합니다.";
+"prefs.general.deliveryRules.backspaceDelay.help" = "이 앱에서 트리거 삭제 백스페이스 사이의 지연 시간(0–50 ms)입니다. 비워 두면 기본 프리셋 또는 0 ms를 사용하며, 0을 입력하면 원격 프리셋을 비활성화합니다.";
+"prefs.general.deliveryRules.delayDefaultPlaceholder" = "자동 (0–50)";
+"prefs.general.deliveryRules.delayPresetPlaceholder" = "프리셋 (%d)";
+"prefs.general.deliveryRules.keystrokeDelayValue" = "키 %d ms";
+"prefs.general.deliveryRules.backspaceDelayValue" = "백스페이스 %d ms";
+"prefs.general.deliveryRules.error.invalidKeystrokeDelay" = "키 입력 지연은 0에서 50 ms 사이의 정수로 입력하거나 자동을 사용하려면 비워 두세요.";
+"prefs.general.deliveryRules.error.invalidBackspaceDelay" = "백스페이스 지연은 0에서 50 ms 사이의 정수로 입력하거나 자동을 사용하려면 비워 두세요.";

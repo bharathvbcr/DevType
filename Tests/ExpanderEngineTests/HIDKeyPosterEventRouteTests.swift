@@ -57,13 +57,17 @@ final class HIDKeyPosterEventRouteTests: XCTestCase {
         var allowed = 2
         let partial = expectation(description: "stopped burst")
         var partialPosted = -1
-        hid.sendLeftArrowsAsync(count: 5, shouldContinue: {
-            defer { allowed -= 1 }
-            return allowed > 0
-        }) { posted in
-            partialPosted = posted
-            partial.fulfill()
-        }
+        hid.sendLeftArrowsAsync(
+            count: 5,
+            shouldContinue: {
+                defer { allowed -= 1 }
+                return allowed > 0
+            },
+            completion: { posted in
+                partialPosted = posted
+                partial.fulfill()
+            }
+        )
         wait(for: [partial], timeout: 5)
         XCTAssertEqual(partialPosted, 2)
         XCTAssertEqual(recorder.keyCodes, Array(repeating: kVK_LeftArrow, count: 4))
@@ -119,5 +123,178 @@ final class HIDKeyPosterEventRouteTests: XCTestCase {
         )
         XCTAssertEqual(hid.sendBackspaces(count: 5), 2)
         XCTAssertEqual(recorder.events.count, 4)
+    }
+
+    func testPostUnicodeInsertAsyncZeroDelayRunsSynchronouslyWithZeroScheduling() {
+        let recorder = Recorder()
+        var scheduledDelays: [TimeInterval] = []
+        let hid = HIDKeyPoster(
+            commandEventIO: .init(
+                canPost: { recorder.canPost },
+                post: { recorder.events.append($0) },
+                pause: {},
+                scheduleAfter: { delay, work in
+                    scheduledDelays.append(delay)
+                    work()
+                }
+            ),
+            layout: KeyboardLayoutState(provider: InjectionHarness.NoLayout())
+        )
+
+        var completedPosted = -1
+        hid.postUnicodeInsertAsync([.text("a"), .text("b"), .text("c")], keystrokeDelayMs: 0) { posted in
+            completedPosted = posted
+        }
+        XCTAssertEqual(completedPosted, 3)
+        XCTAssertTrue(scheduledDelays.isEmpty, "Zero-delay Unicode insert must stay synchronous with no scheduling")
+        XCTAssertEqual(recorder.events.count, 6)
+    }
+
+    func testPostUnicodeInsertAsyncSpacesPairsAndStopsImmediatelyWhenContinuationFails() {
+        let recorder = Recorder()
+        var scheduledDelays: [TimeInterval] = []
+        var pendingWork: [() -> Void] = []
+        let hid = HIDKeyPoster(
+            commandEventIO: .init(
+                canPost: { recorder.canPost },
+                post: { recorder.events.append($0) },
+                pause: {},
+                scheduleAfter: { delay, work in
+                    scheduledDelays.append(delay)
+                    pendingWork.append(work)
+                }
+            ),
+            layout: KeyboardLayoutState(provider: InjectionHarness.NoLayout())
+        )
+
+        var completedPosted = -1
+        hid.postUnicodeInsertAsync([.text("a"), .text("b"), .text("c")], keystrokeDelayMs: 12) { posted in
+            completedPosted = posted
+        }
+
+        // First pair posts immediately, then schedules a 12 ms pause before the second pair.
+        XCTAssertEqual(recorder.events.count, 2)
+        XCTAssertEqual(completedPosted, -1)
+        XCTAssertEqual(scheduledDelays.count, 1)
+        XCTAssertEqual(scheduledDelays[0], 0.012, accuracy: 1e-9)
+
+        pendingWork.removeFirst()()
+        XCTAssertEqual(recorder.events.count, 4)
+        XCTAssertEqual(scheduledDelays.count, 2)
+        XCTAssertEqual(scheduledDelays[1], 0.012, accuracy: 1e-9)
+
+        pendingWork.removeFirst()()
+        XCTAssertEqual(recorder.events.count, 6)
+        XCTAssertEqual(completedPosted, 3)
+        XCTAssertEqual(scheduledDelays.count, 2, "No trailing delay after the final key pair")
+        for event in recorder.events {
+            XCTAssertEqual(
+                event.getIntegerValueField(.eventSourceUserData),
+                SyntheticEventMarker.magicUserData
+            )
+        }
+
+        // Stopping mid-burst via shouldContinue halts immediately without posting remaining pairs.
+        recorder.events.removeAll()
+        scheduledDelays.removeAll()
+        pendingWork.removeAll()
+        var keepGoing = true
+        var stoppedPosted = -1
+        hid.postUnicodeInsertAsync(
+            [.text("x"), .text("y"), .text("z")],
+            keystrokeDelayMs: 10,
+            shouldContinue: { keepGoing },
+            completion: { posted in
+                stoppedPosted = posted
+            }
+        )
+        XCTAssertEqual(recorder.events.count, 2)
+        keepGoing = false
+        pendingWork.removeFirst()()
+        XCTAssertEqual(stoppedPosted, 1)
+        XCTAssertEqual(recorder.events.count, 2)
+    }
+
+    func testSendBackspacesAsyncPacingUsesPerPairDelayAndTrailingSettleOnly() {
+        let recorder = Recorder()
+        var scheduledDelays: [TimeInterval] = []
+        let hid = HIDKeyPoster(
+            commandEventIO: .init(
+                canPost: { recorder.canPost },
+                post: { recorder.events.append($0) },
+                pause: {},
+                scheduleAfter: { delay, work in
+                    scheduledDelays.append(delay)
+                    work()
+                }
+            ),
+            layout: KeyboardLayoutState(provider: InjectionHarness.NoLayout())
+        )
+
+        var unpacedOK = false
+        hid.sendBackspacesAsync(
+            count: 3,
+            backspaceDelayMs: 0,
+            shouldContinue: { true },
+            completion: { erased in
+                unpacedOK = erased
+            }
+        )
+        XCTAssertTrue(unpacedOK)
+        XCTAssertEqual(scheduledDelays.count, 1)
+        XCTAssertEqual(
+            scheduledDelays[0],
+            3.0 * InjectTiming.backspacePerKeyDelay + InjectTiming.backspaceTrailingDelay,
+            accuracy: 1e-9
+        )
+
+        recorder.events.removeAll()
+        scheduledDelays.removeAll()
+        var pacedOK = false
+        hid.sendBackspacesAsync(
+            count: 3,
+            backspaceDelayMs: 15,
+            shouldContinue: { true },
+            completion: { erased in
+                pacedOK = erased
+            }
+        )
+        XCTAssertTrue(pacedOK)
+        XCTAssertEqual(recorder.keyCodes, Array(repeating: kVK_Delete, count: 6))
+        XCTAssertEqual(scheduledDelays.count, 3)
+        XCTAssertEqual(scheduledDelays[0], 0.015, accuracy: 1e-9)
+        XCTAssertEqual(scheduledDelays[1], 0.015, accuracy: 1e-9)
+        XCTAssertEqual(scheduledDelays[2], InjectTiming.backspaceTrailingDelay, accuracy: 1e-9)
+
+        // Revoking Post Events mid-burst stops immediately and reports incomplete erase.
+        recorder.events.removeAll()
+        scheduledDelays.removeAll()
+        var postedPairs = 0
+        var revokedResult: Bool?
+        let revokingHID = HIDKeyPoster(
+            commandEventIO: .init(
+                canPost: { postedPairs < 1 },
+                post: { event in
+                    recorder.events.append(event)
+                    if event.type == .keyUp { postedPairs += 1 }
+                },
+                pause: {},
+                scheduleAfter: { delay, work in
+                    scheduledDelays.append(delay)
+                    work()
+                }
+            ),
+            layout: KeyboardLayoutState(provider: InjectionHarness.NoLayout())
+        )
+        revokingHID.sendBackspacesAsync(
+            count: 3,
+            backspaceDelayMs: 10,
+            shouldContinue: { true },
+            completion: { erased in
+                revokedResult = erased
+            }
+        )
+        XCTAssertEqual(revokedResult, false)
+        XCTAssertEqual(recorder.events.count, 2)
     }
 }
