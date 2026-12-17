@@ -88,11 +88,15 @@ final class InlineSpeechPlaybackTests: XCTestCase {
     private func makeSpeechController(
         backend: InlineSpeechTestBackend,
         hud: VoiceHUDPanel? = nil,
-        isEnabled: Bool = true
+        isEnabled: Bool = true,
+        speechRenderer: SnippetSpeechRenderer? = nil,
+        snippetLookup: (@Sendable (String) -> String?)? = nil
     ) -> VoiceSpeechController {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            speechRenderer: speechRenderer,
+            snippetLookup: snippetLookup,
             isEnabledProvider: { isEnabled },
             preferredLanguageProvider: { "en-US" }
         )
@@ -346,6 +350,52 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         XCTAssertTrue(inspector.speechControlBar.isHidden)
         XCTAssertTrue(inspector.followAlongLabel.isHidden)
         XCTAssertNil(inspector.speechSession.highlighter.highlightedRange)
+    }
+
+    func testSnippetInspectorUnsavedDraftRoutesThroughSnippetSpeechRenderer() {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let labels = SpeechMacroRenderer.Labels(
+            clipboard: "クリップボード",
+            selection: "選択テキスト"
+        )
+        let renderer = SnippetSpeechRenderer(
+            macroRenderer: SpeechMacroRenderer(labels: labels)
+        )
+        let controller = makeSpeechController(
+            backend: backend,
+            speechRenderer: renderer,
+            snippetLookup: { abbreviation in
+                abbreviation == "sig" ? "Best regards from DevType" : nil
+            }
+        )
+        let inspector = SnippetInspectorPaneController(loc: .shared, speechController: controller)
+        _ = inspector.view
+
+        let snippet = SnippetModel(title: "Signoff", triggerKeyword: ";intro", replacementText: "Saved body")
+        inspector.display(.single(.init(snippet: snippet, groupName: "General", groupID: nil)))
+
+        inspector.bodyTextView.string = "Intro %snippet:sig% with %clipboard and %selection"
+        inspector.textDidChange(Notification(name: NSText.didChangeNotification, object: inspector.bodyTextView))
+
+        XCTAssertTrue(inspector.hasUnsavedChanges)
+        XCTAssertEqual(inspector.baselineContext?.snippet.replacementText, "Saved body")
+        XCTAssertEqual(inspector.macroPreviewText, "Intro [sig] with [clipboard] and [selection]")
+
+        XCTAssertTrue(inspector.startSpeechPlaybackIfEligible())
+        waitForCondition { backend.spokenTexts.count == 1 }
+        guard let spoken = backend.spokenTexts.first else {
+            return XCTFail("Expected backend to receive spoken draft text")
+        }
+
+        XCTAssertEqual(
+            spoken,
+            "Intro Best regards from DevType with クリップボード and 選択テキスト"
+        )
+        XCTAssertFalse(spoken.contains("[sig]"))
+        XCTAssertFalse(spoken.contains("[clipboard]"))
+        XCTAssertFalse(spoken.contains("[selection]"))
+        XCTAssertEqual(inspector.baselineContext?.snippet.replacementText, "Saved body")
     }
 
     // MARK: - Surface 3: AIPreviewPanel
