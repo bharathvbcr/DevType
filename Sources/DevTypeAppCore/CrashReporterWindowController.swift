@@ -56,6 +56,7 @@ final class CrashReporterWindowController: AccessibleWindowController {
     private(set) var options: CrashBundleOptions
     private let diagnosticReportsDirectory: URL?
     private let onDismiss: (UUID) -> Void
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let loc = LocalizationManager.shared
 
     private var cachedContext: DiagnosticReport.Context?
@@ -108,10 +109,12 @@ final class CrashReporterWindowController: AccessibleWindowController {
         incident: CrashIncidentRecord,
         diagnosticReportsDirectory: URL? = nil,
         loadPreviewImmediately: Bool = true,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onDismiss: @escaping (UUID) -> Void = { _ in }
     ) {
         self.incident = incident
         self.diagnosticReportsDirectory = diagnosticReportsDirectory
+        self.announcementCoordinator = announcementCoordinator
         self.onDismiss = onDismiss
 
         let ipsStatus = CrashBundleExporter.inspectIPSAttachment(
@@ -689,11 +692,19 @@ final class CrashReporterWindowController: AccessibleWindowController {
         }
     }
 
-    private func performExport(to destinationURL: URL) {
+    func performExport(to destinationURL: URL) {
         isExporting = true
-        exportButton?.isEnabled = false
-        statusLabel?.stringValue = loc.s("crash.status.exporting")
+        if let exportButton {
+            setControlEnabled(exportButton, isEnabled: false)
+        }
+        let exportingMessage = loc.s("crash.status.exporting")
+        statusLabel?.stringValue = exportingMessage
         statusLabel?.textColor = DevTypeTheme.textSecondary
+        announcementCoordinator.announceImmediate(
+            exportingMessage,
+            priority: .medium,
+            deduplicate: false
+        )
 
         CrashBundleExporter.exportBundleAsync(
             incident: incident,
@@ -703,23 +714,39 @@ final class CrashReporterWindowController: AccessibleWindowController {
         ) { [weak self] result in
             guard let self else { return }
             self.isExporting = false
-            self.exportButton?.isEnabled = true
+            if let exportButton = self.exportButton {
+                self.setControlEnabled(exportButton, isEnabled: true)
+            }
 
             switch result {
             case .success(let exported):
                 self.exportedBundleURL = exported.destinationURL
-                self.revealButton?.isEnabled = true
-                self.statusLabel?.stringValue = self.loc.s(
+                if let revealButton = self.revealButton {
+                    self.setControlEnabled(revealButton, isEnabled: true)
+                }
+                let exportedMessage = self.loc.s(
                     "crash.status.exported",
                     exported.destinationURL.lastPathComponent
                 )
+                self.statusLabel?.stringValue = exportedMessage
                 self.statusLabel?.textColor = DevTypeTheme.statusGreen
+                self.announcementCoordinator.announceImmediate(
+                    exportedMessage,
+                    priority: .medium,
+                    deduplicate: false
+                )
                 DevTypeLog.app.info(
                     "[Diagnostics] exported crash bundle entries=\(exported.entryNames.count, privacy: .public) ipsIncluded=\(exported.ipsIncluded, privacy: .public) bytes=\(exported.totalBytes, privacy: .public)"
                 )
             case .failure(let error):
-                self.statusLabel?.stringValue = self.loc.s("crash.status.exportFailed")
+                let failedMessage = self.loc.s("crash.status.exportFailed")
+                self.statusLabel?.stringValue = failedMessage
                 self.statusLabel?.textColor = DevTypeTheme.accentBright
+                self.announcementCoordinator.announceImmediate(
+                    failedMessage,
+                    priority: .high,
+                    deduplicate: false
+                )
                 DevTypeLog.app.error(
                     "[Diagnostics] crash bundle export failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
                 )
@@ -746,6 +773,7 @@ final class CrashReporterWindowController: AccessibleWindowController {
     }
 
     @objc private func windowWillCloseNotification(_ notification: Notification) {
+        announcementCoordinator.reset(clearHistory: false)
         notifyDismissalOnce()
     }
 
