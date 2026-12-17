@@ -149,7 +149,8 @@
 "alert.openAtLogin.title" = "Open at Login";
 "alert.openAtLogin.message" = "Could not update the login item: %@\n\nOpen at Login requires the packaged DevType.app bundle.";
 "alert.secureInput.title" = "Secure Input Diagnosis";
-"alert.secureInput.enabled" = "Secure Input is currently ENABLED by macOS. Expansions are muted until the lock is released.\n\nmacOS 27+ removed the private Secure Input PID API, so DevType cannot identify the holding process.\n\nFrontmost app (context only — NOT the lock holder):\n• Name: %@\n• PID: %@\n• Path: %@\n\nLeave password or secure fields to release the lock.";
+"alert.secureInput.enabledWithHolder" = "Secure Input is currently ENABLED by macOS. Expansions are muted until the lock is released.\n\nProcess holding Secure Input:\n• Name: %@\n• PID: %@\n• Path: %@\n\nLeave password or secure fields in this process, or quit and relaunch it if Secure Input is stuck.";
+"alert.secureInput.enabled" = "Secure Input is currently ENABLED by macOS. Expansions are muted until the lock is released.\n\nmacOS did not report which process holds Secure Input.\n\nFrontmost app (context only — may NOT be the lock holder):\n• Name: %@\n• PID: %@\n• Path: %@\n\nLeave password or secure fields to release the lock.";
 "alert.secureInput.disabled" = "Secure Input is currently DISABLED. Keyboard expansion is functioning normally.";
 "alert.secureInput.unknown" = "Unknown";
 "alert.muteFrontmost.failed.title" = "Mute Frontmost App";
