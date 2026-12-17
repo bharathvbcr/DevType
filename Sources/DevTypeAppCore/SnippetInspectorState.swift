@@ -82,17 +82,43 @@ struct SnippetInspectorDraft: Equatable {
     var title: String
     var triggerKeyword: String
     var replacementText: String
+    var attributedDocument: NSAttributedString?
+    var rtfdData: Data?
 
-    init(title: String, triggerKeyword: String, replacementText: String) {
+    init(
+        title: String,
+        triggerKeyword: String,
+        replacementText: String,
+        attributedDocument: NSAttributedString? = nil,
+        rtfdData: Data? = nil
+    ) {
         self.title = title
         self.triggerKeyword = triggerKeyword
         self.replacementText = replacementText
+        self.attributedDocument = attributedDocument
+        self.rtfdData = rtfdData
     }
 
-    init(snippet: SnippetModel) {
+    init(
+        snippet: SnippetModel,
+        attributedDocument: NSAttributedString? = nil,
+        rtfdData: Data? = nil
+    ) {
         self.title = snippet.title
         self.triggerKeyword = snippet.triggerKeyword
         self.replacementText = snippet.replacementText
+        self.attributedDocument = attributedDocument
+        self.rtfdData = rtfdData
+    }
+
+    /// Serializes `attributedString` to `.rtfd` data for dirty detection, matching
+    /// `SnippetEditorController.currentRTFDDataForDirtyCheck()`.
+    static func rtfdData(from attributedString: NSAttributedString) -> Data? {
+        let fullRange = NSRange(location: 0, length: attributedString.length)
+        return try? attributedString.data(
+            from: fullRange,
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
+        )
     }
 
     func trimmedTrigger() -> String {
@@ -103,21 +129,56 @@ struct SnippetInspectorDraft: Equatable {
         title.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func hasChanges(comparedTo baseline: SnippetModel) -> Bool {
-        title != baseline.title
-            || triggerKeyword != baseline.triggerKeyword
-            || replacementText != baseline.replacementText
+    func hasChanges(
+        comparedTo baseline: SnippetModel,
+        baselineRTFDData: Data? = nil,
+        rtfdLoadFailed: Bool = false
+    ) -> Bool {
+        if title != baseline.title || triggerKeyword != baseline.triggerKeyword {
+            return true
+        }
+        if baseline.isRTFDFormatted {
+            if rtfdLoadFailed {
+                return false
+            }
+            if let baselineRTFDData, let rtfdData {
+                return rtfdData != baselineRTFDData
+            }
+            if baselineRTFDData != nil || rtfdData != nil {
+                return true
+            }
+        }
+        return replacementText != baseline.replacementText
     }
 
     /// Produces an updated copy of `baseline` applying this draft's title, trigger, and body.
-    func applying(to baseline: SnippetModel, loc: LocalizationManager = .shared) -> SnippetModel {
+    func applying(
+        to baseline: SnippetModel,
+        rtfdPlan: SnippetEditorController.RTFDSavePlan? = nil,
+        rtfdLoadFailed: Bool = false,
+        loc: LocalizationManager = .shared
+    ) -> SnippetModel {
         var updated = baseline
+        let effectiveReplacement: String
+        if baseline.isRTFDFormatted {
+            if case .reuseExisting(let path) = rtfdPlan {
+                updated.rtfdPath = path
+                effectiveReplacement = rtfdLoadFailed ? baseline.replacementText : replacementText
+            } else if rtfdLoadFailed {
+                effectiveReplacement = baseline.replacementText
+            } else {
+                effectiveReplacement = attributedDocument.map(RTFDRichTextCompiler.plainTextFallback(from:))
+                    ?? replacementText
+            }
+        } else {
+            effectiveReplacement = replacementText
+        }
         let cleanTitle = trimmedTitle()
         updated.title = cleanTitle.isEmpty
-            ? SnippetEditorSheet.derivedTitle(from: replacementText, localization: loc)
+            ? SnippetEditorSheet.derivedTitle(from: effectiveReplacement, localization: loc)
             : cleanTitle
         updated.triggerKeyword = trimmedTrigger()
-        updated.replacementText = replacementText
+        updated.replacementText = effectiveReplacement
         updated.updatedAt = Date()
         return updated
     }
@@ -202,7 +263,14 @@ enum SnippetInspectorValidator {
         }
 
         if bodyIssue == nil {
-            if draft.replacementText.isEmpty {
+            let isUnloadedRTFD = baseline.isRTFDFormatted && draft.attributedDocument == nil
+            let hasBodyContent: Bool
+            if let attributed = draft.attributedDocument {
+                hasBodyContent = attributed.length > 0
+            } else {
+                hasBodyContent = !draft.replacementText.isEmpty || isUnloadedRTFD
+            }
+            if !hasBodyContent {
                 bodyIssue = .emptyReplacement
             } else if ScriptMacroExtractor.containsExecutableMacros(draft.replacementText) {
                 bodyIssue = .requiresAdvancedEditorForScripts
