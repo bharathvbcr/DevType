@@ -331,10 +331,12 @@
 "recovery.guidance.allGood" = "準備完了です — %@ でテキスト展開が有効です。";
 "recovery.summary.degraded" = "タップ動作中 · 挿入が縮退 · エンジン: %@";
 "recovery.summary.tapCreateFailed" = "受信+AX 許可済み · タップ作成失敗 · エンジン: %@";
+"recovery.summary.skippedInputMonitoring" = "アクセシビリティ許可済み · 入力監視が未許可 · エンジン: %@";
 "recovery.summary.missing" = "%@ · タップ %@ · エンジン: %@";
 "recovery.suffix.listenAXRequired" = " · イベントタップには受信+AX が必要";
 "recovery.suffix.axReset" = " · アクセシビリティがリセットされました";
 "recovery.suffix.identityChanged" = " · バイナリ識別情報が変わりました";
+"recovery.guidance.skippedInputMonitoring" = "アクセシビリティが有効なため、インライン検索とホットキーは使用できます。自動トリガー展開を有効にするには、上の「入力監視」の横にある「リクエスト」をクリックしてください。";
 "recovery.guidance.finishGranting" = "上に残っている権限を許可してください。";
 "recovery.guidance.siblings" = "設定のトグルが %@ に適用されるよう、他の DevType のコピー（特に .build）を終了してください。";
 "recovery.tap.running" = "動作中";
