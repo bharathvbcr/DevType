@@ -405,6 +405,10 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
             LocalizationManager.shared.s("prefs.voice.speech.voice")
         )
         XCTAssertEqual(
+            controller.voiceSpeechScopeControl.accessibilityLabel(),
+            LocalizationManager.shared.s("prefs.voice.speech.scope")
+        )
+        XCTAssertEqual(
             controller.voiceSpeechAutoDetectLanguageSwitch.accessibilityLabel(),
             LocalizationManager.shared.s("prefs.voice.speech.autoDetectLanguage")
         )
@@ -763,7 +767,11 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
             "prefs.voice.speech.voice",
             "prefs.voice.speech.voice.systemDefault",
             "prefs.voice.speech.voice.unavailableItem",
+            "prefs.voice.speech.scope",
+            "prefs.voice.speech.scope.allMacs",
+            "prefs.voice.speech.scope.thisMacOnly",
             "prefs.voice.speech.unavailable.notice",
+            "prefs.voice.speech.unavailable.localNotice",
             "prefs.voice.speech.unavailable.useLocalDefault",
             "prefs.voice.speech.unavailable.switchAllMacs",
             "prefs.voice.speech.localOverride.notice",
@@ -2181,6 +2189,272 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
                 controller.voiceSpeechLocalOverrideLabel.stringValue,
                 loc.s("prefs.voice.speech.localOverride.noticeWithSynced", "Ava")
             )
+        }
+    }
+
+    func testVoiceScopeToggleCreatesLocalOverrideWithoutMutatingSyncedVoiceOrPostingNotification() {
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.en-US.Samantha"
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        XCTAssertEqual(controller.voiceSpeechScopeControl.selectedSegment, SpeechVoiceScope.allMacs.rawValue)
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Switching to This Mac Only initializes localSpeechVoiceOverride from the installed synced voice
+        // without modifying speechVoiceIdentifier or posting .devTypePreferencesChanged.
+        controller.voiceSpeechScopeControl.selectedSegment = SpeechVoiceScope.thisMacOnly.rawValue
+        controller.voiceSpeechScopeControlChanged(controller.voiceSpeechScopeControl)
+
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .voice("com.apple.voice.en-US.Samantha"))
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.en-US.Samantha")
+        XCTAssertEqual(notificationCount, 0)
+        XCTAssertEqual(controller.voiceSpeechScopeControl.selectedSegment, SpeechVoiceScope.thisMacOnly.rawValue)
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? String,
+            "com.apple.voice.en-US.Samantha"
+        )
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertFalse(controller.voiceSpeechLocalOverrideContainer.isHidden)
+
+        // Picking a new voice while This Mac Only is selected updates only localSpeechVoiceOverride.
+        controller.voiceSpeechVoicePopup.selectItem(at: 2) // Kyoko
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .voice("com.apple.voice.ja-JP.Kyoko"))
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.en-US.Samantha")
+        XCTAssertEqual(notificationCount, 0)
+        XCTAssertEqual(controller.voiceSpeechScopeControl.selectedSegment, SpeechVoiceScope.thisMacOnly.rawValue)
+
+        // Switching back to All Macs clears localSpeechVoiceOverride and restores the synced voice.
+        controller.voiceSpeechScopeControl.selectedSegment = SpeechVoiceScope.allMacs.rawValue
+        controller.voiceSpeechScopeControlChanged(controller.voiceSpeechScopeControl)
+
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.en-US.Samantha")
+        XCTAssertEqual(notificationCount, 0)
+        XCTAssertEqual(controller.voiceSpeechScopeControl.selectedSegment, SpeechVoiceScope.allMacs.rawValue)
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? String,
+            "com.apple.voice.en-US.Samantha"
+        )
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+    }
+
+    func testVoiceScopeToggleFromSystemDefaultInitializesLocalSystemDefaultAndRestoresCleanly() {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        controller.voiceSpeechScopeControl.selectedSegment = SpeechVoiceScope.thisMacOnly.rawValue
+        controller.voiceSpeechScopeControlChanged(controller.voiceSpeechScopeControl)
+
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .systemDefault)
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertEqual(notificationCount, 0)
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertFalse(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertEqual(
+            controller.voiceSpeechLocalOverrideLabel.stringValue,
+            LocalizationManager.shared.s("prefs.voice.speech.localOverride.notice")
+        )
+
+        controller.voiceSpeechScopeControl.selectedSegment = SpeechVoiceScope.allMacs.rawValue
+        controller.voiceSpeechScopeControlChanged(controller.voiceSpeechScopeControl)
+
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertEqual(notificationCount, 0)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+    }
+
+    func testUninstalledLocalOverrideShowsOrangeWarningBannerAndRecoveryActions() throws {
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.ja-JP.Kyoko"
+        VoicePreferences.localSpeechVoiceOverride = .voice("com.apple.voice.removed.LocalGhost")
+
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        let loc = LocalizationManager.shared
+        let useLocalButton = try XCTUnwrap(controller.voiceSpeechUseLocalDefaultButton)
+        let switchAllButton = try XCTUnwrap(controller.voiceSpeechSwitchAllMacsDefaultButton)
+        let followSyncedButton = try XCTUnwrap(controller.voiceSpeechUnavailableFollowSyncedButton)
+
+        XCTAssertEqual(controller.voiceSpeechScopeControl.selectedSegment, SpeechVoiceScope.thisMacOnly.rawValue)
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? UnavailableSpeechVoiceMarker,
+            UnavailableSpeechVoiceMarker(identifier: "com.apple.voice.removed.LocalGhost")
+        )
+        XCTAssertFalse(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertEqual(
+            controller.voiceSpeechUnavailableLabel.stringValue,
+            loc.s("prefs.voice.speech.unavailable.localNotice", "LocalGhost")
+        )
+        XCTAssertEqual(controller.voiceSpeechUnavailableLabel.toolTip, "com.apple.voice.removed.LocalGhost")
+        XCTAssertFalse(useLocalButton.isHidden)
+        XCTAssertTrue(switchAllButton.isHidden)
+        XCTAssertFalse(followSyncedButton.isHidden)
+
+        // Preview falls back to System Default when the local override voice is missing.
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 1)
+        XCTAssertNil(mock.spokenUtterances.first?.configuration.voiceIdentifier)
+        controller.stopSpeechPreview()
+
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Recovery 1: Use System Default on This Mac sets .systemDefault without touching synced voice.
+        controller.voiceSpeechUseLocalDefaultButtonTapped()
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .systemDefault)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.ja-JP.Kyoko")
+        XCTAssertEqual(notificationCount, 0)
+        XCTAssertEqual(controller.voiceSpeechScopeControl.selectedSegment, SpeechVoiceScope.thisMacOnly.rawValue)
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertFalse(controller.voiceSpeechLocalOverrideContainer.isHidden)
+
+        // Recovery 2: Follow Synced Voice clears localSpeechVoiceOverride and restores the synced voice.
+        VoicePreferences.localSpeechVoiceOverride = .voice("com.apple.voice.removed.LocalGhost")
+        controller.reload()
+        XCTAssertFalse(controller.voiceSpeechUnavailableContainer.isHidden)
+
+        controller.voiceSpeechClearLocalOverrideButtonTapped()
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.ja-JP.Kyoko")
+        XCTAssertEqual(notificationCount, 0)
+        XCTAssertEqual(controller.voiceSpeechScopeControl.selectedSegment, SpeechVoiceScope.allMacs.rawValue)
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? String,
+            "com.apple.voice.ja-JP.Kyoko"
+        )
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+
+        // Recovery 3: Picking an installed voice updates only localSpeechVoiceOverride.
+        VoicePreferences.localSpeechVoiceOverride = .voice("com.apple.voice.removed.LocalGhost")
+        controller.reload()
+        XCTAssertFalse(controller.voiceSpeechUnavailableContainer.isHidden)
+
+        controller.voiceSpeechVoicePopup.selectItem(at: 1) // Samantha
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .voice("com.apple.voice.en-US.Samantha"))
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.ja-JP.Kyoko")
+        XCTAssertEqual(notificationCount, 0)
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertFalse(controller.voiceSpeechLocalOverrideContainer.isHidden)
+    }
+
+    func testUninstalledLocalOverrideFollowSyncedVoiceRevealsMissingSyncedVoiceBanner() throws {
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.removed.SyncedGhost"
+        VoicePreferences.localSpeechVoiceOverride = .voice("com.apple.voice.removed.LocalGhost")
+
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        let loc = LocalizationManager.shared
+        let useLocalButton = try XCTUnwrap(controller.voiceSpeechUseLocalDefaultButton)
+        let switchAllButton = try XCTUnwrap(controller.voiceSpeechSwitchAllMacsDefaultButton)
+        let followSyncedButton = try XCTUnwrap(controller.voiceSpeechUnavailableFollowSyncedButton)
+
+        XCTAssertEqual(controller.voiceSpeechScopeControl.selectedSegment, SpeechVoiceScope.thisMacOnly.rawValue)
+        XCTAssertEqual(
+            controller.voiceSpeechUnavailableLabel.stringValue,
+            loc.s("prefs.voice.speech.unavailable.localNotice", "LocalGhost")
+        )
+        XCTAssertFalse(useLocalButton.isHidden)
+        XCTAssertTrue(switchAllButton.isHidden)
+        XCTAssertFalse(followSyncedButton.isHidden)
+
+        controller.voiceSpeechClearLocalOverrideButtonTapped()
+
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.removed.SyncedGhost")
+        XCTAssertEqual(controller.voiceSpeechScopeControl.selectedSegment, SpeechVoiceScope.allMacs.rawValue)
+        XCTAssertFalse(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertEqual(
+            controller.voiceSpeechUnavailableLabel.stringValue,
+            loc.s("prefs.voice.speech.unavailable.notice", "SyncedGhost")
+        )
+        XCTAssertFalse(useLocalButton.isHidden)
+        XCTAssertFalse(switchAllButton.isHidden)
+        XCTAssertTrue(followSyncedButton.isHidden)
+    }
+
+    func testVoiceScopeAndMissingLocalOverrideLocalizationAcrossEnglishJapaneseAndKorean() throws {
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            let loc = LocalizationManager.shared
+            let mock = MockSpeechSynthesizer()
+            let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+            _ = controller.view
+
+            VoicePreferences.resetAllForTesting()
+            VoicePreferences.speechVoiceIdentifier = "com.apple.voice.en-US.Samantha"
+            VoicePreferences.localSpeechVoiceOverride = .voice("com.apple.voice.removed.LocalGhost")
+            controller.reload()
+
+            let useLocalButton = try XCTUnwrap(controller.voiceSpeechUseLocalDefaultButton)
+            let switchAllButton = try XCTUnwrap(controller.voiceSpeechSwitchAllMacsDefaultButton)
+            let followSyncedButton = try XCTUnwrap(controller.voiceSpeechUnavailableFollowSyncedButton)
+
+            XCTAssertEqual(controller.voiceSpeechScopeControl.accessibilityLabel(), loc.s("prefs.voice.speech.scope"))
+            XCTAssertEqual(
+                controller.voiceSpeechScopeControl.label(forSegment: SpeechVoiceScope.allMacs.rawValue),
+                loc.s("prefs.voice.speech.scope.allMacs")
+            )
+            XCTAssertEqual(
+                controller.voiceSpeechScopeControl.label(forSegment: SpeechVoiceScope.thisMacOnly.rawValue),
+                loc.s("prefs.voice.speech.scope.thisMacOnly")
+            )
+            XCTAssertEqual(
+                controller.voiceSpeechUnavailableLabel.stringValue,
+                loc.s("prefs.voice.speech.unavailable.localNotice", "LocalGhost")
+            )
+            XCTAssertEqual(followSyncedButton.title, loc.s("prefs.voice.speech.localOverride.clear"))
+            XCTAssertEqual(followSyncedButton.accessibilityLabel(), loc.s("prefs.voice.speech.localOverride.clear"))
+            XCTAssertFalse(useLocalButton.isHidden)
+            XCTAssertTrue(switchAllButton.isHidden)
+            XCTAssertFalse(followSyncedButton.isHidden)
         }
     }
 }

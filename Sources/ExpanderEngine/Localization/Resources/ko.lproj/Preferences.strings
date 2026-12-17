@@ -464,7 +464,11 @@
 "prefs.voice.speech.voice" = "음성";
 "prefs.voice.speech.voice.systemDefault" = "시스템 기본값";
 "prefs.voice.speech.voice.unavailableItem" = "%@ (설치되지 않음)";
+"prefs.voice.speech.scope" = "음성 적용 범위";
+"prefs.voice.speech.scope.allMacs" = "모든 Mac";
+"prefs.voice.speech.scope.thisMacOnly" = "이 Mac만";
 "prefs.voice.speech.unavailable.notice" = "동기화된 음성 ‘%@’이(가) 이 Mac에 설치되어 있지 않습니다. 로컬 음성을 선택하거나 모든 Mac을 전환할 때까지 시스템 기본값으로 재생됩니다.";
+"prefs.voice.speech.unavailable.localNotice" = "로컬 음성 ‘%@’이(가) 이 Mac에 설치되어 있지 않습니다. 설치된 음성을 선택하거나 이 Mac에서 시스템 기본값을 사용하거나 동기화된 음성을 따를 때까지 시스템 기본값으로 재생됩니다.";
 "prefs.voice.speech.unavailable.useLocalDefault" = "이 Mac에서 시스템 기본값 사용";
 "prefs.voice.speech.unavailable.switchAllMacs" = "모든 Mac을 시스템 기본값으로 전환";
 "prefs.voice.speech.localOverride.notice" = "이 Mac에서 로컬 음성 재정의를 사용 중입니다.";
