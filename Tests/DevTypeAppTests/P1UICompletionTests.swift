@@ -49,6 +49,7 @@ final class P1UICompletionTests: XCTestCase {
             XCTAssertEqual(
                 Set(utilityOverflow.itemTitles.dropFirst()),
                 Set([
+                    loc.s("manager.bulk.findReplace"),
                     loc.s("manager.import"),
                     loc.s("import.source.macOSTextReplacements"),
                     loc.s("manager.export"),
@@ -74,6 +75,7 @@ final class P1UICompletionTests: XCTestCase {
                     loc.s("manager.bulk.moveToGroup"),
                     loc.s("manager.bulk.duplicate"),
                     loc.s("manager.bulk.prefixSuffix"),
+                    loc.s("manager.bulk.findReplace"),
                     loc.s("manager.bulk.export")
                 ])
             )
