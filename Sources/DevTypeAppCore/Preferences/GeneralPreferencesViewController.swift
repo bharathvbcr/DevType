@@ -33,7 +33,15 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     private var verifiedBackup: PreviousBackupInfo?
     private var backupRefreshTask: Task<Void, Never>?
     private let operationCenter: AsyncOperationCenter
+    private let appMuteStore: AppMuteStore
     private let languagePopup = DevTypeTheme.makePopUpButton()
+    let appFilterModeControl: NSSegmentedControl
+    private let appAccessHintLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textTertiary,
+        wrapping: true
+    )
     let mutedAppsEditor: AppListEditorView
     let deliveryRulesEditor: DeliveryRulesEditorView
 
@@ -41,11 +49,22 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
 
     init(
         operationCenter: AsyncOperationCenter = .shared,
+        appMuteStore: AppMuteStore = .shared,
         policyStore: AppInjectionPolicyStore = .shared,
         timingStore: InjectTimingStore = .shared
     ) {
         self.operationCenter = operationCenter
+        self.appMuteStore = appMuteStore
         let loc = LocalizationManager.shared
+        appFilterModeControl = NSSegmentedControl(
+            labels: [
+                loc.s("prefs.general.appFilterMode.denylist"),
+                loc.s("prefs.general.appFilterMode.allowlist")
+            ],
+            trackingMode: .selectOne,
+            target: nil,
+            action: nil
+        )
         deliveryRulesEditor = DeliveryRulesEditorView(
             policyStore: policyStore,
             timingStore: timingStore
@@ -68,19 +87,21 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         )
         super.init()
         mutedAppsEditor.onAdd = { [weak self] bundleIDs in
+            guard let self else { return }
             for bundleID in bundleIDs {
-                AppMuteStore.shared.mute(bundleID)
+                self.appMuteStore.addListed(bundleID)
                 DevTypeLog.app.info(
-                    "[Prefs] muted \(DevTypeLog.boundedPublicIdentifier(bundleID, label: "bundleID"), privacy: .public)"
+                    "[Prefs] added app rule for \(DevTypeLog.boundedPublicIdentifier(bundleID, label: "bundleID"), privacy: .public)"
                 )
             }
-            self?.reload()
+            self.reload()
         }
         mutedAppsEditor.onRemove = { [weak self] bundleIDs in
+            guard let self else { return }
             for bundleID in bundleIDs {
-                AppMuteStore.shared.unmute(bundleID)
+                self.appMuteStore.removeListed(bundleID)
             }
-            self?.reload()
+            self.reload()
         }
         updateStatusObserver = NotificationCenter.default.addObserver(
             forName: UpdatePreferences.didChangeNotification,
@@ -178,17 +199,24 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         languageNote.translatesAutoresizingMaskIntoConstraints = false
         stackInCard(languageCard, views: [languagePopup, languageNote])
 
-        // Muted apps (§4.8: replaces the index-arithmetic alert)
+        // Muted / allowed apps (§4.8: replaces the index-arithmetic alert)
         let mutedCard = makeCard(title: loc.s("prefs.general.mutedApps"), symbol: "speaker.slash.fill")
-        let mutedHint = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.mutedApps.hint"),
-            style: .micro,
-            color: DevTypeTheme.textTertiary,
-            wrapping: true
+        appFilterModeControl.translatesAutoresizingMaskIntoConstraints = false
+        appFilterModeControl.target = self
+        appFilterModeControl.action = #selector(appFilterModeChanged)
+        appFilterModeControl.setAccessibilityLabel(loc.s("prefs.general.appFilterMode"))
+        let appFilterModeRow = makeLabeledControlRow(
+            title: loc.s("prefs.general.appFilterMode"),
+            control: appFilterModeControl
         )
-        mutedHint.translatesAutoresizingMaskIntoConstraints = false
+        appAccessHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        appAccessHintLabel.stringValue = loc.s(
+            appMuteStore.mode == .allowlist
+                ? "prefs.general.allowlistApps.hint"
+                : "prefs.general.mutedApps.hint"
+        )
 
-        stackInCard(mutedCard, views: [mutedHint, mutedAppsEditor])
+        stackInCard(mutedCard, views: [appFilterModeRow, appAccessHintLabel, mutedAppsEditor])
 
         // Per-app injection delivery rules (backend + custom paste shortcut)
         let deliveryRulesCard = makeCard(
@@ -316,9 +344,22 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         where language.rawValue == current {
             languagePopup.selectItem(at: index)
         }
-        mutedAppsEditor.setItems(AppMuteStore.shared.allMuted().sorted())
+        let filterMode = appMuteStore.mode
+        appFilterModeControl.selectedSegment = filterMode == .allowlist ? 1 : 0
+        appAccessHintLabel.stringValue = loc.s(
+            filterMode == .allowlist
+                ? "prefs.general.allowlistApps.hint"
+                : "prefs.general.mutedApps.hint"
+        )
+        mutedAppsEditor.setItems(appMuteStore.allMuted().sorted())
         mutedAppsEditor.refreshQuickAction()
         deliveryRulesEditor.reload()
+    }
+
+    @objc func appFilterModeChanged() {
+        let mode: AppMuteFilterMode = appFilterModeControl.selectedSegment == 1 ? .allowlist : .denylist
+        appMuteStore.setMode(mode)
+        reload()
     }
 
     override var refreshesOnSelect: Bool { true }

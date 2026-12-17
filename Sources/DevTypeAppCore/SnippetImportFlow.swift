@@ -370,6 +370,9 @@ enum SnippetImportFlow {
 
         if plan.hasMutedAppsSidecar, let mutedApps = plan.mutedApps {
             if plan.restoreMutedApps {
+                if let filterMode = plan.mutedAppsFilterMode {
+                    muteStore.setMode(filterMode)
+                }
                 let mergedCount = muteStore.merge(mutedApps)
                 if mergedCount > 0 {
                     notes.append(.mutedAppsRestored(mergedCount))

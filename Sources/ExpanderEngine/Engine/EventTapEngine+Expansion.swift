@@ -28,7 +28,9 @@ extension EventTapEngine {
         /// verified on `processingQueue` before erasing any text.
         pendingURLContext: FrontmostContext? = nil,
         /// Monotonic timestamp stamped when the tap callback matched the trigger.
-        tapMatchedAt: TimeInterval? = nil
+        tapMatchedAt: TimeInterval? = nil,
+        /// Effective delimiter mode after applying any per-app `ExpansionPolicy` override.
+        effectiveDelimiterMode: ExpansionDelimiterMode? = nil
     ) {
         let env = expansionEnvironment
         let trace = ExpansionTraceRecorder(
@@ -303,7 +305,8 @@ extension EventTapEngine {
                                             erasePlan: erasePlan,
                                             quiescence: postPanel,
                                             armedFocusPID: armedFocusPID,
-                                            textSuffix: textSuffix
+                                            textSuffix: textSuffix,
+                                            effectiveDelimiterMode: effectiveDelimiterMode
                                         )
                                         return
                                     }
@@ -332,7 +335,8 @@ extension EventTapEngine {
                                     fillValues: values,
                                     renderContext: renderContext,
                                     caseShape: caseShape,
-                                    captures: captures
+                                    captures: captures,
+                                    effectiveDelimiterMode: effectiveDelimiterMode
                                 )
                             }
                         }
@@ -360,7 +364,8 @@ extension EventTapEngine {
                 quiescence: quiescence,
                 armedFocusPID: armedFocusPID,
                 textSuffix: textSuffix,
-                trace: trace
+                trace: trace,
+                effectiveDelimiterMode: effectiveDelimiterMode
             )
             return
         }
@@ -384,7 +389,8 @@ extension EventTapEngine {
             trace: trace,
             renderContext: renderContext,
             caseShape: caseShape,
-            captures: captures
+            captures: captures,
+            effectiveDelimiterMode: effectiveDelimiterMode
         )
     }
 
@@ -839,7 +845,8 @@ extension EventTapEngine {
         fillValues: [Int: String] = [:],
         renderContext: MacroRenderContext? = nil,
         caseShape: TriggerCaseShape = .asWritten,
-        captures: [String: String] = [:]
+        captures: [String: String] = [:],
+        effectiveDelimiterMode: ExpansionDelimiterMode? = nil
     ) {
         let env = expansionEnvironment
         if let failure = resolved.failure {
@@ -921,7 +928,7 @@ extension EventTapEngine {
 
         let lookup = matchSnapshot.nestedResolver.lookup
         let keptDelimiterAction = TextInjectionPipeline.KeptDelimiterAction.plan(
-            mode: snippet.resolvedDelimiterMode,
+            mode: effectiveDelimiterMode ?? snippet.resolvedDelimiterMode,
             terminator: terminator,
             swallowed: swallowed,
             cursorOffset: resolved.cursorOffset,
@@ -1209,7 +1216,8 @@ extension EventTapEngine {
         quiescence: InputQuiescenceGuard,
         armedFocusPID: pid_t?,
         textSuffix: String,
-        trace: ExpansionTraceRecorder? = nil
+        trace: ExpansionTraceRecorder? = nil,
+        effectiveDelimiterMode: ExpansionDelimiterMode? = nil
     ) {
         // Release `_isExpanding` before spawning so typing or event tap delivery is never blocked.
         endExpansion()
@@ -1262,7 +1270,8 @@ extension EventTapEngine {
                         quiescence: quiescence,
                         armedFocusPID: armedFocusPID,
                         textSuffix: textSuffix,
-                        trace: trace
+                        trace: trace,
+                        effectiveDelimiterMode: effectiveDelimiterMode
                     )
                 }
             }
@@ -1286,7 +1295,8 @@ extension EventTapEngine {
         quiescence: InputQuiescenceGuard,
         armedFocusPID: pid_t?,
         textSuffix: String,
-        trace: ExpansionTraceRecorder? = nil
+        trace: ExpansionTraceRecorder? = nil,
+        effectiveDelimiterMode: ExpansionDelimiterMode? = nil
     ) {
         if case .abort = inputClock.decide(quiescence) {
             trace?.cancel()
@@ -1435,7 +1445,7 @@ extension EventTapEngine {
         }
 
         let keptDelimiterAction = TextInjectionPipeline.KeptDelimiterAction.plan(
-            mode: snippet.resolvedDelimiterMode,
+            mode: effectiveDelimiterMode ?? snippet.resolvedDelimiterMode,
             terminator: terminator,
             swallowed: swallowed,
             cursorOffset: resolved.cursorOffset,

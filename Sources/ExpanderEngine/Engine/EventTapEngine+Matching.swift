@@ -87,7 +87,8 @@ extension EventTapEngine {
             eraseCount: erase,
             fieldText: decision.fieldText,
             captures: decision.match.captures,
-            needsURLVerification: decision.match.needsURLVerification
+            needsURLVerification: decision.match.needsURLVerification,
+            effectiveDelimiterMode: decision.match.effectiveDelimiterMode
         )
     }
 

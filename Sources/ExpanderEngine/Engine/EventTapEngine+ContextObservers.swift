@@ -30,11 +30,11 @@ extension EventTapEngine {
         processID: pid_t?,
         executablePath: String? = nil
     ) {
-        // Both of these are pure lookups (a `Set` membership test and a dictionary read behind
-        // `AppMuteStore`'s own lock) — no AppKit, so the tap thread never has to repeat them.
+        // Pure locked lookups — no AppKit or disk I/O, so the tap thread never repeats them.
         let muted = bundleID.map { AppMuteStore.shared.isMuted($0) } ?? false
         let terminal = bundleID.map { AXContextChecker.shared.isTerminalBundleID($0) } ?? false
         let canonical = bundleID.map { AXWriteCapabilityStore.canonicalBundleID($0) }
+        let expansionPolicy = AppInjectionPolicyStore.shared.resolvedPolicy(for: bundleID).expansionPolicy
         contextLock.lock()
         let previousMuted = _frontmostContext.isMuted
         let sameApp = _frontmostContext.bundleID == bundleID && _frontmostContext.processID == processID
@@ -49,7 +49,8 @@ extension EventTapEngine {
             windowTitle: retainedTitle,
             browserURL: retainedURL,
             isMuted: muted,
-            isTerminal: terminal
+            isTerminal: terminal,
+            expansionPolicy: expansionPolicy
         )
         _frontmostContext = updated
         contextLock.unlock()
@@ -319,6 +320,29 @@ extension EventTapEngine {
         AppMuteStore.shared.addListener { [weak self] in
             self?.refreshMuteFlag()
         }
+    }
+
+    func installPolicyStoreObserver() {
+        guard !policyObserverInstalled else { return }
+        policyObserverInstalled = true
+        AppInjectionPolicyStore.shared.addListener { [weak self] in
+            self?.refreshExpansionPolicy()
+        }
+    }
+
+    func refreshExpansionPolicy() {
+        contextLock.lock()
+        let bundleID = _frontmostContext.bundleID
+        contextLock.unlock()
+        let policy = AppInjectionPolicyStore.shared.resolvedPolicy(for: bundleID).expansionPolicy
+        let compiled = policy.map { CompiledDelimiterSet($0.delimiterSet) }
+        contextLock.lock()
+        // An app switch may have landed between the two sections — only apply if still current.
+        if _frontmostContext.bundleID == bundleID {
+            _frontmostContext.expansionPolicy = policy
+            _frontmostContext.compiledDelimiterSet = compiled
+        }
+        contextLock.unlock()
     }
 
     func refreshMuteFlag() {

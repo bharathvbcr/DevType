@@ -39,6 +39,9 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
     let appPostPasteActionsPopup = DevTypeTheme.makePopUpButton()
     let appForcePlainTextPopup = DevTypeTheme.makePopUpButton()
     let appSettleDelayField = NSTextField()
+    let appDelimiterModePopup = DevTypeTheme.makePopUpButton()
+    let appDelimiterSetPopup = DevTypeTheme.makePopUpButton()
+    let appCustomDelimitersField = NSTextField()
     private(set) var quickActionButton: CapsuleButton!
     private(set) var chooseAppButton: CapsuleButton!
     private(set) var saveRuleButton: CapsuleButton!
@@ -461,6 +464,33 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         appForcePlainTextRow.spacing = 8
         appForcePlainTextRow.translatesAutoresizingMaskIntoConstraints = false
 
+        configureAppDelimiterModePopup()
+        configureAppDelimiterSetPopup()
+        appCustomDelimitersField.translatesAutoresizingMaskIntoConstraints = false
+        appCustomDelimitersField.placeholderString = loc.s("prefs.general.deliveryRules.customDelimitersPlaceholder")
+        appCustomDelimitersField.dtBindFont(style: .footnote, family: .monospaced)
+        appCustomDelimitersField.setAccessibilityLabel(loc.s("prefs.general.deliveryRules.customDelimiters"))
+        appCustomDelimitersField.target = self
+        appCustomDelimitersField.action = #selector(saveRuleTapped)
+        appCustomDelimitersField.widthAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
+
+        let appTriggerLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.triggerMode"),
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+        let appTriggerRow = NSStackView(views: [
+            appTriggerLabel,
+            appDelimiterModePopup,
+            appDelimiterSetPopup,
+            appCustomDelimitersField
+        ])
+        appTriggerRow.orientation = .horizontal
+        appTriggerRow.alignment = .centerY
+        appTriggerRow.spacing = 8
+        appTriggerRow.translatesAutoresizingMaskIntoConstraints = false
+        selectAppExpansionPolicy(nil)
+
         saveRuleButton = CapsuleButton(
             title: loc.s("prefs.general.deliveryRules.saveRule"),
             symbol: "plus",
@@ -511,6 +541,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             appRuleControlsRow,
             appPostPasteRow,
             appForcePlainTextRow,
+            appTriggerRow,
             actionRow,
             feedbackBanner
         ])
@@ -687,6 +718,134 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             : loc.s("prefs.general.deliveryRules.forcePlainText.off")
     }
 
+    private func configureAppDelimiterModePopup() {
+        appDelimiterModePopup.translatesAutoresizingMaskIntoConstraints = false
+        appDelimiterModePopup.removeAllItems()
+        appDelimiterModePopup.addItem(withTitle: loc.s("prefs.general.deliveryRules.triggerMode.inherit"))
+        appDelimiterModePopup.lastItem?.representedObject = nil
+        for mode in ExpansionDelimiterMode.allCases {
+            appDelimiterModePopup.addItem(withTitle: delimiterModeTitle(for: mode))
+            appDelimiterModePopup.lastItem?.representedObject = mode.rawValue
+        }
+        appDelimiterModePopup.target = self
+        appDelimiterModePopup.action = #selector(appTriggerControlsChanged)
+        appDelimiterModePopup.setAccessibilityLabel(loc.s("prefs.general.deliveryRules.triggerMode"))
+    }
+
+    private func configureAppDelimiterSetPopup() {
+        appDelimiterSetPopup.translatesAutoresizingMaskIntoConstraints = false
+        appDelimiterSetPopup.removeAllItems()
+        appDelimiterSetPopup.addItem(withTitle: loc.s("prefs.general.deliveryRules.delimiterSet.allNonWord"))
+        appDelimiterSetPopup.lastItem?.representedObject = "allNonWord"
+        appDelimiterSetPopup.addItem(withTitle: loc.s("prefs.general.deliveryRules.delimiterSet.whitespaceOnly"))
+        appDelimiterSetPopup.lastItem?.representedObject = "whitespaceOnly"
+        appDelimiterSetPopup.addItem(withTitle: loc.s("prefs.general.deliveryRules.delimiterSet.custom"))
+        appDelimiterSetPopup.lastItem?.representedObject = "custom"
+        appDelimiterSetPopup.target = self
+        appDelimiterSetPopup.action = #selector(appTriggerControlsChanged)
+        appDelimiterSetPopup.setAccessibilityLabel(loc.s("prefs.general.deliveryRules.delimiterSet"))
+    }
+
+    private func delimiterModeTitle(for mode: ExpansionDelimiterMode) -> String {
+        switch mode {
+        case .immediate:
+            return loc.s("prefs.general.deliveryRules.triggerMode.immediate")
+        case .keepDelimiter:
+            return loc.s("prefs.general.deliveryRules.triggerMode.keepDelimiter")
+        case .abandonDelimiter:
+            return loc.s("prefs.general.deliveryRules.triggerMode.abandonDelimiter")
+        }
+    }
+
+    private func selectedAppDelimiterMode() -> ExpansionDelimiterMode? {
+        guard let raw = appDelimiterModePopup.selectedItem?.representedObject as? String else {
+            return nil
+        }
+        return ExpansionDelimiterMode(rawValue: raw)
+    }
+
+    private func selectAppExpansionPolicy(_ policy: ExpansionPolicy?) {
+        guard let policy else {
+            appDelimiterModePopup.selectItem(at: 0)
+            appDelimiterSetPopup.selectItem(at: 0)
+            appCustomDelimitersField.stringValue = ""
+            refreshAppTriggerControlStates()
+            return
+        }
+        for (index, mode) in ExpansionDelimiterMode.allCases.enumerated() where mode == policy.delimiterMode {
+            appDelimiterModePopup.selectItem(at: index + 1)
+            break
+        }
+        switch policy.delimiterSet {
+        case .allNonWord:
+            appDelimiterSetPopup.selectItem(at: 0)
+            appCustomDelimitersField.stringValue = ""
+        case .whitespaceOnly:
+            appDelimiterSetPopup.selectItem(at: 1)
+            appCustomDelimitersField.stringValue = ""
+        case .custom(let chars):
+            appDelimiterSetPopup.selectItem(at: 2)
+            appCustomDelimitersField.stringValue = chars
+        }
+        refreshAppTriggerControlStates()
+    }
+
+    private func refreshAppTriggerControlStates() {
+        let mode = selectedAppDelimiterMode()
+        let usesDelimiters = mode == .keepDelimiter || mode == .abandonDelimiter
+        appDelimiterSetPopup.isEnabled = usesDelimiters
+        appDelimiterSetPopup.isHidden = !usesDelimiters
+        let selectedSet = appDelimiterSetPopup.selectedItem?.representedObject as? String
+        let showCustom = usesDelimiters && selectedSet == "custom"
+        appCustomDelimitersField.isEnabled = showCustom
+        appCustomDelimitersField.isHidden = !showCustom
+    }
+
+    private func parseAppExpansionPolicyInput() -> (valid: Bool, policy: ExpansionPolicy?) {
+        guard let mode = selectedAppDelimiterMode() else {
+            return (true, nil)
+        }
+        guard mode != .immediate else {
+            return (true, ExpansionPolicy(delimiterMode: .immediate, delimiterSet: .allNonWord))
+        }
+        let selectedSet = appDelimiterSetPopup.selectedItem?.representedObject as? String
+        let delimiterSet: DelimiterSet
+        switch selectedSet {
+        case "whitespaceOnly":
+            delimiterSet = .whitespaceOnly
+        case "custom":
+            let custom = appCustomDelimitersField.stringValue
+            guard !custom.isEmpty else {
+                return (false, nil)
+            }
+            delimiterSet = .custom(custom)
+        default:
+            delimiterSet = .allNonWord
+        }
+        return (true, ExpansionPolicy(delimiterMode: mode, delimiterSet: delimiterSet))
+    }
+
+    private func expansionPolicySummary(for policy: ExpansionPolicy) -> String {
+        let modeText = delimiterModeTitle(for: policy.delimiterMode)
+        guard policy.delimiterMode != .immediate else {
+            return modeText
+        }
+        let setText: String
+        switch policy.delimiterSet {
+        case .allNonWord:
+            setText = loc.s("prefs.general.deliveryRules.delimiterSet.allNonWord")
+        case .whitespaceOnly:
+            setText = loc.s("prefs.general.deliveryRules.delimiterSet.whitespaceOnly")
+        case .custom(let chars):
+            setText = chars
+        }
+        return "\(modeText) (\(setText))"
+    }
+
+    @objc func appTriggerControlsChanged() {
+        refreshAppTriggerControlStates()
+    }
+
     private func parseSettleDelayInput() -> (valid: Bool, seconds: TimeInterval?) {
         let trimmed = appSettleDelayField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -823,11 +982,18 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             return
         }
 
+        let triggerParse = parseAppExpansionPolicyInput()
+        guard triggerParse.valid else {
+            showFeedback(loc.s("prefs.general.deliveryRules.error.emptyCustomDelimiters"))
+            return
+        }
+
         let policy = AppInjectionPolicy(
             backend: selectedBackend(in: appBackendPopup),
             pasteShortcut: pasteShortcut,
             postPasteActions: selectedAppPostPasteActionMode(),
-            forcePlainText: selectedAppForcePlainText()
+            forcePlainText: selectedAppForcePlainText(),
+            expansionPolicy: triggerParse.policy
         )
         policyStore.setPolicy(policy, for: canonical)
         timingStore.setPostPasteSettleProfile(settleParse.seconds, forBundleID: canonical)
@@ -841,6 +1007,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         appResetShortcutButton.isEnabled = false
         selectAppPostPasteActionMode(nil)
         selectAppForcePlainText(nil)
+        selectAppExpansionPolicy(nil)
         appSettleDelayField.stringValue = ""
         reload()
     }
@@ -875,6 +1042,9 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         }
         if let forcePlainText = entry.policy.forcePlainText {
             parts.append(forcePlainTextTitle(for: forcePlainText))
+        }
+        if let expansionPolicy = entry.policy.expansionPolicy {
+            parts.append(expansionPolicySummary(for: expansionPolicy))
         }
         if let settleSeconds = timingStore.persistedPostPasteSettleProfile(forBundleID: entry.bundleID) {
             let settleMs = Int((settleSeconds * 1000).rounded())
@@ -916,6 +1086,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         appResetShortcutButton.isEnabled = entry.policy.pasteShortcut != nil
         selectAppPostPasteActionMode(entry.policy.postPasteActions)
         selectAppForcePlainText(entry.policy.forcePlainText)
+        selectAppExpansionPolicy(entry.policy.expansionPolicy)
         if let settleSeconds = timingStore.persistedPostPasteSettleProfile(forBundleID: entry.bundleID) {
             appSettleDelayField.stringValue = "\(Int((settleSeconds * 1000).rounded()))"
         } else {

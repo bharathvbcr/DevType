@@ -248,6 +248,7 @@ extension EventTapEngine {
 
         let snippet = hold.payload.match.snippet
         let matchedCaptures = hold.payload.match.captures
+        let effectiveDelimiterMode = hold.payload.match.effectiveDelimiterMode
         let focusPID = hold.focusPID
         let pendingURLContext: FrontmostContext? = hold.payload.match.needsURLVerification
             ? hold.payload.context
@@ -267,7 +268,8 @@ extension EventTapEngine {
                 caseShape: TriggerCaseShape.forExpansion(of: snippet, typedTrigger: trigger),
                 captures: matchedCaptures,
                 pendingURLContext: pendingURLContext,
-                tapMatchedAt: tapMatchedAt
+                tapMatchedAt: tapMatchedAt,
+                effectiveDelimiterMode: effectiveDelimiterMode
             )
         }
     }

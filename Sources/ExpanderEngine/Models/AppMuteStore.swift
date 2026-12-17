@@ -1,6 +1,39 @@
 import Foundation
 
-/// Per-app mute denylist persisted under Application Support.
+/// Global app-filtering mode for `AppMuteStore`.
+public enum AppMuteFilterMode: String, Codable, CaseIterable, Equatable, Sendable {
+    /// Expand in all apps except those listed (default; persisted as a plain `[String]` array).
+    case denylist
+    /// Expand only in listed apps; all unlisted apps are treated as muted.
+    case allowlist
+}
+
+/// Portable snapshot persisted as `muted-apps.json` inside Application Support or a `.devtype`
+/// package. While in default `.denylist` mode, `AppMuteStore.encodeSnapshot(_:)` writes a plain
+/// `[String]` JSON array so older installs continue reading denylists without disruption.
+public struct AppMuteSnapshot: Codable, Equatable, Sendable {
+    public var mode: AppMuteFilterMode
+    public var bundleIDs: [String]
+
+    public init(mode: AppMuteFilterMode = .denylist, bundleIDs: [String] = []) {
+        self.mode = mode
+        self.bundleIDs = bundleIDs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mode
+        case bundleIDs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try container.decodeIfPresent(AppMuteFilterMode.self, forKey: .mode) ?? .denylist
+        bundleIDs = try container.decodeIfPresent([String].self, forKey: .bundleIDs) ?? []
+    }
+}
+
+/// Global per-app filter list (denylist or allowlist) persisted under Application Support or
+/// inside an active `.devtype` package.
 public final class AppMuteStore {
     public static let shared = AppMuteStore()
 
@@ -17,6 +50,7 @@ public final class AppMuteStore {
     /// the I/O itself runs off-lock and callers wait only until their own write
     /// has landed. See `persistSynchronized`.
     private let persistenceQueue = DispatchQueue(label: "devtype.mutestore.persist", qos: .utility)
+    private var filterMode: AppMuteFilterMode = .denylist
     private var mutedBundleIDs: Set<String> = []
     private var listeners: [() -> Void] = []
     private var watcher: StoreWatching?
@@ -50,7 +84,9 @@ public final class AppMuteStore {
                 withIntermediateDirectories: true
             )
         }
-        mutedBundleIDs = Self.loadFromDisk(fileURL: initialURL)
+        let loaded = Self.loadFromDisk(fileURL: initialURL)
+        filterMode = loaded.mode
+        mutedBundleIDs = Set(loaded.bundleIDs)
     }
 
     public var activeFileURL: URL {
@@ -107,7 +143,8 @@ public final class AppMuteStore {
         }
         let targetURL = directory.appendingPathComponent(LibraryPackage.mutedAppsFileName)
         adoptedDirectory = directory
-        let currentSnapshot = mutedBundleIDs
+        let currentSnapshot = AppMuteSnapshot(mode: filterMode, bundleIDs: mutedBundleIDs.sorted())
+        let currentIDs = mutedBundleIDs
         let currentListeners = listeners
         let override = persistOverride
         lock.unlock()
@@ -118,7 +155,7 @@ public final class AppMuteStore {
             let written = DispatchSemaphore(value: 0)
             persistenceQueue.async {
                 if let override {
-                    override(currentSnapshot, targetURL)
+                    override(currentIDs, targetURL)
                 } else {
                     Self.saveToDisk(currentSnapshot, fileURL: targetURL)
                 }
@@ -128,7 +165,8 @@ public final class AppMuteStore {
         } else {
             let loaded = Self.loadFromDisk(fileURL: targetURL)
             lock.lock()
-            mutedBundleIDs = loaded
+            filterMode = loaded.mode
+            mutedBundleIDs = Set(loaded.bundleIDs)
             lock.unlock()
         }
 
@@ -143,7 +181,21 @@ public final class AppMuteStore {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty && !isSelfBundleIdentifier($0) }
         )
-        persistSynchronized { locked in
+        persistSynchronized { _, locked in
+            locked = sanitized
+        }
+    }
+
+    /// Replaces both the filter mode and listed bundle IDs (used when restoring a `.devtype`
+    /// package snapshot).
+    public func replaceAll(_ snapshot: AppMuteSnapshot) {
+        let sanitized = Set(
+            snapshot.bundleIDs
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && !isSelfBundleIdentifier($0) }
+        )
+        persistSynchronized { mode, locked in
+            mode = snapshot.mode
             locked = sanitized
         }
     }
@@ -161,7 +213,7 @@ public final class AppMuteStore {
         guard !sanitized.isEmpty else { return 0 }
 
         var addedCount = 0
-        persistSynchronized { locked in
+        persistSynchronized { _, locked in
             for bundleID in sanitized {
                 if !locked.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) {
                     locked.insert(bundleID)
@@ -173,15 +225,17 @@ public final class AppMuteStore {
     }
 
     /// Reloads `muted-apps.json` from disk through `NSFileCoordinator` and notifies listeners
-    /// if the set changed (for example after another Mac synced changes to the `.devtype` package).
+    /// if the mode or set changed (for example after another Mac synced changes to the `.devtype` package).
     public func reloadFromDisk() {
         let url = resolvedFileURL()
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         let loaded = Self.loadFromDisk(fileURL: url)
+        let loadedSet = Set(loaded.bundleIDs)
         lock.lock()
-        let changed = loaded != mutedBundleIDs
+        let changed = loaded.mode != filterMode || loadedSet != mutedBundleIDs
         if changed {
-            mutedBundleIDs = loaded
+            filterMode = loaded.mode
+            mutedBundleIDs = loadedSet
         }
         let currentListeners = listeners
         lock.unlock()
@@ -229,12 +283,44 @@ public final class AppMuteStore {
         return trimmed.caseInsensitiveCompare(selfID) == .orderedSame
     }
 
-    public func isMuted(_ bundleID: String) -> Bool {
+    public var mode: AppMuteFilterMode {
+        lock.lock()
+        defer { lock.unlock() }
+        return filterMode
+    }
+
+    public func setMode(_ newMode: AppMuteFilterMode) {
+        persistSynchronized { mode, _ in
+            mode = newMode
+        }
+    }
+
+    public func currentSnapshot() -> AppMuteSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return AppMuteSnapshot(mode: filterMode, bundleIDs: mutedBundleIDs.sorted())
+    }
+
+    public func isListed(_ bundleID: String) -> Bool {
         guard !bundleID.isEmpty, !isSelfBundleIdentifier(bundleID) else { return false }
         lock.lock()
         defer { lock.unlock() }
         if mutedBundleIDs.contains(bundleID) { return true }
         return mutedBundleIDs.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
+    }
+
+    public func isMuted(_ bundleID: String) -> Bool {
+        guard !bundleID.isEmpty, !isSelfBundleIdentifier(bundleID) else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        let listed = mutedBundleIDs.contains(bundleID)
+            || mutedBundleIDs.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
+        switch filterMode {
+        case .denylist:
+            return listed
+        case .allowlist:
+            return !listed
+        }
     }
 
     public func allMuted() -> [String] {
@@ -274,22 +360,59 @@ public final class AppMuteStore {
         return (retained, observedCount)
     }
 
+    /// Adds `bundleID` directly to the persisted app list (muted list in `.denylist` mode,
+    /// allowed list in `.allowlist` mode).
+    public func addListed(_ bundleID: String) {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSelfBundleIdentifier(trimmed) else { return }
+        persistSynchronized { _, locked in
+            if !locked.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                locked.insert(trimmed)
+            }
+        }
+    }
+
+    /// Removes `bundleID` directly from the persisted app list.
+    public func removeListed(_ bundleID: String) {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        persistSynchronized { _, locked in
+            locked = locked.filter { $0.caseInsensitiveCompare(trimmed) != .orderedSame }
+        }
+    }
+
+    /// Blocks expansion in `bundleID` according to the active filter mode: inserts into the list
+    /// in `.denylist` mode, or removes from the allowed list in `.allowlist` mode.
     public func mute(_ bundleID: String) {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isSelfBundleIdentifier(trimmed) else { return }
-        persistSynchronized { locked in
-            if !locked.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-                locked.insert(trimmed)
+        persistSynchronized { mode, locked in
+            switch mode {
+            case .denylist:
+                if !locked.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                    locked.insert(trimmed)
+                }
+            case .allowlist:
+                locked = locked.filter { $0.caseInsensitiveCompare(trimmed) != .orderedSame }
             }
         }
         // Listeners fire after the write lands, as they always have.
     }
 
+    /// Allows expansion in `bundleID` according to the active filter mode: removes from the list
+    /// in `.denylist` mode, or inserts into the allowed list in `.allowlist` mode.
     public func unmute(_ bundleID: String) {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        persistSynchronized { locked in
-            locked = locked.filter { $0.caseInsensitiveCompare(trimmed) != .orderedSame }
+        guard !trimmed.isEmpty, !isSelfBundleIdentifier(trimmed) else { return }
+        persistSynchronized { mode, locked in
+            switch mode {
+            case .denylist:
+                locked = locked.filter { $0.caseInsensitiveCompare(trimmed) != .orderedSame }
+            case .allowlist:
+                if !locked.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                    locked.insert(trimmed)
+                }
+            }
         }
     }
 
@@ -309,11 +432,12 @@ public final class AppMuteStore {
     /// bytes: this exists to convert a hang into a logged degradation, not to police latency.
     static let persistTimeout: TimeInterval = 2.0
 
-    private func persistSynchronized(_ mutate: (inout Set<String>) -> Void) {
+    private func persistSynchronized(_ mutate: (inout AppMuteFilterMode, inout Set<String>) -> Void) {
         let written = DispatchSemaphore(value: 0)
         lock.lock()
-        mutate(&mutedBundleIDs)
-        let snapshot = mutedBundleIDs
+        mutate(&filterMode, &mutedBundleIDs)
+        let snapshotIDs = mutedBundleIDs
+        let snapshot = AppMuteSnapshot(mode: filterMode, bundleIDs: mutedBundleIDs.sorted())
         let currentListeners = listeners
         // Snapshot both by value: an override swapped in later applies to later
         // writes only, and the resolved URL matches the active package at enqueue time.
@@ -328,7 +452,7 @@ public final class AppMuteStore {
         }
         persistenceQueue.async {
             if let override {
-                override(snapshot, url)
+                override(snapshotIDs, url)
             } else {
                 Self.saveToDisk(snapshot, fileURL: url)
             }
@@ -360,26 +484,64 @@ public final class AppMuteStore {
         return id
     }
 
-    private static func loadFromDisk(fileURL: URL) -> Set<String> {
+    /// Encodes `snapshot` for `muted-apps.json`. Writes a plain `[String]` array while in default
+    /// `.denylist` mode so older DevType installs continue reading denylists without disruption,
+    /// and a structured `AppMuteSnapshot` object in `.allowlist` mode.
+    public static func encodeSnapshot(_ snapshot: AppMuteSnapshot) throws -> Data {
+        let normalized = Array(
+            Set(
+                snapshot.bundleIDs
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            )
+        ).sorted()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        switch snapshot.mode {
+        case .denylist:
+            return try encoder.encode(normalized)
+        case .allowlist:
+            return try encoder.encode(AppMuteSnapshot(mode: .allowlist, bundleIDs: normalized))
+        }
+    }
+
+    /// Decodes either a legacy `[String]` JSON array (defaulting to `.denylist`) or a structured
+    /// `AppMuteSnapshot` object.
+    public static func decodeSnapshot(from data: Data) throws -> AppMuteSnapshot {
+        let decoder = JSONDecoder()
+        if let legacy = try? decoder.decode([String].self, from: data) {
+            let cleaned = legacy
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return AppMuteSnapshot(mode: .denylist, bundleIDs: cleaned)
+        }
+        let structured = try decoder.decode(AppMuteSnapshot.self, from: data)
+        let cleaned = structured.bundleIDs
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return AppMuteSnapshot(mode: structured.mode, bundleIDs: cleaned)
+    }
+
+    private static func loadFromDisk(fileURL: URL) -> AppMuteSnapshot {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            return []
+            return AppMuteSnapshot()
         }
         if let data = try? LibraryPackage.coordinatedReadMember(
             at: fileURL,
             maxBytes: LibraryPackage.maxSidecarBytes
-        ), let decoded = try? JSONDecoder().decode([String].self, from: data) {
-            return Set(decoded.filter { !$0.isEmpty })
+        ), let decoded = try? decodeSnapshot(from: data) {
+            return decoded
         }
         let outcome = PersistedFileLoader.load(store: "AppMuteStore", fileURL: fileURL) {
-            try JSONDecoder().decode([String].self, from: $0)
+            try decodeSnapshot(from: $0)
         }
-        return Set((outcome.value ?? []).filter { !$0.isEmpty })
+        return outcome.value ?? AppMuteSnapshot()
     }
 
-    private static func saveToDisk(_ ids: Set<String>, fileURL: URL) {
+    private static func saveToDisk(_ snapshot: AppMuteSnapshot, fileURL: URL) {
         guard PersistedFileLoader.permitWrite(store: "AppMuteStore", fileURL: fileURL) else { return }
         do {
-            let data = try JSONEncoder().encode(ids.sorted())
+            let data = try encodeSnapshot(snapshot)
             try LibraryPackage.coordinatedWriteMember(data, to: fileURL)
         } catch {
             DevTypeLog.store.error(

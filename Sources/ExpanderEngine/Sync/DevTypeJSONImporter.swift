@@ -184,6 +184,7 @@ public enum DevTypeJSONImporter {
         public var imageCount: Int
         public var sourcePath: String
         public var mutedApps: [String]?
+        public var mutedAppsFilterMode: AppMuteFilterMode?
         public var preferences: SyncedPreferencesSnapshot?
         public var injectionPolicies: AppInjectionPolicySnapshot?
         /// True when the package carried `injection-policies.json` but it could not be decoded
@@ -242,6 +243,7 @@ public enum DevTypeJSONImporter {
         }
 
         let mutedApps: [String]?
+        let mutedAppsFilterMode: AppMuteFilterMode?
         let mutedURL = LibraryPackage.mutedAppsFileURL(in: packageURL)
         if FileManager.default.fileExists(atPath: mutedURL.path) {
             try budget.registerFile(mutedURL)
@@ -251,9 +253,16 @@ public enum DevTypeJSONImporter {
                 sourcePath: packageURL.path
             )
             try budget.consumeBytes(data.count, from: mutedURL)
-            mutedApps = try? JSONDecoder().decode([String].self, from: data)
+            if let snapshot = try? AppMuteStore.decodeSnapshot(from: data) {
+                mutedApps = snapshot.bundleIDs
+                mutedAppsFilterMode = snapshot.mode
+            } else {
+                mutedApps = nil
+                mutedAppsFilterMode = nil
+            }
         } else {
             mutedApps = nil
+            mutedAppsFilterMode = nil
         }
 
         let preferences: SyncedPreferencesSnapshot?
@@ -310,6 +319,7 @@ public enum DevTypeJSONImporter {
             document: document,
             sourcePath: packageURL.path,
             mutedApps: mutedApps,
+            mutedAppsFilterMode: mutedAppsFilterMode,
             preferences: preferences,
             injectionPolicies: injectionPolicies,
             injectionPoliciesUnreadable: injectionPoliciesUnreadable,
@@ -399,11 +409,19 @@ public enum DevTypeJSONImporter {
         }
 
         let mutedApps: [String]?
+        let mutedAppsFilterMode: AppMuteFilterMode?
         if let mutedData = entriesByMemberPath[LibraryPackage.mutedAppsFileName],
            mutedData.count <= LibraryPackage.maxSidecarBytes {
-            mutedApps = try? JSONDecoder().decode([String].self, from: mutedData)
+            if let snapshot = try? AppMuteStore.decodeSnapshot(from: mutedData) {
+                mutedApps = snapshot.bundleIDs
+                mutedAppsFilterMode = snapshot.mode
+            } else {
+                mutedApps = nil
+                mutedAppsFilterMode = nil
+            }
         } else {
             mutedApps = nil
+            mutedAppsFilterMode = nil
         }
 
         let preferences: SyncedPreferencesSnapshot?
@@ -441,6 +459,7 @@ public enum DevTypeJSONImporter {
             document: document,
             sourcePath: zipURL.path,
             mutedApps: mutedApps,
+            mutedAppsFilterMode: mutedAppsFilterMode,
             preferences: preferences,
             injectionPolicies: injectionPolicies,
             injectionPoliciesUnreadable: injectionPoliciesUnreadable,
@@ -657,6 +676,7 @@ public enum DevTypeJSONImporter {
         document: SnippetDocument,
         sourcePath: String,
         mutedApps: [String]?,
+        mutedAppsFilterMode: AppMuteFilterMode?,
         preferences: SyncedPreferencesSnapshot?,
         injectionPolicies: AppInjectionPolicySnapshot?,
         injectionPoliciesUnreadable: Bool,
@@ -856,6 +876,7 @@ public enum DevTypeJSONImporter {
             imageCount: imageCount,
             sourcePath: sourcePath,
             mutedApps: mutedApps,
+            mutedAppsFilterMode: mutedAppsFilterMode,
             preferences: preferences,
             injectionPolicies: injectionPolicies,
             injectionPoliciesUnreadable: injectionPoliciesUnreadable,
