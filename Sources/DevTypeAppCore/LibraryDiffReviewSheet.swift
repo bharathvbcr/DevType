@@ -6,7 +6,10 @@ import ExpanderEngine
 /// restoring a backup snapshot.
 final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     enum Mode {
-        case conflictResolution(versions: [SnippetStore.ConflictVersion])
+        case conflictResolution(
+            versions: [SnippetStore.ConflictVersion],
+            mergeResult: LibraryDiff.ThreeWayMergeResult? = nil
+        )
         case backupRestore(backup: SnippetStore.LibraryBackup)
     }
 
@@ -14,6 +17,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         case keepLocal
         case keepRemote
         case merge
+        case resolveSelective([UUID: LibraryDiff.ConflictResolutionChoice])
         case restore
         case restoreSelected(Set<UUID>)
         case cancel
@@ -24,11 +28,14 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         case added = 1
         case modified = 2
         case removed = 3
+        case conflicts = 4
+        case autoMerged = 5
     }
 
     private enum Row {
         case groupHeader(name: String, snippetIDs: [UUID])
         case snippetChange(LibraryDiff.SnippetChange)
+        case conflictItem(LibraryDiff.ThreeWaySnippetItem)
     }
 
     private static let presenter = ModalSheetPresenter(context: "LibraryDiffReview")
@@ -89,6 +96,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
     private(set) var activeFilter: ChangeFilter = .all
     private(set) var selectedSnippetIDs: Set<UUID> = []
+    private(set) var conflictChoices: [UUID: LibraryDiff.ConflictResolutionChoice] = [:]
     private var rows: [Row] = []
     let filterChipBar: AccessibleFilterChipBar<ChangeFilter>
     let tableView = NSTableView()
@@ -99,16 +107,31 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     private let footerBar = ThemedSurfaceView(background: { DevTypeTheme.cardBackground })
     private var actionButtons: [CapsuleButton] = []
     private(set) var restoreSelectedButton: CapsuleButton?
+    private(set) var applyResolutionButton: CapsuleButton?
     /// Selection checkbox per table row. Keyed by row so reloading one row replaces its control
     /// instead of appending a second one.
     private var rowSelectionControls: [Int: NSButton] = [:]
     private var rowSelectionHandlers: [ObjectIdentifier: () -> Void] = [:]
+    /// Per-snippet Local / Remote / Keep Both segmented control per conflict table row.
+    private var rowConflictControls: [Int: NSSegmentedControl] = [:]
+    private var rowConflictHandlers: [ObjectIdentifier: (LibraryDiff.ConflictResolutionChoice) -> Void] = [:]
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var didFinish = false
+
+    private var threeWayMergeResult: LibraryDiff.ThreeWayMergeResult? {
+        if case .conflictResolution(_, let mergeResult) = mode {
+            return mergeResult
+        }
+        return nil
+    }
 
     private var isSelectiveRestoreEnabled: Bool {
         if case .backupRestore = mode { return true }
         return false
+    }
+
+    private var isSelectiveConflictEnabled: Bool {
+        threeWayMergeResult != nil
     }
 
     var sheetTitle: String {
@@ -122,9 +145,13 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
     var sheetSubtitle: String {
         switch mode {
-        case .conflictResolution(let versions):
+        case .conflictResolution(let versions, let mergeResult):
             let sources = Array(Set(versions.map { $0.source.rawValue })).sorted().joined(separator: ", ")
-            return loc.s("library.diff.conflict.subtitle", versions.count, sources)
+            let base = loc.s("library.diff.conflict.subtitle", versions.count, sources)
+            if let mergeResult, !mergeResult.hasBaseSnapshot {
+                return "\(base) \(loc.s("library.diff.conflict.twoWayNotice"))"
+            }
+            return base
         case .backupRestore(let backup):
             let date = DateFormatter.localizedString(from: backup.createdAt, dateStyle: .medium, timeStyle: .short)
             return loc.s("library.diff.restore.subtitle", date)
@@ -145,6 +172,12 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             accessibilityLabel: loc.s("library.diff.filter.accessibility")
         )
         super.init(nibName: nil, bundle: nil)
+        if let mergeResult = threeWayMergeResult {
+            let defaultChoice: LibraryDiff.ConflictResolutionChoice = mergeResult.hasBaseSnapshot ? .local : .keepBoth
+            for item in mergeResult.conflicts {
+                conflictChoices[item.snippetID] = defaultChoice
+            }
+        }
         configureFilterChipBar()
         rebuildRows()
     }
@@ -169,8 +202,18 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         )
         header.translatesAutoresizingMaskIntoConstraints = false
 
+        let summaryText: String
+        if let mergeResult = threeWayMergeResult {
+            summaryText = loc.s(
+                "library.diff.conflict.summary",
+                mergeResult.conflictCount,
+                mergeResult.autoMergedCount
+            )
+        } else {
+            summaryText = loc.s("library.diff.summary", diff.addedCount, diff.modifiedCount, diff.removedCount)
+        }
         let summaryBadge = PillBadgeView(
-            text: loc.s("library.diff.summary", diff.addedCount, diff.modifiedCount, diff.removedCount),
+            text: summaryText,
             tint: DevTypeTheme.textSecondary,
             style: .caption2, weight: .medium
         )
@@ -298,16 +341,27 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         case .added: return loc.s("library.diff.filter.added")
         case .modified: return loc.s("library.diff.filter.modified")
         case .removed: return loc.s("library.diff.filter.removed")
+        case .conflicts: return loc.s("library.diff.filter.conflicts")
+        case .autoMerged: return loc.s("library.diff.filter.autoMerged")
         }
     }
 
     private func buildFilterChips() {
-        let specs: [(ChangeFilter, Int)] = [
-            (.all, diff.totalChangeCount),
-            (.added, diff.addedCount),
-            (.modified, diff.modifiedCount),
-            (.removed, diff.removedCount)
-        ]
+        let specs: [(ChangeFilter, Int)]
+        if let mergeResult = threeWayMergeResult {
+            specs = [
+                (.all, mergeResult.items.count),
+                (.conflicts, mergeResult.conflictCount),
+                (.autoMerged, mergeResult.autoMergedCount)
+            ]
+        } else {
+            specs = [
+                (.all, diff.totalChangeCount),
+                (.added, diff.addedCount),
+                (.modified, diff.modifiedCount),
+                (.removed, diff.removedCount)
+            ]
+        }
         let items = specs.map { filter, count -> AccessibleFilterChipBar<ChangeFilter>.Item in
             let label = filterLabel(for: filter)
             let title = "\(label) (\(count))"
@@ -325,6 +379,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     private func buildFooterButtons() -> NSStackView {
         actionButtons.removeAll()
         restoreSelectedButton = nil
+        applyResolutionButton = nil
         let cancelBtn = CapsuleButton(
             title: loc.s("common.cancel"),
             style: .secondary,
@@ -335,7 +390,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         actionButtons.append(cancelBtn)
 
         switch mode {
-        case .conflictResolution:
+        case .conflictResolution(_, let mergeResult):
             let keepLocalBtn = CapsuleButton(
                 title: loc.s("library.conflict.keepLocal"),
                 style: .secondary,
@@ -348,14 +403,26 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
                 target: self,
                 action: #selector(keepRemoteTapped)
             )
-            let mergeBtn = CapsuleButton(
-                title: loc.s("library.conflict.merge"),
-                style: .primary,
-                target: self,
-                action: #selector(mergeTapped)
-            )
-            mergeBtn.keyEquivalent = "\r"
-            actionButtons.append(contentsOf: [keepLocalBtn, keepRemoteBtn, mergeBtn])
+            if mergeResult != nil {
+                let applyBtn = CapsuleButton(
+                    title: loc.s("library.diff.conflict.applyResolution"),
+                    style: .primary,
+                    target: self,
+                    action: #selector(applyResolutionTapped)
+                )
+                applyBtn.keyEquivalent = "\r"
+                applyResolutionButton = applyBtn
+                actionButtons.append(contentsOf: [keepLocalBtn, keepRemoteBtn, applyBtn])
+            } else {
+                let mergeBtn = CapsuleButton(
+                    title: loc.s("library.conflict.merge"),
+                    style: .primary,
+                    target: self,
+                    action: #selector(mergeTapped)
+                )
+                mergeBtn.keyEquivalent = "\r"
+                actionButtons.append(contentsOf: [keepLocalBtn, keepRemoteBtn, mergeBtn])
+            }
 
         case .backupRestore:
             let restoreSelectedBtn = CapsuleButton(
@@ -399,13 +466,46 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
     var visibleChangeCount: Int {
         rows.reduce(0) { partial, row in
-            if case .snippetChange = row { return partial + 1 }
-            return partial
+            switch row {
+            case .snippetChange, .conflictItem: return partial + 1
+            case .groupHeader: return partial
+            }
         }
     }
 
     private func rebuildRows() {
         var next: [Row] = []
+        if let mergeResult = threeWayMergeResult {
+            var orderedGroups: [String] = []
+            var seen = Set<String>()
+            var itemsByGroup: [String: [LibraryDiff.ThreeWaySnippetItem]] = [:]
+            for item in mergeResult.items {
+                let matches: Bool
+                switch activeFilter {
+                case .all: matches = true
+                case .conflicts: matches = item.isConflict
+                case .autoMerged: matches = item.isAutoMerged
+                case .added: matches = item.kind == .added
+                case .modified: matches = item.kind == .modified
+                case .removed: matches = item.kind == .removed
+                }
+                guard matches else { continue }
+                if seen.insert(item.groupName).inserted {
+                    orderedGroups.append(item.groupName)
+                }
+                itemsByGroup[item.groupName, default: []].append(item)
+            }
+            for groupName in orderedGroups {
+                guard let groupItems = itemsByGroup[groupName], !groupItems.isEmpty else { continue }
+                next.append(.groupHeader(name: groupName, snippetIDs: groupItems.map(\.snippetID)))
+                for item in groupItems {
+                    next.append(.conflictItem(item))
+                }
+            }
+            rows = next
+            return
+        }
+
         for group in diff.groups {
             let matching = group.changes.filter { change in
                 switch activeFilter {
@@ -413,6 +513,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
                 case .added: return change.kind == .added
                 case .modified: return change.kind == .modified
                 case .removed: return change.kind == .removed
+                case .conflicts, .autoMerged: return true
                 }
             }
             guard !matching.isEmpty else { continue }
@@ -422,6 +523,17 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             }
         }
         rows = next
+    }
+
+    func setConflictChoice(_ choice: LibraryDiff.ConflictResolutionChoice, for snippetID: UUID) {
+        guard isSelectiveConflictEnabled else { return }
+        conflictChoices[snippetID] = choice
+        if let rowIndex = rows.firstIndex(where: { row in
+            if case .conflictItem(let item) = row { return item.snippetID == snippetID }
+            return false
+        }), let control = rowConflictControls[rowIndex] {
+            control.selectedSegment = Self.segmentIndex(for: choice)
+        }
     }
 
     func toggleSnippetSelection(_ snippetID: UUID) {
@@ -468,6 +580,8 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     private func reloadTableAndLoop() {
         rowSelectionControls.removeAll()
         rowSelectionHandlers.removeAll()
+        rowConflictControls.removeAll()
+        rowConflictHandlers.removeAll()
         tableView.reloadData()
         // Row views are made during layout; build the loop once they exist.
         tableView.layoutSubtreeIfNeeded()
@@ -510,6 +624,34 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         rowSelectionHandlers[ObjectIdentifier(checkbox)] = handler
     }
 
+    private func registerConflictControl(
+        _ control: NSSegmentedControl,
+        row: Int,
+        handler: @escaping (LibraryDiff.ConflictResolutionChoice) -> Void
+    ) {
+        if let previous = rowConflictControls[row] {
+            rowConflictHandlers.removeValue(forKey: ObjectIdentifier(previous))
+        }
+        rowConflictControls[row] = control
+        rowConflictHandlers[ObjectIdentifier(control)] = handler
+    }
+
+    private static func segmentIndex(for choice: LibraryDiff.ConflictResolutionChoice) -> Int {
+        switch choice {
+        case .local: return 0
+        case .remote: return 1
+        case .keepBoth: return 2
+        }
+    }
+
+    private static func conflictChoice(forSegment index: Int) -> LibraryDiff.ConflictResolutionChoice {
+        switch index {
+        case 0: return .local
+        case 1: return .remote
+        default: return .keepBoth
+        }
+    }
+
     private func syncFilterUI() {
         emptyLabel.isHidden = !rows.isEmpty
         updateRestoreSelectedButtonState()
@@ -523,11 +665,13 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     @discardableResult
     func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        let rowControls: [NSView] = rowSelectionControls.sorted { $0.key < $1.key }.map(\.value)
+            + rowConflictControls.sorted { $0.key < $1.key }.map(\.value)
         return keyViewLoopCoordinator.update(
             sections: [
                 filterChipBar.chipButtons,
                 [tableView],
-                rowSelectionControls.sorted { $0.key < $1.key }.map(\.value),
+                rowControls,
                 actionButtons
             ],
             in: targetWindow,
@@ -557,6 +701,10 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         complete(with: .merge)
     }
 
+    @objc func applyResolutionTapped() {
+        complete(with: .resolveSelective(conflictChoices))
+    }
+
     @objc func restoreTapped() {
         complete(with: .restore)
     }
@@ -568,6 +716,11 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
     @objc private func rowSelectionCheckboxTapped(_ sender: NSButton) {
         rowSelectionHandlers[ObjectIdentifier(sender)]?()
+    }
+
+    @objc private func rowConflictChoiceChanged(_ sender: NSSegmentedControl) {
+        let choice = Self.conflictChoice(forSegment: sender.selectedSegment)
+        rowConflictHandlers[ObjectIdentifier(sender)]?(choice)
     }
 
     private func complete(with action: Action) {
@@ -609,6 +762,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         switch rows[row] {
         case .groupHeader: return snapshot.rowHeight(base: 28)
         case .snippetChange: return snapshot.rowHeight(base: 58)
+        case .conflictItem: return snapshot.rowHeight(base: 64)
         }
     }
 
@@ -674,7 +828,122 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
         case .snippetChange(let change):
             return makeChangeCell(for: change, row: row)
+
+        case .conflictItem(let item):
+            return makeConflictItemCell(for: item, row: row)
         }
+    }
+
+    private func makeConflictItemCell(for item: LibraryDiff.ThreeWaySnippetItem, row: Int) -> NSView {
+        let card = ThemedSurfaceView(
+            background: { DevTypeTheme.cardBackground },
+            border: { item.isConflict ? DevTypeTheme.statusOrange : DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: DevTypeTheme.Radius.control
+        )
+
+        let statusTint: NSColor = item.isConflict ? DevTypeTheme.statusOrange : DevTypeTheme.statusGreen
+        let statusText = item.isConflict
+            ? loc.s("library.diff.status.conflict")
+            : loc.s("library.diff.status.autoMerged")
+        let badge = PillBadgeView(text: statusText, tint: statusTint, style: .caption2, weight: .semibold)
+        badge.translatesAutoresizingMaskIntoConstraints = false
+
+        let headingText = item.triggerKeyword.isEmpty
+            ? item.snippetTitle
+            : "\(item.triggerKeyword) — \(item.snippetTitle)"
+        let titleLabel = DevTypeTheme.makeLabel(
+            headingText,
+            style: .callout, weight: .semibold,
+            color: DevTypeTheme.textPrimary
+        )
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let detailText: String
+        switch (item.localSummary, item.remoteSummary) {
+        case (let localSum?, let remoteSum?):
+            detailText = "\(localSum) ↔ \(remoteSum)"
+        case (let localSum?, nil):
+            detailText = "− \(localSum)"
+        case (nil, let remoteSum?):
+            detailText = "+ \(remoteSum)"
+        case (nil, nil):
+            detailText = item.baseSummary.map { "− \($0)" } ?? ""
+        }
+        let detailLabel = DevTypeTheme.makeLabel(
+            detailText,
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+        detailLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        card.addSubview(badge)
+        card.addSubview(titleLabel)
+        card.addSubview(detailLabel)
+
+        var interactiveChildren: [NSView] = []
+        if item.isConflict {
+            let control = DevTypeTheme.makeSegmentedControl(
+                labels: [
+                    loc.s("library.diff.choice.local"),
+                    loc.s("library.diff.choice.remote"),
+                    loc.s("library.diff.choice.keepBoth")
+                ],
+                trackingMode: .selectOne,
+                target: self,
+                action: #selector(rowConflictChoiceChanged(_:)),
+                style: .caption2,
+                weight: .medium
+            )
+            let defaultChoice: LibraryDiff.ConflictResolutionChoice =
+                (threeWayMergeResult?.hasBaseSnapshot == false) ? .keepBoth : .local
+            let currentChoice = conflictChoices[item.snippetID] ?? defaultChoice
+            control.selectedSegment = Self.segmentIndex(for: currentChoice)
+            control.setAccessibilityLabel(loc.s("library.diff.choice.accessibility", headingText))
+            control.translatesAutoresizingMaskIntoConstraints = false
+            control.setContentHuggingPriority(.required, for: .horizontal)
+            control.setContentCompressionResistancePriority(.required, for: .horizontal)
+            card.addSubview(control)
+            registerConflictControl(control, row: row) { [weak self] choice in
+                self?.conflictChoices[item.snippetID] = choice
+            }
+            interactiveChildren = [control]
+
+            NSLayoutConstraint.activate([
+                control.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+                control.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+                titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: control.leadingAnchor, constant: -10),
+                detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: control.leadingAnchor, constant: -10)
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -10),
+                detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -10)
+            ])
+        }
+
+        NSLayoutConstraint.activate([
+            badge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            badge.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+
+            titleLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            titleLabel.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
+
+            detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
+            detailLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor)
+        ])
+
+        card.dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: "\(statusText), \(headingText)",
+                value: detailText,
+                interactiveChildren: interactiveChildren
+            )
+        )
+        return card
     }
 
     private func makeChangeCell(for change: LibraryDiff.SnippetChange, row: Int) -> NSView {

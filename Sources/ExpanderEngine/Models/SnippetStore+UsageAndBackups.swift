@@ -180,6 +180,7 @@ extension SnippetStore {
             )
             let saved = commit.write.outcome.didSave
             if saved {
+                baseSnapshots.invalidate(for: fileURL)
                 DevTypeLog.store.notice(
                     "[Store] Restored library from \(url.lastPathComponent, privacy: .public), omitting \(omittedMissingSecretCount, privacy: .public) secret(s) whose values are gone"
                 )
@@ -300,6 +301,7 @@ extension SnippetStore {
                 bypassLatch: false
             )
             if commit.write.outcome.didSave {
+                baseSnapshots.invalidate(for: fileURL)
                 DevTypeLog.store.notice(
                     "[Store] Selectively restored \(snippetIDs.count, privacy: .public) snippet(s) from \(url.lastPathComponent, privacy: .public)"
                 )

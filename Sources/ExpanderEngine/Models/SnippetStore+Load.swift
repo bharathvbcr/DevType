@@ -346,6 +346,9 @@ extension SnippetStore {
         _saveBlocked = loaded.blocked
         if loaded.decodeSucceeded { _hardFailure = nil }
         saveBlockLock.unlock()
+        if loaded.decodeSucceeded && loaded.conflicts.isEmpty && loaded.blocked == nil {
+            baseSnapshots.save(groups: loaded.groups, for: fileURL)
+        }
         return (loaded.groups, loaded.decodeSucceeded)
     }
 

@@ -203,6 +203,9 @@ extension SnippetStore {
         saveBlockLock.lock()
         _saveBlocked = nil
         saveBlockLock.unlock()
+        if safetyKind != .preRestore {
+            baseSnapshots.save(groups: groups, for: fileURL)
+        }
         return DiskWrite(outcome: outcome, backupURL: backupURL)
     }
 
@@ -335,6 +338,9 @@ extension SnippetStore {
         saveBlockLock.lock()
         _saveBlocked = nil
         saveBlockLock.unlock()
+        if safetyKind != .preRestore {
+            baseSnapshots.save(groups: groups, for: fileURL)
+        }
         return DiskWrite(outcome: outcome, backupURL: backupURL)
     }
 

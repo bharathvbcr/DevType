@@ -1103,7 +1103,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                             self.restore(backup, store: store)
                         case .restoreSelected(let snippetIDs):
                             self.restoreSelected(backup, snippetIDs: snippetIDs, store: store)
-                        case .keepLocal, .keepRemote, .merge, .cancel:
+                        case .keepLocal, .keepRemote, .merge, .resolveSelective, .cancel:
                             return
                         }
                     }

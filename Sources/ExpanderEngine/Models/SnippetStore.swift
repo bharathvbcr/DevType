@@ -734,6 +734,8 @@ public final class SnippetStore {
     /// Every copy this store keeps of a library file it is about to replace: rolling copies from
     /// saves, and the one-off safety copies taken before an overwrite, restore or relocation.
     let backups: LibraryBackupStore
+    /// Device-local last-synced base snapshots for three-way conflict merges (never synced).
+    let baseSnapshots: SyncBaseSnapshotStore
     var conflictRecoveryRoot: URL {
         localSupportDirectory.appendingPathComponent("ConflictRecovery", isDirectory: true)
     }
@@ -843,6 +845,14 @@ public final class SnippetStore {
         lock.lock()
         defer { lock.unlock() }
         return _lastLoadIssue
+    }
+
+    /// The directory where device-local three-way sync base snapshots are stored.
+    public var syncBaseSnapshotDirectory: URL { baseSnapshots.directory }
+
+    /// Loads the stored base snapshot for the active library path, if present.
+    public func currentBaseSnapshot() -> SnippetDocument? {
+        baseSnapshots.load(for: fileURL)
     }
 
     public var activeLibraryLocation: LibraryLocation { libraryLocation }
@@ -991,6 +1001,9 @@ public final class SnippetStore {
             directory: localSupportDirectory.appendingPathComponent("Backups", isDirectory: true)
         )
         self.backups = backups
+        self.baseSnapshots = SyncBaseSnapshotStore(
+            directory: localSupportDirectory.appendingPathComponent("SyncBaseSnapshots", isDirectory: true)
+        )
 
         // Before the first load: a hold from an earlier launch must decide that load.
         restoreCleanupHoldFromRecord()
@@ -1002,6 +1015,9 @@ public final class SnippetStore {
         // a blank file. The latch, digest, and load issue are still recorded.
         if loaded.decodeSucceeded {
             _cachedGroups = loaded.groups
+            if loaded.conflicts.isEmpty && loaded.hardFailure == nil && loaded.blocked == nil {
+                baseSnapshots.save(groups: loaded.groups, for: location.fileURL)
+            }
         }
         _lastLoadIssue = loaded.loadIssue
         _pendingConflicts = loaded.conflicts
