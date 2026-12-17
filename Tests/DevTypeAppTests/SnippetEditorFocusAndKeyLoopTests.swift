@@ -981,4 +981,235 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         XCTAssertEqual(controller.keyViewLoopRebuildCount, before + 2)
     }
+
+    // MARK: - Pending tag blur, save, validation, and dirty-state tracking
+
+    func testPendingTagFlushesOnBlurAndClearsDuplicateAsNoOp() throws {
+        let existing = SnippetModel(
+            title: "Greeting",
+            triggerKeyword: ":hi",
+            replacementText: "Hello",
+            tags: ["work"]
+        )
+        let group = SnippetGroup(name: "General", snippets: [existing])
+        var announcements: [String] = []
+        let panel = makePanel()
+        defer { panel.close() }
+        let controller = SnippetEditorController(
+            existing: existing,
+            draft: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            announcement: { announcements.append($0) },
+            persist: { _, _ in .refused(.failed("test host")) },
+            onDismiss: {}
+        )
+        panel.contentView = controller.view
+        panel.dtLockContentSize(NSSize(width: SnippetEditorSheet.panelWidth, height: SnippetEditorSheet.panelHeight))
+        controller.rebuildKeyViewLoop(in: panel)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.layoutIfNeeded()
+
+        XCTAssertTrue(controller.newTagField.delegate === controller)
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        // Whitespace-only text does not mark dirty or create a chip on blur.
+        controller.newTagField.stringValue = "   "
+        XCTAssertFalse(controller.hasUnsavedChanges)
+        controller.newTagField.delegate?.controlTextDidEndEditing?(
+            Notification(name: NSControl.textDidEndEditingNotification, object: controller.newTagField)
+        )
+        XCTAssertEqual(controller.keptExistingTags, ["work"])
+        XCTAssertTrue(announcements.isEmpty)
+
+        // Typing a valid tag marks dirty; blurring commits it into a ToggleChip and clears the field.
+        controller.newTagField.stringValue = "Urgent"
+        XCTAssertTrue(controller.hasUnsavedChanges)
+        controller.newTagField.delegate?.controlTextDidEndEditing?(
+            Notification(name: NSControl.textDidEndEditingNotification, object: controller.newTagField)
+        )
+        XCTAssertEqual(controller.keptExistingTags, ["work", "urgent"])
+        XCTAssertTrue(controller.newTagField.stringValue.isEmpty)
+        XCTAssertTrue(announcements.isEmpty)
+
+        let loop = walkLoop(from: controller.titleField)
+        assertClosedLoop(loop)
+        XCTAssertEqual(panel.frame.width, SnippetEditorSheet.panelWidth, accuracy: 0.5)
+        XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight, accuracy: 0.5)
+
+        // Exact duplicate of an already kept tag is a no-op that clears newTagField on blur.
+        controller.newTagField.stringValue = "WORK"
+        controller.newTagField.delegate?.controlTextDidEndEditing?(
+            Notification(name: NSControl.textDidEndEditingNotification, object: controller.newTagField)
+        )
+        XCTAssertEqual(controller.keptExistingTags, ["work", "urgent"])
+        XCTAssertTrue(controller.newTagField.stringValue.isEmpty)
+        XCTAssertTrue(announcements.isEmpty)
+    }
+
+    func testPendingTagPersistsOnSaveAndCommandReturnWithoutPressingReturn() throws {
+        let group = SnippetGroup(name: "General")
+
+        // 1. Save button path.
+        let saveButtonExpectation = expectation(description: "Save button persists pending tag")
+        var persistedFromButton: SnippetModel?
+        let buttonController = SnippetEditorController(
+            existing: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            announcement: { _ in },
+            persist: { snippet, _ in
+                persistedFromButton = snippet
+                saveButtonExpectation.fulfill()
+                return SnippetEditorPersistenceReceipt(outcome: .saved, rollback: { .saved }, finalize: {})
+            },
+            onDismiss: {}
+        )
+        _ = buttonController.view
+        buttonController.triggerField.stringValue = ":tagbtn"
+        buttonController.replacementView.string = "Hello"
+        buttonController.triggerDidChange()
+        buttonController.newTagField.stringValue = "release"
+        buttonController.saveTapped()
+
+        wait(for: [saveButtonExpectation], timeout: 2.0)
+        XCTAssertEqual(persistedFromButton?.tags, ["release"])
+        XCTAssertTrue(buttonController.newTagField.stringValue.isEmpty)
+
+        // 2. Command-Return path via EditorKeyablePanel.
+        let cmdReturnExpectation = expectation(description: "Command-Return persists pending tag")
+        var persistedFromShortcut: SnippetModel?
+        let panel = EditorKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: SnippetEditorSheet.panelWidth, height: SnippetEditorSheet.panelHeight),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isReleasedWhenClosed = false
+        panel.keyboardPolicy = .form
+        defer { panel.close() }
+        let shortcutController = SnippetEditorController(
+            existing: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            announcement: { _ in },
+            persist: { snippet, _ in
+                persistedFromShortcut = snippet
+                cmdReturnExpectation.fulfill()
+                return SnippetEditorPersistenceReceipt(outcome: .saved, rollback: { .saved }, finalize: {})
+            },
+            onDismiss: {}
+        )
+        panel.contentView = shortcutController.view
+        panel.saveHandler = { [weak shortcutController] in
+            shortcutController?.saveFromKeyboard()
+        }
+        shortcutController.triggerField.stringValue = ":tagcmd"
+        shortcutController.replacementView.string = "World"
+        shortcutController.triggerDidChange()
+        shortcutController.newTagField.stringValue = "shortcuts"
+
+        let cmdReturnEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                characters: "\r",
+                charactersIgnoringModifiers: "\r",
+                isARepeat: false,
+                keyCode: 36
+            )
+        )
+        XCTAssertTrue(panel.performKeyEquivalent(with: cmdReturnEvent))
+
+        wait(for: [cmdReturnExpectation], timeout: 2.0)
+        XCTAssertEqual(persistedFromShortcut?.tags, ["shortcuts"])
+        XCTAssertTrue(shortcutController.newTagField.stringValue.isEmpty)
+    }
+
+    func testInvalidPendingTagBlocksSaveKeepsTextFocusesFieldAndAnnouncesRejection() {
+        let existing = SnippetModel(
+            title: "Greeting",
+            triggerKeyword: ":hi",
+            replacementText: "Hello",
+            tags: ["work"]
+        )
+        let group = SnippetGroup(name: "General", snippets: [existing])
+        var announcements: [String] = []
+        var persistCount = 0
+        let panel = makePanel()
+        defer { panel.close() }
+        let controller = SnippetEditorController(
+            existing: existing,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            announcement: { announcements.append($0) },
+            persist: { _, _ in
+                persistCount += 1
+                return SnippetEditorPersistenceReceipt(outcome: .saved, rollback: { .saved }, finalize: {})
+            },
+            onDismiss: {}
+        )
+        panel.contentView = controller.view
+        panel.dtLockContentSize(NSSize(width: SnippetEditorSheet.panelWidth, height: SnippetEditorSheet.panelHeight))
+        controller.rebuildKeyViewLoop(in: panel)
+
+        // Move focus elsewhere so we can verify Save moves focus back to newTagField.
+        XCTAssertTrue(panel.makeFirstResponder(controller.titleField))
+
+        // Delimiter-bearing pending tag blocks Save, keeps text, focuses newTagField, and announces rejection.
+        controller.newTagField.stringValue = "bad,tag"
+        controller.saveTapped()
+        XCTAssertEqual(persistCount, 0)
+        XCTAssertFalse(controller.formState.isSaving)
+        XCTAssertEqual(controller.newTagField.stringValue, "bad,tag")
+        XCTAssertEqual(announcements.last, loc.s("ax.announce.editor.tagRejected"))
+        XCTAssertTrue(
+            panel.firstResponder === controller.newTagField
+                || (panel.firstResponder as? NSTextView)?.delegate as? NSTextField === controller.newTagField,
+            "Invalid pending tag on Save must move focus to newTagField"
+        )
+
+        // Overlong pending tag also blocks Save, keeps text, and announces rejection.
+        announcements.removeAll()
+        let overlongTag = String(repeating: "t", count: SnippetTagSuggester.maximumTagLength + 1)
+        controller.newTagField.stringValue = overlongTag
+        XCTAssertTrue(panel.makeFirstResponder(controller.titleField))
+        controller.saveTapped()
+        XCTAssertEqual(persistCount, 0)
+        XCTAssertEqual(controller.newTagField.stringValue, overlongTag)
+        XCTAssertEqual(announcements.last, loc.s("ax.announce.editor.tagRejected"))
+        XCTAssertTrue(
+            panel.firstResponder === controller.newTagField
+                || (panel.firstResponder as? NSTextView)?.delegate as? NSTextField === controller.newTagField
+        )
+
+        // Exact duplicate of an already kept tag clears newTagField and allows Save.
+        let savedExpectation = expectation(description: "Duplicate pending tag does not block save")
+        let dupController = SnippetEditorController(
+            existing: existing,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            announcement: { _ in },
+            persist: { snippet, _ in
+                XCTAssertEqual(snippet.tags, ["work"])
+                savedExpectation.fulfill()
+                return SnippetEditorPersistenceReceipt(outcome: .saved, rollback: { .saved }, finalize: {})
+            },
+            onDismiss: {}
+        )
+        _ = dupController.view
+        dupController.newTagField.stringValue = "work"
+        dupController.saveTapped()
+        wait(for: [savedExpectation], timeout: 2.0)
+        XCTAssertTrue(dupController.newTagField.stringValue.isEmpty)
+    }
 }

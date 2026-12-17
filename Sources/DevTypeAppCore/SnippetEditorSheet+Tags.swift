@@ -149,11 +149,25 @@ extension SnippetEditorController {
         newTagField.isBordered = false
         newTagField.drawsBackground = false
         newTagField.focusRingType = .none
+        newTagField.delegate = self
         newTagField.target = self
         newTagField.action = #selector(newTagEntered)
         newTagField.setAccessibilityLabel(loc.s("editor.tags.add.placeholder"))
         newTagField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         newTagField.widthAnchor.constraint(equalToConstant: 120).isActive = true
+    }
+
+    private func appendExistingTagChip(_ tag: String) {
+        let chip = makeExistingTagChip(tag)
+        existingTagChips.append(chip)
+        // Always before the entry field, so the field stays the last thing in the row.
+        if let row = chipsRow, let index = row.arrangedSubviews.firstIndex(of: newTagField) {
+            row.insertArrangedSubview(chip, at: index)
+        } else {
+            chipsRow?.addArrangedSubview(chip)
+        }
+        newTagField.stringValue = ""
+        rebuildKeyViewLoop()
     }
 
     /// Return in the tag field. The typed text goes through the same normalizer the model's
@@ -169,16 +183,35 @@ extension SnippetEditorController {
             announcement(loc.s("ax.announce.editor.tagRejected"))
             return
         }
-        let chip = makeExistingTagChip(tag)
-        existingTagChips.append(chip)
-        // Always before the entry field, so the field stays the last thing in the row.
-        if let row = chipsRow, let index = row.arrangedSubviews.firstIndex(of: newTagField) {
-            row.insertArrangedSubview(chip, at: index)
-        } else {
-            chipsRow?.addArrangedSubview(chip)
+        appendExistingTagChip(tag)
+    }
+
+    /// Normalizes and flushes pending text in `newTagField` on blur or Save.
+    ///
+    /// Whitespace-only input is a no-op. An exact duplicate of an already kept tag clears
+    /// `newTagField` without error. Invalid non-empty tags (e.g. overlong or delimiter-bearing)
+    /// remain in `newTagField`, beep, announce rejection, optionally move focus back to
+    /// `newTagField` (on Save), and return `false` so Save can block persistence.
+    @discardableResult
+    func flushPendingTagInput(moveFocusOnRejection: Bool) -> Bool {
+        let raw = newTagField.stringValue
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let accepted = SnippetTagSuggester.normalizedTags([raw], existing: keptExistingTags)
+        if let tag = accepted.first {
+            appendExistingTagChip(tag)
+            return true
         }
-        newTagField.stringValue = ""
-        rebuildKeyViewLoop()
+        if !SnippetTagSuggester.normalizedTags([raw], existing: []).isEmpty {
+            newTagField.stringValue = ""
+            return true
+        }
+        if moveFocusOnRejection {
+            view.window?.makeFirstResponder(newTagField)
+        }
+        NSSound.beep()
+        announcement(loc.s("ax.announce.editor.tagRejected"))
+        return false
     }
 
     /// Tags the user left switched on, in their stored order.
