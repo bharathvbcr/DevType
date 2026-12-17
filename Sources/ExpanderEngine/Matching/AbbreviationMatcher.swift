@@ -189,7 +189,7 @@ public struct AbbreviationMatcher {
         var overBudgetRegex: [String] = []
         var uncompilableRegex: [String] = []
         var literalTriggers: [(trigger: String, requiresWordBoundary: Bool)] = []
-        for snippet in snippets where snippet.enabled && !snippet.triggerKeyword.isEmpty {
+        for snippet in snippets where snippet.enabled && snippet.isTypedTriggerExpandable {
             if snippet.hasAnyScope {
                 scoped = true
             }

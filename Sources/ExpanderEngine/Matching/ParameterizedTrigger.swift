@@ -287,8 +287,7 @@ public struct ParameterizedTriggerMatcher {
 
         for (index, snippet) in snippets.enumerated()
         where snippet.enabled
-            && !snippet.isSecret
-            && !snippet.triggerKeyword.isEmpty
+            && snippet.isTypedTriggerExpandable
             && snippet.isParameterizedTrigger
             && snippet.resolvedDelimiterMode.requiresDelimiter {
             guard case .success(let template) = ParameterizedTriggerParser.parse(snippet.triggerKeyword) else {

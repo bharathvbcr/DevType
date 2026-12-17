@@ -950,44 +950,35 @@ public enum EspansoImporter {
                 return
             }
             let regexTrigger = regexString.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !regexTrigger.isEmpty else {
-                counters.skippedEmptyTrigger += 1
-                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: "",
-                    title: label,
-                    groupName: groupName,
-                    severity: .skipped,
-                    reason: .missingTrigger
-                ))
-                return
-            }
-            // Simple patterns become structured parameterized triggers (prefix-indexed, no regex
-            // engine); anything else must compile on the linear-time engine, or it is skipped.
-            if let translated = translateSimpleRegex(regexTrigger) {
-                isParameterizedTrigger = true
-                translatedRegex = true
-                regexCaptureNames = translated.slotNames
-                rawTriggers = [translated.trigger]
-                primaryTrigger = translated.trigger
-                diagnosticTitle = label.isEmpty ? translated.trigger : label
-            } else {
-                switch LinearRegex.compile(pattern: regexTrigger) {
-                case .success(let compiled):
-                    isRegexTrigger = true
-                    regexCaptureNames = Set(compiled.captureGroupNames)
-                    rawTriggers = [regexTrigger]
-                    primaryTrigger = regexTrigger
-                    diagnosticTitle = label.isEmpty ? regexTrigger : label
-                case .failure:
-                    counters.skippedRegex += 1
-                    counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                        trigger: regexTrigger,
-                        title: label.isEmpty ? regexTrigger : label,
-                        groupName: groupName,
-                        severity: .skipped,
-                        reason: .regexTrigger
-                    ))
-                    return
+            if !regexTrigger.isEmpty {
+                // Simple patterns become structured parameterized triggers (prefix-indexed, no regex
+                // engine); anything else must compile on the linear-time engine, or it is skipped.
+                if let translated = translateSimpleRegex(regexTrigger) {
+                    isParameterizedTrigger = true
+                    translatedRegex = true
+                    regexCaptureNames = translated.slotNames
+                    rawTriggers = [translated.trigger]
+                    primaryTrigger = translated.trigger
+                    diagnosticTitle = label.isEmpty ? translated.trigger : label
+                } else {
+                    switch LinearRegex.compile(pattern: regexTrigger) {
+                    case .success(let compiled):
+                        isRegexTrigger = true
+                        regexCaptureNames = Set(compiled.captureGroupNames)
+                        rawTriggers = [regexTrigger]
+                        primaryTrigger = regexTrigger
+                        diagnosticTitle = label.isEmpty ? regexTrigger : label
+                    case .failure:
+                        counters.skippedRegex += 1
+                        counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                            trigger: regexTrigger,
+                            title: label.isEmpty ? regexTrigger : label,
+                            groupName: groupName,
+                            severity: .skipped,
+                            reason: .regexTrigger
+                        ))
+                        return
+                    }
                 }
             }
         }
@@ -1143,18 +1134,6 @@ public enum EspansoImporter {
             return
         }
 
-        if rawTriggers.isEmpty {
-            counters.skippedEmptyTrigger += 1
-            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                trigger: "",
-                title: label,
-                groupName: groupName,
-                severity: .skipped,
-                reason: .missingTrigger
-            ))
-            return
-        }
-
         // §3.8: `word` / `left_word` / `right_word` → requireWordBoundary.
         // Parameterized triggers always require a trailing delimiter.
         let word = boolValue(match["word"])
@@ -1185,22 +1164,14 @@ public enum EspansoImporter {
 
         var validTriggers: [String] = []
         var seenTriggers: Set<String> = []
+        var skippedAnyOversized = false
         for trigger in rawTriggers {
             let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else {
-                counters.skippedEmptyTrigger += 1
-                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: "",
-                    title: label,
-                    groupName: groupName,
-                    severity: .skipped,
-                    reason: .missingTrigger
-                ))
-                continue
-            }
+            guard !trimmed.isEmpty else { continue }
             if SnippetImporter.SnippetImportLimits.isOversized(
                 trigger: trimmed, replacement: replacement
             ) {
+                skippedAnyOversized = true
                 counters.skippedOversized += 1
                 counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
                     trigger: trimmed,
@@ -1215,12 +1186,42 @@ public enum EspansoImporter {
                 validTriggers.append(trimmed)
             }
         }
-        guard let primary = validTriggers.first else { return }
-        let aliases: [String] = (isRegexTrigger || isParameterizedTrigger)
+
+        let isSearchOnly = validTriggers.isEmpty
+        if isSearchOnly {
+            if skippedAnyOversized { return }
+            if replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                counters.skippedEmptyTrigger += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: label,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .missingTrigger
+                ))
+                return
+            }
+            if SnippetImporter.SnippetImportLimits.isOversized(trigger: "", replacement: replacement) {
+                counters.skippedOversized += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: label.isEmpty ? RaycastJSONImporter.derivedTitle(from: replacement) : label,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .oversizedItem
+                ))
+                return
+            }
+        }
+
+        let primary = validTriggers.first ?? ""
+        let aliases: [String] = (isSearchOnly || isRegexTrigger || isParameterizedTrigger)
             ? []
             : Array(validTriggers.dropFirst().prefix(SnippetModel.maxTriggerAliases))
-        let title = label.isEmpty ? primary : label
-        if validTriggers.count - 1 > aliases.count {
+        let title = label.isEmpty
+            ? (primary.isEmpty ? RaycastJSONImporter.derivedTitle(from: replacement) : primary)
+            : label
+        if !isSearchOnly, validTriggers.count - 1 > aliases.count {
             counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
                 trigger: primary,
                 title: title,
@@ -1246,7 +1247,8 @@ public enum EspansoImporter {
             includeApps: includeApps,
             excludeApps: excludeApps,
             isRegexTrigger: isRegexTrigger,
-            isParameterizedTrigger: isParameterizedTrigger
+            isParameterizedTrigger: isParameterizedTrigger,
+            invocationMode: isSearchOnly ? .searchOnly : .typedAndSearch
         ))
         counters.snippetCount += 1
 

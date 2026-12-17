@@ -123,6 +123,10 @@ extension SnippetEditorController {
         aliasTopConstraint?.constant = isAllowed ? 4 : 0
     }
 
+    var currentInvocationMode: SnippetModel.InvocationMode {
+        (searchOnlyChip?.isOn ?? false) ? .searchOnly : .typedAndSearch
+    }
+
     /// Purely evaluates the current trigger field and behavior controls via the shared
     /// `SnippetTriggerAuthoringEvaluator` without mutating any views.
     func evaluateTriggerAuthoring() -> SnippetTriggerAuthoringEvaluator.Result {
@@ -138,7 +142,8 @@ extension SnippetEditorController {
             excludingID: existing?.id,
             groupID: selectedGroupID,
             ignoreGroupAffixes: ignoreGroupAffixesChip?.isOn ?? false,
-            groups: groups
+            groups: groups,
+            invocationMode: currentInvocationMode
         )
     }
 
@@ -159,16 +164,33 @@ extension SnippetEditorController {
     func applyFormState(_ state: SnippetEditorFormState) {
         // 1. Trigger section & Expansion Stage
         stage.applyTriggerValidation(state.triggerValidation, loc: loc)
+        let showSwitchToSearchOnly = state.triggerValidation == .emptySubmitted && currentInvocationMode != .searchOnly
+        if let switchToSearchOnlyButton {
+            setViewVisibility(switchToSearchOnlyButton, isHidden: !showSwitchToSearchOnly)
+        }
         if let triggerError = state.triggerErrorMessage(loc: loc) {
             triggerStatusLabel.stringValue = ""
             triggerStatusLabel.setAccessibilityValue("")
             setTriggerRule(triggerError, isError: true)
         } else if state.triggerValidation == .valid {
             let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
-            triggerStatusLabel.stringValue = "✓ " + loc.s("editor.trigger.available")
-            triggerStatusLabel.textColor = DevTypeTheme.statusGreen
-            triggerStatusLabel.setAccessibilityValue(loc.s("editor.trigger.available"))
-            setTriggerRule(validTriggerRuleText(for: trigger), isError: false)
+            if currentInvocationMode == .searchOnly {
+                let statusText = loc.s("editor.trigger.searchOnlyStatus")
+                triggerStatusLabel.stringValue = statusText
+                triggerStatusLabel.textColor = DevTypeTheme.statusBlue
+                triggerStatusLabel.setAccessibilityValue(statusText)
+                setTriggerRule(
+                    trigger.isEmpty
+                        ? loc.s("editor.trigger.searchOnlyRule")
+                        : loc.s("editor.trigger.searchOnlyRetainedRule", trigger),
+                    isError: false
+                )
+            } else {
+                triggerStatusLabel.stringValue = "✓ " + loc.s("editor.trigger.available")
+                triggerStatusLabel.textColor = DevTypeTheme.statusGreen
+                triggerStatusLabel.setAccessibilityValue(loc.s("editor.trigger.available"))
+                setTriggerRule(validTriggerRuleText(for: trigger), isError: false)
+            }
         } else {
             triggerStatusLabel.stringValue = ""
             triggerStatusLabel.setAccessibilityValue("")
@@ -335,6 +357,8 @@ extension SnippetEditorController {
         setControlEnabled(newAliasField, isEnabled: editable)
         for chip in aliasChips { setControlEnabled(chip, isEnabled: editable) }
         if let enabledChip { setControlEnabled(enabledChip, isEnabled: editable) }
+        if let searchOnlyChip { setControlEnabled(searchOnlyChip, isEnabled: editable) }
+        if let switchToSearchOnlyButton { setControlEnabled(switchToSearchOnlyButton, isEnabled: editable) }
         if let caseChip { setControlEnabled(caseChip, isEnabled: editable) }
         if let propagateCaseChip { setControlEnabled(propagateCaseChip, isEnabled: editable) }
         if let regexChip { setControlEnabled(regexChip, isEnabled: editable) }

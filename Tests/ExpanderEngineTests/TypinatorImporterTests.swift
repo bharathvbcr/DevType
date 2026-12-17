@@ -163,7 +163,12 @@ final class TypinatorImporterTests: XCTestCase {
                 ],
                 [
                     "abbreviation": "",
-                    "expansion": "Skipped empty trigger",
+                    "expansion": "Search only expansion",
+                    "description": "Search Only Item"
+                ],
+                [
+                    "abbreviation": "",
+                    "expansion": "",
                     "description": "Missing"
                 ]
             ]
@@ -174,7 +179,7 @@ final class TypinatorImporterTests: XCTestCase {
 
         let plan = try SnippetImporter.prepareImport(from: tysetURL)
         XCTAssertEqual(plan.kind, .typinator)
-        XCTAssertEqual(plan.snippetCount, 2)
+        XCTAssertEqual(plan.snippetCount, 3)
         XCTAssertEqual(plan.groups.count, 1)
 
         let group = try XCTUnwrap(plan.groups.first)
@@ -204,6 +209,11 @@ final class TypinatorImporterTests: XCTestCase {
         XCTAssertEqual(idSnippet.delimiterModeOverride, .immediate)
         XCTAssertFalse(idSnippet.requireWordBoundary)
         XCTAssertEqual(idSnippet.replacementText, "ID-{{date:year}}-{{date:MM}}-{{date:day:+7d}}")
+
+        let searchOnly = try XCTUnwrap(group.snippets.first { $0.title == "Search Only Item" })
+        XCTAssertTrue(searchOnly.triggerKeyword.isEmpty)
+        XCTAssertEqual(searchOnly.invocationMode, .searchOnly)
+        XCTAssertEqual(searchOnly.replacementText, "Search only expansion")
 
         XCTAssertTrue(plan.diagnostics.contains { $0.reason == .missingTrigger })
         XCTAssertTrue(plan.diagnostics.contains { $0.reason == .caseAdaptationPreserved })
