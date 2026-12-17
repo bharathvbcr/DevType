@@ -256,6 +256,23 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: axOnly), .welcome)
         XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: bothGranted), .done)
 
+        XCTAssertEqual(
+            PermissionOnboardingController.nextActionableStep(after: nil, snapshot: noneGranted, includeWelcome: false),
+            .inputMonitoring
+        )
+        XCTAssertEqual(
+            PermissionOnboardingController.nextActionableStep(after: nil, snapshot: listenOnly, includeWelcome: false),
+            .accessibilityAndPost
+        )
+        XCTAssertEqual(
+            PermissionOnboardingController.nextActionableStep(after: nil, snapshot: axOnly, includeWelcome: false),
+            .inputMonitoring
+        )
+        XCTAssertEqual(
+            PermissionOnboardingController.nextActionableStep(after: nil, snapshot: bothGranted, includeWelcome: false),
+            .done
+        )
+
         XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .welcome, snapshot: noneGranted), .inputMonitoring)
         XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .welcome, snapshot: listenOnly), .accessibilityAndPost)
         XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .welcome, snapshot: axOnly), .inputMonitoring)
@@ -929,7 +946,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
             XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
         }
 
-        // Branch 3: Close to Menu Bar persists deferral and calls onFinished(false) without opening Home.
+        // Branch 3: Close to Menu Bar persists deferral, calls onDeferred to open Home, and calls onFinished(false).
         do {
             let suite = "com.devtype.tests.onboarding.closeSheet.menuBar.\(UUID().uuidString)"
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -952,7 +969,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
             window.delegate = controller
 
             XCTAssertFalse(controller.windowShouldClose(window))
-            XCTAssertEqual(deferredCount, 0)
+            XCTAssertEqual(deferredCount, 1)
             XCTAssertEqual(finishedFlags, [false])
             XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
             XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
@@ -1096,6 +1113,9 @@ final class PermissionOnboardingUXTests: XCTestCase {
             "onboarding.closeSheet.closeToMenuBar",
             "menu.completeSetup",
             "menu.setupWizard",
+            "status.setupIncomplete",
+            "status.tooltip.setupIncomplete.generic",
+            "status.tooltip.setupIncomplete",
             "home.setupIncomplete.title",
             "home.setupIncomplete.message",
             "home.setupIncomplete.resume",
@@ -1487,6 +1507,165 @@ final class PermissionOnboardingUXTests: XCTestCase {
         )
         home.refresh()
         XCTAssertTrue(axOnlyBanner.isHidden)
+    }
+
+    func testCleanApplicationsInstallSkipsWelcomeWithThreeStepIndicatorAndHiddenBackButton() {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let missingAll = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { missingAll },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app", isDirectory: true) },
+            bundleInstallStateProvider: { .installedAtPreferredPath },
+            siblingPathsProvider: { [] },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.renderForTesting()
+
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+        XCTAssertEqual(controller.stepIndicatorTextForTesting, loc.s("onboarding.step", 1, 3))
+        XCTAssertEqual(controller.visibleProgressSegmentCountForTesting, 3)
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, true)
+
+        // Back on the first active step cannot step back into the skipped Welcome screen.
+        controller.backButtonForTesting?.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+
+        // Advancing to Accessibility shows Step 2 of 3 and reveals Back to Input Monitoring.
+        controller.setStepForTesting(.accessibilityAndPost)
+        XCTAssertEqual(controller.stepIndicatorTextForTesting, loc.s("onboarding.step", 2, 3))
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, false)
+        controller.backButtonForTesting?.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, true)
+    }
+
+    func testAnomalousInstallsKeepWelcomeStepWithFourStepIndicator() {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let missingAll = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+
+        let cases: [(BundleInstallState, [String], String)] = [
+            (.relocatedAppBundle, [], "relocated"),
+            (.unpackaged, [], "unpackaged"),
+            (.installedAtPreferredPath, ["/Users/tester/Downloads/DevType.app"], "siblings")
+        ]
+
+        for (installState, siblings, label) in cases {
+            let controller = PermissionOnboardingController(
+                permissionSnapshotProvider: { missingAll },
+                bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app", isDirectory: true) },
+                bundleInstallStateProvider: { installState },
+                siblingPathsProvider: { siblings },
+                onFinished: { _ in }
+            )
+            let window = NSWindow(contentViewController: controller)
+            window.setContentSize(NSSize(width: 620, height: 640))
+            controller.renderForTesting()
+
+            XCTAssertEqual(controller.currentStepForTesting, .welcome, "Expected .welcome for \(label)")
+            XCTAssertEqual(
+                controller.stepIndicatorTextForTesting,
+                loc.s("onboarding.step", 1, 4),
+                "Expected 1-of-4 indicator for \(label)"
+            )
+            XCTAssertEqual(
+                controller.visibleProgressSegmentCountForTesting,
+                4,
+                "Expected 4 progress segments for \(label)"
+            )
+            XCTAssertEqual(controller.backButtonForTesting?.isHidden, true, "Back hidden on Welcome for \(label)")
+        }
+    }
+
+    func testDeferredHomePermissionButtonsRouteToSetupInsteadOfRecovery() throws {
+        _ = NSApplication.shared
+        let pausedKey = ProcessIdentity.userPausedDefaultsKey
+        let previousPausedValue = UserDefaults.standard.object(forKey: pausedKey)
+        defer {
+            if let previousPausedValue {
+                UserDefaults.standard.set(previousPausedValue, forKey: pausedKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: pausedKey)
+            }
+        }
+        let suite = "com.devtype.tests.home.deferredRouting.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-deferred-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        let checklistStore = OnboardingChecklistStore(
+            defaults: defaults,
+            notificationCenter: NotificationCenter()
+        )
+        let engine = EventTapEngine()
+        engine.isEnabled = true
+
+        var onboardingCalls = 0
+        var recoveryCalls = 0
+        let snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+
+        let home = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            defaults: defaults,
+            engine: engine,
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { false },
+            openOnboarding: { onboardingCalls += 1 },
+            openPermissionRecovery: { recoveryCalls += 1 }
+        )
+        home.view.frame = NSRect(x: 0, y: 0, width: 700, height: 600)
+        home.view.layoutSubtreeIfNeeded()
+
+        let buttons = descendants(of: home.view).compactMap { $0 as? NSButton }
+        let fixPermissionsBtn = try XCTUnwrap(
+            buttons.first { $0.action == NSSelectorFromString("statusActionTapped") }
+        )
+        let enableListeningBtn = try XCTUnwrap(
+            buttons.first { $0.action == NSSelectorFromString("scratchpadRecoveryTapped") }
+        )
+        let milestoneBtn = try XCTUnwrap(
+            buttons.first { $0.action == NSSelectorFromString("focusScratchpadMilestoneTapped") }
+        )
+
+        fixPermissionsBtn.performClick(nil)
+        enableListeningBtn.performClick(nil)
+        milestoneBtn.performClick(nil)
+
+        XCTAssertEqual(onboardingCalls, 3)
+        XCTAssertEqual(recoveryCalls, 0)
+
+        // Once onboarding is completed, the same Home permission buttons route to Permission Recovery.
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "hash-complete",
+            path: "/Applications/DevType.app",
+            posture: .completedFull,
+            defaults: defaults
+        )
+        home.refresh()
+
+        let postCompleteButtons = descendants(of: home.view).compactMap { $0 as? NSButton }
+        let postCompleteMilestoneBtn = try XCTUnwrap(
+            postCompleteButtons.first { $0.action == NSSelectorFromString("focusScratchpadMilestoneTapped") }
+        )
+        fixPermissionsBtn.performClick(nil)
+        enableListeningBtn.performClick(nil)
+        postCompleteMilestoneBtn.performClick(nil)
+
+        XCTAssertEqual(onboardingCalls, 3)
+        XCTAssertEqual(recoveryCalls, 3)
     }
 
     func testStartupRoutingDelegatesToPermissionLaunchRouter() throws {

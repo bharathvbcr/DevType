@@ -137,6 +137,12 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         controller.renderForTesting()
 
         let loc = LocalizationManager.shared
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+        XCTAssertEqual(controller.stepIndicatorTextForTesting, loc.s("onboarding.step", 1, 3))
+        XCTAssertEqual(controller.visibleProgressSegmentCountForTesting, 3)
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, true)
+
+        controller.setStepForTesting(.welcome)
         XCTAssertEqual(controller.statusLabelTextForTesting, loc.s("onboarding.welcome.ok"))
         XCTAssertEqual(controller.statusLabelColorForTesting, DevTypeTheme.greenStatus)
         XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, true)

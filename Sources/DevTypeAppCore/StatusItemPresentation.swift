@@ -21,12 +21,14 @@ struct EngineDisplayPresentation: Equatable {
         urgentInject: Bool,
         injectIssueIsSafeRefusal: Bool = false,
         isFrontmostAppMuted: Bool = false,
+        onboardingPosture: OnboardingPosture = .completedFull,
         loc: LocalizationManager = .shared
     ) {
         statusName = Self.statusName(
             for: display,
             urgentInject: urgentInject,
             isFrontmostAppMuted: isFrontmostAppMuted,
+            onboardingPosture: onboardingPosture,
             loc: loc
         )
         let permissionCopy = PermissionCopy.localized(using: loc)
@@ -34,7 +36,20 @@ struct EngineDisplayPresentation: Equatable {
         switch display {
         case .needsPermissions:
             let missing = permissionCopy.missingCapabilityNames(snapshot)
-            if missing.isEmpty {
+            if onboardingPosture == .deferred {
+                if missing.isEmpty {
+                    toolTip = loc.s("status.tooltip.setupIncomplete.generic")
+                } else {
+                    var text = loc.s(
+                        "status.tooltip.setupIncomplete",
+                        permissionCopy.missingCapabilitiesSummary(snapshot)
+                    )
+                    if !snapshot.canListenTap || !snapshot.canUseAX {
+                        text += " " + loc.s("status.tooltip.eventTapRequirements")
+                    }
+                    toolTip = text
+                }
+            } else if missing.isEmpty {
                 toolTip = loc.s("status.tooltip.needsPermissions.generic")
             } else {
                 var text = loc.s(
@@ -76,6 +91,7 @@ struct EngineDisplayPresentation: Equatable {
         for display: EngineDisplayStatus,
         urgentInject: Bool,
         isFrontmostAppMuted: Bool = false,
+        onboardingPosture: OnboardingPosture = .completedFull,
         loc: LocalizationManager = .shared
     ) -> String {
         if urgentInject, display == .active { return loc.s("status.injectIssue") }
@@ -83,7 +99,8 @@ struct EngineDisplayPresentation: Equatable {
         case .active: return loc.s(isFrontmostAppMuted ? "status.muted" : "status.active")
         case .secure: return loc.s("status.secure")
         case .paused: return loc.s("status.paused")
-        case .needsPermissions: return loc.s("status.needsPermissions")
+        case .needsPermissions:
+            return loc.s(onboardingPosture == .deferred ? "status.setupIncomplete" : "status.needsPermissions")
         case .tapFailed: return loc.s("status.tapFailed")
         }
     }
@@ -119,6 +136,7 @@ struct StatusItemPresentation {
         differentiateWithoutColor: Bool,
         highlighted: Bool,
         injectIssueIsSafeRefusal: Bool = false,
+        onboardingPosture: OnboardingPosture = .completedFull,
         loc: LocalizationManager = .shared
     ) {
         let urgent = urgentInject || snapshot.isDegradedInject
@@ -129,6 +147,7 @@ struct StatusItemPresentation {
             urgentInject: urgentInject,
             injectIssueIsSafeRefusal: injectIssueIsSafeRefusal,
             isFrontmostAppMuted: isMutedActive,
+            onboardingPosture: onboardingPosture,
             loc: loc
         )
         statusName = enginePresentation.statusName

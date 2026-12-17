@@ -73,10 +73,13 @@
 "status.speaking.stopHelp" = "DevType가 말하고 있습니다. %@을 클릭하면 재생을 즉시 중지합니다. 오른쪽 클릭, Control-클릭 또는 VoiceOver의 DevType 메뉴 열기 동작으로 DevType 메뉴를 열 수 있습니다.";
 "status.speaking.pausedStopHelp" = "음성 재생이 일시 정지되었습니다. %@을 클릭하면 재생을 즉시 중지합니다. 오른쪽 클릭, Control-클릭 또는 VoiceOver의 DevType 메뉴 열기 동작으로 DevType 메뉴를 열 수 있습니다.";
 "status.needsPermissions" = "권한 필요";
+"status.setupIncomplete" = "설정 미완료";
 "status.tapFailed" = "탭 실패";
 "status.injectIssue" = "삽입 문제";
 "status.tooltip.needsPermissions.generic" = "입력 감시를 시작하려면 권한 복구(⌘⇧P)에서 입력 모니터링과 손쉬운 사용을 허용하세요.";
 "status.tooltip.needsPermissions" = "%@. 권한 복구(⌘⇧P)를 여세요.";
+"status.tooltip.setupIncomplete.generic" = "설정이 완료되지 않았습니다. DevType 메뉴에서 '설정 완료…'를 열어 입력 모니터링과 손쉬운 사용 권한을 완료하세요.";
+"status.tooltip.setupIncomplete" = "설정이 완료되지 않았습니다 — %@. DevType 메뉴에서 '설정 완료…'를 여세요.";
 "status.tooltip.eventTapRequirements" = "입력 감시에는 입력 모니터링과 손쉬운 사용이 모두 필요합니다.";
 "status.tooltip.paused" = "DevType가 일시 정지되었습니다.";
 "status.tooltip.muted" = "최상위 앱에서 DevType가 음소거되어 있습니다.";

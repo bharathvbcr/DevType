@@ -275,7 +275,7 @@ final class PermissionLaunchRouterTests: XCTestCase {
         XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .completedFull)
     }
 
-    func testPromoteDeferredOnboardingPersistsAccessibilityOnlyOrFullPosture() throws {
+    func testPromoteDeferredOnboardingRequiresBothAXAndInputMonitoring() throws {
         let axSuite = "devtype.tests.onboarding.promote.axOnly.\(UUID().uuidString)"
         let axDefaults = try XCTUnwrap(UserDefaults(suiteName: axSuite))
         defer { axDefaults.removePersistentDomain(forName: axSuite) }
@@ -283,7 +283,8 @@ final class PermissionLaunchRouterTests: XCTestCase {
         ProcessIdentity.markOnboardingDeferred(defaults: axDefaults)
         XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: axDefaults), .deferred)
 
-        XCTAssertTrue(
+        // External Accessibility-only grant leaves onboarding deferred so Home banner and menu stay visible.
+        XCTAssertFalse(
             ProcessIdentity.promoteDeferredOnboardingIfReady(
                 canUseAX: true,
                 canListenTap: false,
@@ -293,7 +294,9 @@ final class PermissionLaunchRouterTests: XCTestCase {
                 defaults: axDefaults
             )
         )
-        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: axDefaults), .completedAccessibilityOnly)
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: axDefaults), .deferred)
+        XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: axDefaults))
+        XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: axDefaults))
 
         let fullSuite = "devtype.tests.onboarding.promote.full.\(UUID().uuidString)"
         let fullDefaults = try XCTUnwrap(UserDefaults(suiteName: fullSuite))
@@ -311,6 +314,8 @@ final class PermissionLaunchRouterTests: XCTestCase {
             )
         )
         XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: fullDefaults), .completedFull)
+        XCTAssertFalse(ProcessIdentity.isOnboardingDeferred(defaults: fullDefaults))
+        XCTAssertTrue(ProcessIdentity.isOnboardingCompleted(defaults: fullDefaults))
     }
 
     func testAccessibilityOnlyPostureUpgradesToFullOnceInputMonitoringIsGranted() throws {
