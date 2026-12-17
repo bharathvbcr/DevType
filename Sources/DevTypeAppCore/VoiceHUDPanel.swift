@@ -94,6 +94,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
     private var isShowingErrorMessage = false
     private var isSpeakingMode = false
     private var isSpeechPaused = false
+    private var shouldAnimateVisualizers = false
     private var recordingTimer: DispatchSourceTimer?
     private var elapsedSeconds = 0
 
@@ -675,7 +676,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         if isPinned {
             cancelAutoDismiss()
             if !isVisible {
-                showOnScreen()
+                showOnScreen(animate: shouldAnimateVisualizers)
             }
             alphaValue = 1
         } else if accessibilityCoordinator.shouldScheduleAutoDismiss(
@@ -936,7 +937,8 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             startTimer()
             scheduleSize(forText: isCompactMode ? "" : "")
             updateAccessibility(status: stateLabel.stringValue, transcript: transcriptLabel.stringValue)
-            showOnScreen()
+            shouldAnimateVisualizers = true
+            showOnScreen(animate: true)
             announceIfChanged(.listening, message: stateLabel.stringValue, priority: .low)
             DevTypeAccessibility.isVoiceCaptureActive = true
 
@@ -963,7 +965,8 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             blobContainer.setActive(true)
             scheduleSize(forText: isCompactMode ? "" : transcript)
             updateAccessibility(status: stateLabel.stringValue, transcript: transcriptLabel.stringValue)
-            showOnScreen()
+            shouldAnimateVisualizers = true
+            showOnScreen(animate: true)
             DevTypeAccessibility.isVoiceCaptureActive = true
 
         case .transcribing(let modelName):
@@ -986,7 +989,8 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             updateAudioLevel(0)
             blobContainer.setActive(true)
             updateAccessibility(status: stateLabel.stringValue, transcript: transcriptLabel.stringValue)
-            showOnScreen()
+            shouldAnimateVisualizers = true
+            showOnScreen(animate: true)
             announceIfChanged(.transcribing, message: stateLabel.stringValue, priority: .medium)
 
         case .speaking(let text, let progress, let isPaused, let voiceName):
@@ -1016,7 +1020,8 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             blobContainer.setActive(!isPaused)
             scheduleSize(forText: isCompactMode ? "" : text)
             updateAccessibility(status: stateLabel.stringValue, transcript: text)
-            showOnScreen()
+            shouldAnimateVisualizers = !isPaused
+            showOnScreen(animate: !isPaused)
             applySpeakingHighlight(progress: progress)
             if isPaused {
                 announceIfChanged(.paused, message: statusText, priority: .medium)
@@ -1079,7 +1084,8 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             blobContainer.setActive(false)
             scheduleSize(forText: isCompactMode ? "" : text)
             updateAccessibility(status: stateLabel.stringValue, transcript: text)
-            showOnScreen()
+            shouldAnimateVisualizers = false
+            showOnScreen(animate: false)
             let preview = Self.announcementPreview(for: text)
             let announcement = preview.isEmpty ? stateLabel.stringValue : "\(stateLabel.stringValue). \(preview)"
             announceIfChanged(.success(text), message: announcement, priority: .medium)
@@ -1110,7 +1116,8 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             blobContainer.setActive(false)
             scheduleSize(forText: isShowingErrorMessage ? message : "")
             updateAccessibility(status: stateLabel.stringValue, transcript: message)
-            showOnScreen()
+            shouldAnimateVisualizers = false
+            showOnScreen(animate: false)
             var announcement = trimmedMessage.isEmpty ? stateLabel.stringValue : "\(stateLabel.stringValue). \(trimmedMessage)"
             if action != nil {
                 let actionHint = loc.s("voice.hud.announced.actionAvailable", recoverBtn.title)
@@ -1563,9 +1570,9 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         return NSScreen.main ?? NSScreen.screens.first
     }
 
-    private func showOnScreen() {
-        blobContainer.setAnimationEnabled(true)
-        fluidWaveView.setAnimationEnabled(true)
+    private func showOnScreen(animate: Bool) {
+        blobContainer.setAnimationEnabled(animate)
+        fluidWaveView.setAnimationEnabled(animate)
 
         if !isVisible {
             let size = pendingTargetSize ?? currentLayoutMetrics().hudBaseSize
@@ -1652,6 +1659,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
     }
 
     private func pauseAnimation() {
+        shouldAnimateVisualizers = false
         updateAudioLevel(0)
         blobContainer.setAnimationEnabled(false)
         fluidWaveView.setAnimationEnabled(false)
@@ -1670,6 +1678,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         recoverBtn.isHidden = true
         isSpeakingMode = false
         isSpeechPaused = false
+        shouldAnimateVisualizers = false
         isShowingErrorMessage = false
         pauseBtn.isHidden = true
         clearSpeakingPresentation()
@@ -1709,6 +1718,11 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
     var accessibilityCoordinatorForTesting: VoiceOverlayAccessibilityCoordinator { accessibilityCoordinator }
     var layoutMetricsForTesting: VoiceOverlayLayoutMetrics { layoutMetrics }
     var hasStreamingMemoryForTesting: Bool { hudStreamingMemory != nil }
+    var shouldAnimateVisualizersForTesting: Bool { shouldAnimateVisualizers }
+    var isBlobAnimationEnabledForTesting: Bool { blobContainer.isAnimationEnabledForTesting }
+    var hasActiveBlobDisplayLinkForTesting: Bool { blobContainer.hasActiveDisplayLinkForTesting }
+    var isWaveAnimationEnabledForTesting: Bool { fluidWaveView.isAnimationEnabledForTesting }
+    var hasActiveWaveDisplayLinkForTesting: Bool { fluidWaveView.hasActiveDisplayLinkForTesting }
 }
 
 /// Read-only, non-focusable text view used to render auto-scrolling spoken passages inside `VoiceHUDPanel`.
@@ -1836,6 +1850,8 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
     var isUsingLiquidGlass: Bool { surfaceContainer.isUsingLiquidGlass }
     var usesVisualEffectBackdrop: Bool { surfaceContainer.usesVisualEffectBackdrop }
     var hasVisualEffectMask: Bool { surfaceContainer.hasVisualEffectMask }
+    var isAnimationEnabledForTesting: Bool { animationEnabled }
+    var hasActiveDisplayLinkForTesting: Bool { displayLink != nil }
     private(set) var maskRasterizationCount = 0
 
     private static let maskThrottleInterval: CFTimeInterval = 0.05
@@ -2069,6 +2085,9 @@ final class FluidWaveVisualizerView: NSView, ThemeReactive {
     private var phase: Double = 0.0
     private var displayLink: CADisplayLink?
     private var animationEnabled = false
+
+    var isAnimationEnabledForTesting: Bool { animationEnabled }
+    var hasActiveDisplayLinkForTesting: Bool { displayLink != nil }
 
     var tintColor: NSColor = DevTypeTheme.textSecondary {
         didSet { needsDisplay = true }
