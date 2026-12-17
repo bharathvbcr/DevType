@@ -208,6 +208,9 @@
 "home.checklist.dismiss" = "閉じる";
 "home.checklist.step.expand" = "ライブ展開を試す";
 "home.checklist.completedInSetup" = "（セットアップで完了）";
+"home.checklist.completed.summary" = "すべてのセットアップステップが完了しました。DevType を使う準備が整いました。";
+"home.checklist.action.showSteps" = "手順を表示";
+"home.checklist.action.hideSteps" = "手順を隠す";
 "home.checklist.action.tryNow" = "今すぐ試す";
 "home.checklist.action.setUp" = "設定";
 "home.checklist.action.openAIPreferences" = "AI 設定";

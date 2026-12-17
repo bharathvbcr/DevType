@@ -28,13 +28,15 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     static var isOpen: Bool { presenter.isOpen }
     static var activeControllerForTesting: AISandboxSheet? { activeController }
     var hasActiveTransformSessionForTesting: Bool { hasActiveTransformSession }
-    var statusSymbolNameForTesting: String { isAIEnabled ? "checkmark.seal" : "exclamationmark.triangle.fill" }
+    var statusSymbolNameForTesting: String { aiReadiness.statusSymbolName }
 
     static func present(
         from hostWindow: NSWindow?,
         initialText: String,
-        readinessText: String,
+        readinessText: String? = nil,
         isAIEnabled: Bool = true,
+        aiReadiness: OnboardingReadinessSnapshot.AIReadiness? = nil,
+        readinessCoordinator: OnboardingReadinessCoordinator? = nil,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
         clipboardWriter: @escaping (String) -> Bool = {
@@ -58,6 +60,8 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
             initialText: initialText,
             readinessText: readinessText,
             isAIEnabled: isAIEnabled,
+            aiReadiness: aiReadiness,
+            readinessCoordinator: readinessCoordinator,
             loc: loc,
             checklistStore: checklistStore,
             clipboardWriter: clipboardWriter,
@@ -128,8 +132,10 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     // MARK: - Instance state
 
     private let initialText: String
-    private let readinessText: String
-    private let isAIEnabled: Bool
+    private let readinessTextOverride: String?
+    private var aiReadiness: OnboardingReadinessSnapshot.AIReadiness
+    private let readinessCoordinator: OnboardingReadinessCoordinator?
+    private var readinessObserver: UUID?
     private let loc: LocalizationManager
     private let checklistStore: OnboardingChecklistStore
     private let clipboardWriter: (String) -> Bool
@@ -141,6 +147,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     private let keyViewLoop = KeyViewLoopCoordinator()
     private var copyFeedbackResetWorkItem: DispatchWorkItem?
     private var hasActiveTransformSession = false
+    private var showingTransformStatus = false
     private var lastPreTransformText: String?
     private var lastTransformedText: String?
     /// The editor's own undo stack. Without it NSTextView falls back to the window's undo
@@ -149,6 +156,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     private let editorUndoManager = UndoManager()
 
     let editorTextView = FormMultilineTextView()
+    private let statusIcon = NSImageView()
     private let statusLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption,
@@ -166,10 +174,16 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     private var doneButton: CapsuleButton!
     private var tryTransformButton: CapsuleButton!
 
+    private var effectiveReadinessText: String {
+        readinessTextOverride ?? aiReadiness.statusText(loc: loc)
+    }
+
     init(
         initialText: String,
-        readinessText: String,
+        readinessText: String? = nil,
         isAIEnabled: Bool = true,
+        aiReadiness: OnboardingReadinessSnapshot.AIReadiness? = nil,
+        readinessCoordinator: OnboardingReadinessCoordinator? = nil,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
         clipboardWriter: @escaping (String) -> Bool = {
@@ -183,8 +197,11 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         }
     ) {
         self.initialText = initialText
-        self.readinessText = readinessText
-        self.isAIEnabled = isAIEnabled
+        self.readinessTextOverride = readinessText
+        self.readinessCoordinator = readinessCoordinator
+        self.aiReadiness = aiReadiness
+            ?? readinessCoordinator?.snapshot.ai
+            ?? (isAIEnabled ? .ready : .disabled)
         self.loc = loc
         self.checklistStore = checklistStore
         self.clipboardWriter = clipboardWriter
@@ -200,6 +217,9 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
 
     deinit {
         copyFeedbackResetWorkItem?.cancel()
+        if let readinessObserver {
+            readinessCoordinator?.removeObserver(readinessObserver)
+        }
     }
 
     override func loadView() {
@@ -259,19 +279,11 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
             scrollView.bottomAnchor.constraint(equalTo: editorWell.bottomAnchor, constant: -4)
         ])
 
-        let statusIcon = NSImageView(
-            image: DevTypeTheme.tintedSymbol(
-                isAIEnabled ? "checkmark.seal" : "exclamationmark.triangle.fill",
-                size: 13,
-                weight: .medium,
-                color: isAIEnabled ? DevTypeTheme.accent : DevTypeTheme.statusOrange
-            ) ?? NSImage()
-        )
         statusIcon.translatesAutoresizingMaskIntoConstraints = false
         statusIcon.dtSetAccessibilityElement(false)
         statusIcon.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.statusIcon")
 
-        statusLabel.stringValue = readinessText
+        statusLabel.stringValue = effectiveReadinessText
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -295,7 +307,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         )
         openPreferencesButton.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.openPreferences")
         openPreferencesButton.controlSize = .small
-        openPreferencesButton.isHidden = isAIEnabled
+        openPreferencesButton.isHidden = !aiReadiness.showsPreferencesAction
         openPreferencesButton.setContentHuggingPriority(.required, for: .horizontal)
         openPreferencesButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -401,7 +413,14 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         ])
 
         view = glass
-        updateActionStates()
+        applyAIReadiness()
+        if let readinessCoordinator {
+            readinessObserver = readinessCoordinator.addObserver { [weak self] snapshot in
+                guard let self else { return }
+                self.aiReadiness = snapshot.ai
+                self.applyAIReadiness()
+            }
+        }
     }
 
     func rebuildKeyViewLoop(in panel: FormKeyablePanel) {
@@ -429,6 +448,10 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     func teardown() {
         copyFeedbackResetWorkItem?.cancel()
         copyFeedbackResetWorkItem = nil
+        if let readinessObserver {
+            readinessCoordinator?.removeObserver(readinessObserver)
+            self.readinessObserver = nil
+        }
         AIUndoStore.clearInAppEditorUndo()
         lastPreTransformText = nil
         lastTransformedText = nil
@@ -446,11 +469,24 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         updateActionStates()
     }
 
+    private func applyAIReadiness() {
+        statusIcon.image = DevTypeTheme.tintedSymbol(
+            aiReadiness.statusSymbolName,
+            size: 13,
+            weight: .medium,
+            color: aiReadiness.statusIconColor
+        ) ?? NSImage()
+        if !showingTransformStatus {
+            statusLabel.stringValue = effectiveReadinessText
+        }
+        updateActionStates()
+    }
+
     func updateActionStates() {
         let hasText = !editorTextView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        tryTransformButton?.isEnabled = isAIEnabled && hasText
+        tryTransformButton?.isEnabled = aiReadiness.canRunTransforms && hasText
         copyButton?.isEnabled = hasText
-        openPreferencesButton?.isHidden = isAIEnabled
+        openPreferencesButton?.isHidden = !aiReadiness.showsPreferencesAction
         keyViewLoop.apply(
             to: view.window as? FormKeyablePanel,
             preferredInitialFirstResponder: editorTextView
@@ -465,7 +501,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     }
 
     @objc func tryTransformTapped() {
-        guard isAIEnabled else { return }
+        guard aiReadiness.canRunTransforms else { return }
         let currentText = editorTextView.string
         guard !currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
 
@@ -478,6 +514,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
             self.lastTransformedText = transformed
             self.replaceEditorTextWithUndo(transformed)
             let status = self.loc.s("home.aiSandbox.status.transformed")
+            self.showingTransformStatus = true
             self.statusLabel.stringValue = status
             self.hideCopyFeedback()
             self.updateActionStates()
@@ -534,7 +571,8 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         }
         lastPreTransformText = nil
         lastTransformedText = nil
-        statusLabel.stringValue = readinessText
+        showingTransformStatus = false
+        statusLabel.stringValue = effectiveReadinessText
         hideCopyFeedback()
         updateActionStates()
         restoreFocusToEditor()
@@ -543,9 +581,10 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     @objc func resetSampleTapped() {
         lastPreTransformText = nil
         lastTransformedText = nil
+        showingTransformStatus = false
         editorUndoManager.removeAllActions()
         editorTextView.string = loc.s("home.try.aiSample")
-        statusLabel.stringValue = readinessText
+        statusLabel.stringValue = effectiveReadinessText
         hideCopyFeedback()
         updateActionStates()
         focusEditor()

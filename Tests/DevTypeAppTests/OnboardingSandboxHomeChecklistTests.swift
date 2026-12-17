@@ -572,7 +572,17 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertEqual(openAIPreferencesCalls, 1)
         XCTAssertFalse(AISandboxSheet.isOpen)
 
-        // Active Shortcuts AI pill is muted with textTertiary while AI is disabled.
+        // Scratchpad Try AI button also routes directly to Preferences -> AI while AI is off.
+        let tryAIButton = try XCTUnwrap(
+            initialViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.try.aiAction")
+            }
+        )
+        tryAIButton.performClick(nil)
+        XCTAssertEqual(openAIPreferencesCalls, 2)
+        XCTAssertFalse(AISandboxSheet.isOpen)
+
+        // Active Shortcuts AI pill is muted with textTertiary while AI is disabled and routes to Preferences -> AI.
         let shortcutLauncher = try XCTUnwrap(
             initialViews.compactMap { $0 as? HomeShortcutPillButton }.first {
                 $0.identifier == NSUserInterfaceItemIdentifier("home.hotkeys.ai.launcher")
@@ -583,8 +593,23 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         )
         XCTAssertTrue(aiPillLabel.textColor === DevTypeTheme.textTertiary)
 
-        // Opening AISandboxSheet while AI is off disables Try AI Transform and offers Preferences recovery.
         shortcutLauncher.performClick(nil)
+        XCTAssertEqual(openAIPreferencesCalls, 3)
+        XCTAssertFalse(AISandboxSheet.isOpen)
+
+        // Presenting AISandboxSheet directly while AI is disabled disables Try AI Transform and offers Preferences recovery.
+        AISandboxSheet.present(
+            from: nil,
+            initialText: loc.s("home.try.aiSample"),
+            aiReadiness: .disabled,
+            loc: loc,
+            checklistStore: checklistStore,
+            launchTransform: { _, _, onComplete, _ in
+                launchTransformCalls += 1
+                onComplete("should not run")
+            },
+            onOpenAIPreferences: { openAIPreferencesCalls += 1 }
+        )
         XCTAssertTrue(AISandboxSheet.isOpen)
         let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
         XCTAssertEqual(sheet.statusSymbolNameForTesting, "exclamationmark.triangle.fill")
@@ -633,15 +658,26 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
 
         openPrefsBtn.performClick(nil)
         XCTAssertFalse(AISandboxSheet.isOpen)
-        XCTAssertEqual(openAIPreferencesCalls, 2)
+        XCTAssertEqual(openAIPreferencesCalls, 4)
 
-        // Completed AI milestone stays checked when AI is disabled while still showing the disabled subtitle.
+        // Completed AI milestone stays checked when AI is disabled, shows disabled subtitle,
+        // and still routes directly to Preferences -> AI instead of opening the sandbox.
         checklistStore.markAITransformCompleted()
         controller.refresh()
-        let completedLabels = descendants(of: controller.view).compactMap { $0 as? NSTextField }.map(\.stringValue)
+        let completedViews = descendants(of: controller.view)
+        let completedLabels = completedViews.compactMap { $0 as? NSTextField }.map(\.stringValue)
         XCTAssertTrue(checklistStore.isAITransformCompleted)
         XCTAssertTrue(completedLabels.contains(loc.s("home.checklist.progress", 1, 5)))
         XCTAssertTrue(completedLabels.contains(loc.s("home.checklist.ai.status.disabled")))
+
+        let completedAIRow = try XCTUnwrap(
+            completedViews.compactMap { $0 as? HomeChecklistRowButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
+            }
+        )
+        completedAIRow.performClick(nil)
+        XCTAssertEqual(openAIPreferencesCalls, 5)
+        XCTAssertFalse(AISandboxSheet.isOpen)
 
         // Preference change notification immediately refreshes Home when AI is re-enabled.
         isAIEnabled = true
@@ -1809,6 +1845,145 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         controller.view.isHidden = false
         drainMainQueue()
         XCTAssertEqual(controller.refreshCount, hidden + 1, "revealing Home must catch it up")
+    }
+
+    func testAISandboxSheetLocalOnlyShowsWarningIconPreferencesAndAllowsLocalTransforms() throws {
+        _ = NSApplication.shared
+        AISandboxSheet.dismiss()
+        defer { AISandboxSheet.dismiss() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-ai-localonly-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeChecklist.localOnly.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        var capturedInputs: [String] = []
+        var openPreferencesCalls = 0
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: EventTapEngine(),
+            resumeTap: {},
+            aiAvailabilityProvider: { .unavailable(.unsupportedOS) },
+            aiEnabledProvider: { true },
+            launchAISandbox: { input, _, onComplete, _ in
+                capturedInputs.append(input)
+                onComplete("Local output: \(input)")
+            },
+            openAIPreferences: { openPreferencesCalls += 1 }
+        )
+
+        let views = descendants(of: controller.view)
+        let aiRow = try XCTUnwrap(
+            views.compactMap { $0 as? HomeChecklistRowButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
+            }
+        )
+        aiRow.performClick(nil)
+
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        XCTAssertEqual(sheet.statusSymbolNameForTesting, "exclamationmark.triangle.fill")
+
+        let sheetViews = descendants(of: sheet.view)
+        let openPrefsBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.openPreferences")
+            }
+        )
+        let transformBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
+            }
+        )
+        XCTAssertFalse(openPrefsBtn.isHidden, "Local-only AI readiness must keep Open AI Preferences visible")
+        XCTAssertTrue(transformBtn.isEnabled, "Local-only AI readiness must still allow local sandbox transforms")
+
+        transformBtn.performClick(nil)
+        XCTAssertEqual(capturedInputs.count, 1)
+        XCTAssertTrue(checklistStore.isAITransformCompleted)
+
+        openPrefsBtn.performClick(nil)
+        XCTAssertFalse(AISandboxSheet.isOpen)
+        XCTAssertEqual(openPreferencesCalls, 1)
+    }
+
+    func testHomeChecklistCollapsesToCompletionSummaryAtFiveOfFiveWithShowStepsAndDismiss() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-checklist-complete-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeChecklist.complete.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let center = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
+        checklistStore.markLiveExpansionCompleted()
+        checklistStore.markCustomSnippetCreated()
+        checklistStore.markSearchPaletteOpened()
+        checklistStore.markAITransformCompleted()
+        checklistStore.markSecretVaultConfigured()
+        XCTAssertEqual(checklistStore.presentationState, .completedSummary)
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: EventTapEngine(),
+            resumeTap: {},
+            notificationCenter: center
+        )
+        let loc = LocalizationManager.shared
+        let collapsedViews = descendants(of: controller.view)
+        let collapsedLabels = collapsedViews.compactMap { $0 as? NSTextField }.map(\.stringValue)
+
+        XCTAssertTrue(collapsedLabels.contains(loc.s("home.checklist.progress", 5, 5)))
+        XCTAssertTrue(collapsedLabels.contains(loc.s("home.checklist.completed.summary")))
+        XCTAssertTrue(
+            collapsedViews.compactMap { $0 as? HomeChecklistRowButton }.isEmpty,
+            "At 5 of 5 complete, checklist rows must collapse behind the completion summary"
+        )
+
+        let toggleStepsButton = try XCTUnwrap(
+            collapsedViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.toggleSteps")
+            }
+        )
+        XCTAssertEqual(toggleStepsButton.title, loc.s("home.checklist.action.showSteps"))
+
+        // Clicking Show Steps expands all 5 completed milestone rows.
+        toggleStepsButton.performClick(nil)
+        let expandedViews = descendants(of: controller.view)
+        XCTAssertEqual(
+            expandedViews.compactMap { $0 as? HomeChecklistRowButton }.count,
+            OnboardingChecklistStore.totalMilestoneCount
+        )
+        XCTAssertEqual(toggleStepsButton.title, loc.s("home.checklist.action.hideSteps"))
+
+        // Clicking Hide Steps collapses the rows again.
+        toggleStepsButton.performClick(nil)
+        XCTAssertTrue(descendants(of: controller.view).compactMap { $0 as? HomeChecklistRowButton }.isEmpty)
+        XCTAssertEqual(toggleStepsButton.title, loc.s("home.checklist.action.showSteps"))
+
+        // Dismiss hides the entire card permanently.
+        let dismissButton = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSButton }.first {
+                $0.action == NSSelectorFromString("dismissChecklistTapped")
+            }
+        )
+        dismissButton.performClick(nil)
+        XCTAssertEqual(checklistStore.presentationState, .hidden)
+        XCTAssertEqual(dismissButton.superview?.superview?.superview?.isHidden, true)
     }
 
     private func drainMainQueue() {

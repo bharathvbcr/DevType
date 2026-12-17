@@ -215,6 +215,9 @@
 "home.checklist.title" = "Getting Started";
 "home.checklist.progress" = "%d of %d complete";
 "home.checklist.dismiss" = "Dismiss";
+"home.checklist.completed.summary" = "All setup steps complete. DevType is ready to use.";
+"home.checklist.action.showSteps" = "Show Steps";
+"home.checklist.action.hideSteps" = "Hide Steps";
 "home.checklist.step.expand" = "Try a live expansion";
 "home.checklist.completedInSetup" = "(completed in Setup)";
 "home.checklist.action.tryNow" = "Try Now";

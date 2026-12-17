@@ -27,10 +27,7 @@ final class HomeViewController: NSViewController {
     private let openSnippet: (UUID) -> Void
     private let openSecretManager: () -> Void
     private let openSecretManagerForSetup: () -> Void
-    private let aiAvailabilityProvider: () -> AIModelAvailability
-    private let aiEnabledProvider: () -> Bool
-    private let biometricAvailabilityProvider: () -> BiometricGate.Availability
-    private let requireBiometryProvider: (BiometricGate.Availability) -> Bool
+    private let readinessCoordinator: OnboardingReadinessCoordinator
     private let launchAISandbox: AISandboxSheet.SandboxTransformRunner?
     private let starterChipExpansionHandler: StarterChipExpansionHandler?
     private let permissionSnapshotProvider: () -> PermissionSnapshot
@@ -50,7 +47,11 @@ final class HomeViewController: NSViewController {
     private var accessibilityOnlyFixPermissionsBtn: CapsuleButton?
     private var gettingStartedCard: NSView?
     private let checklistProgressPill = PillBadgeView(text: "", tint: DevTypeTheme.accent)
+    private let checklistCompletionLabel = DevTypeTheme.makeLabel("", style: .caption, color: DevTypeTheme.textSecondary, wrapping: true)
+    private var checklistCompletionRow: NSStackView?
+    private var toggleChecklistStepsBtn: CapsuleButton?
     private let checklistRowsStack = NSStackView()
+    private var isChecklistExpandedAfterCompletion = false
     private let statusPill = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, showsDot: true)
     private let statusActionBtn = CapsuleButton(title: "", style: .secondary)
     private let scratchHintLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary, wrapping: true)
@@ -88,7 +89,7 @@ final class HomeViewController: NSViewController {
 
     private var statusObserver: NSObjectProtocol?
     private var liveStatusObserver: NSObjectProtocol?
-    private var checklistObserver: NSObjectProtocol?
+    private var readinessObserver: UUID?
     private var isRefreshingChecklist = false
     private var liveStatusRefreshScheduled = false
     /// Counting seam for tests verifying live-status coalescing and hidden-view skipping.
@@ -117,6 +118,7 @@ final class HomeViewController: NSViewController {
         },
         openSecretManager: (() -> Void)? = nil,
         openSecretManagerForSetup: (() -> Void)? = nil,
+        readinessCoordinator: OnboardingReadinessCoordinator? = nil,
         aiAvailabilityProvider: @escaping () -> AIModelAvailability = {
             AITextTransformSupport.availability
         },
@@ -164,10 +166,17 @@ final class HomeViewController: NSViewController {
         self.openSecretManagerForSetup = openSecretManagerForSetup ?? openSecretManager ?? {
             (NSApp.delegate as? AppDelegate)?.openSecretManager(highlightSetup: true)
         }
-        self.aiAvailabilityProvider = aiAvailabilityProvider
-        self.aiEnabledProvider = aiEnabledProvider
-        self.biometricAvailabilityProvider = biometricAvailabilityProvider
-        self.requireBiometryProvider = requireBiometryProvider
+        self.readinessCoordinator = readinessCoordinator ?? OnboardingReadinessCoordinator(
+            checklistStore: checklistStore,
+            store: store,
+            biometricGate: nil,
+            notificationCenter: notificationCenter,
+            aiEnabledProvider: aiEnabledProvider,
+            aiAvailabilityProvider: aiAvailabilityProvider,
+            biometricAvailabilityProvider: biometricAvailabilityProvider,
+            requireBiometryProvider: requireBiometryProvider,
+            secretCountProvider: { store.loadSecrets().count }
+        )
         self.launchAISandbox = launchAISandbox
         self.starterChipExpansionHandler = starterChipExpansionHandler
         self.permissionSnapshotProvider = permissionSnapshotProvider
@@ -186,7 +195,7 @@ final class HomeViewController: NSViewController {
     deinit {
         if let statusObserver { notificationCenter.removeObserver(statusObserver) }
         if let liveStatusObserver { notificationCenter.removeObserver(liveStatusObserver) }
-        if let checklistObserver { notificationCenter.removeObserver(checklistObserver) }
+        if let readinessObserver { readinessCoordinator.removeObserver(readinessObserver) }
     }
 
     func refreshHotkeyManager(_ manager: HotkeyManager?) {
@@ -302,12 +311,10 @@ final class HomeViewController: NSViewController {
         ) { [weak self] _ in
             self?.scheduleLiveStatusRefresh()
         }
-        checklistObserver = notificationCenter.addObserver(
-            forName: OnboardingChecklistStore.didChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.refreshChecklist()
+        readinessObserver = readinessCoordinator.addObserver { [weak self] snapshot in
+            guard let self else { return }
+            self.refreshChecklist(snapshot: snapshot)
+            self.refreshShortcutPresentation(snapshot: snapshot)
         }
     }
 
@@ -555,23 +562,60 @@ final class HomeViewController: NSViewController {
         headerRow.alignment = .centerY
         headerRow.translatesAutoresizingMaskIntoConstraints = false
 
+        checklistCompletionLabel.stringValue = loc.s("home.checklist.completed.summary")
+        checklistCompletionLabel.translatesAutoresizingMaskIntoConstraints = false
+        checklistCompletionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let toggleStepsBtn = CapsuleButton(
+            title: loc.s("home.checklist.action.showSteps"),
+            style: .secondary,
+            target: self,
+            action: #selector(toggleChecklistStepsTapped)
+        )
+        toggleStepsBtn.identifier = NSUserInterfaceItemIdentifier("home.checklist.toggleSteps")
+        toggleStepsBtn.controlSize = .small
+        toggleStepsBtn.setContentHuggingPriority(.required, for: .horizontal)
+        toggleStepsBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        toggleChecklistStepsBtn = toggleStepsBtn
+
+        let completionSpacer = NSView()
+        completionSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let completionRow = NSStackView(views: [checklistCompletionLabel, completionSpacer, toggleStepsBtn])
+        completionRow.orientation = .horizontal
+        completionRow.alignment = .centerY
+        completionRow.spacing = 8
+        completionRow.translatesAutoresizingMaskIntoConstraints = false
+        completionRow.isHidden = true
+        checklistCompletionRow = completionRow
+
         checklistRowsStack.orientation = .vertical
         checklistRowsStack.alignment = .leading
         checklistRowsStack.spacing = 0
         checklistRowsStack.translatesAutoresizingMaskIntoConstraints = false
 
+        let checklistBodyStack = NSStackView(views: [completionRow, checklistRowsStack])
+        checklistBodyStack.orientation = .vertical
+        checklistBodyStack.alignment = .leading
+        checklistBodyStack.spacing = 8
+        checklistBodyStack.detachesHiddenViews = true
+        checklistBodyStack.translatesAutoresizingMaskIntoConstraints = false
+
         content.addSubview(headerRow)
-        content.addSubview(checklistRowsStack)
+        content.addSubview(checklistBodyStack)
 
         NSLayoutConstraint.activate([
             headerRow.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
             headerRow.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
             headerRow.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
 
-            checklistRowsStack.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 8),
-            checklistRowsStack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            checklistRowsStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-            checklistRowsStack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10)
+            checklistBodyStack.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 8),
+            checklistBodyStack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            checklistBodyStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            checklistBodyStack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
+
+            completionRow.widthAnchor.constraint(equalTo: checklistBodyStack.widthAnchor),
+            checklistRowsStack.widthAnchor.constraint(equalTo: checklistBodyStack.widthAnchor)
         ])
 
         return card
@@ -963,9 +1007,15 @@ final class HomeViewController: NSViewController {
     }
 
     @objc private func dismissChecklistTapped() {
+        isChecklistExpandedAfterCompletion = false
         checklistStore.dismiss()
-        refreshChecklist()
+        refreshChecklist(snapshot: readinessCoordinator.refresh())
         DevTypeAccessibility.announce(loc.s("home.checklist.dismiss"))
+    }
+
+    @objc private func toggleChecklistStepsTapped() {
+        isChecklistExpandedAfterCompletion.toggle()
+        refreshChecklist(snapshot: readinessCoordinator.snapshot)
     }
 
     @objc private func focusScratchpadMilestoneTapped() {
@@ -1012,6 +1062,15 @@ final class HomeViewController: NSViewController {
     }
 
     @objc private func tryAISandboxTapped() {
+        let readiness = readinessCoordinator.refresh()
+        switch readiness.ai.launchAction {
+        case .openPreferences:
+            openAIPreferences()
+            return
+        case .openSandbox:
+            break
+        }
+
         let scratchTrimmed = scratchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let initialText = (isLiveExpansionReady && !scratchTrimmed.isEmpty)
             ? scratchField.stringValue
@@ -1020,8 +1079,8 @@ final class HomeViewController: NSViewController {
         AISandboxSheet.present(
             from: view.window,
             initialText: initialText,
-            readinessText: aiReadinessSubtitle(),
-            isAIEnabled: aiEnabledProvider(),
+            aiReadiness: readiness.ai,
+            readinessCoordinator: readinessCoordinator,
             loc: loc,
             checklistStore: checklistStore,
             launchTransform: launchAISandbox,
@@ -1229,9 +1288,10 @@ final class HomeViewController: NSViewController {
             && !snapshot.canListenTap
         accessibilityOnlyBanner?.isHidden = !showAccessibilityOnlyBanner
 
-        refreshChecklist(liveListeningActive: liveExpansionReady)
+        let readiness = readinessCoordinator.refresh()
+        refreshChecklist(liveListeningActive: liveExpansionReady, snapshot: readiness)
         refreshStarterTriggerChips(liveListeningActive: liveExpansionReady)
-        refreshShortcutPresentation()
+        refreshShortcutPresentation(snapshot: readiness)
         let display = EngineDisplayStatus.resolve(
             snapshot: snapshot,
             isTapRunning: tapRunning,
@@ -1289,38 +1349,53 @@ final class HomeViewController: NSViewController {
     var accessibilityOnlyBannerForTesting: NSView? { accessibilityOnlyBanner }
     var accessibilityOnlyFixPermissionsButtonForTesting: NSButton? { accessibilityOnlyFixPermissionsBtn }
 
-    private func refreshChecklist(liveListeningActive: Bool? = nil) {
+    private func refreshChecklist(
+        liveListeningActive: Bool? = nil,
+        snapshot overrideSnapshot: OnboardingReadinessSnapshot? = nil
+    ) {
         guard !isRefreshingChecklist else { return }
         isRefreshingChecklist = true
         defer { isRefreshingChecklist = false }
 
-        if !checklistStore.isSecretVaultConfigured {
-            let availability = biometricAvailabilityProvider()
-            let requireBiometry = requireBiometryProvider(availability)
-            if OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
-                hasSecrets: !store.loadSecrets().isEmpty,
-                availability: availability,
-                requireBiometry: requireBiometry
-            ) {
-                checklistStore.markSecretVaultConfigured()
-            }
+        let readiness = overrideSnapshot ?? readinessCoordinator.refresh()
+        let checklist = readiness.checklist
+
+        switch checklist.presentation {
+        case .hidden:
+            isChecklistExpandedAfterCompletion = false
+            gettingStartedCard?.isHidden = true
+            onViewHierarchyDidChange?()
+            return
+        case .inProgress:
+            isChecklistExpandedAfterCompletion = false
+            gettingStartedCard?.isHidden = false
+            checklistCompletionRow?.isHidden = true
+            checklistRowsStack.isHidden = false
+        case .completedSummary:
+            gettingStartedCard?.isHidden = false
+            checklistCompletionLabel.stringValue = loc.s("home.checklist.completed.summary")
+            toggleChecklistStepsBtn?.title = isChecklistExpandedAfterCompletion
+                ? loc.s("home.checklist.action.hideSteps")
+                : loc.s("home.checklist.action.showSteps")
+            checklistCompletionRow?.isHidden = false
+            checklistRowsStack.isHidden = !isChecklistExpandedAfterCompletion
         }
-        let shouldShow = checklistStore.shouldShowChecklist
-        gettingStartedCard?.isHidden = !shouldShow
-        guard shouldShow else { return }
+
         let isActive = liveListeningActive ?? isLiveExpansionReady
 
-        let completed = checklistStore.completedCount
-        let total = OnboardingChecklistStore.totalMilestoneCount
         checklistProgressPill.update(
-            text: loc.s("home.checklist.progress", completed, total),
-            tint: completed >= total ? DevTypeTheme.statusGreen : DevTypeTheme.accent
+            text: loc.s("home.checklist.progress", checklist.completedCount, checklist.totalCount),
+            tint: checklist.completedCount >= checklist.totalCount ? DevTypeTheme.statusGreen : DevTypeTheme.accent
         )
 
         checklistRowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if checklist.presentation == .completedSummary && !isChecklistExpandedAfterCompletion {
+            onViewHierarchyDidChange?()
+            return
+        }
 
-        let expansionDone = checklistStore.isLiveExpansionCompleted
-        let expansionSubtitle = (expansionDone && checklistStore.isLiveExpansionCompletedInSetup)
+        let expansionDone = checklist.isLiveExpansionCompleted
+        let expansionSubtitle = (expansionDone && checklist.isLiveExpansionCompletedInSetup)
             ? loc.s("home.checklist.completedInSetup")
             : nil
         let expansionRow = makeChecklistRow(
@@ -1338,7 +1413,7 @@ final class HomeViewController: NSViewController {
             rowAction: #selector(focusScratchpadMilestoneTapped)
         )
 
-        let snippetDone = checklistStore.isCustomSnippetCreated
+        let snippetDone = checklist.isCustomSnippetCreated
         let snippetRow = makeChecklistRow(
             title: loc.s("home.checklist.step.createSnippet"),
             subtitle: nil,
@@ -1350,7 +1425,7 @@ final class HomeViewController: NSViewController {
             rowAction: #selector(newSnippetTapped)
         )
 
-        let paletteDone = checklistStore.isSearchPaletteOpened
+        let paletteDone = checklist.isSearchPaletteOpened
         let shortcutText = Self.shortcutBadgeText(HotkeyPreferences.inlineSearchShortcut, loc: loc)
 
         let paletteRow = makeChecklistRow(
@@ -1368,33 +1443,33 @@ final class HomeViewController: NSViewController {
 
         // #124's AI and vault milestones use #128's single-control checklist row: the whole row
         // is the action (one Tab stop, no nested buttons), and the badge names what it does.
-        let aiDone = checklistStore.isAITransformCompleted
-        let aiEnabled = aiEnabledProvider()
+        let aiDone = checklist.isAITransformCompleted
+        let aiLaunchesSandbox = readiness.ai.launchAction == .openSandbox
         let aiActionBadgeTitle: String? = aiDone
             ? nil
-            : (aiEnabled
+            : (aiLaunchesSandbox
                 ? loc.s("home.checklist.action.tryNow")
                 : loc.s("home.checklist.action.openAIPreferences"))
         let aiRow = makeChecklistRow(
             title: loc.s("home.checklist.step.aiTransform"),
             subtitle: nil,
-            detailSubtitle: aiReadinessSubtitle(),
+            detailSubtitle: readiness.ai.statusText(loc: loc),
             completed: aiDone,
             actionBadgeTitle: aiActionBadgeTitle,
-            actionBadgeTint: aiEnabled ? DevTypeTheme.textSecondary : DevTypeTheme.accent,
+            actionBadgeTint: aiLaunchesSandbox ? DevTypeTheme.textSecondary : DevTypeTheme.accent,
             actionBadgeStyle: .caption,
-            actionBadgeWeight: aiEnabled ? .medium : .semibold,
-            rowAction: (!aiDone && !aiEnabled)
-                ? #selector(openAIPreferencesTapped)
-                : #selector(tryAISandboxTapped)
+            actionBadgeWeight: aiLaunchesSandbox ? .medium : .semibold,
+            rowAction: aiLaunchesSandbox
+                ? #selector(tryAISandboxTapped)
+                : #selector(openAIPreferencesTapped)
         )
         aiRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
 
-        let vaultDone = checklistStore.isSecretVaultConfigured
+        let vaultDone = checklist.isSecretVaultConfigured
         let vaultRow = makeChecklistRow(
             title: loc.s("home.checklist.step.secretVault"),
             subtitle: nil,
-            detailSubtitle: vaultReadinessSubtitle(),
+            detailSubtitle: readiness.vault.subtitle(loc: loc),
             completed: vaultDone,
             actionBadgeTitle: vaultDone ? nil : loc.s("home.checklist.action.setUp"),
             actionBadgeTint: DevTypeTheme.accent,
@@ -1417,42 +1492,6 @@ final class HomeViewController: NSViewController {
             row.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor).isActive = true
         }
         onViewHierarchyDidChange?()
-    }
-
-    private func aiReadinessSubtitle() -> String {
-        guard aiEnabledProvider() else {
-            return loc.s("home.checklist.ai.status.disabled")
-        }
-        switch aiAvailabilityProvider() {
-        case .available:
-            return loc.s("home.checklist.ai.status.ready")
-        case .unavailable(.unsupportedOS):
-            return loc.s("home.checklist.ai.status.requiresMacOS26")
-        case .unavailable(let reason):
-            return loc.s(
-                "home.checklist.ai.status.localOnly",
-                AITransformFlow.localizedAvailability(reason, loc: loc)
-            )
-        }
-    }
-
-    private func vaultReadinessSubtitle() -> String {
-        let availability = biometricAvailabilityProvider()
-        let required = requireBiometryProvider(availability)
-        switch availability {
-        case .biometry(let name):
-            return required
-                ? loc.s("home.checklist.vault.status.biometryEnabled", name)
-                : loc.s("home.checklist.vault.status.biometryDisabled", name)
-        case .passwordOnly:
-            return loc.s(
-                required
-                    ? "home.checklist.vault.status.passwordEnabled"
-                    : "home.checklist.vault.status.passwordDisabled"
-            )
-        case .unavailable:
-            return loc.s("home.checklist.vault.status.unavailable")
-        }
     }
 
     private func makeChecklistRow(
@@ -1537,7 +1576,8 @@ final class HomeViewController: NSViewController {
         shortcut?.keyCaps.joined(separator: " ") ?? loc.s("shortcut.none")
     }
 
-    private func refreshShortcutPresentation() {
+    private func refreshShortcutPresentation(snapshot overrideSnapshot: OnboardingReadinessSnapshot? = nil) {
+        let readiness = overrideSnapshot ?? readinessCoordinator.snapshot
         let disabled = HotkeyPreferences.shortcutsDisabled
         let inlineShortcut = HotkeyPreferences.inlineSearchShortcut
         searchShortcutPill.update(
@@ -1546,10 +1586,9 @@ final class HomeViewController: NSViewController {
         )
         let aiShortcut = HotkeyPreferences.aiPaletteShortcut
         let aiShortcutText = Self.shortcutBadgeText(aiShortcut, loc: loc)
-        let aiEnabled = aiEnabledProvider()
         aiShortcutPill.update(
             text: aiShortcutText,
-            tint: (disabled || !aiEnabled || aiShortcut == nil) ? DevTypeTheme.textTertiary : DevTypeTheme.accent
+            tint: (disabled || readiness.ai.isShortcutMuted || aiShortcut == nil) ? DevTypeTheme.textTertiary : DevTypeTheme.accent
         )
         aiShortcutButton?.setAccessibilityLabel("\(loc.s("home.hotkeys.ai")) (\(aiShortcutText))")
         let voiceShortcut = HotkeyPreferences.voiceShortcut
