@@ -520,6 +520,17 @@
 "library.diff.row.groupHeader.other" = "%@, %d changes";
 "library.diff.restore.selected" = "Restore Selected";
 "library.diff.restore.selected.count" = "Restore Selected (%d)";
+"library.diff.restore.full" = "Restore Full Library";
+"library.diff.restore.scope.accessibility" = "Restore scope";
+"library.diff.restore.scope.selected" = "Selected Snippets";
+"library.diff.restore.scope.full" = "Full Library";
+"library.diff.restore.selectAll" = "Select All";
+"library.diff.restore.clearSelection" = "Clear Selection";
+"library.diff.restore.hiddenSelection.one" = "%d selected snippet hidden by filter";
+"library.diff.restore.hiddenSelection.other" = "%d selected snippets hidden by filter";
+"library.diff.restore.full.confirm.title" = "Restore Full Library?";
+"library.diff.restore.full.confirm.message" = "This replaces all snippet groups with the backup taken %@. Your current library will be saved as a pre-restore backup first.";
+"library.diff.restore.full.confirm.action" = "Restore Full Library";
 "library.diff.selectGroup.accessibility" = "Select group %@";
 "library.diff.selectSnippet.accessibility" = "Select snippet %@";
 "library.banner.details" = "Details…";

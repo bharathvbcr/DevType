@@ -502,6 +502,16 @@
 "library.diff.row.groupHeader.other" = "%@, 변경 %d개";
 "library.diff.restore.selected" = "선택 항목 복원";
 "library.diff.restore.selected.count" = "선택 항목 복원 (%d)";
+"library.diff.restore.full" = "전체 라이브러리 복원";
+"library.diff.restore.scope.accessibility" = "복원 범위";
+"library.diff.restore.scope.selected" = "선택한 스니펫";
+"library.diff.restore.scope.full" = "전체 라이브러리";
+"library.diff.restore.selectAll" = "모두 선택";
+"library.diff.restore.clearSelection" = "선택 해제";
+"library.diff.restore.hiddenSelection.other" = "필터로 숨겨진 선택 항목 %d개";
+"library.diff.restore.full.confirm.title" = "전체 라이브러리를 복원하시겠습니까?";
+"library.diff.restore.full.confirm.message" = "모든 스니펫 그룹이 %@에 생성된 백업으로 대체됩니다. 현재 라이브러리는 먼저 복원 전 백업(pre-restore)으로 저장됩니다.";
+"library.diff.restore.full.confirm.action" = "전체 라이브러리 복원";
 "library.diff.selectGroup.accessibility" = "그룹 %@ 선택";
 "library.diff.selectSnippet.accessibility" = "스니펫 %@ 선택";
 "library.banner.details" = "자세히…";

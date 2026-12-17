@@ -5,6 +5,42 @@ import XCTest
 
 final class LibraryDiffReviewSheetTests: XCTestCase {
 
+    override func tearDown() {
+        DevTypeAlert.presenterOverride = nil
+        LibraryDiffReviewSheet.dismiss()
+        super.tearDown()
+    }
+
+    private func makeBackup() -> SnippetStore.LibraryBackup {
+        SnippetStore.LibraryBackup(
+            url: URL(fileURLWithPath: "/tmp/2026-01-01-save.json"),
+            createdAt: Date(),
+            kind: .save,
+            snippetCount: 3
+        )
+    }
+
+    private func makeKeyEvent(
+        keyCode: UInt16,
+        characters: String,
+        modifiers: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            )
+        )
+    }
+
     private func makeSampleDiff() -> LibraryDiff {
         let added = SnippetModel(title: "Added", triggerKeyword: ":add", replacementText: "new body")
         let modifiedBefore = SnippetModel(title: "Modified", triggerKeyword: ":mod", replacementText: "old body")
@@ -187,9 +223,233 @@ final class LibraryDiffReviewSheetTests: XCTestCase {
         _ = sheet.view
 
         XCTAssertNil(sheet.restoreSelectedButton)
+        XCTAssertNil(sheet.primaryRestoreButton)
+        XCTAssertNil(sheet.restoreScopeControl)
+        XCTAssertNil(sheet.selectAllButton)
+        XCTAssertNil(sheet.clearSelectionButton)
+        XCTAssertNil(sheet.hiddenSelectionLabel)
         let headerRow = try XCTUnwrap(sheet.tableView(sheet.tableView, viewFor: nil, row: 0))
         XCTAssertTrue(headerRow.subviews.compactMap { $0 as? NSButton }.isEmpty)
         let changeRow = try XCTUnwrap(sheet.tableView(sheet.tableView, viewFor: nil, row: 1))
         XCTAssertTrue(changeRow.subviews.compactMap { $0 as? NSButton }.isEmpty)
+    }
+
+    func testScopeSwitchingHidesCheckboxesUpdatesKeyViewLoopAndPreservesSelection() throws {
+        let diff = makeSampleDiff()
+        let loc = LocalizationManager.shared
+        let sheet = LibraryDiffReviewSheet(
+            mode: .backupRestore(backup: makeBackup()),
+            diff: diff,
+            onAction: { _ in }
+        )
+        _ = sheet.view
+
+        let scopeControl = try XCTUnwrap(sheet.restoreScopeControl)
+        let primaryButton = try XCTUnwrap(sheet.primaryRestoreButton)
+        let selectAllBtn = try XCTUnwrap(sheet.selectAllButton)
+        let clearSelectionBtn = try XCTUnwrap(sheet.clearSelectionButton)
+
+        XCTAssertEqual(sheet.restoreScope, .selectedSnippets)
+        XCTAssertEqual(scopeControl.selectedSegment, LibraryDiffReviewSheet.RestoreScope.selectedSnippets.rawValue)
+        XCTAssertEqual(
+            sheet.footerActionButtonsForTesting.map(\.title),
+            [loc.s("common.cancel"), loc.s("library.diff.restore.selected")]
+        )
+        XCTAssertEqual(primaryButton.title, loc.s("library.diff.restore.selected"))
+        XCTAssertFalse(primaryButton.isEnabled)
+        XCTAssertFalse(selectAllBtn.isHidden)
+        XCTAssertFalse(clearSelectionBtn.isHidden)
+        XCTAssertTrue(selectAllBtn.isEnabled)
+        XCTAssertFalse(clearSelectionBtn.isEnabled)
+
+        // Check one snippet in Selected Snippets mode.
+        let general = try XCTUnwrap(diff.groups.first { $0.groupName == "General" })
+        let firstChange = try XCTUnwrap(general.changes.first)
+        sheet.toggleSnippetSelection(firstChange.snippetID)
+        XCTAssertEqual(sheet.selectedSnippetIDs, [firstChange.snippetID])
+        XCTAssertTrue(primaryButton.isEnabled)
+        XCTAssertEqual(primaryButton.title, loc.s("library.diff.restore.selected.count", 1))
+
+        let selectiveHeaderRow = try XCTUnwrap(sheet.tableView(sheet.tableView, viewFor: nil, row: 0))
+        let selectiveCheckbox = try XCTUnwrap(selectiveHeaderRow.subviews.compactMap { $0 as? NSButton }.first)
+        let selectiveLoop = sheet.rebuildKeyViewLoop()
+        XCTAssertTrue(selectiveLoop.contains { $0 === selectiveCheckbox })
+        XCTAssertTrue(selectiveLoop.contains { $0 === scopeControl })
+        XCTAssertTrue(selectiveLoop.contains { $0 === selectAllBtn })
+        XCTAssertTrue(selectiveLoop.contains { $0 === clearSelectionBtn })
+
+        // Switch to Full Library mode: checkboxes and bulk controls hide and leave the key-view loop.
+        sheet.selectRestoreScope(.fullLibrary)
+        XCTAssertEqual(sheet.restoreScope, .fullLibrary)
+        XCTAssertEqual(scopeControl.selectedSegment, LibraryDiffReviewSheet.RestoreScope.fullLibrary.rawValue)
+        XCTAssertEqual(primaryButton.title, loc.s("library.diff.restore.full"))
+        XCTAssertTrue(primaryButton.isEnabled)
+        XCTAssertTrue(selectAllBtn.isHidden)
+        XCTAssertTrue(clearSelectionBtn.isHidden)
+        XCTAssertEqual(sheet.selectedSnippetIDs, [firstChange.snippetID])
+
+        let fullHeaderRow = try XCTUnwrap(sheet.tableView(sheet.tableView, viewFor: nil, row: 0))
+        XCTAssertTrue(fullHeaderRow.subviews.compactMap { $0 as? NSButton }.isEmpty)
+        let fullChangeRow = try XCTUnwrap(sheet.tableView(sheet.tableView, viewFor: nil, row: 1))
+        XCTAssertTrue(fullChangeRow.subviews.compactMap { $0 as? NSButton }.isEmpty)
+
+        let fullLoop = sheet.rebuildKeyViewLoop()
+        XCTAssertFalse(fullLoop.contains { $0 === selectiveCheckbox })
+        XCTAssertFalse(fullLoop.contains { $0 === selectAllBtn })
+        XCTAssertFalse(fullLoop.contains { $0 === clearSelectionBtn })
+        XCTAssertTrue(fullLoop.contains { $0 === scopeControl })
+        XCTAssertTrue(fullLoop.contains { $0 === primaryButton })
+
+        // Switch back to Selected Snippets: previous selection is preserved and controls return.
+        sheet.selectRestoreScope(.selectedSnippets)
+        XCTAssertEqual(sheet.selectedSnippetIDs, [firstChange.snippetID])
+        XCTAssertFalse(selectAllBtn.isHidden)
+        XCTAssertFalse(clearSelectionBtn.isHidden)
+        XCTAssertTrue(primaryButton.isEnabled)
+        XCTAssertEqual(primaryButton.title, loc.s("library.diff.restore.selected.count", 1))
+    }
+
+    func testBulkSelectionAndHiddenSelectionCountAcrossFilterSwitches() throws {
+        let diff = makeSampleDiff()
+        let loc = LocalizationManager.shared
+        let sheet = LibraryDiffReviewSheet(
+            mode: .backupRestore(backup: makeBackup()),
+            diff: diff,
+            onAction: { _ in }
+        )
+        _ = sheet.view
+
+        let hiddenLabel = try XCTUnwrap(sheet.hiddenSelectionLabel)
+        let selectAllBtn = try XCTUnwrap(sheet.selectAllButton)
+        let clearSelectionBtn = try XCTUnwrap(sheet.clearSelectionButton)
+
+        XCTAssertTrue(hiddenLabel.isHidden)
+        XCTAssertEqual(sheet.hiddenSelectedCount, 0)
+
+        // Select All selects all 4 visible changes under .all.
+        sheet.selectAllTapped()
+        XCTAssertEqual(sheet.selectedSnippetIDs.count, 4)
+        XCTAssertFalse(selectAllBtn.isEnabled)
+        XCTAssertTrue(clearSelectionBtn.isEnabled)
+        XCTAssertTrue(hiddenLabel.isHidden)
+
+        // Switching to .modified leaves 1 visible and 3 hidden selected snippets.
+        sheet.selectFilter(.modified)
+        XCTAssertEqual(sheet.visibleChangeCount, 1)
+        XCTAssertEqual(sheet.hiddenSelectedCount, 3)
+        XCTAssertFalse(hiddenLabel.isHidden)
+        XCTAssertEqual(
+            hiddenLabel.stringValue,
+            loc.p("library.diff.restore.hiddenSelection", count: 3, 3)
+        )
+
+        // Switching to Full Library hides the hidden-selection label.
+        sheet.selectRestoreScope(.fullLibrary)
+        XCTAssertTrue(hiddenLabel.isHidden)
+
+        // Switching back restores the hidden-selection label.
+        sheet.selectRestoreScope(.selectedSnippets)
+        XCTAssertFalse(hiddenLabel.isHidden)
+        XCTAssertEqual(sheet.hiddenSelectedCount, 3)
+
+        // Clear Selection clears both visible and hidden selections.
+        sheet.clearSelectionTapped()
+        XCTAssertTrue(sheet.selectedSnippetIDs.isEmpty)
+        XCTAssertEqual(sheet.hiddenSelectedCount, 0)
+        XCTAssertTrue(hiddenLabel.isHidden)
+        XCTAssertTrue(selectAllBtn.isEnabled)
+        XCTAssertFalse(clearSelectionBtn.isEnabled)
+    }
+
+    func testReturnAndCommandReturnInEmptySelectiveModeDoNothing() throws {
+        let diff = makeSampleDiff()
+        var capturedActions: [LibraryDiffReviewSheet.Action] = []
+        LibraryDiffReviewSheet.present(
+            from: nil,
+            mode: .backupRestore(backup: makeBackup()),
+            diff: diff,
+            onAction: { capturedActions.append($0) }
+        )
+
+        let window = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ModalSheetWindow }
+                .first { $0.contentViewController is LibraryDiffReviewSheet }
+        )
+        let sheet = try XCTUnwrap(window.contentViewController as? LibraryDiffReviewSheet)
+
+        XCTAssertEqual(sheet.restoreScope, .selectedSnippets)
+        XCTAssertTrue(sheet.selectedSnippetIDs.isEmpty)
+
+        let plainReturn = try makeKeyEvent(keyCode: 36, characters: "\r")
+        let commandReturn = try makeKeyEvent(keyCode: 36, characters: "\r", modifiers: .command)
+
+        _ = window.performKeyEquivalent(with: plainReturn)
+        _ = window.performKeyEquivalent(with: commandReturn)
+
+        XCTAssertTrue(capturedActions.isEmpty, "Return and Cmd+Return must not restore when zero items are checked")
+        XCTAssertTrue(LibraryDiffReviewSheet.isOpen, "Sheet must stay open when Return is pressed with empty selection")
+    }
+
+    func testReturnAndCommandReturnInSelectiveModeDispatchRestoreSelected() throws {
+        let diff = makeSampleDiff()
+        let firstID = try XCTUnwrap(diff.groups.first?.changes.first?.snippetID)
+
+        for modifiers: NSEvent.ModifierFlags in [[], .command] {
+            var capturedAction: LibraryDiffReviewSheet.Action?
+            LibraryDiffReviewSheet.present(
+                from: nil,
+                mode: .backupRestore(backup: makeBackup()),
+                diff: diff,
+                onAction: { capturedAction = $0 }
+            )
+
+            let window = try XCTUnwrap(
+                NSApp.windows.compactMap { $0 as? ModalSheetWindow }
+                    .first { $0.contentViewController is LibraryDiffReviewSheet }
+            )
+            let sheet = try XCTUnwrap(window.contentViewController as? LibraryDiffReviewSheet)
+            sheet.toggleSnippetSelection(firstID)
+
+            let event = try makeKeyEvent(keyCode: 36, characters: "\r", modifiers: modifiers)
+            XCTAssertTrue(window.performKeyEquivalent(with: event))
+            XCTAssertEqual(capturedAction, .restoreSelected([firstID]))
+            LibraryDiffReviewSheet.dismiss()
+        }
+    }
+
+    func testFullLibraryRestoreRequiresConfirmationAlert() throws {
+        let diff = makeSampleDiff()
+        let loc = LocalizationManager.shared
+        var capturedActions: [LibraryDiffReviewSheet.Action] = []
+        let sheet = LibraryDiffReviewSheet(
+            mode: .backupRestore(backup: makeBackup()),
+            diff: diff,
+            onAction: { capturedActions.append($0) }
+        )
+        _ = sheet.view
+        sheet.selectRestoreScope(.fullLibrary)
+
+        var shownTitles: [String] = []
+        var shownButtons: [[String]] = []
+        var alertResponse = 1 // Cancel first
+        DevTypeAlert.presenterOverride = { title, _, _, buttons, _, handler in
+            shownTitles.append(title)
+            shownButtons.append(buttons)
+            handler?(alertResponse)
+        }
+
+        // Cancelling the confirmation alert does not dispatch .restore.
+        sheet.primaryRestoreTapped()
+        XCTAssertEqual(shownTitles, [loc.s("library.diff.restore.full.confirm.title")])
+        XCTAssertEqual(
+            shownButtons,
+            [[loc.s("library.diff.restore.full.confirm.action"), loc.s("common.cancel")]]
+        )
+        XCTAssertTrue(capturedActions.isEmpty)
+
+        // Confirming the alert dispatches .restore.
+        alertResponse = 0
+        sheet.primaryRestoreTapped()
+        XCTAssertEqual(capturedActions, [.restore])
     }
 }
