@@ -14,7 +14,8 @@ extension SnippetEditorController {
         let evaluation = evaluateTriggerAuthoring()
         refreshAliasSectionVisibility(isAllowed: Self.allowsTriggerAliases(
             isRegexTrigger: isRegex,
-            isParameterizedTrigger: evaluation.isParameterizedTrigger
+            isParameterizedTrigger: evaluation.isParameterizedTrigger,
+            hasTrigger: !evaluation.trimmedTrigger.isEmpty
         ))
         refreshDelimiterModePopup()
         let effectiveMode = effectiveDelimiterModeForDraft()
@@ -27,8 +28,12 @@ extension SnippetEditorController {
 
     /// The one rule for whether a draft keeps aliases. The alias strip is hidden and the save
     /// drops aliases under exactly the same evaluation, so what the user sees is what is saved.
-    static func allowsTriggerAliases(isRegexTrigger: Bool, isParameterizedTrigger: Bool) -> Bool {
-        !isRegexTrigger && !isParameterizedTrigger
+    static func allowsTriggerAliases(
+        isRegexTrigger: Bool,
+        isParameterizedTrigger: Bool,
+        hasTrigger: Bool = true
+    ) -> Bool {
+        hasTrigger && !isRegexTrigger && !isParameterizedTrigger
     }
 
     // MARK: - Trigger aliases
@@ -127,9 +132,11 @@ extension SnippetEditorController {
     /// `SnippetTriggerAuthoringEvaluator` without mutating any views.
     func evaluateTriggerAuthoring() -> SnippetTriggerAuthoringEvaluator.Result {
         let effectiveMode = effectiveDelimiterModeForDraft()
+        let rawTrigger = triggerField.stringValue
+        let hasTrigger = !rawTrigger.trimmingCharacters(in: .whitespaces).isEmpty
         return SnippetTriggerAuthoringEvaluator.evaluate(
-            rawTrigger: triggerField.stringValue,
-            triggerAliases: currentTriggerAliases,
+            rawTrigger: rawTrigger,
+            triggerAliases: hasTrigger ? currentTriggerAliases : [],
             isCaseSensitive: caseChip?.isOn ?? false,
             requireWordBoundary: effectiveMode.requiresDelimiter,
             delimiterModeOverride: selectedDelimiterModeOverride,

@@ -74,7 +74,9 @@ public enum RaycastJSONImporter {
         for entry in entries {
             let rawTitle = (entry.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let trigger = (entry.keyword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trigger.isEmpty else {
+            let adapted = DynamicPlaceholderAdapter.adapt(entry.text, dialect: .raycast)
+            let hasBody = !adapted.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            guard !trigger.isEmpty || hasBody else {
                 skippedEmptyKeyword += 1
                 diagnostics.append(SnippetImporter.ImportDiagnostic(
                     trigger: "",
@@ -86,8 +88,14 @@ public enum RaycastJSONImporter {
                 continue
             }
 
-            let adapted = DynamicPlaceholderAdapter.adapt(entry.text, dialect: .raycast)
-            let resolvedTitle = rawTitle.isEmpty ? trigger : rawTitle
+            let resolvedTitle: String
+            if !rawTitle.isEmpty {
+                resolvedTitle = rawTitle
+            } else if !trigger.isEmpty {
+                resolvedTitle = trigger
+            } else {
+                resolvedTitle = SnippetImporter.fallbackTitle(from: adapted.text)
+            }
             if SnippetImporter.SnippetImportLimits.isOversized(
                 trigger: trigger,
                 replacement: adapted.text

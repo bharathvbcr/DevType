@@ -662,20 +662,7 @@ public enum TypinatorImporter {
             let label = (firstString(in: raw, keys: ["description", "label", "title", "name"]) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
 
-            guard !abbreviation.isEmpty else {
-                accumulator.skippedEmptyAbbrev += 1
-                accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: "",
-                    title: label,
-                    groupName: resolvedName,
-                    severity: .skipped,
-                    reason: .missingTrigger
-                ))
-                continue
-            }
-
-            let effectiveTrigger = triggerPrefix + abbreviation + triggerSuffix
-            let title = label.isEmpty ? abbreviation : label
+            let effectiveTrigger = abbreviation.isEmpty ? "" : (triggerPrefix + abbreviation + triggerSuffix)
             let plainText = firstString(in: raw, keys: ["expansion", "replacement", "plainText", "text", "value"]) ?? ""
             let itemKind = resolveItemKind(in: raw, plainText: plainText)
             let itemEnabled = resolveEnabled(in: raw)
@@ -740,6 +727,28 @@ public enum TypinatorImporter {
                 replacementText = TEImporter.makeExecutableMacroToken(command: "applescript:\(scriptBody)")
                 isPlainText = true
                 contentFormat = nil
+            }
+
+            let hasBody = !replacementText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            guard !abbreviation.isEmpty || hasBody else {
+                accumulator.skippedEmptyAbbrev += 1
+                accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: label,
+                    groupName: resolvedName,
+                    severity: .skipped,
+                    reason: .missingTrigger
+                ))
+                continue
+            }
+
+            let title: String
+            if !label.isEmpty {
+                title = label
+            } else if !abbreviation.isEmpty {
+                title = abbreviation
+            } else {
+                title = SnippetImporter.fallbackTitle(from: replacementText)
             }
 
             if SnippetImporter.SnippetImportLimits.isOversized(

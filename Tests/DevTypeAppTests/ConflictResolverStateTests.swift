@@ -113,8 +113,7 @@ final class ConflictResolverStateTests: XCTestCase {
             detectionEnabled: true
         )
 
-        let emptyRow = try XCTUnwrap(snapshot.rows.first { $0.conflict.kind == .emptyTrigger })
-        XCTAssertEqual(emptyRow.items.map(\.isWinner), [false])
+        XCTAssertNil(snapshot.rows.first { $0.conflict.kind == .emptyTrigger })
 
         let caseRow = try XCTUnwrap(snapshot.rows.first { $0.conflict.kind == .caseShadow })
         XCTAssertEqual(caseRow.items.map(\.snippet.id), [insensitive.id, sensitive.id])

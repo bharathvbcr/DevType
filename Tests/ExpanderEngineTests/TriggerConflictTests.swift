@@ -42,16 +42,13 @@ final class TriggerConflictTests: XCTestCase {
 
     // MARK: - Empty triggers
 
-    func testEmptyTriggersAreReportedOnceWithEverySnippetID() {
+    func testEmptyTriggersAreNotReportedAsConflicts() {
         let a = snippet("", title: "Draft A")
         let b = snippet("", title: "Draft B")
         let groups = [group("General", [a, snippet(":ok"), b])]
 
         let conflicts = SnippetStore.triggerConflicts(in: groups)
-        let empties = conflicts.filter { $0.kind == .emptyTrigger }
-        XCTAssertEqual(empties.count, 1)
-        XCTAssertEqual(empties.first?.trigger, "")
-        XCTAssertEqual(Set(empties.first?.snippetIDs ?? []), Set([a.id, b.id]))
+        XCTAssertTrue(conflicts.isEmpty)
     }
 
     // MARK: - Duplicates
@@ -161,7 +158,7 @@ final class TriggerConflictTests: XCTestCase {
 
         let conflicts = store.triggerConflicts()
         XCTAssertTrue(conflicts.contains { $0.kind == .duplicateTrigger && $0.trigger == ":dup" })
-        XCTAssertTrue(conflicts.contains { $0.kind == .emptyTrigger })
+        XCTAssertFalse(conflicts.contains { $0.kind == .emptyTrigger })
     }
 
     // MARK: - Single-candidate detector
@@ -231,8 +228,7 @@ final class TriggerConflictTests: XCTestCase {
         let groups = [group("General", [short, dup, caseOther, long])]
 
         let emptyCandidate = snippet("")
-        let emptyConflict = try XCTUnwrap(SnippetStore.triggerConflict(for: emptyCandidate, in: groups))
-        XCTAssertEqual(emptyConflict.kind, .emptyTrigger)
+        XCTAssertNil(SnippetStore.triggerConflict(for: emptyCandidate, in: groups))
 
         let dupCandidate = snippet("`sig", caseSensitive: false)
         let dupConflict = try XCTUnwrap(SnippetStore.triggerConflict(for: dupCandidate, in: groups))

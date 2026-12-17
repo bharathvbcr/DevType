@@ -163,7 +163,12 @@ final class TypinatorImporterTests: XCTestCase {
                 ],
                 [
                     "abbreviation": "",
-                    "expansion": "Skipped empty trigger",
+                    "expansion": "Search-only template",
+                    "description": "Search Only"
+                ],
+                [
+                    "abbreviation": "",
+                    "expansion": "",
                     "description": "Missing"
                 ]
             ]
@@ -174,7 +179,7 @@ final class TypinatorImporterTests: XCTestCase {
 
         let plan = try SnippetImporter.prepareImport(from: tysetURL)
         XCTAssertEqual(plan.kind, .typinator)
-        XCTAssertEqual(plan.snippetCount, 2)
+        XCTAssertEqual(plan.snippetCount, 3)
         XCTAssertEqual(plan.groups.count, 1)
 
         let group = try XCTUnwrap(plan.groups.first)

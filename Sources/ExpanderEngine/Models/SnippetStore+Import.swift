@@ -302,6 +302,19 @@ extension SnippetStore {
         var statuses: [ImportPreview.Status]
     }
 
+    private struct TriggerlessMergeKey: Hashable {
+        let normalizedTitle: String
+        let normalizedReplacement: String
+
+        init(snippet: SnippetModel) {
+            self.normalizedTitle = snippet.title
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            self.normalizedReplacement = snippet.replacementText
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
     private static func mergeSnippets(
         incoming: [SnippetModel],
         into local: [SnippetModel],
@@ -310,13 +323,21 @@ extension SnippetStore {
         var result = local
         var exactIndex: [String: Int] = [:]
         var foldedIndex: [String: Int] = [:]
-        for (i, snippet) in result.enumerated() where !snippet.triggerKeyword.isEmpty {
-            if exactIndex[snippet.triggerKeyword] == nil {
-                exactIndex[snippet.triggerKeyword] = i
-            }
-            let folded = snippet.triggerKeyword.lowercased()
-            if foldedIndex[folded] == nil {
-                foldedIndex[folded] = i
+        var triggerlessIndex: [TriggerlessMergeKey: Int] = [:]
+        for (i, snippet) in result.enumerated() {
+            if snippet.triggerKeyword.isEmpty {
+                let key = TriggerlessMergeKey(snippet: snippet)
+                if triggerlessIndex[key] == nil {
+                    triggerlessIndex[key] = i
+                }
+            } else {
+                if exactIndex[snippet.triggerKeyword] == nil {
+                    exactIndex[snippet.triggerKeyword] = i
+                }
+                let folded = snippet.triggerKeyword.lowercased()
+                if foldedIndex[folded] == nil {
+                    foldedIndex[folded] = i
+                }
             }
         }
 
@@ -330,12 +351,18 @@ extension SnippetStore {
             let folded = trigger.lowercased()
             let exactMatch = trigger.isEmpty ? nil : exactIndex[trigger]
             let foldedMatch = trigger.isEmpty ? nil : foldedIndex[folded]
-            let match = exactMatch ?? foldedMatch
+            let triggerlessKey = trigger.isEmpty ? TriggerlessMergeKey(snippet: candidate) : nil
+            let triggerlessMatch = triggerlessKey.flatMap { triggerlessIndex[$0] }
+            let match = exactMatch ?? foldedMatch ?? triggerlessMatch
 
             guard let idx = match else {
                 result.append(candidate)
-                if !trigger.isEmpty {
-                    let position = result.count - 1
+                let position = result.count - 1
+                if let triggerlessKey {
+                    if triggerlessIndex[triggerlessKey] == nil {
+                        triggerlessIndex[triggerlessKey] = position
+                    }
+                } else {
                     if exactIndex[trigger] == nil { exactIndex[trigger] = position }
                     if foldedIndex[folded] == nil { foldedIndex[folded] = position }
                 }
@@ -351,7 +378,9 @@ extension SnippetStore {
                 continue
             }
             statuses.append(
-                exactMatch != nil || localSnippet.id == candidate.id ? .isUpdate : .isConflict
+                exactMatch != nil || triggerlessMatch != nil || localSnippet.id == candidate.id
+                    ? .isUpdate
+                    : .isConflict
             )
             var mergedTags = localSnippet.tags
             for tag in candidate.tags where !mergedTags.contains(tag) {

@@ -69,6 +69,17 @@ public enum SnippetImporter {
         }
     }
 
+    /// Derives a display title from the first non-blank line of `replacement` when an imported
+    /// triggerless snippet carries neither a title nor a label.
+    static func fallbackTitle(from replacement: String, fallback: String = "") -> String {
+        let firstLine = replacement
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        guard !firstLine.isEmpty else { return fallback }
+        return firstLine.count > 40 ? String(firstLine.prefix(40)) + "…" : firstLine
+    }
+
     public enum SourceKind: String, Equatable {
         case textExpander = "TextExpander"
         case espanso = "Espanso"
