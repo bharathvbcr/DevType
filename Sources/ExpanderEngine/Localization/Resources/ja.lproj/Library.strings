@@ -502,6 +502,7 @@
 "library.diff.row.groupHeader.other" = "%@、%d件の変更";
 "library.diff.restore.selected" = "選択項目を復元";
 "library.diff.restore.selected.count" = "選択項目を復元 (%d)";
+"library.diff.selection.announcement.other" = "復元するスニペットを%d件選択中";
 "library.diff.selectGroup.accessibility" = "グループ %@ を選択";
 "library.diff.selectSnippet.accessibility" = "スニペット %@ を選択";
 "library.banner.details" = "詳細…";
