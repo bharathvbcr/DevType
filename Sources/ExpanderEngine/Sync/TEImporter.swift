@@ -403,6 +403,7 @@ public enum TEImporter {
                 var rtfdPath = ""
                 var pendingPreparedRTFD: RichTextDocumentStore.PreparedDocument?
                 var downgradedRichText = false
+                var dateTranslation: TextExpanderDateTokenTranslator.TranslationResult?
                 // TextExpander pictures that carry raw image bytes import as image
                 // attachments; RTFD/RTF payloads take the rich-text path instead.
                 var preparedPicture: ImageAttachmentStore.PreparedImage?
@@ -418,7 +419,9 @@ public enum TEImporter {
 
                 switch snippetType {
                 case .plainText:
-                    replacementText = plainText
+                    let translated = TextExpanderDateTokenTranslator.translate(plainText)
+                    replacementText = translated.text
+                    dateTranslation = translated
                     isPlainText = true
                     contentFormat = nil
                 case .script:
@@ -442,32 +445,52 @@ public enum TEImporter {
                     if let richData,
                        let decoded = decodeRichTextPayload(richData),
                        decoded.isRTFD || decoded.hasAttachments || richTextStore != nil || stageRichTextDocuments {
+                        let (translatedAttributed, rtfdTranslation) =
+                            TextExpanderDateTokenTranslator.translate(decoded.attributed)
                         do {
-                            let prepared = try RichTextDocumentStore.prepareDocument(from: decoded.attributed)
+                            let prepared = try RichTextDocumentStore.prepareDocument(from: translatedAttributed)
                             pendingPreparedRTFD = prepared
-                            replacementText = prepared.plainTextFallback.isEmpty
-                                ? plainText
-                                : prepared.plainTextFallback
+                            if prepared.plainTextFallback.isEmpty {
+                                let fallbackTranslation = TextExpanderDateTokenTranslator.translate(plainText)
+                                replacementText = fallbackTranslation.text
+                                dateTranslation = rtfdTranslation.didTranslate || !rtfdTranslation.unsupportedTokens.isEmpty
+                                    ? rtfdTranslation
+                                    : fallbackTranslation
+                            } else {
+                                replacementText = prepared.plainTextFallback
+                                dateTranslation = rtfdTranslation
+                            }
                             isPlainText = false
                             contentFormat = .rtfd
                         } catch {
                             if snippetType == .richText,
                                let markdown = MarkdownImportConverter.rtfToMarkdown(richData) {
-                                replacementText = markdown
+                                let translated = TextExpanderDateTokenTranslator.translate(markdown)
+                                replacementText = translated.text
+                                dateTranslation = translated
+                                contentFormat = .markdown
+                            } else if snippetType == .richText {
+                                let translated = TextExpanderDateTokenTranslator.translate(plainText)
+                                replacementText = translated.text
+                                dateTranslation = translated
                                 contentFormat = .markdown
                             } else {
                                 replacementText = plainText
-                                contentFormat = snippetType == .richText ? .markdown : nil
+                                contentFormat = nil
                             }
                             isPlainText = false
                             downgradedRichText = true
                         }
                     } else if snippetType == .richText {
+                        let rawRichText: String
                         if let richData, let markdown = MarkdownImportConverter.rtfToMarkdown(richData) {
-                            replacementText = markdown
+                            rawRichText = markdown
                         } else {
-                            replacementText = plainText
+                            rawRichText = plainText
                         }
+                        let translated = TextExpanderDateTokenTranslator.translate(rawRichText)
+                        replacementText = translated.text
+                        dateTranslation = translated
                         isPlainText = false
                         contentFormat = .markdown
                         downgradedRichText = true
@@ -527,6 +550,25 @@ public enum TEImporter {
 
                 if snippetExpandAfter { wordBoundaryCount += 1 }
 
+                let snippet = SnippetModel(
+                    title: title,
+                    label: label,
+                    triggerKeyword: abbreviation,
+                    replacementText: replacementText,
+                    // §3.8: was `mode == 0` with no explanation — see `TEAbbreviationMode`.
+                    isCaseSensitive: mode.isCaseSensitive,
+                    propagateCase: mode == .adaptToCase,
+                    requireWordBoundary: snippetExpandAfter,
+                    delimiterModeOverride: snippetModeOverride,
+                    isPlainText: isPlainText,
+                    contentFormat: contentFormat,
+                    enabled: true,
+                    imagePath: imagePath,
+                    rtfdPath: rtfdPath,
+                    createdAt: created,
+                    updatedAt: modified
+                )
+
                 switch snippetType {
                 case .plainText:
                     break
@@ -577,29 +619,42 @@ public enum TEImporter {
                     ))
                 }
 
+                if let dateTranslation {
+                    var seenUnsupportedTokens: Set<String> = []
+                    for token in dateTranslation.unsupportedTokens where seenUnsupportedTokens.insert(token).inserted {
+                        diagnostics.append(SnippetImporter.ImportDiagnostic(
+                            trigger: abbreviation,
+                            title: title,
+                            groupName: name,
+                            severity: .downgraded,
+                            reason: .unsupportedPlaceholder,
+                            snippetID: snippet.id,
+                            sourceToken: token,
+                            beforePreview: dateTranslation.originalText,
+                            afterPreview: dateTranslation.text
+                        ))
+                    }
+
+                    if dateTranslation.didTranslate {
+                        diagnostics.append(SnippetImporter.ImportDiagnostic(
+                            trigger: abbreviation,
+                            title: title,
+                            groupName: name,
+                            severity: .translated,
+                            reason: .placeholderTranslated,
+                            snippetID: snippet.id,
+                            beforePreview: dateTranslation.originalText,
+                            afterPreview: dateTranslation.text
+                        ))
+                    }
+                }
+
                 diagnostics.append(contentsOf: SnippetImporter.keyMacroDiagnostics(
-                    for: SnippetModel(title: title, triggerKeyword: abbreviation, replacementText: replacementText),
+                    for: snippet,
                     groupName: name
                 ))
 
-                snippets.append(SnippetModel(
-                    title: title,
-                    label: label,
-                    triggerKeyword: abbreviation,
-                    replacementText: replacementText,
-                    // §3.8: was `mode == 0` with no explanation — see `TEAbbreviationMode`.
-                    isCaseSensitive: mode.isCaseSensitive,
-                    propagateCase: mode == .adaptToCase,
-                    requireWordBoundary: snippetExpandAfter,
-                    delimiterModeOverride: snippetModeOverride,
-                    isPlainText: isPlainText,
-                    contentFormat: contentFormat,
-                    enabled: true,
-                    imagePath: imagePath,
-                    rtfdPath: rtfdPath,
-                    createdAt: created,
-                    updatedAt: modified
-                ))
+                snippets.append(snippet)
                 snippetCount += 1
             }
             groups.append(SnippetGroup(
