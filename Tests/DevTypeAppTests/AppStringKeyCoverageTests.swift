@@ -378,6 +378,46 @@ final class AppStringKeyCoverageTests: XCTestCase {
                 "manager.bulk.prefixSuffix.previewTitle in \(language.rawValue) must include %1$d and %2$d"
             )
         }
+
+        for key in [
+            "manager.bulk.findReplace",
+            "manager.bulk.findReplace.undo",
+            "manager.bulk.findReplace.title",
+            "manager.bulk.findReplace.subtitle",
+            "manager.bulk.findReplace.scopeLabel",
+            "manager.bulk.findReplace.scope.selected",
+            "manager.bulk.findReplace.scope.currentGroup",
+            "manager.bulk.findReplace.scope.all",
+            "manager.bulk.findReplace.findLabel",
+            "manager.bulk.findReplace.findPlaceholder",
+            "manager.bulk.findReplace.replaceLabel",
+            "manager.bulk.findReplace.replacePlaceholder",
+            "manager.bulk.findReplace.caseSensitive",
+            "manager.bulk.findReplace.wholeWord",
+            "manager.bulk.findReplace.regex",
+            "manager.bulk.findReplace.regexError",
+            "manager.bulk.findReplace.summary.empty",
+            "manager.bulk.findReplace.summary.emptyWithSkipped.other",
+            "manager.bulk.findReplace.summary.invalidRegex",
+            "manager.bulk.findReplace.summary.noMatches",
+            "manager.bulk.findReplace.summary.noMatchesWithSkipped.other",
+            "manager.bulk.findReplace.summary.matches",
+            "manager.bulk.findReplace.summary.matchesWithSkipped",
+            "manager.bulk.findReplace.matchBadge.other",
+            "manager.bulk.findReplace.skip.secret",
+            "manager.bulk.findReplace.skip.image",
+            "manager.bulk.findReplace.skip.aiTransform",
+            "manager.bulk.findReplace.skip.rtfd",
+            "manager.bulk.findReplace.skip.untouched",
+            "manager.bulk.findReplace.apply.other",
+            "manager.bulk.findReplace.applyDisabled",
+            "manager.bulk.findReplace.ax.scope",
+            "manager.bulk.findReplace.ax.find",
+            "manager.bulk.findReplace.ax.replace",
+            "manager.bulk.findReplace.ax.preview"
+        ] {
+            assertResolves(key, origin: "BulkFindReplaceSheet / SnippetManagerViewController+Bulk")
+        }
     }
 
     func testSnippetManagerAccessibilityCoordinatorKeysResolve() {

@@ -270,4 +270,87 @@ extension SnippetManagerViewController {
             }
         }
     }
+
+    @objc func bulkFindReplaceSelected() {
+        presentBulkFindReplaceSheet()
+    }
+
+    @objc func bulkFindReplaceFromUtilityMenu() {
+        presentBulkFindReplaceSheet()
+    }
+
+    func presentBulkFindReplaceSheet() {
+        flushPendingFilter()
+        let selectedRows = tableView.selectedRowIndexes
+        let selectedSnippets = selectedRows.compactMap { $0 < snippets.count ? snippets[$0] : nil }
+        let currentGroupName: String?
+        let currentGroupSnippets: [SnippetModel]
+        if let groupID = selectedGroupID {
+            currentGroupName = groups.first(where: { $0.id == groupID })?.name
+            currentGroupSnippets = groupTree.snippets(inSubtreeOf: groupID)
+        } else {
+            currentGroupName = nil
+            currentGroupSnippets = []
+        }
+        let allSnippets = groups.flatMap(\.snippets)
+
+        let context = BulkFindReplaceScopeContext(
+            selectedSnippets: selectedSnippets,
+            currentGroupSnippets: currentGroupSnippets,
+            currentGroupName: currentGroupName,
+            allSnippets: allSnippets
+        )
+
+        BulkFindReplaceSheet.present(
+            from: view.window,
+            context: context,
+            loc: loc
+        ) { [weak self] options in
+            guard let self, let options else { return }
+            guard !options.findText.isEmpty else { return }
+
+            let targetSnippets = context.snippets(for: options.scope)
+            let targetIDs = Set(targetSnippets.map(\.id))
+            guard targetIDs.count == targetSnippets.count else {
+                DevTypeAlert.warn(
+                    title: self.loc.s("library.save.title"),
+                    message: self.loc.s("manager.action.stale.message"),
+                    window: self.view.window
+                )
+                return
+            }
+
+            let now = Date()
+            self.mutateValidated(self.loc.s("manager.bulk.findReplace.undo")) { groups in
+                let liveByID = Dictionary(grouping: groups.flatMap(\.snippets), by: \.id)
+                guard targetSnippets.allSatisfy({ expected in
+                    liveByID[expected.id] == [expected]
+                }) else { return false }
+
+                let plan = BulkFindReplacePlan.make(
+                    snippets: targetSnippets,
+                    findText: options.findText,
+                    replaceText: options.replaceText,
+                    isCaseSensitive: options.isCaseSensitive,
+                    isWholeWord: options.isWholeWord,
+                    isRegex: options.isRegex
+                )
+                guard plan.canApply, !plan.replacementsByID.isEmpty else { return false }
+
+                var changed = false
+                for gi in groups.indices {
+                    for si in groups[gi].snippets.indices {
+                        let snippet = groups[gi].snippets[si]
+                        guard let updatedText = plan.replacementsByID[snippet.id],
+                              BulkFindReplacePlan.skipReason(for: snippet) == nil,
+                              updatedText != snippet.replacementText else { continue }
+                        groups[gi].snippets[si].replacementText = updatedText
+                        groups[gi].snippets[si].updatedAt = now
+                        changed = true
+                    }
+                }
+                return changed
+            }
+        }
+    }
 }
