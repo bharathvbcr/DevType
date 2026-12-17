@@ -1,5 +1,32 @@
 import Foundation
 
+/// Declares which optional snippet flags and attachment types an import source
+/// can authoritatively represent during `.merge` imports.
+public struct MergeFieldCapabilities: OptionSet, Equatable, Hashable, Sendable {
+    public let rawValue: UInt
+
+    public init(rawValue: UInt) {
+        self.rawValue = rawValue
+    }
+
+    public static let pinned = MergeFieldCapabilities(rawValue: 1 << 0)
+    public static let regexTrigger = MergeFieldCapabilities(rawValue: 1 << 1)
+    public static let parameterizedTrigger = MergeFieldCapabilities(rawValue: 1 << 2)
+    public static let ignoreGroupAffixes = MergeFieldCapabilities(rawValue: 1 << 3)
+    public static let imageAttachments = MergeFieldCapabilities(rawValue: 1 << 4)
+    public static let rtfdAttachments = MergeFieldCapabilities(rawValue: 1 << 5)
+
+    /// Full native DevType fidelity (all optional flags and attachment types).
+    public static let allNative: MergeFieldCapabilities = [
+        .pinned,
+        .regexTrigger,
+        .parameterizedTrigger,
+        .ignoreGroupAffixes,
+        .imageAttachments,
+        .rtfdAttachments
+    ]
+}
+
 /// Unified snippet import: one entry point that auto-detects the source format
 /// (TextExpander settings bundle vs Espanso YAML/config) and delegates to the
 /// matching engine importer. The UI offers a single "Import Snippets…" action
@@ -81,6 +108,25 @@ public enum SnippetImporter {
         case alfred = "Alfred"
         case macOSTextReplacement = "macOS Text Replacements"
         case batch = "Multiple Sources"
+
+        /// Declares which optional flags and attachment types this source format can
+        /// authoritatively represent during `.merge` imports.
+        public var mergeFieldCapabilities: MergeFieldCapabilities {
+            switch self {
+            case .devTypePackage:
+                return .allNative
+            case .devTypeArchive:
+                return [.pinned, .regexTrigger, .parameterizedTrigger, .ignoreGroupAffixes, .imageAttachments]
+            case .devTypeJSON:
+                return [.regexTrigger, .parameterizedTrigger]
+            case .espanso:
+                return [.regexTrigger, .parameterizedTrigger, .imageAttachments]
+            case .textExpander:
+                return [.imageAttachments, .rtfdAttachments]
+            case .typinator, .raycastJSON, .csv, .alfred, .macOSTextReplacement, .batch:
+                return []
+            }
+        }
     }
 
     /// Structured, content-free import detail. Formatting belongs to the UI so
@@ -431,6 +477,9 @@ public enum SnippetImporter {
         public let restoreInjectionPolicies: Bool
         /// True when this plan was assembled from multiple selected import sources.
         public let isBatchImport: Bool
+        /// Per-group field capability masks aligned with `result.groups` so batch
+        /// imports preserve each group's exact source format provenance.
+        public let groupCapabilities: [MergeFieldCapabilities]
         private let stagedAttachments: [StagedAttachment]
         private let stagedRichTextDocuments: [StagedRichTextDocument]
         private let imageStore: ImageAttachmentStore
@@ -467,8 +516,17 @@ public enum SnippetImporter {
         public var appRuleProposals: [AppRuleProposal] { result.appRuleProposals }
         public var approvedGlobalMuteBundleIDs: [String] { result.approvedGlobalMuteBundleIDs }
 
+        /// Returns the merge field capabilities for the imported group at `index`.
+        public func mergeCapabilities(forGroupAt index: Int) -> MergeFieldCapabilities {
+            guard groupCapabilities.indices.contains(index) else {
+                return result.kind.mergeFieldCapabilities
+            }
+            return groupCapabilities[index]
+        }
+
         fileprivate init(
             result: ImportResult,
+            groupCapabilities: [MergeFieldCapabilities]? = nil,
             stagedAttachments: [StagedAttachment] = [],
             stagedRichTextDocuments: [StagedRichTextDocument] = [],
             imageStore: ImageAttachmentStore = .shared,
@@ -496,6 +554,18 @@ public enum SnippetImporter {
                 hasEncryptedSyncVault: result.hasEncryptedSyncVault,
                 appRuleProposals: result.appRuleProposals
             )
+            let defaultCapability = result.kind.mergeFieldCapabilities
+            if let groupCapabilities, groupCapabilities.count == result.groups.count {
+                self.groupCapabilities = groupCapabilities
+            } else if let groupCapabilities {
+                var aligned = Array(groupCapabilities.prefix(result.groups.count))
+                if aligned.count < result.groups.count {
+                    aligned.append(contentsOf: Array(repeating: defaultCapability, count: result.groups.count - aligned.count))
+                }
+                self.groupCapabilities = aligned
+            } else {
+                self.groupCapabilities = Array(repeating: defaultCapability, count: result.groups.count)
+            }
             self.restoreMutedApps = restoreMutedApps
             self.restorePreferences = restorePreferences
             self.restoreInjectionPolicies = restoreInjectionPolicies
@@ -508,6 +578,7 @@ public enum SnippetImporter {
 
         public static func == (lhs: ImportPlan, rhs: ImportPlan) -> Bool {
             lhs.result == rhs.result
+                && lhs.groupCapabilities == rhs.groupCapabilities
                 && lhs.restoreMutedApps == rhs.restoreMutedApps
                 && lhs.restorePreferences == rhs.restorePreferences
                 && lhs.restoreInjectionPolicies == rhs.restoreInjectionPolicies
@@ -524,6 +595,7 @@ public enum SnippetImporter {
         ) -> ImportPlan {
             ImportPlan(
                 result: result,
+                groupCapabilities: groupCapabilities,
                 stagedAttachments: stagedAttachments,
                 stagedRichTextDocuments: stagedRichTextDocuments,
                 imageStore: imageStore,
@@ -597,6 +669,7 @@ public enum SnippetImporter {
                 }
                 return ImportPlan(
                     result: result,
+                    groupCapabilities: groupCapabilities,
                     stagedAttachments: stagedAttachments,
                     stagedRichTextDocuments: stagedRichTextDocuments,
                     imageStore: imageStore,
@@ -610,7 +683,8 @@ public enum SnippetImporter {
 
             var updatedBodyByID: [UUID: String] = [:]
             var updatedGroups: [SnippetGroup] = []
-            for group in result.groups {
+            var updatedGroupCapabilities: [MergeFieldCapabilities] = []
+            for (groupIndex, group) in result.groups.enumerated() {
                 var keptSnippets: [SnippetModel] = []
                 for var snippet in group.snippets {
                     if excludedSnippetIDs.contains(snippet.id) {
@@ -627,6 +701,7 @@ public enum SnippetImporter {
                     var copy = group
                     copy.snippets = keptSnippets
                     updatedGroups.append(copy)
+                    updatedGroupCapabilities.append(mergeCapabilities(forGroupAt: groupIndex))
                 }
             }
 
@@ -788,6 +863,7 @@ public enum SnippetImporter {
             )
             return ImportPlan(
                 result: updatedResult,
+                groupCapabilities: updatedGroupCapabilities,
                 stagedAttachments: keptAttachments,
                 stagedRichTextDocuments: keptRichTextDocuments,
                 imageStore: imageStore,
@@ -1400,6 +1476,7 @@ public enum SnippetImporter {
 
         let budget = ResourceBudget(limits: limits)
         var combinedGroups: [SnippetGroup] = []
+        var combinedGroupCapabilities: [MergeFieldCapabilities] = []
         var combinedNotes: [ImportNote] = []
         var combinedDiagnostics: [ImportDiagnostic] = []
         var combinedAttachments: [StagedAttachment] = []
@@ -1429,6 +1506,12 @@ public enum SnippetImporter {
                 }
                 detectedKinds.append(parsed.result.kind)
                 combinedGroups.append(contentsOf: parsed.result.groups)
+                combinedGroupCapabilities.append(
+                    contentsOf: Array(
+                        repeating: parsed.result.kind.mergeFieldCapabilities,
+                        count: parsed.result.groups.count
+                    )
+                )
                 combinedNotes.append(contentsOf: parsed.result.notes)
                 combinedDiagnostics.append(contentsOf: parsed.result.diagnostics)
                 combinedAttachments.append(contentsOf: parsed.stagedAttachments)
@@ -1493,6 +1576,7 @@ public enum SnippetImporter {
         )
         let plan = ImportPlan(
             result: validated,
+            groupCapabilities: combinedGroupCapabilities,
             stagedAttachments: combinedAttachments,
             stagedRichTextDocuments: combinedRichTextDocuments,
             imageStore: imageStore,
