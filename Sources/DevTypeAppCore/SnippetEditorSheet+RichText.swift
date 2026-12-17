@@ -10,6 +10,18 @@ extension SnippetEditorController {
         richTextChip?.isOn ?? false
     }
 
+    /// True when editing an existing RTFD snippet whose package failed to load.
+    /// Locks body edits and formatting/insertion controls so typed text is never silently discarded on save.
+    var isRTFDBodyLocked: Bool {
+        isRichTextMode && rtfdLoadFailed
+    }
+
+    struct RichTextActiveTraits: Equatable {
+        var isBold: Bool = false
+        var isItalic: Bool = false
+        var isUnderlined: Bool = false
+    }
+
     /// Slim Rich Text formatting toolbar revealed inside `editorContainer` while `Rich Text` is on.
     func makeRichTextToolbar() -> NSView {
         let bar = NSView()
@@ -19,18 +31,21 @@ extension SnippetEditorController {
         let boldBtn = MarkdownIconButton(
             symbol: "bold",
             title: loc.s("editor.richtext.bold"),
+            isToggleable: true,
             target: self,
             action: #selector(applyRichTextBold(_:))
         )
         let italicBtn = MarkdownIconButton(
             symbol: "italic",
             title: loc.s("editor.richtext.italic"),
+            isToggleable: true,
             target: self,
             action: #selector(applyRichTextItalic(_:))
         )
         let underlineBtn = MarkdownIconButton(
             symbol: "underline",
             title: loc.s("editor.richtext.underline"),
+            isToggleable: true,
             target: self,
             action: #selector(applyRichTextUnderline(_:))
         )
@@ -59,6 +74,9 @@ extension SnippetEditorController {
             action: #selector(insertRichTextInlineImage(_:))
         )
 
+        richTextBoldButton = boldBtn
+        richTextItalicButton = italicBtn
+        richTextUnderlineButton = underlineBtn
         richTextFormatButtons = [
             boldBtn, italicBtn, underlineBtn, smallerBtn, largerBtn, colorBtn, imageBtn
         ]
@@ -97,6 +115,7 @@ extension SnippetEditorController {
                 self?.handleRichTextPaste(from: pasteboard, at: range) ?? false
             }
         } else {
+            rtfdLoadFailed = false
             replacementView.onValidatedRichTextPaste = nil
             // Strip any embedded attachments and rich attributes when leaving Rich Text mode.
             let fallback = RTFDRichTextCompiler.plainTextFallback(from: replacementView.attributedString())
@@ -107,18 +126,73 @@ extension SnippetEditorController {
             replacementView.textColor = DevTypeTheme.textPrimary
         }
 
+        updateRTFDLoadStateUI()
+        syncRichTextToolbarState()
         if isViewLoaded { view.layoutSubtreeIfNeeded() }
     }
 
     func loadInitialRTFDIfNeeded() {
         guard let seed, seed.isRTFDFormatted, !seed.rtfdPath.isEmpty else { return }
-        if let loaded = RichTextDocumentStore.shared.loadAttributedString(path: seed.rtfdPath) {
-            applyLoadedRTFDDocument(loaded)
-            loadedRTFDData = currentRTFDDataForDirtyCheck()
-            rtfdLoadFailed = false
+        if let loaded = richTextStore.loadAttributedString(path: seed.rtfdPath) {
+            applyMaterializedRTFDDocument(loaded)
         } else {
             rtfdLoadFailed = true
+            updateRTFDLoadStateUI()
         }
+    }
+
+    @objc func retryRTFDLoad(_ sender: Any?) {
+        loadInitialRTFDIfNeeded()
+    }
+
+    func applyMaterializedRTFDDocument(_ document: NSAttributedString) {
+        applyLoadedRTFDDocument(document)
+        loadedRTFDData = currentRTFDDataForDirtyCheck()
+        rtfdLoadFailed = false
+        updateInitialSnapshotAfterRTFDLoad()
+        updateRTFDLoadStateUI()
+    }
+
+    func updateRTFDLoadStateUI() {
+        let locked = isRTFDBodyLocked
+        let controlsEditable = formState.areControlsEditable
+        let bodyEditable = controlsEditable && !locked
+
+        replacementView.isEditable = bodyEditable
+        for button in richTextFormatButtons {
+            setControlEnabled(button, isEnabled: bodyEditable)
+        }
+        if let macroButton { setControlEnabled(macroButton, isEnabled: bodyEditable) }
+        if let fillInButton { setControlEnabled(fillInButton, isEnabled: bodyEditable) }
+        if let imageButton { setControlEnabled(imageButton, isEnabled: bodyEditable) }
+        if let rtfdLoadRetryButton { setControlEnabled(rtfdLoadRetryButton, isEnabled: controlsEditable) }
+
+        if locked {
+            rtfdLoadBanner?.isHidden = false
+            rtfdLoadBannerTopConstraint?.constant = 6
+            rtfdLoadBannerHeightConstraint?.constant = measuredRTFDLoadBannerHeight()
+        } else {
+            rtfdLoadBanner?.isHidden = true
+            rtfdLoadBannerTopConstraint?.constant = 0
+            rtfdLoadBannerHeightConstraint?.constant = 0
+        }
+
+        syncRichTextToolbarState()
+        if isViewLoaded { view.layoutSubtreeIfNeeded() }
+        rebuildKeyViewLoop()
+    }
+
+    func measuredRTFDLoadBannerHeight(snapshot: ThemeSnapshot = ThemeEngine.shared.snapshot) -> CGFloat {
+        let message = rtfdLoadBannerLabel.stringValue
+        let font = rtfdLoadBannerLabel.font ?? snapshot.font(for: .micro, weight: .medium)
+        let bounds = (message as NSString).boundingRect(
+            with: NSSize(width: max(120, rtfdLoadBannerLabel.preferredMaxLayoutWidth), height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        let lineCap = 2 * ceil(font.boundingRectForFont.height) + 14
+        let minHeight = max(28, snapshot.scaled(28))
+        return max(minHeight, min(lineCap, ceil(bounds.height) + 14))
     }
 
     enum RTFDSavePlan: Equatable {
@@ -148,7 +222,162 @@ extension SnippetEditorController {
         guard isRichTextMode else { return }
         replacementView.textStorage?.setAttributedString(document)
         lastTextLength = (replacementView.string as NSString).length
+        syncRichTextToolbarState()
         refreshPreview()
+    }
+
+    /// Returns whether switching out of Rich Text mode would lose rich styling, embedded images,
+    /// or an unloaded `.rtfd` package, requiring user confirmation.
+    func needsConfirmationToLeaveRichTextMode() -> Bool {
+        guard isRichTextMode else { return false }
+        if rtfdLoadFailed { return true }
+        return Self.hasRichFormattingOrAttachments(in: replacementView.attributedString())
+    }
+
+    /// Returns `true` when `attributedString` contains embedded attachments or non-default
+    /// rich-text formatting (bold, italic, underline, strikethrough, links, background color,
+    /// non-default font family/size, or non-default text color). Empty or unstyled bodies return `false`.
+    static func hasRichFormattingOrAttachments(
+        in attributedString: NSAttributedString,
+        defaultFonts: [NSFont]? = nil,
+        defaultColors: [NSColor]? = nil
+    ) -> Bool {
+        let length = attributedString.length
+        guard length > 0 else { return false }
+
+        let baselineFonts = defaultFonts ?? [
+            DevTypeTheme.font(.body),
+            DevTypeTheme.font(.callout, family: .monospaced)
+        ]
+        let baselineColors = defaultColors ?? [
+            DevTypeTheme.textPrimary,
+            .textColor,
+            .labelColor
+        ]
+        let fontManager = NSFontManager.shared
+        var foundRichContent = false
+
+        attributedString.enumerateAttributes(
+            in: NSRange(location: 0, length: length),
+            options: []
+        ) { attrs, _, stop in
+            if attrs[.attachment] is NSTextAttachment {
+                foundRichContent = true
+                stop.pointee = true
+                return
+            }
+            if let underline = attrs[.underlineStyle] as? Int, underline != 0 {
+                foundRichContent = true
+                stop.pointee = true
+                return
+            }
+            if let strike = attrs[.strikethroughStyle] as? Int, strike != 0 {
+                foundRichContent = true
+                stop.pointee = true
+                return
+            }
+            if attrs[.link] != nil {
+                foundRichContent = true
+                stop.pointee = true
+                return
+            }
+            if let backgroundColor = attrs[.backgroundColor] as? NSColor,
+               let rgb = backgroundColor.usingColorSpace(.sRGB),
+               rgb.alphaComponent > 0.01 {
+                foundRichContent = true
+                stop.pointee = true
+                return
+            }
+            if let font = attrs[.font] as? NSFont {
+                let traits = fontManager.traits(of: font)
+                if traits.contains(.boldFontMask) || traits.contains(.italicFontMask) {
+                    foundRichContent = true
+                    stop.pointee = true
+                    return
+                }
+                let matchesBaseline = baselineFonts.contains { baseline in
+                    abs(font.pointSize - baseline.pointSize) <= 0.5 &&
+                        font.familyName == baseline.familyName
+                }
+                if !matchesBaseline {
+                    foundRichContent = true
+                    stop.pointee = true
+                    return
+                }
+            }
+            if let color = attrs[.foregroundColor] as? NSColor {
+                let matchesDefaultColor = baselineColors.contains { baseline in
+                    colorsApproximatelyEqual(color, baseline)
+                }
+                if !matchesDefaultColor {
+                    foundRichContent = true
+                    stop.pointee = true
+                    return
+                }
+            }
+        }
+
+        return foundRichContent
+    }
+
+    private static func colorsApproximatelyEqual(_ lhs: NSColor, _ rhs: NSColor) -> Bool {
+        if lhs == rhs { return true }
+        guard let c1 = lhs.usingColorSpace(.sRGB),
+              let c2 = rhs.usingColorSpace(.sRGB) else {
+            return false
+        }
+        let tolerance: CGFloat = 0.02
+        return abs(c1.redComponent - c2.redComponent) <= tolerance &&
+            abs(c1.greenComponent - c2.greenComponent) <= tolerance &&
+            abs(c1.blueComponent - c2.blueComponent) <= tolerance &&
+            abs(c1.alphaComponent - c2.alphaComponent) <= tolerance
+    }
+
+    static func activeRichTextTraits(
+        in attributedString: NSAttributedString,
+        selectedRange: NSRange,
+        typingAttributes: [NSAttributedString.Key: Any]
+    ) -> RichTextActiveTraits {
+        let attrs: [NSAttributedString.Key: Any]
+        if selectedRange.length > 0,
+           selectedRange.location >= 0,
+           selectedRange.location < attributedString.length {
+            attrs = attributedString.attributes(at: selectedRange.location, effectiveRange: nil)
+        } else if !typingAttributes.isEmpty {
+            attrs = typingAttributes
+        } else if attributedString.length > 0 {
+            let probeIndex = min(max(selectedRange.location - 1, 0), attributedString.length - 1)
+            attrs = attributedString.attributes(at: probeIndex, effectiveRange: nil)
+        } else {
+            attrs = [:]
+        }
+
+        let font = attrs[.font] as? NSFont
+        let traits = font.map { NSFontManager.shared.traits(of: $0) } ?? []
+        let underline = (attrs[.underlineStyle] as? Int) ?? 0
+        return RichTextActiveTraits(
+            isBold: traits.contains(.boldFontMask),
+            isItalic: traits.contains(.italicFontMask),
+            isUnderlined: underline != 0
+        )
+    }
+
+    /// Synchronizes Bold, Italic, and Underline toolbar button states with the active caret or selection.
+    func syncRichTextToolbarState() {
+        guard isRichTextMode, !isRTFDBodyLocked else {
+            richTextBoldButton?.isOn = false
+            richTextItalicButton?.isOn = false
+            richTextUnderlineButton?.isOn = false
+            return
+        }
+        let traits = Self.activeRichTextTraits(
+            in: replacementView.attributedString(),
+            selectedRange: replacementView.selectedRange(),
+            typingAttributes: replacementView.typingAttributes
+        )
+        richTextBoldButton?.isOn = traits.isBold
+        richTextItalicButton?.isOn = traits.isItalic
+        richTextUnderlineButton?.isOn = traits.isUnderlined
     }
 
     func currentRTFDDocumentSnapshot() -> NSAttributedString {
@@ -183,7 +412,7 @@ extension SnippetEditorController {
     }
 
     @objc func applyRichTextUnderline(_ sender: Any?) {
-        guard isRichTextMode, !hasImage, !isBuiltInAITransform else { return }
+        guard isRichTextMode, !isRTFDBodyLocked, !hasImage, !isBuiltInAITransform else { return }
         guard let storage = replacementView.textStorage else { return }
         let range = replacementView.selectedRange()
         if range.length == 0 {
@@ -191,6 +420,7 @@ extension SnippetEditorController {
             let current = (attrs[.underlineStyle] as? Int) ?? 0
             attrs[.underlineStyle] = current == 0 ? NSUnderlineStyle.single.rawValue : 0
             replacementView.typingAttributes = attrs
+            syncRichTextToolbarState()
             view.window?.makeFirstResponder(replacementView)
             return
         }
@@ -200,6 +430,7 @@ extension SnippetEditorController {
         storage.addAttribute(.underlineStyle, value: nextValue, range: range)
         storage.endEditing()
         replacementView.didChangeText()
+        syncRichTextToolbarState()
         view.window?.makeFirstResponder(replacementView)
     }
 
@@ -212,13 +443,13 @@ extension SnippetEditorController {
     }
 
     @objc func showRichTextColorPanel(_ sender: Any?) {
-        guard isRichTextMode else { return }
+        guard isRichTextMode, !isRTFDBodyLocked else { return }
         view.window?.makeFirstResponder(replacementView)
         NSColorPanel.shared.orderFront(sender)
     }
 
     @objc func insertRichTextInlineImage(_ sender: Any?) {
-        guard isRichTextMode, !hasImage, !isBuiltInAITransform else { return }
+        guard isRichTextMode, !isRTFDBodyLocked, !hasImage, !isBuiltInAITransform else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg, .gif, .tiff, .webP, .heic]
         panel.allowsMultipleSelection = false
@@ -235,7 +466,7 @@ extension SnippetEditorController {
     }
 
     private func toggleRichTextFontTrait(_ trait: NSFontTraitMask) {
-        guard isRichTextMode, !hasImage, !isBuiltInAITransform else { return }
+        guard isRichTextMode, !isRTFDBodyLocked, !hasImage, !isBuiltInAITransform else { return }
         guard let storage = replacementView.textStorage else { return }
         let range = replacementView.selectedRange()
         let fontManager = NSFontManager.shared
@@ -250,6 +481,7 @@ extension SnippetEditorController {
                 : fontManager.convert(currentFont, toHaveTrait: trait)
             attrs[.font] = updated
             replacementView.typingAttributes = attrs
+            syncRichTextToolbarState()
             view.window?.makeFirstResponder(replacementView)
             return
         }
@@ -266,11 +498,12 @@ extension SnippetEditorController {
         }
         storage.endEditing()
         replacementView.didChangeText()
+        syncRichTextToolbarState()
         view.window?.makeFirstResponder(replacementView)
     }
 
     private func adjustRichTextFontSize(delta: CGFloat) {
-        guard isRichTextMode, !hasImage, !isBuiltInAITransform else { return }
+        guard isRichTextMode, !isRTFDBodyLocked, !hasImage, !isBuiltInAITransform else { return }
         guard let storage = replacementView.textStorage else { return }
         let range = replacementView.selectedRange()
         let fontManager = NSFontManager.shared
@@ -302,7 +535,7 @@ extension SnippetEditorController {
     // MARK: - Validated Inline Image Paste & Drag-and-Drop
 
     func handleRichTextPaste(from pasteboard: NSPasteboard, at range: NSRange) -> Bool {
-        guard isRichTextMode else { return false }
+        guard isRichTextMode, !isRTFDBodyLocked else { return false }
 
         // 1. Pasted RTFD payload: validate all embedded attachments before inserting.
         if let rtfdData = pasteboard.data(forType: .rtfd) {

@@ -175,15 +175,35 @@ extension SnippetEditorController {
 
 // MARK: - Compact Markdown bar buttons
 
-final class MarkdownIconButton: NSButton {
+final class MarkdownIconButton: NSButton, ThemeReactive {
     private let symbolName: String
+    private let isToggleable: Bool
     private var hovering = false { didSet { needsDisplay = true } }
     private let focusRing = DevTypeFocusRing()
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
 
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+    var isShowingNonColorIndicator: Bool { isToggleable && lastSnapshot.differentiateWithoutColor && isOn }
+    var activeBorderWidth: CGFloat { (isToggleable && isOn) ? lastSnapshot.strongBorderWidth : lastSnapshot.borderWidth }
 
-    init(symbol: String, title: String, target: AnyObject?, action: Selector?) {
+    var isOn: Bool = false {
+        didSet {
+            guard isToggleable else { return }
+            setAccessibilityValue(isOn ? 1 : 0)
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
+
+    init(
+        symbol: String,
+        title: String,
+        isToggleable: Bool = false,
+        target: AnyObject?,
+        action: Selector?
+    ) {
         self.symbolName = symbol
+        self.isToggleable = isToggleable
         super.init(frame: .zero)
         self.title = ""
         self.target = target
@@ -195,14 +215,29 @@ final class MarkdownIconButton: NSButton {
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
-        setAccessibilityRole(NSAccessibility.Role.button)
+        if isToggleable {
+            setAccessibilityRole(NSAccessibility.Role.checkBox)
+            setAccessibilityValue(0)
+        } else {
+            setAccessibilityRole(NSAccessibility.Role.button)
+        }
         setAccessibilityLabel(title)
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: 24, height: 20) }
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let extraWidth: CGFloat = isShowingNonColorIndicator ? ceil(lastSnapshot.scaled(9)) + 2 : 0
+        return NSSize(width: 24 + extraWidth, height: 20)
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -239,17 +274,85 @@ final class MarkdownIconButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let isHovered = hovering && isEnabled
+        let isActive = isToggleable && isOn
+        let lineWidth = activeBorderWidth
+        let inset = lineWidth / 2
+        let rect = bounds.insetBy(dx: inset, dy: inset)
         let path = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
-        if hovering {
+        if isActive {
+            DevTypeTheme.accent.withAlphaComponent(isHovered ? 0.34 : 0.24).setFill()
+            path.fill()
+            if lastSnapshot.increaseContrast {
+                DevTypeTheme.accentBright.setStroke()
+            } else {
+                DevTypeTheme.accent.withAlphaComponent(0.65).setStroke()
+            }
+            path.lineWidth = lineWidth
+            path.stroke()
+        } else if isHovered {
             DevTypeTheme.accent.withAlphaComponent(0.18).setFill()
             path.fill()
-            DevTypeTheme.accent.withAlphaComponent(0.45).setStroke()
-            path.lineWidth = 1
+            let strokeColor = lastSnapshot.increaseContrast
+                ? DevTypeTheme.textPrimary
+                : DevTypeTheme.accent.withAlphaComponent(0.45)
+            strokeColor.setStroke()
+            path.lineWidth = lineWidth
+            path.stroke()
+        } else if isToggleable && lastSnapshot.increaseContrast {
+            DevTypeTheme.textSecondary.setStroke()
+            path.lineWidth = lineWidth
             path.stroke()
         }
-        let color = hovering ? DevTypeTheme.accentBright : DevTypeTheme.textSecondary
-        if let icon = DevTypeTheme.tintedSymbol(symbolName, size: 10.5, weight: .semibold, color: color) {
+
+        let color: NSColor
+        if !isEnabled {
+            color = DevTypeTheme.textTertiary
+        } else if isActive || isHovered {
+            color = DevTypeTheme.accentBright
+        } else {
+            color = DevTypeTheme.textSecondary
+        }
+
+        let fraction: CGFloat = isEnabled ? 1.0 : 0.45
+        if isShowingNonColorIndicator,
+           let checkIcon = DevTypeTheme.tintedSymbol(
+               "checkmark",
+               size: lastSnapshot.scaled(8),
+               weight: .bold,
+               color: color
+           ),
+           let icon = DevTypeTheme.tintedSymbol(symbolName, size: 10.5, weight: .semibold, color: color) {
+            let spacing: CGFloat = 2
+            let totalWidth = checkIcon.size.width + spacing + icon.size.width
+            let startX = (bounds.width - totalWidth) / 2
+            checkIcon.draw(
+                in: NSRect(
+                    x: startX,
+                    y: (bounds.height - checkIcon.size.height) / 2,
+                    width: checkIcon.size.width,
+                    height: checkIcon.size.height
+                ),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: fraction,
+                respectFlipped: true,
+                hints: nil
+            )
+            icon.draw(
+                in: NSRect(
+                    x: startX + checkIcon.size.width + spacing,
+                    y: (bounds.height - icon.size.height) / 2,
+                    width: icon.size.width,
+                    height: icon.size.height
+                ),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: fraction,
+                respectFlipped: true,
+                hints: nil
+            )
+        } else if let icon = DevTypeTheme.tintedSymbol(symbolName, size: 10.5, weight: .semibold, color: color) {
             icon.draw(
                 in: NSRect(
                     x: (bounds.width - icon.size.width) / 2,
@@ -259,7 +362,7 @@ final class MarkdownIconButton: NSButton {
                 ),
                 from: .zero,
                 operation: .sourceOver,
-                fraction: 1.0,
+                fraction: fraction,
                 respectFlipped: true,
                 hints: nil
             )
