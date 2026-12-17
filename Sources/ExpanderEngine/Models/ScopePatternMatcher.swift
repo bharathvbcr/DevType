@@ -13,19 +13,28 @@ public struct ScopeMatchContext: Equatable, Hashable, Sendable {
     /// permission has not been denied, allowing a URL-scoped candidate to defer verification
     /// to `processingQueue`.
     public var allowPendingURLVerification: Bool
+    /// Optional per-app trigger delimiter policy override cached from `AppInjectionPolicyStore`.
+    public var expansionPolicyOverride: ExpansionPolicy?
+    /// Precompiled delimiter set for `expansionPolicyOverride`, cached off the `CGEventTap` thread.
+    public var compiledDelimiterSetOverride: CompiledDelimiterSet?
 
     public init(
         bundleID: String? = nil,
         windowTitle: String? = nil,
         browserURL: String? = nil,
         executablePath: String? = nil,
-        allowPendingURLVerification: Bool = false
+        allowPendingURLVerification: Bool = false,
+        expansionPolicyOverride: ExpansionPolicy? = nil,
+        compiledDelimiterSetOverride: CompiledDelimiterSet? = nil
     ) {
         self.bundleID = bundleID
         self.windowTitle = windowTitle
         self.browserURL = browserURL
         self.executablePath = executablePath
         self.allowPendingURLVerification = allowPendingURLVerification
+        self.expansionPolicyOverride = expansionPolicyOverride
+        self.compiledDelimiterSetOverride = compiledDelimiterSetOverride
+            ?? expansionPolicyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
     }
 }
 

@@ -335,6 +335,8 @@ public enum SnippetImporter {
         public let skippedOversized: Int
         /// Decoded `muted-apps.json` sidecar from a `.devtype` or `.devtype.zip` package.
         public let mutedApps: [String]?
+        /// Decoded filter mode from `muted-apps.json` (`denylist` or `allowlist`).
+        public let mutedAppsFilterMode: AppMuteFilterMode?
         /// Decoded `preferences.json` sidecar from a `.devtype` or `.devtype.zip` package.
         public let preferences: SyncedPreferencesSnapshot?
         /// Decoded `injection-policies.json` (per-app delivery rules) sidecar from a `.devtype`
@@ -375,6 +377,7 @@ public enum SnippetImporter {
             diagnostics: [ImportDiagnostic],
             skippedOversized: Int,
             mutedApps: [String]? = nil,
+            mutedAppsFilterMode: AppMuteFilterMode? = nil,
             preferences: SyncedPreferencesSnapshot? = nil,
             injectionPolicies: AppInjectionPolicySnapshot? = nil,
             hasEncryptedSyncVault: Bool = false,
@@ -389,6 +392,7 @@ public enum SnippetImporter {
             self.diagnostics = diagnostics
             self.skippedOversized = skippedOversized
             self.mutedApps = mutedApps
+            self.mutedAppsFilterMode = mutedAppsFilterMode
             self.preferences = preferences
             self.injectionPolicies = injectionPolicies
             self.hasEncryptedSyncVault = hasEncryptedSyncVault
@@ -408,6 +412,7 @@ public enum SnippetImporter {
                 diagnostics: diagnostics,
                 skippedOversized: skippedOversized,
                 mutedApps: mutedApps,
+                mutedAppsFilterMode: mutedAppsFilterMode,
                 preferences: preferences,
                 injectionPolicies: injectionPolicies,
                 hasEncryptedSyncVault: hasEncryptedSyncVault,
@@ -446,6 +451,7 @@ public enum SnippetImporter {
         public var diagnostics: [ImportDiagnostic] { result.diagnostics }
         public var skippedOversized: Int { result.skippedOversized }
         public var mutedApps: [String]? { result.mutedApps }
+        public var mutedAppsFilterMode: AppMuteFilterMode? { result.mutedAppsFilterMode }
         public var preferences: SyncedPreferencesSnapshot? { result.preferences }
         public var injectionPolicies: AppInjectionPolicySnapshot? { result.injectionPolicies }
         public var hasEncryptedSyncVault: Bool { result.hasEncryptedSyncVault }
@@ -458,7 +464,9 @@ public enum SnippetImporter {
                 .count
         }
 
-        public var hasMutedAppsSidecar: Bool { restorableMutedAppCount > 0 }
+        public var hasMutedAppsSidecar: Bool {
+            restorableMutedAppCount > 0 || result.mutedAppsFilterMode == .allowlist
+        }
         public var hasPreferencesSidecar: Bool { result.preferences != nil }
         public var hasInjectionPoliciesSidecar: Bool { result.injectionPolicies != nil }
         public var hasRestorableSidecars: Bool {
@@ -491,6 +499,7 @@ public enum SnippetImporter {
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized,
                 mutedApps: result.mutedApps,
+                mutedAppsFilterMode: result.mutedAppsFilterMode,
                 preferences: result.preferences,
                 injectionPolicies: result.injectionPolicies,
                 hasEncryptedSyncVault: result.hasEncryptedSyncVault,
@@ -781,6 +790,7 @@ public enum SnippetImporter {
                 diagnostics: updatedDiagnostics,
                 skippedOversized: result.skippedOversized,
                 mutedApps: result.mutedApps,
+                mutedAppsFilterMode: result.mutedAppsFilterMode,
                 preferences: result.preferences,
                 injectionPolicies: result.injectionPolicies,
                 hasEncryptedSyncVault: result.hasEncryptedSyncVault,
@@ -842,6 +852,7 @@ public enum SnippetImporter {
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized,
                 mutedApps: result.mutedApps,
+                mutedAppsFilterMode: result.mutedAppsFilterMode,
                 preferences: result.preferences,
                 injectionPolicies: result.injectionPolicies,
                 hasEncryptedSyncVault: result.hasEncryptedSyncVault,
@@ -1408,6 +1419,7 @@ public enum SnippetImporter {
         var combinedImageCount = 0
         var combinedSkippedOversized = 0
         var combinedMutedApps: [String] = []
+        var combinedMutedAppsFilterMode: AppMuteFilterMode?
         var sawMutedApps = false
         var combinedPreferences: SyncedPreferencesSnapshot?
         var combinedInjectionPolicies: AppInjectionPolicySnapshot?
@@ -1438,6 +1450,9 @@ public enum SnippetImporter {
                 combinedSkippedOversized += parsed.result.skippedOversized
                 if let mutedApps = parsed.result.mutedApps {
                     sawMutedApps = true
+                    if let filterMode = parsed.result.mutedAppsFilterMode {
+                        combinedMutedAppsFilterMode = filterMode
+                    }
                     for bundleID in mutedApps {
                         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !trimmed.isEmpty,
@@ -1482,6 +1497,7 @@ public enum SnippetImporter {
             diagnostics: combinedDiagnostics,
             skippedOversized: combinedSkippedOversized,
             mutedApps: sawMutedApps ? combinedMutedApps : nil,
+            mutedAppsFilterMode: sawMutedApps ? combinedMutedAppsFilterMode : nil,
             preferences: combinedPreferences,
             injectionPolicies: combinedInjectionPolicies,
             hasEncryptedSyncVault: combinedHasEncryptedSyncVault,
@@ -1559,6 +1575,7 @@ public enum SnippetImporter {
             diagnostics: diagnostics,
             skippedOversized: result.skippedOversized,
             mutedApps: result.mutedApps,
+            mutedAppsFilterMode: result.mutedAppsFilterMode,
             preferences: result.preferences,
             injectionPolicies: result.injectionPolicies,
             hasEncryptedSyncVault: result.hasEncryptedSyncVault,
@@ -1815,6 +1832,7 @@ public enum SnippetImporter {
             diagnostics: diagnostics,
             skippedOversized: result.skippedOversized,
             mutedApps: result.mutedApps,
+            mutedAppsFilterMode: result.mutedAppsFilterMode,
             preferences: result.preferences,
             injectionPolicies: result.injectionPolicies,
             hasEncryptedSyncVault: result.hasEncryptedSyncVault,
@@ -2160,6 +2178,7 @@ public enum SnippetImporter {
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized,
                 mutedApps: result.mutedApps,
+                mutedAppsFilterMode: result.mutedAppsFilterMode,
                 preferences: result.preferences,
                 injectionPolicies: result.injectionPolicies,
                 hasEncryptedSyncVault: hasEncryptedSyncVault

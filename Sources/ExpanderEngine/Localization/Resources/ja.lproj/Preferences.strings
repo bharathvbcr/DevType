@@ -52,7 +52,11 @@
 "prefs.general.language" = "言語";
 "prefs.general.languageNote" = "すぐに反映されます。再起動は不要です。";
 "prefs.general.mutedApps" = "ミュート中のアプリ";
+"prefs.general.appFilterMode" = "展開対象";
+"prefs.general.appFilterMode.denylist" = "リスト以外のすべてのアプリ";
+"prefs.general.appFilterMode.allowlist" = "リスト内のアプリのみ";
 "prefs.general.mutedApps.hint" = "これらのアプリでは展開が実行されません。項目を選んで削除を押すと解除できます。";
+"prefs.general.allowlistApps.hint" = "これらのアプリでのみ展開が実行されます。その他のアプリはすべてミュートされます。";
 "prefs.general.mutedApps.empty" = "ミュート中のアプリはありません。";
 "prefs.general.muteFrontmost" = "最前面のアプリをミュート";
 "prefs.general.mutedApps.bundleID" = "バンドル ID（例: com.apple.TextEdit）";
@@ -596,3 +600,15 @@
 "prefs.general.deliveryRules.forcePlainText.on" = "プレーンテキストを強制";
 "prefs.general.deliveryRules.inheritForcePlainText" = "デフォルトを使用";
 "prefs.general.deliveryRules.forcePlainText.help" = "Markdown 書式付きスニペットを RTF や HTML のクリップボード書式なしでプレーンテキストとして展開し、アクセシビリティや Unicode 入力による配信を可能にします。";
+"prefs.general.deliveryRules.triggerMode" = "トリガー";
+"prefs.general.deliveryRules.triggerMode.inherit" = "スニペットのデフォルトを使用";
+"prefs.general.deliveryRules.triggerMode.immediate" = "すぐに展開";
+"prefs.general.deliveryRules.triggerMode.keepDelimiter" = "区切り文字を残す";
+"prefs.general.deliveryRules.triggerMode.abandonDelimiter" = "区切り文字を削除";
+"prefs.general.deliveryRules.delimiterSet" = "区切り文字セット";
+"prefs.general.deliveryRules.delimiterSet.allNonWord" = "すべての記号・空白";
+"prefs.general.deliveryRules.delimiterSet.whitespaceOnly" = "空白のみ";
+"prefs.general.deliveryRules.delimiterSet.custom" = "カスタム";
+"prefs.general.deliveryRules.customDelimiters" = "カスタム区切り文字";
+"prefs.general.deliveryRules.customDelimitersPlaceholder" = "例: .,:;";
+"prefs.general.deliveryRules.error.emptyCustomDelimiters" = "カスタム区切り文字を 1 文字以上入力するか、組み込みの区切り文字セットを選択してください。";

@@ -45,9 +45,14 @@
 "menu.mute.front.named" = "Mute %@";
 "menu.unmute.front" = "Unmute Frontmost App";
 "menu.unmute.front.named" = "Unmute %@";
+"menu.allowlist.front" = "Allow Frontmost App";
+"menu.allowlist.allow.named" = "Allow %@";
+"menu.allowlist.remove.named" = "Remove %@ from Allowed Apps";
 "menu.mute.apps" = "Muted Apps…";
 "toast.appMuted" = "Muted in %@";
 "toast.appUnmuted" = "Unmuted in %@";
+"toast.appAllowlisted" = "Allowed in %@";
+"toast.appRemovedFromAllowlist" = "Removed %@ from Allowed Apps";
 "toast.muteFrontmost.unavailable" = "No active external app to mute";
 "menu.quit" = "Quit DevType";
 "menu.checkForUpdates" = "Check for Updates…";

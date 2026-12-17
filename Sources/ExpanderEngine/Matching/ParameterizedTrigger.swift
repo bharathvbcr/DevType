@@ -370,7 +370,14 @@ public struct ParameterizedTriggerMatcher {
         guard !isEmpty, n >= 4 else { return nil }
 
         let trailingChar = chars[n - 1]
-        if !hasCustomDelimiterSets && AbbreviationMatcher.isWordCharacter(trailingChar) {
+        let overridePolicy = scopeContext.expansionPolicyOverride
+        let overrideHasCustomDelimiters: Bool
+        if case .custom = overridePolicy?.delimiterSet {
+            overrideHasCustomDelimiters = true
+        } else {
+            overrideHasCustomDelimiters = false
+        }
+        if !hasCustomDelimiterSets && !overrideHasCustomDelimiters && AbbreviationMatcher.isWordCharacter(trailingChar) {
             return nil
         }
 
@@ -396,10 +403,15 @@ public struct ParameterizedTriggerMatcher {
                             context: scopeContext,
                             compiledScope: compiledScopeRules[compiled.snippet.id]
                         ) else { continue }
-                        guard Self.isDelimiter(trailingChar, for: compiled) else { continue }
+                        if let compiledOverride = scopeContext.compiledDelimiterSetOverride {
+                            guard compiledOverride.contains(trailingChar) else { continue }
+                        } else {
+                            guard Self.isDelimiter(trailingChar, for: compiled) else { continue }
+                        }
                         if let captured = Self.evaluate(compiled, in: chars, start: start, end: abbrevEnd) {
                             let matchedText = String(chars[start..<abbrevEnd])
                             let terminator = String(trailingChar)
+                            let effectiveMode = overridePolicy?.delimiterMode ?? compiled.snippet.resolvedDelimiterMode
                             return AbbreviationMatch(
                                 snippet: compiled.snippet,
                                 backspaces: matchedText.count + terminator.count,
@@ -407,7 +419,8 @@ public struct ParameterizedTriggerMatcher {
                                 triggerLength: matchedText.count,
                                 matchedText: matchedText,
                                 captures: captured,
-                                needsURLVerification: compiled.snippet.requiresDeferredURLVerification(for: scopeContext)
+                                needsURLVerification: compiled.snippet.requiresDeferredURLVerification(for: scopeContext),
+                                effectiveDelimiterMode: effectiveMode
                             )
                         }
                     }

@@ -87,8 +87,8 @@ extension DelimiterSet: Codable {
 
 /// Precompiled, allocation-free lookup table for `DelimiterSet`, built once inside
 /// `SnippetMatchSnapshot` / `AbbreviationMatcher` so the CGEventTap hot path never allocates.
-public struct CompiledDelimiterSet: Equatable, Sendable {
-    private enum Storage: Equatable, Sendable {
+public struct CompiledDelimiterSet: Equatable, Hashable, Sendable {
+    private enum Storage: Equatable, Hashable, Sendable {
         case allNonWord
         case whitespaceOnly
         case custom(asciiLow: UInt64, asciiHigh: UInt64, nonASCII: Set<Character>)
@@ -863,6 +863,9 @@ public struct SnippetMatch: Equatable {
     /// True when the snippet carries URL rules and matched against a cold cache miss (`browserURL == nil`)
     /// on a supported browser, so `processingQueue` must verify the live URL before erasing.
     public let needsURLVerification: Bool
+    /// Effective delimiter mode that produced this match (incorporating any per-app `ExpansionPolicy`
+    /// override active at match time).
+    public let effectiveDelimiterMode: ExpansionDelimiterMode
 
     public init(
         snippet: SnippetModel,
@@ -872,7 +875,8 @@ public struct SnippetMatch: Equatable {
         eraseCount: Int? = nil,
         fieldText: String? = nil,
         captures: [String: String] = [:],
-        needsURLVerification: Bool = false
+        needsURLVerification: Bool = false,
+        effectiveDelimiterMode: ExpansionDelimiterMode? = nil
     ) {
         self.snippet = snippet
         self.triggerLength = triggerLength
@@ -882,6 +886,7 @@ public struct SnippetMatch: Equatable {
         self.fieldText = fieldText
         self.captures = captures
         self.needsURLVerification = needsURLVerification
+        self.effectiveDelimiterMode = effectiveDelimiterMode ?? snippet.resolvedDelimiterMode
     }
 
     /// The case this expansion takes, read from the trigger as typed (`fieldText`).

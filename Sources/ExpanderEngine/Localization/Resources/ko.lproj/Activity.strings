@@ -45,9 +45,14 @@
 "menu.mute.front.named" = "%@ 음소거";
 "menu.unmute.front" = "최상위 앱 음소거 해제";
 "menu.unmute.front.named" = "%@ 음소거 해제";
+"menu.allowlist.front" = "최상위 앱 허용";
+"menu.allowlist.allow.named" = "%@ 허용";
+"menu.allowlist.remove.named" = "허용 목록에서 %@ 제거";
 "menu.mute.apps" = "음소거된 앱…";
 "toast.appMuted" = "%@에서 음소거됨";
 "toast.appUnmuted" = "%@에서 음소거 해제됨";
+"toast.appAllowlisted" = "%@에서 확장 허용됨";
+"toast.appRemovedFromAllowlist" = "허용 목록에서 %@ 제거됨";
 "toast.muteFrontmost.unavailable" = "음소거할 활성 외부 앱이 없습니다";
 "menu.quit" = "DevType 종료";
 "menu.checkForUpdates" = "업데이트 확인…";

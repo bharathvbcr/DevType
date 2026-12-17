@@ -153,6 +153,11 @@ public final class EventTapEngine {
         public var isMuted: Bool
         /// Dedicated terminal app — a pure bundle-ID set lookup, no AX and no NSWorkspace.
         public var isTerminal: Bool
+        /// Resolved per-app or global trigger delimiter override from `AppInjectionPolicyStore`;
+        /// refreshed on app switch and policy-store change with zero AppKit or disk I/O on tap.
+        public var expansionPolicy: ExpansionPolicy?
+        /// Precompiled delimiter set matching `expansionPolicy`, cached off the tap thread.
+        public var compiledDelimiterSet: CompiledDelimiterSet?
 
         /// Cache key pairing `(processID, windowTitle)` for in-memory browser URL lookup.
         public var urlCacheKey: URLCacheKey? {
@@ -168,7 +173,9 @@ public final class EventTapEngine {
             windowTitle: String? = nil,
             browserURL: String? = nil,
             isMuted: Bool = false,
-            isTerminal: Bool = false
+            isTerminal: Bool = false,
+            expansionPolicy: ExpansionPolicy? = nil,
+            compiledDelimiterSet: CompiledDelimiterSet? = nil
         ) {
             self.bundleID = bundleID
             self.canonicalBundleID = canonicalBundleID
@@ -179,6 +186,9 @@ public final class EventTapEngine {
             self.browserURL = browserURL
             self.isMuted = isMuted
             self.isTerminal = isTerminal
+            self.expansionPolicy = expansionPolicy
+            self.compiledDelimiterSet = compiledDelimiterSet
+                ?? expansionPolicy.map { CompiledDelimiterSet($0.delimiterSet) }
         }
     }
 
@@ -194,6 +204,7 @@ public final class EventTapEngine {
     /// `TISCopyCurrentKeyboardInputSource` + a CFString bridge per key just to test a constant.
     var _allowPhysicalFallback = false
     var muteObserverInstalled = false
+    var policyObserverInstalled = false
 
     // MARK: - §2.10 tap disable telemetry
 
@@ -490,6 +501,7 @@ public final class EventTapEngine {
         installAppSwitchObserver()
         installInputSourceObserver()
         installMuteListObserver()
+        installPolicyStoreObserver()
         refreshInputSourceCache()
         KeyboardLayoutState.shared.refreshOnMain()
         primeFrontmostContext()

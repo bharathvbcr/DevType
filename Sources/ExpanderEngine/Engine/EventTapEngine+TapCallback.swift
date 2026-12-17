@@ -412,7 +412,9 @@ extension EventTapEngine {
             windowTitle: context.windowTitle,
             browserURL: context.browserURL,
             executablePath: context.executablePath,
-            allowPendingURLVerification: canVerifyPendingURL
+            allowPendingURLVerification: canVerifyPendingURL,
+            expansionPolicyOverride: context.expansionPolicy,
+            compiledDelimiterSetOverride: context.compiledDelimiterSet
         )
         let matchResult = findMatch(
             characters: bufferCharacters,
@@ -578,6 +580,7 @@ extension EventTapEngine {
         }
         let matchedSnippet = match.snippet
         let matchedCaptures = match.captures
+        let effectiveDelimiterMode = match.effectiveDelimiterMode
         let pendingURLContext: FrontmostContext? = match.needsURLVerification ? context : nil
         let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in
@@ -593,7 +596,8 @@ extension EventTapEngine {
                 caseShape: match.caseShape,
                 captures: matchedCaptures,
                 pendingURLContext: pendingURLContext,
-                tapMatchedAt: tapMatchedAt
+                tapMatchedAt: tapMatchedAt,
+                effectiveDelimiterMode: effectiveDelimiterMode
             )
         }
         return nil // Swallow only after sync-safe planner allow
