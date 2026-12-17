@@ -234,15 +234,13 @@ jobs:
           ./Scripts/release.sh
           cp docs/benchmarks/devtype-claims.json dist/devtype-claims.json
           cp docs/capabilities.json dist/devtype-capabilities.json
+          cp docs/benchmarks/benchmark-report.json dist/benchmark-report.json
           (
             cd dist
             shasum -a 256 devtype-claims.json > devtype-claims.json.sha256
             shasum -a 256 devtype-capabilities.json > devtype-capabilities.json.sha256
+            shasum -a 256 benchmark-report.json > benchmark-report.json.sha256
           )
-          if [[ -f .build/benchmark-report.json ]]; then
-            cp .build/benchmark-report.json dist/benchmark-report.json
-            (cd dist && shasum -a 256 benchmark-report.json > benchmark-report.json.sha256)
-          fi
           if [[ "${BASELINE_BENCH_RESULT}" == "success" ]]; then
             cp benchmark-artifacts/macos-text-replacement-baseline.json dist/macos-text-replacement-baseline.json
           fi
@@ -255,9 +253,9 @@ jobs:
 
       - name: Collect provenance subjects
         id: provenance-subjects
-        # Every published asset is attested. The baseline JSON, soak report, benchmark
-        # report and AI eval scorecard exist only when their jobs produced them, so the
-        # list is built from what is on disk.
+        # Every published asset is attested. The baseline JSON, soak report, and AI eval
+        # scorecard exist only when their optional self-hosted jobs produced them, so
+        # those entries are conditional while benchmark-report.json is always required.
         run: |
           {
             echo "paths<<DEVTYPE_SUBJECTS"
@@ -267,10 +265,8 @@ jobs:
             echo "dist/devtype-claims.json.sha256"
             echo "dist/devtype-capabilities.json"
             echo "dist/devtype-capabilities.json.sha256"
-            if [[ -f dist/benchmark-report.json ]]; then
-              echo "dist/benchmark-report.json"
-              echo "dist/benchmark-report.json.sha256"
-            fi
+            echo "dist/benchmark-report.json"
+            echo "dist/benchmark-report.json.sha256"
             if [[ -f dist/macos-text-replacement-baseline.json ]]; then
               echo "dist/macos-text-replacement-baseline.json"
             fi

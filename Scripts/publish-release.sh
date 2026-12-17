@@ -38,6 +38,7 @@ DIST_DIR="$(dirname "${LOCAL_DMG}")"
 LOCAL_CHECKSUM="${DIST_DIR}/${EXPECTED_CHECKSUM}"
 SOURCE_CLAIMS="${ROOT}/docs/benchmarks/${EXPECTED_CLAIMS}"
 SOURCE_CAPABILITIES="${ROOT}/docs/capabilities.json"
+SOURCE_BENCHMARK_REPORT="${ROOT}/docs/benchmarks/${EXPECTED_BENCHMARK_REPORT}"
 LOCAL_CLAIMS="${DIST_DIR}/${EXPECTED_CLAIMS}"
 LOCAL_CLAIMS_CHECKSUM="${DIST_DIR}/${EXPECTED_CLAIMS_CHECKSUM}"
 LOCAL_CAPABILITIES="${DIST_DIR}/${EXPECTED_CAPABILITIES}"
@@ -47,11 +48,6 @@ LOCAL_BENCHMARK_REPORT_CHECKSUM="${DIST_DIR}/${EXPECTED_BENCHMARK_REPORT_CHECKSU
 LOCAL_BENCHMARK="${DIST_DIR}/${EXPECTED_BENCHMARK}"
 LOCAL_RESOURCE_SOAK="${DIST_DIR}/${EXPECTED_RESOURCE_SOAK}"
 LOCAL_AI_EVAL_SCORECARD="${DIST_DIR}/${EXPECTED_AI_EVAL_SCORECARD}"
-HAS_BENCHMARK_REPORT=0
-if [[ -f "${LOCAL_BENCHMARK_REPORT}" ]]; then
-  [[ -s "${LOCAL_BENCHMARK_REPORT}" ]] || die "benchmark report file is empty: ${LOCAL_BENCHMARK_REPORT}"
-  HAS_BENCHMARK_REPORT=1
-fi
 HAS_BENCHMARK=0
 if [[ -f "${LOCAL_BENCHMARK}" ]]; then
   [[ -s "${LOCAL_BENCHMARK}" ]] || die "benchmark file is empty: ${LOCAL_BENCHMARK}"
@@ -71,6 +67,7 @@ NOTES="${ROOT}/docs/releases/${TAG}.md"
 HEAD_COMMIT="$(git -C "${ROOT}" rev-parse HEAD)"
 [[ -s "${SOURCE_CLAIMS}" ]] || die "claims contract is missing or empty: ${SOURCE_CLAIMS}"
 [[ -s "${SOURCE_CAPABILITIES}" ]] || die "capabilities manifest is missing or empty: ${SOURCE_CAPABILITIES}"
+[[ -s "${SOURCE_BENCHMARK_REPORT}" ]] || die "benchmark report is missing or empty: ${SOURCE_BENCHMARK_REPORT}"
 
 stage_contract_asset() {
   local src="$1"
@@ -89,9 +86,7 @@ stage_contract_asset() {
 
 stage_contract_asset "${SOURCE_CLAIMS}" "${EXPECTED_CLAIMS}"
 stage_contract_asset "${SOURCE_CAPABILITIES}" "${EXPECTED_CAPABILITIES}"
-if [[ "${HAS_BENCHMARK_REPORT}" -eq 1 && ! -f "${LOCAL_BENCHMARK_REPORT_CHECKSUM}" ]]; then
-  (cd "${DIST_DIR}" && shasum -a 256 "${EXPECTED_BENCHMARK_REPORT}" > "${EXPECTED_BENCHMARK_REPORT_CHECKSUM}")
-fi
+stage_contract_asset "${SOURCE_BENCHMARK_REPORT}" "${EXPECTED_BENCHMARK_REPORT}"
 
 verify_checksum_pair() {
   local dir="$1"
@@ -118,9 +113,7 @@ verify_checksum_pair() {
 verify_checksum_pair "${DIST_DIR}" "${EXPECTED_DMG}" "${EXPECTED_CHECKSUM}"
 verify_checksum_pair "${DIST_DIR}" "${EXPECTED_CLAIMS}" "${EXPECTED_CLAIMS_CHECKSUM}"
 verify_checksum_pair "${DIST_DIR}" "${EXPECTED_CAPABILITIES}" "${EXPECTED_CAPABILITIES_CHECKSUM}"
-if [[ "${HAS_BENCHMARK_REPORT}" -eq 1 ]]; then
-  verify_checksum_pair "${DIST_DIR}" "${EXPECTED_BENCHMARK_REPORT}" "${EXPECTED_BENCHMARK_REPORT_CHECKSUM}"
-fi
+verify_checksum_pair "${DIST_DIR}" "${EXPECTED_BENCHMARK_REPORT}" "${EXPECTED_BENCHMARK_REPORT_CHECKSUM}"
 
 verify_remote_tag() {
   local refs="" remote_commit attempt
@@ -213,10 +206,9 @@ UPLOAD_FILES=(
   "${LOCAL_CLAIMS_CHECKSUM}"
   "${LOCAL_CAPABILITIES}"
   "${LOCAL_CAPABILITIES_CHECKSUM}"
+  "${LOCAL_BENCHMARK_REPORT}"
+  "${LOCAL_BENCHMARK_REPORT_CHECKSUM}"
 )
-if [[ "${HAS_BENCHMARK_REPORT}" -eq 1 ]]; then
-  UPLOAD_FILES+=("${LOCAL_BENCHMARK_REPORT}" "${LOCAL_BENCHMARK_REPORT_CHECKSUM}")
-fi
 if [[ "${HAS_BENCHMARK}" -eq 1 ]]; then
   UPLOAD_FILES+=("${LOCAL_BENCHMARK}")
 fi
@@ -291,9 +283,6 @@ for asset in assets:
     print(asset["name"])
 PY
   ASSET_VERIFY_FLAGS=()
-  if [[ "${HAS_BENCHMARK_REPORT}" -eq 1 ]]; then
-    ASSET_VERIFY_FLAGS+=(--with-benchmark-report)
-  fi
   if [[ "${HAS_BENCHMARK}" -eq 1 ]]; then
     ASSET_VERIFY_FLAGS+=(--with-benchmark)
   fi
@@ -327,15 +316,13 @@ PY
   download_release_asset "${EXPECTED_CLAIMS_CHECKSUM}"
   download_release_asset "${EXPECTED_CAPABILITIES}"
   download_release_asset "${EXPECTED_CAPABILITIES_CHECKSUM}"
-  if [[ "${HAS_BENCHMARK_REPORT}" -eq 1 ]]; then
-    download_release_asset "${EXPECTED_BENCHMARK_REPORT}"
-    download_release_asset "${EXPECTED_BENCHMARK_REPORT_CHECKSUM}"
-    cmp -s "${LOCAL_BENCHMARK_REPORT}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK_REPORT}" \
-      || die "uploaded benchmark report JSON differs from the locally verified artifact"
-    cmp -s "${LOCAL_BENCHMARK_REPORT_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK_REPORT_CHECKSUM}" \
-      || die "uploaded benchmark report checksum differs from the locally verified checksum"
-    verify_checksum_pair "${VERIFY_DIR}" "${EXPECTED_BENCHMARK_REPORT}" "${EXPECTED_BENCHMARK_REPORT_CHECKSUM}"
-  fi
+  download_release_asset "${EXPECTED_BENCHMARK_REPORT}"
+  download_release_asset "${EXPECTED_BENCHMARK_REPORT_CHECKSUM}"
+  cmp -s "${LOCAL_BENCHMARK_REPORT}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK_REPORT}" \
+    || die "uploaded benchmark report JSON differs from the locally verified artifact"
+  cmp -s "${LOCAL_BENCHMARK_REPORT_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK_REPORT_CHECKSUM}" \
+    || die "uploaded benchmark report checksum differs from the locally verified checksum"
+  verify_checksum_pair "${VERIFY_DIR}" "${EXPECTED_BENCHMARK_REPORT}" "${EXPECTED_BENCHMARK_REPORT_CHECKSUM}"
   if [[ "${HAS_BENCHMARK}" -eq 1 ]]; then
     download_release_asset "${EXPECTED_BENCHMARK}"
     cmp -s "${LOCAL_BENCHMARK}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK}" \
