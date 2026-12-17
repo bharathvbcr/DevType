@@ -163,7 +163,9 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
     private(set) var repairSecretStorageButton: NSButton?
     private var vaultHealthObserver: UUID?
     private var resetVaultButton: NSButton?
+    private var maintenanceButtonsBar: AdaptiveButtonBar?
 
+    var maintenanceButtonsBarForTesting: AdaptiveButtonBar? { maintenanceButtonsBar }
     var vaultSyncStatusTextForTesting: String { vaultSyncStatus.stringValue }
     var isVaultSyncToggleOnForTesting: Bool { vaultSyncSwitch.state == .on }
     var isVaultSyncToggleEnabledForTesting: Bool { vaultSyncSwitch.isEnabled }
@@ -272,28 +274,30 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(openVaultRecovery)
         )
-        let maintenanceButtons = NSStackView(views: [
-            CapsuleButton(
-                title: loc.s("prefs.advanced.orphans"),
-                symbol: "trash",
-                style: .secondary,
-                target: self,
-                action: #selector(collectOrphans)
-            ),
-            retrySecretCleanupButton,
-            repairButton,
-            vaultRecoveryButton,
-            CapsuleButton(
-                title: loc.s("prefs.advanced.reset"),
-                symbol: "arrow.counterclockwise",
-                style: .destructive,
-                target: self,
-                action: #selector(resetLibrary)
-            )
-        ])
-        maintenanceButtons.orientation = .horizontal
-        maintenanceButtons.spacing = 8
-        maintenanceButtons.translatesAutoresizingMaskIntoConstraints = false
+        let maintenanceButtons = AdaptiveButtonBar(
+            buttons: [
+                CapsuleButton(
+                    title: loc.s("prefs.advanced.orphans"),
+                    symbol: "trash",
+                    style: .secondary,
+                    target: self,
+                    action: #selector(collectOrphans)
+                ),
+                retrySecretCleanupButton,
+                repairButton,
+                vaultRecoveryButton,
+                CapsuleButton(
+                    title: loc.s("prefs.advanced.reset"),
+                    symbol: "arrow.counterclockwise",
+                    style: .destructive,
+                    target: self,
+                    action: #selector(resetLibrary)
+                )
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        maintenanceButtonsBar = maintenanceButtons
         refreshRepairButtonState()
         stackInCard(maintenanceCard, views: [maintenanceButtons, repairProgressRow, maintenanceStatus])
 
