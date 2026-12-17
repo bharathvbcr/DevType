@@ -294,7 +294,7 @@ extension SnippetStore {
         return changed
     }
 
-    private struct MergeResult {
+    struct MergeResult {
         var snippets: [SnippetModel]
         var added: Int
         var updated: Int
@@ -302,7 +302,7 @@ extension SnippetStore {
         var statuses: [ImportPreview.Status]
     }
 
-    private static func mergeSnippets(
+    static func mergeSnippets(
         incoming: [SnippetModel],
         into local: [SnippetModel],
         updateMatches: Bool = true
@@ -345,7 +345,7 @@ extension SnippetStore {
             }
 
             let localSnippet = result[idx]
-            if !updateMatches {
+            if !updateMatches || localSnippet.isSecret {
                 statuses.append(.isSkipped)
                 unchanged += 1
                 continue
@@ -358,73 +358,87 @@ extension SnippetStore {
                 mergedTags.append(tag)
             }
 
-            // Local identity and enablement win so usage stats, references, and a
-            // deliberate "off" switch survive a re-import.
-            let merged = SnippetModel(
-                id: localSnippet.id,
-                title: candidate.title.isEmpty ? localSnippet.title : candidate.title,
-                label: candidate.label.isEmpty ? localSnippet.label : candidate.label,
-                triggerKeyword: localSnippet.triggerKeyword,
+            // Copy localSnippet so local identity, enablement, usage stats, secret status,
+            // and local pins survive a re-import without hand-enumerating every field.
+            var merged = localSnippet
+            if !candidate.title.isEmpty {
+                merged.title = candidate.title
+            }
+            if !candidate.label.isEmpty {
+                merged.label = candidate.label
+            }
+            // Apply trigger-mode flags before aliases so SnippetModel invariants
+            // (mutually exclusive regex/parameterized modes and empty aliases for both) hold.
+            let resolvedParameterized = candidate.isRegexTrigger ? false : candidate.isParameterizedTrigger
+            merged.isRegexTrigger = candidate.isRegexTrigger
+            merged.isParameterizedTrigger = resolvedParameterized
+            merged.ignoreGroupAffixes = candidate.ignoreGroupAffixes
+            if merged.isRegexTrigger || merged.isParameterizedTrigger {
+                merged.triggerAliases = []
+            } else if !candidate.triggerAliases.isEmpty {
                 // A source that carries no aliases (most formats cannot) must not erase the ones
                 // the user added locally.
-                triggerAliases: candidate.triggerAliases.isEmpty
-                    ? localSnippet.triggerAliases
-                    : candidate.triggerAliases,
-                replacementText: candidate.replacementText,
-                isCaseSensitive: candidate.isCaseSensitive,
-                propagateCase: candidate.propagateCase,
-                requireWordBoundary: candidate.requireWordBoundary,
-                delimiterModeOverride: candidate.delimiterModeOverride,
-                isPlainText: candidate.isPlainText,
-                contentFormat: candidate.contentFormat,
-                enabled: localSnippet.enabled,
-                imagePath: candidate.imagePath.isEmpty ? localSnippet.imagePath : candidate.imagePath,
-                rtfdPath: candidate.rtfdPath.isEmpty ? localSnippet.rtfdPath : candidate.rtfdPath,
-                createdAt: localSnippet.createdAt,
-                updatedAt: Date(),
-                usageCount: localSnippet.usageCount,
-                tags: mergedTags,
-                includeApps: candidate.includeApps.isEmpty ? localSnippet.includeApps : candidate.includeApps,
-                excludeApps: candidate.excludeApps.isEmpty ? localSnippet.excludeApps : candidate.excludeApps,
-                includeWindowTitles: candidate.includeWindowTitles.isEmpty ? localSnippet.includeWindowTitles : candidate.includeWindowTitles,
-                excludeWindowTitles: candidate.excludeWindowTitles.isEmpty ? localSnippet.excludeWindowTitles : candidate.excludeWindowTitles,
-                includeWindowTitleRegexes: candidate.includeWindowTitleRegexes.isEmpty ? localSnippet.includeWindowTitleRegexes : candidate.includeWindowTitleRegexes,
-                excludeWindowTitleRegexes: candidate.excludeWindowTitleRegexes.isEmpty ? localSnippet.excludeWindowTitleRegexes : candidate.excludeWindowTitleRegexes,
-                includeURLs: candidate.includeURLs.isEmpty ? localSnippet.includeURLs : candidate.includeURLs,
-                excludeURLs: candidate.excludeURLs.isEmpty ? localSnippet.excludeURLs : candidate.excludeURLs,
-                includeExecPatterns: candidate.includeExecPatterns.isEmpty ? localSnippet.includeExecPatterns : candidate.includeExecPatterns,
-                excludeExecPatterns: candidate.excludeExecPatterns.isEmpty ? localSnippet.excludeExecPatterns : candidate.excludeExecPatterns,
-                aiTransform: candidate.aiTransform.isEmpty ? localSnippet.aiTransform : candidate.aiTransform
-            )
+                merged.triggerAliases = candidate.triggerAliases
+            }
+            if candidate.isPinned {
+                merged.isPinned = true
+            }
 
-            let identical = localSnippet.title == merged.title
-                && localSnippet.label == merged.label
-                && localSnippet.triggerAliases == merged.triggerAliases
-                && localSnippet.replacementText == merged.replacementText
-                && localSnippet.isCaseSensitive == merged.isCaseSensitive
-                && localSnippet.propagateCase == merged.propagateCase
-                && localSnippet.requireWordBoundary == merged.requireWordBoundary
-                && localSnippet.delimiterModeOverride == merged.delimiterModeOverride
-                && localSnippet.isPlainText == merged.isPlainText
-                && localSnippet.contentFormat == merged.contentFormat
-                && localSnippet.imagePath == merged.imagePath
-                && localSnippet.rtfdPath == merged.rtfdPath
-                && localSnippet.tags == merged.tags
-                && localSnippet.includeApps == merged.includeApps
-                && localSnippet.excludeApps == merged.excludeApps
-                && localSnippet.includeWindowTitles == merged.includeWindowTitles
-                && localSnippet.excludeWindowTitles == merged.excludeWindowTitles
-                && localSnippet.includeWindowTitleRegexes == merged.includeWindowTitleRegexes
-                && localSnippet.excludeWindowTitleRegexes == merged.excludeWindowTitleRegexes
-                && localSnippet.includeURLs == merged.includeURLs
-                && localSnippet.excludeURLs == merged.excludeURLs
-                && localSnippet.includeExecPatterns == merged.includeExecPatterns
-                && localSnippet.excludeExecPatterns == merged.excludeExecPatterns
-                && localSnippet.aiTransform == merged.aiTransform
+            // Replace content payload fields as a cohesive unit so text updates clear stale
+            // image or RTFD attachments rather than retaining local paths.
+            merged.replacementText = candidate.replacementText
+            merged.isPlainText = candidate.isPlainText
+            merged.contentFormat = candidate.contentFormat
+            merged.imagePath = candidate.imagePath
+            merged.rtfdPath = (candidate.contentFormat == .rtfd && !candidate.rtfdPath.isEmpty)
+                ? candidate.rtfdPath
+                : ""
 
-            if identical {
+            merged.isCaseSensitive = candidate.isCaseSensitive
+            merged.propagateCase = candidate.propagateCase
+            merged.delimiterModeOverride = candidate.delimiterModeOverride
+            merged.requireWordBoundary = candidate.delimiterModeOverride?.requiresDelimiter ?? candidate.requireWordBoundary
+            merged.tags = mergedTags
+            if !candidate.includeApps.isEmpty {
+                merged.includeApps = candidate.includeApps
+            }
+            if !candidate.excludeApps.isEmpty {
+                merged.excludeApps = candidate.excludeApps
+            }
+            if !candidate.includeWindowTitles.isEmpty {
+                merged.includeWindowTitles = candidate.includeWindowTitles
+            }
+            if !candidate.excludeWindowTitles.isEmpty {
+                merged.excludeWindowTitles = candidate.excludeWindowTitles
+            }
+            if !candidate.includeWindowTitleRegexes.isEmpty {
+                merged.includeWindowTitleRegexes = candidate.includeWindowTitleRegexes
+            }
+            if !candidate.excludeWindowTitleRegexes.isEmpty {
+                merged.excludeWindowTitleRegexes = candidate.excludeWindowTitleRegexes
+            }
+            if !candidate.includeURLs.isEmpty {
+                merged.includeURLs = candidate.includeURLs
+            }
+            if !candidate.excludeURLs.isEmpty {
+                merged.excludeURLs = candidate.excludeURLs
+            }
+            if !candidate.includeExecPatterns.isEmpty {
+                merged.includeExecPatterns = candidate.includeExecPatterns
+            }
+            if !candidate.excludeExecPatterns.isEmpty {
+                merged.excludeExecPatterns = candidate.excludeExecPatterns
+            }
+            if !candidate.aiTransform.isEmpty {
+                merged.aiTransform = candidate.aiTransform
+            }
+
+            // `merged.updatedAt` still equals `localSnippet.updatedAt`, so full SnippetModel
+            // equality detects any persisted field change while ignoring `updatedAt`.
+            if merged == localSnippet {
                 unchanged += 1
             } else {
+                merged.updatedAt = Date()
                 result[idx] = merged
                 updated += 1
             }
