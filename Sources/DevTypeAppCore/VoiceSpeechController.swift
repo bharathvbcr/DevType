@@ -608,35 +608,34 @@ public final class VoiceSpeechController: @unchecked Sendable {
         }
     }
 
-    /// Cancels active speech synthesis if playback is currently running.
+    /// Cancels active or pending speech synthesis if playback is currently running or starting.
     ///
     /// Safe to call synchronously from the event-tap thread: returns `false` immediately when idle
-    /// so Escape passes through untouched, clears active playback state atomically so a rapid
-    /// second Escape press is not swallowed, and dispatches coordinator/HUD cleanup asynchronously.
+    /// so Escape passes through untouched, clears active and pending playback state atomically so
+    /// a rapid second Escape press is not swallowed, and dispatches utterance-scoped coordinator
+    /// and HUD cleanup asynchronously.
     @discardableResult
     public func cancelActiveSpeechIfNeeded() -> Bool {
-        let stoppedHandle = lock.withLock { () -> SpeechPlaybackHandle? in
-            guard let current = activeHandle else { return nil }
-            activeHandle = nil
-            clearHUDPresentationLocked()
-            activeGeneration = nil
-            isPlaybackPaused = false
-            shouldSuppressVoiceOver = false
-            return current
-        }
-        guard let stoppedHandle else { return false }
+        let released = releaseAllHandles()
+        guard !released.releasedHandleIDs.isEmpty else { return false }
 
-        stoppedHandle.transition(to: .finished)
         // Playback state was cleared above, so the coordinator's later .idle transition sees
-        // nothing active and would not notify; tell observers (menu bar, preview) here.
-        notifyStateObservers(.idle)
+        // nothing active and would not notify; tell observers (menu bar, preview) here when an
+        // active handle was detached.
+        if released.hadActiveHandle {
+            notifyStateObservers(.idle)
+        }
         Task { [weak self] in
             guard let self else { return }
-            await self.coordinator.stop()
+            for utteranceID in released.releasedHandleIDs {
+                _ = await self.coordinator.stop(utteranceID: utteranceID)
+            }
             await MainActor.run {
                 guard !self.isSpeaking else { return }
                 DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
-                self.hudProvider()?.hide()
+                if released.shouldHideHUD {
+                    self.hudProvider()?.hide()
+                }
             }
         }
         return true
