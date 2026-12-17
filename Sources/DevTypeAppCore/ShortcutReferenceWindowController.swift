@@ -136,6 +136,8 @@ enum ShortcutReferenceCatalog {
 final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
 
     private let loc: LocalizationManager
+    private let announcementCoordinator: VoiceOverAnnouncementCoordinator
+    let focusManager = WindowFocusManager()
     let searchField = DevTypeTheme.makeSearchField()
     let tableView = NSTableView()
     var searchFieldHandoff: SearchFieldTableHandoffDelegate?
@@ -160,8 +162,12 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
     private var filteredShortcuts: [ShortcutReferenceEntry] = []
     private var languageObserver: NSObjectProtocol?
 
-    init(localization: LocalizationManager = .shared) {
+    init(
+        localization: LocalizationManager = .shared,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator()
+    ) {
         self.loc = localization
+        self.announcementCoordinator = announcementCoordinator
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -195,7 +201,7 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
         tableView.dtBindRowHeight(base: 38)
         tableView.intercellSpacing = NSSize(width: 0, height: 2)
         tableView.backgroundColor = .clear
-        tableView.selectionHighlightStyle = .none
+        tableView.selectionHighlightStyle = .regular
         tableView.dataSource = self
         tableView.delegate = self
         tableView.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("shortcutCol")))
@@ -249,8 +255,32 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
         // The data source was attached before the catalog existed; reload so the table's row
         // count is current before first display (Command-F/Down handoff selects row 0).
         tableView.reloadData()
-        KeyViewLoop.connect([searchField, tableView, openHotkeysBtn])
         view = root
+        configureFocusManager()
+    }
+
+    private func focusSections() -> [[NSView]] {
+        var controls: [NSView] = [searchField]
+        if !filteredShortcuts.isEmpty {
+            controls.append(tableView)
+        }
+        if let openHotkeysButton {
+            controls.append(openHotkeysButton)
+        }
+        return [controls]
+    }
+
+    private func configureFocusManager() {
+        focusManager.configure(
+            window: view.window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in
+                self?.searchField
+            },
+            sectionsProvider: { [weak self] in
+                self?.focusSections() ?? []
+            }
+        )
     }
 
     func focusSearchField() {
@@ -280,8 +310,14 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
         }
     }
 
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        configureFocusManager()
+    }
+
     override func viewWillDisappear() {
         super.viewWillDisappear()
+        announcementCoordinator.reset(clearHistory: true)
         if let languageObserver {
             NotificationCenter.default.removeObserver(languageObserver)
             self.languageObserver = nil
@@ -344,10 +380,13 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
             DevTypeTheme.styleWindow(window, title: loc.s("shortcuts.window.title"))
         }
         buildShortcutsCatalog()
-        applyProjection(ShortcutReferenceProjection(
-            entries: allShortcuts,
-            query: searchField.stringValue
-        ))
+        applyProjection(
+            ShortcutReferenceProjection(
+                entries: allShortcuts,
+                query: searchField.stringValue
+            ),
+            announce: false
+        )
     }
 
     private func refreshEmptyStateLocalization() {
@@ -375,18 +414,36 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
     }
 
     @objc private func searchChanged() {
-        applyProjection(ShortcutReferenceProjection(
-            entries: allShortcuts,
-            query: searchField.stringValue
-        ))
+        applyProjection(
+            ShortcutReferenceProjection(
+                entries: allShortcuts,
+                query: searchField.stringValue
+            ),
+            announce: true
+        )
     }
 
-    private func applyProjection(_ projection: ShortcutReferenceProjection) {
+    private func applyProjection(_ projection: ShortcutReferenceProjection, announce: Bool) {
         filteredShortcuts = projection.entries
         tableView.reloadData()
         emptyState.isHidden = !projection.showsEmptyState
         if projection.showsEmptyState {
             tableView.deselectAll(nil)
+        }
+        focusManager.rebuildNow()
+        guard announce else { return }
+        if projection.showsEmptyState {
+            let title = emptyTitleLabel.stringValue
+            let hint = emptyHintLabel.stringValue
+            let emptyAnnouncement = hint.isEmpty ? title : "\(title). \(hint)"
+            announcementCoordinator.announceCoalesced(emptyAnnouncement)
+        } else {
+            announcementCoordinator.announceCoalesced(
+                VoiceOverAnnouncementCoordinator.resultsCountMessage(
+                    projection.entries.count,
+                    localization: loc
+                )
+            )
         }
     }
 
@@ -400,6 +457,10 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
 
     func numberOfRows(in tableView: NSTableView) -> Int {
         filteredShortcuts.count
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        RoundedSelectionRowView.dequeue(from: tableView, owner: self)
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
