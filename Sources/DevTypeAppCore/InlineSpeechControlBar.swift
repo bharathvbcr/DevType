@@ -142,16 +142,18 @@ final class SpokenWordRangeHighlighter {
 }
 
 private final class InlineBarHUDRegistration: @unchecked Sendable {
+    let utteranceID: UUID
     private let token: UUID
     private weak var controller: VoiceSpeechController?
 
-    init(controller: VoiceSpeechController) {
+    init(controller: VoiceSpeechController, utteranceID: UUID) {
         self.controller = controller
-        self.token = controller.registerVisibleInlineBar()
+        self.utteranceID = utteranceID
+        self.token = controller.registerInlinePresenter(for: utteranceID)
     }
 
     deinit {
-        controller?.unregisterVisibleInlineBar(token)
+        controller?.unregisterInlinePresenter(token, for: utteranceID)
     }
 }
 
@@ -170,6 +172,7 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
     private let loc: LocalizationManager
     private weak var speechController: VoiceSpeechController?
     private var hudRegistration: InlineBarHUDRegistration?
+    private var presentedUtteranceID: UUID?
 
     private let containerCard: ThemedSurfaceView
     let playPauseButton: ThemedButton
@@ -502,18 +505,24 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         syncHUDVisibilitySuppression(windowIsClosing: notification.name == NSWindow.willCloseNotification)
     }
 
-    /// The bar holds the controller's global HUD suppression only while it is actually on screen:
-    /// shown, in a window, and that window visible and not miniaturized. A bar left in an
-    /// ordered-out or closed window must not keep suppressing the HUD for unrelated playback.
+    func setPresentedUtteranceID(_ utteranceID: UUID?) {
+        guard presentedUtteranceID != utteranceID else { return }
+        presentedUtteranceID = utteranceID
+        syncHUDVisibilitySuppression()
+    }
+
+    /// The bar holds a handle-scoped presenter token only while it owns an active utterance AND
+    /// is actually on screen: shown, in a window, and that window visible and not miniaturized.
+    /// An idle bar or a bar in an ordered-out, miniaturized, or closed window holds zero tokens.
     private func syncHUDVisibilitySuppression(windowIsClosing: Bool = false) {
         let windowIsOnScreen = window.map { $0.isVisible && !$0.isMiniaturized } ?? false
-        let shouldSuppress = !isHiddenOrHasHiddenAncestor && windowIsOnScreen && !windowIsClosing
-        if shouldSuppress {
-            if hudRegistration == nil, let controller = speechController {
-                hudRegistration = InlineBarHUDRegistration(controller: controller)
-            }
-        } else {
+        let isOnScreen = !isHiddenOrHasHiddenAncestor && windowIsOnScreen && !windowIsClosing
+        guard isOnScreen, let utteranceID = presentedUtteranceID, let controller = speechController else {
             hudRegistration = nil
+            return
+        }
+        if hudRegistration?.utteranceID != utteranceID {
+            hudRegistration = InlineBarHUDRegistration(controller: controller, utteranceID: utteranceID)
         }
     }
 
@@ -616,11 +625,12 @@ final class InlineSpeechSessionController {
     func setContentEligibility(isVisible: Bool, isPlayable: Bool) {
         let enabled = isVisible && speechController.isSpeechSynthesisEnabled
         isContentEligible = enabled && isPlayable
-        controlBar.isHidden = !enabled
         if !enabled {
             stop()
+            controlBar.isHidden = true
             return
         }
+        controlBar.isHidden = false
         if !currentPlaybackState.isActive {
             controlBar.reset(isEnabled: isPlayable)
         }
@@ -634,7 +644,7 @@ final class InlineSpeechSessionController {
             return nil
         }
         stop()
-        let handle = speechController.startPlayback(snippet: snippet, suppressHUD: true)
+        let handle = speechController.startPlayback(snippet: snippet, suppressHUD: false)
         bind(handle: handle)
         return handle
     }
@@ -646,7 +656,7 @@ final class InlineSpeechSessionController {
             return nil
         }
         stop()
-        let handle = speechController.startPlayback(trimmed, suppressHUD: true)
+        let handle = speechController.startPlayback(trimmed, suppressHUD: false)
         bind(handle: handle)
         return handle
     }
@@ -658,6 +668,7 @@ final class InlineSpeechSessionController {
         activeSpokenText = ""
         currentPlaybackState = .idle
         cleaner?.detach(stopPlayback: true)
+        controlBar.setPresentedUtteranceID(nil)
         highlighter.clear()
         controlBar.reset(isEnabled: isContentEligible)
         if previousState != .idle {
@@ -674,6 +685,7 @@ final class InlineSpeechSessionController {
         activeCleaner = cleaner
         activeSpokenText = handle.displayText
         currentPlaybackState = .speaking
+        controlBar.setPresentedUtteranceID(handle.id)
         controlBar.update(state: .speaking, progress: handle.progress, isEnabled: isContentEligible)
         onPlaybackStateChanged?(.speaking)
 
@@ -708,6 +720,7 @@ final class InlineSpeechSessionController {
             activeSpokenText = ""
             currentPlaybackState = .idle
             cleaner?.detach(stopPlayback: false)
+            controlBar.setPresentedUtteranceID(nil)
             highlighter.clear()
             controlBar.reset(isEnabled: isContentEligible)
             onPlaybackStateChanged?(.idle)
