@@ -82,7 +82,28 @@ final class InlineSpeechPlaybackTests: XCTestCase {
     override func tearDown() {
         super.tearDown()
         AIPreviewPanel.close()
+        ThemeEngine.shared.resetSimulation()
+        DevTypeAccessibility.differentiateWithoutColorOverride = nil
+        DevTypeAccessibility.increaseContrastOverride = nil
+        DevTypeAccessibility.textScaleOverride = nil
         VoicePreferences.resetAllForTesting()
+    }
+
+    private func flushMainQueue() {
+        let expectation = expectation(description: "Flush main queue runloop turn")
+        DispatchQueue.main.async {
+            expectation.fulfill()
+        }
+        wait(for: [expectation], timeout: 2.0)
+    }
+
+    private func descendants(of view: NSView) -> [NSView] {
+        var result: [NSView] = []
+        for subview in view.subviews {
+            result.append(subview)
+            result.append(contentsOf: descendants(of: subview))
+        }
+        return result
     }
 
     private func makeSpeechController(
@@ -379,5 +400,284 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         AIPreviewPanel.close()
         XCTAssertFalse(session.isActive)
         XCTAssertNil(session.activeHandle)
+    }
+
+    // MARK: - WindowFocusManager Migration & KVO Lifecycle
+
+    func testAIPreviewPanelWindowFocusManagerRebuildsForStopButtonRepairsFocusAndDetachesOnClose() throws {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let controller = makeSpeechController(backend: backend)
+
+        AIPreviewPanel.present(
+            input: "hello devtype world",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            modelAvailable: false,
+            loc: .shared,
+            onReplace: { _, _ in },
+            speechController: controller
+        )
+
+        waitForCondition { AIPreviewPanel.activeSpeechControlBar?.isHidden == false }
+        let bar = try XCTUnwrap(AIPreviewPanel.activeSpeechControlBar)
+        let session = try XCTUnwrap(AIPreviewPanel.activeSpeechSession)
+        let focusManager = try XCTUnwrap(AIPreviewPanel.activeFocusManagerForTesting)
+        let panel = try XCTUnwrap(bar.window as? FormKeyablePanel)
+
+        XCTAssertTrue(focusManager.isAttached)
+        XCTAssertGreaterThan(focusManager.totalObserverCount, 0)
+        XCTAssertFalse(bar.stopButton.isEnabled)
+        XCTAssertFalse(focusManager.activeViews.contains(where: { $0 === bar.stopButton }))
+
+        // Starting playback enables stopButton; WindowFocusManager must add it to the loop via KVO.
+        bar.playPauseButton.performClick(nil)
+        waitForCondition { backend.spokenGenerations.count == 1 }
+        XCTAssertTrue(bar.stopButton.isEnabled)
+        flushMainQueue()
+        XCTAssertTrue(
+            focusManager.activeViews.contains(where: { $0 === bar.stopButton }),
+            "WindowFocusManager must automatically add stopButton to AIPreviewPanel's key-view loop when enabled"
+        )
+
+        // Focus stopButton, then stop playback so stopButton disables while focused.
+        XCTAssertTrue(panel.makeFirstResponder(bar.stopButton))
+        session.stop()
+        XCTAssertFalse(bar.stopButton.isEnabled)
+        flushMainQueue()
+
+        XCTAssertFalse(focusManager.activeViews.contains(where: { $0 === bar.stopButton }))
+        XCTAssertFalse(
+            panel.firstResponder === bar.stopButton,
+            "WindowFocusManager must repair focus off stopButton when playback stops"
+        )
+        let repairedView = panel.firstResponder as? NSView
+        XCTAssertTrue(
+            repairedView != nil && focusManager.activeViews.contains(where: { $0 === repairedView }),
+            "Repaired firstResponder must be an eligible control in AIPreviewPanel's active loop"
+        )
+
+        AIPreviewPanel.close()
+        XCTAssertFalse(focusManager.isAttached)
+        XCTAssertEqual(
+            focusManager.totalObserverCount,
+            0,
+            "Closing AIPreviewPanel must detach all WindowFocusManager KVO observers"
+        )
+    }
+
+    func testSnippetInspectorPopoverWindowFocusManagerRebuildsRepairsFocusAndDetachesAcrossTransitions() throws {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let controller = makeSpeechController(backend: backend)
+        let inspector = SnippetInspectorPaneController(loc: .shared, speechController: controller)
+        _ = inspector.view
+
+        let snippet = SnippetModel(title: "Signoff", triggerKeyword: ";sig", replacementText: "Best regards from DevType")
+        inspector.display(.single(.init(snippet: snippet, groupName: "General", groupID: nil)))
+
+        let popoverWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 420),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        popoverWindow.isReleasedWhenClosed = false
+        popoverWindow.contentView = inspector.view
+        defer { popoverWindow.close() }
+
+        inspector.configurePopoverKeyViewLoop(in: popoverWindow)
+        let focusManager = inspector.popoverFocusManagerForTesting
+        XCTAssertTrue(focusManager.isAttached)
+        XCTAssertGreaterThan(focusManager.totalObserverCount, 0)
+        XCTAssertFalse(inspector.speechControlBar.stopButton.isEnabled)
+        XCTAssertFalse(focusManager.activeViews.contains(where: { $0 === inspector.speechControlBar.stopButton }))
+
+        // Starting playback enables stopButton; KVO rebuild adds it to the popover key-view loop.
+        XCTAssertTrue(inspector.startSpeechPlaybackIfEligible())
+        waitForCondition { backend.spokenGenerations.count == 1 }
+        XCTAssertTrue(inspector.speechControlBar.stopButton.isEnabled)
+        flushMainQueue()
+        XCTAssertTrue(
+            focusManager.activeViews.contains(where: { $0 === inspector.speechControlBar.stopButton }),
+            "WindowFocusManager must automatically add stopButton to SnippetInspector popover's key-view loop"
+        )
+
+        // Focus stopButton, then stop playback so stopButton disables while focused.
+        XCTAssertTrue(popoverWindow.makeFirstResponder(inspector.speechControlBar.stopButton))
+        inspector.stopSpeechPlayback()
+        XCTAssertFalse(inspector.speechControlBar.stopButton.isEnabled)
+        flushMainQueue()
+
+        XCTAssertFalse(focusManager.activeViews.contains(where: { $0 === inspector.speechControlBar.stopButton }))
+        XCTAssertFalse(
+            popoverWindow.firstResponder === inspector.speechControlBar.stopButton,
+            "WindowFocusManager must repair focus off stopButton when playback stops in popover mode"
+        )
+        let repairedView = popoverWindow.firstResponder as? NSView
+        XCTAssertTrue(
+            repairedView != nil && focusManager.activeViews.contains(where: { $0 === repairedView }),
+            "Repaired firstResponder must land on an eligible control in the popover loop"
+        )
+
+        // Transitioning from popover mode to docked mode detaches all KVO observers cleanly.
+        inspector.detachPopoverFocusManager()
+        XCTAssertFalse(focusManager.isAttached)
+        XCTAssertEqual(focusManager.totalObserverCount, 0)
+
+        // Re-entering popover mode re-attaches observers, and closing the popover window detaches them again.
+        inspector.configurePopoverKeyViewLoop(in: popoverWindow)
+        XCTAssertTrue(focusManager.isAttached)
+        XCTAssertGreaterThan(focusManager.totalObserverCount, 0)
+        popoverWindow.close()
+        XCTAssertFalse(focusManager.isAttached)
+        XCTAssertEqual(focusManager.totalObserverCount, 0)
+    }
+
+    // MARK: - Shared AccessibleProgressBarView & Group Semantics
+
+    func testInlineSpeechControlBarAndActivityStatusHUDShareAccessibleProgressBarSemantics() throws {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let controller = makeSpeechController(backend: backend)
+        let bar = InlineSpeechControlBar(speechController: controller)
+
+        XCTAssertTrue(bar.isAccessibilityElement())
+        XCTAssertEqual(bar.accessibilityRole(), .group)
+
+        let inlineProgress: AccessibleProgressBarView = bar.progressBar
+        XCTAssertTrue(inlineProgress.isAccessibilityElement())
+        XCTAssertEqual(inlineProgress.accessibilityRole(), .progressIndicator)
+        XCTAssertEqual(inlineProgress.accessibilityMinValue() as? Double, 0.0)
+        XCTAssertEqual(inlineProgress.accessibilityMaxValue() as? Double, 1.0)
+        XCTAssertEqual(inlineProgress.accessibilityValue() as? Double ?? -1, 0.0, accuracy: 0.001)
+
+        let progress = SpeechSynthesisProgress(utf16Location: 5, utf16Length: 5, totalUTF16Length: 20)
+        bar.update(state: .speaking, progress: progress, isEnabled: true)
+        XCTAssertEqual(inlineProgress.accessibilityValue() as? Double ?? -1, 0.5, accuracy: 0.001)
+
+        let center = AsyncOperationCenter()
+        let hud = ActivityStatusHUDPanel(operationCenter: center)
+        defer { hud.orderOut(nil) }
+
+        let opID = try XCTUnwrap(
+            center.begin(
+                kind: .whisperModelDownload,
+                title: "Downloading Model",
+                progress: .determinate(0.45),
+                showsInFloatingHUD: true,
+                onCancel: nil
+            )
+        )
+        defer { center.finish(id: opID) }
+
+        let contentView = try XCTUnwrap(hud.contentView)
+        let hudProgress = try XCTUnwrap(
+            descendants(of: contentView).compactMap { $0 as? AccessibleProgressBarView }.first
+        )
+        XCTAssertTrue(hudProgress is AsyncProgressBarView)
+        XCTAssertTrue(hudProgress.isAccessibilityElement())
+        XCTAssertEqual(hudProgress.accessibilityRole(), .progressIndicator)
+        XCTAssertEqual(hudProgress.accessibilityMinValue() as? Double, 0.0)
+        XCTAssertEqual(hudProgress.accessibilityMaxValue() as? Double, 1.0)
+        XCTAssertEqual(hudProgress.accessibilityValue() as? Double ?? -1, 0.45, accuracy: 0.001)
+    }
+
+    // MARK: - Shared SpokenWordHighlightStyle & Live ThemeEngine Refresh
+
+    func testSpokenWordHighlightStyleAddsUnderlineUnderDifferentiateWithoutColorAndRefreshesLive() throws {
+        _ = NSApplication.shared
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(increaseContrast: false, differentiateWithoutColor: false)
+        )
+
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        textView.isEditable = false
+        textView.allowsUndo = true
+        textView.string = "Hello DevType world"
+        textView.undoManager?.removeAllActions()
+
+        let highlighter = SpokenWordRangeHighlighter(textView: textView)
+        let progress = SpeechSynthesisProgress(utf16Location: 6, utf16Length: 7, totalUTF16Length: 19)
+        XCTAssertEqual(highlighter.apply(progress: progress, spokenText: "Hello DevType world"), NSRange(location: 6, length: 7))
+
+        let layoutManager = try XCTUnwrap(textView.layoutManager)
+        let standardInlineAttrs = layoutManager.temporaryAttributes(atCharacterIndex: 6, effectiveRange: nil)
+        XCTAssertNil(standardInlineAttrs[.underlineStyle])
+        XCTAssertNil(standardInlineAttrs[.underlineColor])
+        XCTAssertNil(VoiceOverlayAccessibilityCoordinator.speakingHighlightAttributes()[.underlineStyle])
+
+        // Live ThemeEngine update with Differentiate Without Color + Increase Contrast.
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(increaseContrast: true, differentiateWithoutColor: true)
+        )
+
+        let highContrastDWOInlineAttrs = layoutManager.temporaryAttributes(atCharacterIndex: 6, effectiveRange: nil)
+        XCTAssertEqual(highContrastDWOInlineAttrs[.underlineStyle] as? Int, NSUnderlineStyle.single.rawValue)
+        XCTAssertEqual(highContrastDWOInlineAttrs[.underlineColor] as? NSColor, DevTypeTheme.accentBright)
+        let bgColor = try XCTUnwrap((highContrastDWOInlineAttrs[.backgroundColor] as? NSColor)?.usingColorSpace(.sRGB))
+        XCTAssertEqual(bgColor.alphaComponent, SpokenWordHighlightStyle.increasedContrastBackgroundAlpha, accuracy: 0.01)
+
+        let hudAttrs = VoiceOverlayAccessibilityCoordinator.speakingHighlightAttributes()
+        XCTAssertEqual(hudAttrs[.underlineStyle] as? Int, NSUnderlineStyle.single.rawValue)
+        XCTAssertEqual(hudAttrs[.underlineColor] as? NSColor, DevTypeTheme.accent)
+
+        // Refreshing temporary highlights must never mutate textStorage or undo history.
+        XCTAssertEqual(textView.string, "Hello DevType world")
+        XCTAssertFalse(textView.undoManager?.canUndo ?? false)
+
+        // Turning off Differentiate Without Color removes underline keys live.
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(increaseContrast: false, differentiateWithoutColor: false)
+        )
+        let revertedAttrs = layoutManager.temporaryAttributes(atCharacterIndex: 6, effectiveRange: nil)
+        XCTAssertNil(revertedAttrs[.underlineStyle])
+        XCTAssertNil(revertedAttrs[.underlineColor])
+        let revertedBg = try XCTUnwrap((revertedAttrs[.backgroundColor] as? NSColor)?.usingColorSpace(.sRGB))
+        XCTAssertEqual(revertedBg.alphaComponent, SpokenWordHighlightStyle.standardBackgroundAlpha, accuracy: 0.01)
+
+        // Re-enable underline and verify clear() removes all temporary keys including underline keys.
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(differentiateWithoutColor: true))
+        XCTAssertEqual(
+            layoutManager.temporaryAttributes(atCharacterIndex: 6, effectiveRange: nil)[.underlineStyle] as? Int,
+            NSUnderlineStyle.single.rawValue
+        )
+        highlighter.clear()
+        let clearedAttrs = layoutManager.temporaryAttributes(atCharacterIndex: 6, effectiveRange: nil)
+        XCTAssertNil(clearedAttrs[.backgroundColor])
+        XCTAssertNil(clearedAttrs[.foregroundColor])
+        XCTAssertNil(clearedAttrs[.underlineStyle])
+        XCTAssertNil(clearedAttrs[.underlineColor])
+    }
+
+    // MARK: - InlineSpeechControlBar Dynamic Type & Contrast Scaling
+
+    func testInlineSpeechControlBarScalesSymbolsAndProgressTrackUnderTextScaleAndIncreaseContrast() {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let controller = makeSpeechController(backend: backend)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0, increaseContrast: false))
+        let bar = InlineSpeechControlBar(compact: true, speechController: controller)
+
+        XCTAssertEqual(bar.playPauseSymbolSizeForTesting, 11)
+        XCTAssertEqual(bar.stopSymbolSizeForTesting, 10)
+        XCTAssertEqual(bar.progressBar.currentTrackHeight, 4)
+        XCTAssertEqual(bar.progressBar.intrinsicContentSize.height, 4)
+        XCTAssertEqual(bar.progressBar.currentBorderWidth, 0.5, accuracy: 0.001)
+        let basePlayImageHeight = bar.playPauseButton.image?.size.height ?? 0
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5, increaseContrast: true))
+        XCTAssertEqual(bar.playPauseSymbolSizeForTesting, 17)
+        XCTAssertEqual(bar.stopSymbolSizeForTesting, 15)
+        XCTAssertGreaterThan(bar.playPauseButton.image?.size.height ?? 0, basePlayImageHeight)
+        XCTAssertEqual(bar.progressBar.currentTrackHeight, 6)
+        XCTAssertEqual(bar.progressBar.intrinsicContentSize.height, 6)
+        XCTAssertEqual(bar.progressBar.currentBorderWidth, 0.75, accuracy: 0.001)
+
+        // Dynamic Type scaling must stay capped at ThemeSnapshot.maximumTextScale (1.5x).
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 2.2, increaseContrast: true))
+        XCTAssertEqual(bar.playPauseSymbolSizeForTesting, 17)
+        XCTAssertEqual(bar.progressBar.currentTrackHeight, 6)
     }
 }

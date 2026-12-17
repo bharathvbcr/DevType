@@ -100,6 +100,8 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
 
     private let loc: LocalizationManager
     private let accessibilityCoordinator: SnippetManagerAccessibilityCoordinator
+    let popoverFocusManager = WindowFocusManager()
+    var popoverFocusManagerForTesting: WindowFocusManager { popoverFocusManager }
     private(set) var baselineContext: Context?
     private(set) var editability: SnippetInspectorEditability = .editable
     private(set) var hasExternalConflict = false
@@ -254,8 +256,22 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         return views
     }
 
-    func configurePopoverKeyViewLoop() {
-        _ = KeyViewLoop.connect(keyLoopControls)
+    @discardableResult
+    func configurePopoverKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return popoverFocusManager.configure(
+            window: targetWindow,
+            rootView: isViewLoaded ? view : nil,
+            preferredInitialFirstResponder: { [weak self] in self?.keyLoopControls.first },
+            sectionsProvider: { [weak self] in
+                guard let self else { return [] }
+                return [self.keyLoopControls]
+            }
+        )
+    }
+
+    func detachPopoverFocusManager() {
+        popoverFocusManager.detach()
     }
 
     init(
@@ -320,6 +336,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     override func viewWillDisappear() {
         super.viewWillDisappear()
         stopSpeechPlayback()
+        detachPopoverFocusManager()
     }
 
     private func setupEmptyState(in root: NSView) {

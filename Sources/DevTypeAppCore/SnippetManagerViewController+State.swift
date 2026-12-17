@@ -660,6 +660,7 @@ extension SnippetManagerViewController {
         let wasTransitioning = isTransitioningInspectorHost
         isTransitioningInspectorHost = true
         defer { isTransitioningInspectorHost = wasTransitioning }
+        inspectorController.detachPopoverFocusManager()
         if inspectorPopover.isShown {
             inspectorPopover.close()
         }
