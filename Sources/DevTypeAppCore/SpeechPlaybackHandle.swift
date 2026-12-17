@@ -58,8 +58,12 @@ public final class SpeechPlaybackHandle: @unchecked Sendable {
     }
 
     func setStartupTask(_ task: Task<Void, Never>) {
-        lock.withLock {
+        let shouldCancel = lock.withLock { () -> Bool in
             taskStorage = task
+            return currentState.isTerminal || stopRequested
+        }
+        if shouldCancel {
+            task.cancel()
         }
     }
 
