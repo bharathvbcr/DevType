@@ -91,13 +91,15 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     private(set) var selectedSnippetIDs: Set<UUID> = []
     private var rows: [Row] = []
     let filterChipBar: AccessibleFilterChipBar<ChangeFilter>
-    let tableView = NSTableView()
+    let filterScrollView = NSScrollView()
+    let tableView = LibraryDiffTableView()
     private let emptyLabel = NSTextField(labelWithString: "")
     private let topDivider = DevTypeTheme.makeHairline()
     private let bottomDivider = DevTypeTheme.makeHairline()
-    private let toolbarBar = ThemedSurfaceView(background: { DevTypeTheme.cardBackground })
-    private let footerBar = ThemedSurfaceView(background: { DevTypeTheme.cardBackground })
+    let toolbarBar = ThemedSurfaceView(background: { DevTypeTheme.cardBackground })
+    let footerBar = ThemedSurfaceView(background: { DevTypeTheme.cardBackground })
     private var actionButtons: [CapsuleButton] = []
+    private(set) var footerButtonBar: AdaptiveButtonBar?
     private(set) var restoreSelectedButton: CapsuleButton?
     /// Selection checkbox per table row. Keyed by row so reloading one row replaces its control
     /// instead of appending a second one.
@@ -186,7 +188,20 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
         toolbarBar.translatesAutoresizingMaskIntoConstraints = false
         buildFilterChips()
-        toolbarBar.addSubview(filterChipBar)
+        filterScrollView.translatesAutoresizingMaskIntoConstraints = false
+        filterScrollView.hasHorizontalScroller = true
+        filterScrollView.hasVerticalScroller = false
+        filterScrollView.autohidesScrollers = true
+        filterScrollView.scrollerStyle = .overlay
+        filterScrollView.borderType = .noBorder
+        filterScrollView.drawsBackground = false
+        filterScrollView.contentView.drawsBackground = false
+        filterScrollView.horizontalScrollElasticity = .allowed
+        filterScrollView.verticalScrollElasticity = .none
+        filterScrollView.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        filterScrollView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        filterScrollView.documentView = filterChipBar
+        toolbarBar.addSubview(filterScrollView)
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -199,9 +214,12 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         tableView.dtBindRowHeight(base: 54)
         tableView.intercellSpacing = NSSize(width: 0, height: 6)
         tableView.backgroundColor = .clear
-        tableView.selectionHighlightStyle = .none
+        tableView.selectionHighlightStyle = isSelectiveRestoreEnabled ? .regular : .none
         tableView.dataSource = self
         tableView.delegate = self
+        tableView.onToggleSelectedRow = { [weak self] in
+            self?.toggleSelectedRow() ?? false
+        }
         tableView.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diffCol")))
         tableView.setAccessibilityLabel(sheetTitle)
         scroll.documentView = tableView
@@ -246,8 +264,14 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             toolbarBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             toolbarBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
 
-            filterChipBar.leadingAnchor.constraint(equalTo: toolbarBar.leadingAnchor, constant: 20),
-            filterChipBar.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
+            filterScrollView.topAnchor.constraint(equalTo: toolbarBar.topAnchor),
+            filterScrollView.bottomAnchor.constraint(equalTo: toolbarBar.bottomAnchor),
+            filterScrollView.leadingAnchor.constraint(equalTo: toolbarBar.leadingAnchor, constant: 20),
+            filterScrollView.trailingAnchor.constraint(equalTo: toolbarBar.trailingAnchor, constant: -20),
+
+            filterChipBar.leadingAnchor.constraint(equalTo: filterScrollView.contentView.leadingAnchor),
+            filterChipBar.topAnchor.constraint(equalTo: filterScrollView.contentView.topAnchor),
+            filterChipBar.heightAnchor.constraint(equalTo: filterScrollView.contentView.heightAnchor),
 
             bottomDivider.topAnchor.constraint(equalTo: toolbarBar.bottomAnchor),
             bottomDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -265,12 +289,13 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             footerBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             footerBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
 
+            footerRow.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 20),
             footerRow.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -20),
-            footerRow.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor)
+            footerRow.topAnchor.constraint(equalTo: footerBar.topAnchor, constant: 10),
+            footerRow.bottomAnchor.constraint(equalTo: footerBar.bottomAnchor, constant: -10)
         ])
-        // Bars grow with the text-size setting, like every other sheet's chrome.
+        // Toolbar grows with the text-size setting; footer height adapts from AdaptiveButtonBar.
         _ = toolbarBar.dtBindHeight(base: 44)
-        _ = footerBar.dtBindHeight(base: 52)
 
         view = root
         syncFilterUI()
@@ -322,8 +347,9 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         filterChipBar.setItems(items, selected: activeFilter)
     }
 
-    private func buildFooterButtons() -> NSStackView {
+    private func buildFooterButtons() -> AdaptiveButtonBar {
         actionButtons.removeAll()
+        footerButtonBar = nil
         restoreSelectedButton = nil
         let cancelBtn = CapsuleButton(
             title: loc.s("common.cancel"),
@@ -377,11 +403,13 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             actionButtons.append(contentsOf: [restoreSelectedBtn, restoreBtn])
         }
 
-        let stack = NSStackView(views: actionButtons)
-        stack.orientation = .horizontal
-        stack.spacing = 8
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        return stack
+        let bar = AdaptiveButtonBar(
+            trailingButtons: actionButtons,
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        footerButtonBar = bar
+        return bar
     }
 
     func selectFilter(_ filter: ChangeFilter) {
@@ -432,6 +460,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             selectedSnippetIDs.insert(snippetID)
         }
         syncSelectionUI(affecting: [snippetID])
+        announceSelectionCount()
     }
 
     func toggleGroupSelection(named groupName: String) {
@@ -455,6 +484,30 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             selectedSnippetIDs.formUnion(groupSet)
         }
         syncSelectionUI(affecting: groupSet)
+        announceSelectionCount()
+    }
+
+    @discardableResult
+    func toggleRow(at row: Int) -> Bool {
+        guard isSelectiveRestoreEnabled, rows.indices.contains(row) else { return false }
+        switch rows[row] {
+        case .groupHeader(_, let snippetIDs):
+            toggleGroupSelection(snippetIDs: snippetIDs)
+            return true
+        case .snippetChange(let change):
+            toggleSnippetSelection(change.snippetID)
+            return true
+        }
+    }
+
+    private func toggleSelectedRow() -> Bool {
+        toggleRow(at: tableView.selectedRow)
+    }
+
+    private func announceSelectionCount() {
+        let count = selectedSnippetIDs.count
+        let message = loc.p("library.diff.selection.announcement", count: count, count)
+        DevTypeAccessibility.announce(message)
     }
 
     private func updateRestoreSelectedButtonState() {
@@ -463,6 +516,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         button.title = selectedSnippetIDs.isEmpty
             ? loc.s("library.diff.restore.selected")
             : loc.s("library.diff.restore.selected.count", selectedSnippetIDs.count)
+        footerButtonBar?.invalidateLayout()
     }
 
     private func reloadTableAndLoop() {
@@ -523,12 +577,12 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     @discardableResult
     func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        let footerButtons = footerButtonBar?.arrangedButtons ?? actionButtons
         return keyViewLoopCoordinator.update(
             sections: [
                 filterChipBar.chipButtons,
                 [tableView],
-                rowSelectionControls.sorted { $0.key < $1.key }.map(\.value),
-                actionButtons
+                footerButtons
             ],
             in: targetWindow,
             preferredInitialFirstResponder: tableView
@@ -665,7 +719,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
             container.dtApplyRowAccessibility(
                 RowAccessibilityDescriptor(
-                    role: .staticText,
+                    role: isSelectiveRestoreEnabled ? .row : .staticText,
                     label: loc.p("library.diff.row.groupHeader", count: count, name, count),
                     interactiveChildren: interactiveChildren
                 )
@@ -801,5 +855,23 @@ private final class DiffSheetRootView: ThemedSurfaceView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChange()
+    }
+}
+
+/// Keyboard-aware table for diff review rows: in backup restore mode, unmodified Space or
+/// Return toggles the currently selected group header or snippet row.
+final class LibraryDiffTableView: NSTableView {
+    var onToggleSelectedRow: (() -> Bool)?
+
+    override func keyDown(with event: NSEvent) {
+        guard KeyboardNavigation.hasNoChordModifiers(event) else {
+            super.keyDown(with: event)
+            return
+        }
+        if KeyboardNavigation.isSpaceKey(event) || KeyboardNavigation.isConfirmKey(event),
+           onToggleSelectedRow?() == true {
+            return
+        }
+        super.keyDown(with: event)
     }
 }

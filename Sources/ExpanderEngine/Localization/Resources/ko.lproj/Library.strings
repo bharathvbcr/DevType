@@ -502,6 +502,7 @@
 "library.diff.row.groupHeader.other" = "%@, 변경 %d개";
 "library.diff.restore.selected" = "선택 항목 복원";
 "library.diff.restore.selected.count" = "선택 항목 복원 (%d)";
+"library.diff.selection.announcement.other" = "복원할 스니펫 %d개 선택됨";
 "library.diff.selectGroup.accessibility" = "그룹 %@ 선택";
 "library.diff.selectSnippet.accessibility" = "스니펫 %@ 선택";
 "library.banner.details" = "자세히…";
