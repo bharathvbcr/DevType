@@ -23,8 +23,12 @@ PR_TIER_SUITES: frozenset[str] = frozenset(
     {
         "AuditBenchmarkTests",
         "ExpansionHotPathBenchmarkTests",
+        "LibraryDirectoryBenchmarkTests",
         "MarkdownCompilerBenchmarkTests",
+        "MultiSegmentExpansionBenchmarkTests",
+        "RTFDCompilerBenchmarkTests",
         "SelectionMonitorBenchmarkTests",
+        "TriggerAliasScalingBenchmarkTests",
         "TriggerConflictTests",
     }
 )

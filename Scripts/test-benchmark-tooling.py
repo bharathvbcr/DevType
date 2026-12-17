@@ -87,7 +87,18 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
         provisional_ids = (
             "audit.tap_callback_scoped_1000",
             "expansion.s6_image_attachment",
+            "library_dir.read_full_2000",
+            "library_dir.write_diff_1_of_20",
+            "library_dir.write_full_2000",
+            "multi_segment.key_sequence_8_segments",
+            "multi_segment.tab_form_3_fields",
             "post_paste.coordinator_dispatch_1000",
+            "rtfd.compile_attachments_4",
+            "rtfd.e2e_expansion",
+            "trigger_alias.conflicts_500x16",
+            "trigger_alias.matcher_20k_500x16",
+            "trigger_alias.prefix_index_500x16",
+            "trigger_alias.search_500x16",
         )
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
             baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
@@ -186,8 +197,12 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
         pr_suites = {
             "AuditBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
+            "LibraryDirectoryBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
+            "MultiSegmentExpansionBenchmarkTests",
+            "RTFDCompilerBenchmarkTests",
             "SelectionMonitorBenchmarkTests",
+            "TriggerAliasScalingBenchmarkTests",
             "TriggerConflictTests",
         }
         pr_metrics = {
@@ -500,12 +515,16 @@ class BenchmarkRunnerTests(unittest.TestCase):
         "AuditBenchmarkTests",
         "ExpansionHotPathBenchmarkTests",
         "FollowThroughBenchmarkTests",
+        "LibraryDirectoryBenchmarkTests",
         "LocalAITransformBenchmarkTests",
         "MarkdownCompilerBenchmarkTests",
+        "MultiSegmentExpansionBenchmarkTests",
         "PaletteSearchBenchmarkTests",
         "PostPasteActionCoordinatorTests",
+        "RTFDCompilerBenchmarkTests",
         "SelectionMonitorBenchmarkTests",
         "SnippetStoreAsyncMutationTests",
+        "TriggerAliasScalingBenchmarkTests",
         "TriggerConflictTests",
         "VoiceStreamingBenchmarkTests",
     )
@@ -601,12 +620,16 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(report["tier"], "full")
         self.assertEqual(len(report["metrics"]), count)
 
-    def test_pr_tier_enforces_five_hot_path_suites_without_ddebug(self) -> None:
+    def test_pr_tier_enforces_nine_hot_path_suites_without_ddebug(self) -> None:
         pr_suites = (
             "AuditBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
+            "LibraryDirectoryBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
+            "MultiSegmentExpansionBenchmarkTests",
+            "RTFDCompilerBenchmarkTests",
             "SelectionMonitorBenchmarkTests",
+            "TriggerAliasScalingBenchmarkTests",
             "TriggerConflictTests",
         )
         output = f"{self._metric_lines(pr_suites)}\n{self._summary(count=len(pr_suites))}"
@@ -978,8 +1001,12 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         pr_suites = {
             "AuditBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
+            "LibraryDirectoryBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
+            "MultiSegmentExpansionBenchmarkTests",
+            "RTFDCompilerBenchmarkTests",
             "SelectionMonitorBenchmarkTests",
+            "TriggerAliasScalingBenchmarkTests",
             "TriggerConflictTests",
         }
         metrics = {}
@@ -1079,7 +1106,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             self.assertEqual(fail_res.returncode, 1, fail_res.stdout + fail_res.stderr)
             self.assertIn("after bounded single retry", fail_res.stderr)
 
-    def test_calibration_helper_generates_51_metrics_with_empirical_noise_floors_and_provenance(self) -> None:
+    def test_calibration_helper_generates_62_metrics_with_empirical_noise_floors_and_provenance(self) -> None:
         baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory(prefix="devtype-bench-cal-") as tmp:
             root = Path(tmp)
@@ -1135,8 +1162,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
-            # 48 rows from #367's calibration plus #364's three provisional rows.
-            self.assertEqual(len(baseline["metrics"]), 51)
+            # 48 rows from #367's calibration, #364's three provisional rows, and 11 feature benchmark rows.
+            self.assertEqual(len(baseline["metrics"]), 62)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)
