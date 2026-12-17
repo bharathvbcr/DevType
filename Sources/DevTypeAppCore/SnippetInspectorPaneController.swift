@@ -691,11 +691,11 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
               !speechControlBar.isHidden else {
             return false
         }
+        var snippetToSpeak = snippet
         if hasUnsavedChanges {
-            let rendered = MacroPreview.render(bodyTextView.string)
-            return speechSession.play(text: rendered) != nil
+            snippetToSpeak.replacementText = bodyTextView.string
         }
-        return speechSession.play(snippet: snippet) != nil
+        return speechSession.play(snippet: snippetToSpeak) != nil
     }
 
     func stopSpeechPlayback() {
