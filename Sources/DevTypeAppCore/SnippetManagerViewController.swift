@@ -186,6 +186,7 @@ final class SnippetManagerViewController:
     /// semitransient popover). The user's docked preference is left alone, so widening past
     /// 940pt re-docks the inspector; only the compact popover stays down until asked for again.
     var isInspectorPopoverDismissedTransiently = false
+    weak var responderBeforeInspectorPopover: NSResponder?
     var inspectorToggleButton: GlassIconButton?
     var inspectorDockedConstraints: [NSLayoutConstraint] = []
     var listCardTrailingToMainConstraint: NSLayoutConstraint?
@@ -1028,6 +1029,7 @@ final class SnippetManagerViewController:
         isInspectorDocked = docked
         isInspectorPopoverShown = popoverShown
         isInspectorCurrentlyVisible = docked || popoverShown
+        inspectorController.isHostedInPopover = popoverShown
     }
 
     deinit {

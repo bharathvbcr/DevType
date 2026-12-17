@@ -1754,8 +1754,12 @@ final class GlassIconButton: NSButton, ThemeReactive {
     private var symbolName: String
     private var symbolTint: NSColor
     private var symbolImage: NSImage?
+    private var statusBadgeTint: NSColor?
     private let baseDiameter: CGFloat
     private var lastSnapshot: ThemeSnapshot
+
+    /// Whether the button is currently rendering a non-color status badge indicator.
+    var hasStatusBadge: Bool { statusBadgeTint != nil }
 
     // `dynamic` so Swift call sites go through the Objective-C setter that KVO wraps; without it
     // observers (WindowFocusManager's key-view-loop rebuilds) never hear the change.
@@ -1818,11 +1822,13 @@ final class GlassIconButton: NSButton, ThemeReactive {
         symbol: String,
         tint: NSColor = DevTypeTheme.textPrimary,
         active: Bool = false,
+        statusBadgeTint: NSColor? = nil,
         accessibilityLabel: String? = nil
     ) {
         self.symbolName = symbol
         self.symbolTint = tint
         self.isActive = active
+        self.statusBadgeTint = statusBadgeTint
         rebuildSymbol(for: lastSnapshot)
         if let accessibilityLabel {
             setAccessibilityLabel(accessibilityLabel)
@@ -1923,6 +1929,27 @@ final class GlassIconButton: NSButton, ThemeReactive {
             respectFlipped: true,
             hints: nil
         )
+
+        if let badgeTint = statusBadgeTint {
+            let badgeDiameter = min(max(6, lastSnapshot.scaled(6.5)), bounds.width * 0.34)
+            let badgeInset: CGFloat = 2
+            let badgeRect = NSRect(
+                x: bounds.maxX - badgeDiameter - badgeInset,
+                y: badgeInset,
+                width: badgeDiameter,
+                height: badgeDiameter
+            )
+            let badgePath = NSBezierPath(ovalIn: badgeRect)
+            badgeTint.setFill()
+            badgePath.fill()
+
+            let ringColor = (highContrast || lastSnapshot.differentiateWithoutColor)
+                ? DevTypeTheme.textPrimary
+                : NSColor.windowBackgroundColor
+            ringColor.setStroke()
+            badgePath.lineWidth = highContrast ? 1.5 : 1.0
+            badgePath.stroke()
+        }
     }
 }
 

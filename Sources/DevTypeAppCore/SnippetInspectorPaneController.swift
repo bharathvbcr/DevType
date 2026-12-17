@@ -98,11 +98,17 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     var onRequestToggleInspector: (() -> Void)?
     var groupsProvider: (() -> [SnippetGroup])?
 
+    private struct WeakView {
+        weak var view: NSView?
+    }
+
     private let loc: LocalizationManager
     private let accessibilityCoordinator: SnippetManagerAccessibilityCoordinator
     private(set) var baselineContext: Context?
     private(set) var editability: SnippetInspectorEditability = .editable
     private(set) var hasExternalConflict = false
+    var isHostedInPopover = false
+    private var previousPopoverKeyLoop: [WeakView] = []
     private var isApplyingModel = false
     private var currentImagePath: String = ""
 
@@ -168,7 +174,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         cornerRadius: 8
     )
     let bodyScrollView = NSScrollView()
-    let bodyTextView = NSTextView()
+    let bodyTextView = ThemedTextView(style: .callout, family: .monospaced)
     /// Typing history for `bodyTextView`, owned by the inspector. Without it the text view
     /// resolves its undo manager through the responder chain to the manager's snippet-level
     /// `undoManager`, and clearing typing history on every load wiped committed snippet edits.
@@ -212,7 +218,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         cornerRadius: 8
     )
     let macroPreviewScrollView = NSScrollView()
-    let macroPreviewTextView = NSTextView()
+    let macroPreviewTextView = ThemedTextView(style: .caption2, family: .system)
 
     private let formStack = NSStackView()
 
@@ -254,8 +260,54 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         return views
     }
 
-    func configurePopoverKeyViewLoop() {
-        _ = KeyViewLoop.connect(keyLoopControls)
+    @discardableResult
+    func configurePopoverKeyViewLoop(moveFocus: Bool = false) -> [NSView] {
+        let active = KeyViewLoop.connect(keyLoopControls)
+        let activeIDs = Set(active.map(ObjectIdentifier.init))
+        for entry in previousPopoverKeyLoop {
+            if let staleView = entry.view, !activeIDs.contains(ObjectIdentifier(staleView)) {
+                staleView.nextKeyView = nil
+            }
+        }
+        previousPopoverKeyLoop = active.map { WeakView(view: $0) }
+
+        guard let popoverWindow = view.window else { return active }
+        popoverWindow.autorecalculatesKeyViewLoop = false
+        popoverWindow.initialFirstResponder = active.first
+
+        if moveFocus {
+            _ = popoverWindow.makeFirstResponder(active.first)
+            return active
+        }
+
+        repairInvalidPopoverFirstResponderIfNeeded(in: popoverWindow, active: active)
+        return active
+    }
+
+    private func repairInvalidPopoverFirstResponderIfNeeded(
+        in popoverWindow: NSWindow,
+        active: [NSView]
+    ) {
+        guard let responder = popoverWindow.firstResponder as? NSView,
+              responder !== popoverWindow.contentView,
+              responder.isDescendant(of: view) else {
+            return
+        }
+
+        let effectiveView: NSView
+        if let textView = responder as? NSTextView,
+           textView.isFieldEditor,
+           let delegateField = textView.delegate as? NSView {
+            effectiveView = delegateField
+        } else {
+            effectiveView = responder
+        }
+
+        let isStillActive = active.contains(where: { $0 === effectiveView })
+            && KeyViewLoopCoordinator.isEligible(effectiveView)
+        guard !isStillActive else { return }
+
+        _ = popoverWindow.makeFirstResponder(active.first)
     }
 
     init(
@@ -477,7 +529,6 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         bodyTextView.isAutomaticDashSubstitutionEnabled = false
         bodyTextView.isAutomaticTextReplacementEnabled = false
         bodyTextView.drawsBackground = false
-        bodyTextView.font = DevTypeTheme.mono(.callout)
         bodyTextView.textColor = DevTypeTheme.textPrimary
         bodyTextView.insertionPointColor = DevTypeTheme.accent
         bodyTextView.textContainerInset = NSSize(width: 6, height: 6)
@@ -587,7 +638,6 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         macroPreviewTextView.isSelectable = true
         macroPreviewTextView.isRichText = false
         macroPreviewTextView.drawsBackground = false
-        macroPreviewTextView.font = DevTypeTheme.font(.caption2)
         macroPreviewTextView.textColor = DevTypeTheme.textSecondary
         macroPreviewTextView.textContainerInset = NSSize(width: 4, height: 4)
         macroPreviewTextView.isHorizontallyResizable = false
@@ -735,6 +785,9 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         case .single(let context):
             loadContext(context, forceReload: true)
         }
+        if isHostedInPopover {
+            configurePopoverKeyViewLoop()
+        }
     }
 
     /// Reconciles an external `SnippetStore` reload with the currently inspected snippet.
@@ -744,6 +797,11 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     /// - If the underlying snippet changed externally, a non-destructive reload banner appears.
     func reconcileExternalUpdate(_ context: Context) {
         _ = view
+        defer {
+            if isHostedInPopover {
+                configurePopoverKeyViewLoop()
+            }
+        }
         guard let existing = baselineContext, existing.snippet.id == context.snippet.id else {
             loadContext(context, forceReload: true)
             return
