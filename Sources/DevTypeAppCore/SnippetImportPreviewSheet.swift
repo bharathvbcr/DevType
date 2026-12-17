@@ -180,6 +180,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     internal private(set) var restoreMutedAppsCheckbox: NSButton?
     internal private(set) var restorePreferencesCheckbox: NSButton?
     internal private(set) var restoreInjectionPoliciesCheckbox: NSButton?
+    internal private(set) var restoreAppRulesCheckbox: NSButton?
     private var countLabel: NSTextField?
     private var confirmButton: CapsuleButton?
     private let tabControl: NSSegmentedControl = DevTypeTheme.makeSegmentedControl()
@@ -204,6 +205,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private(set) var restorePreferences: Bool
     /// Per-app delivery rules replace the local ones wholesale, so they are never pre-selected.
     private(set) var restoreInjectionPolicies = false
+    /// Unified app rules replace the local ones wholesale, so they are never pre-selected.
+    private(set) var restoreAppRules = false
     private var hasCustomizedMutedApps = false
     private var hasCustomizedPreferences = false
     private(set) var appRuleRemediations: [UUID: SnippetImporter.AppRuleRemediation] = [:]
@@ -231,7 +234,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             appRuleRemediations: appRuleRemediations,
             restoreMutedApps: restoreMutedApps,
             restorePreferences: restorePreferences,
-            restoreInjectionPolicies: restoreInjectionPolicies
+            restoreInjectionPolicies: restoreInjectionPolicies,
+            restoreAppRules: restoreAppRules
         )
     }
 
@@ -686,10 +690,16 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         syncSidecarCheckboxes()
     }
 
+    func setRestoreAppRules(_ enabled: Bool) {
+        restoreAppRules = enabled && basePreviewSet.plan.hasAppRulesSidecar
+        syncSidecarCheckboxes()
+    }
+
     private func syncSidecarCheckboxes() {
         restoreMutedAppsCheckbox?.state = restoreMutedApps ? .on : .off
         restorePreferencesCheckbox?.state = restorePreferences ? .on : .off
         restoreInjectionPoliciesCheckbox?.state = restoreInjectionPolicies ? .on : .off
+        restoreAppRulesCheckbox?.state = restoreAppRules ? .on : .off
     }
 
     private func makeSidecarRestoreStrip(for plan: SnippetImporter.ImportPlan) -> NSView {
@@ -727,13 +737,29 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             return checkbox
         }
 
-        if plan.hasMutedAppsSidecar {
-            let mutedCount = plan.restorableMutedAppCount
-            restoreMutedAppsCheckbox = makeSidecarCheckbox(
-                title: loc.p("import.preview.sidecars.mutedApps", count: mutedCount, mutedCount),
-                isOn: restoreMutedApps,
-                action: #selector(mutedAppsCheckboxChanged(_:))
+        if plan.hasAppRulesSidecar {
+            restoreAppRulesCheckbox = makeSidecarCheckbox(
+                title: loc.s("import.preview.sidecars.appRules"),
+                isOn: restoreAppRules,
+                action: #selector(appRulesCheckboxChanged(_:))
             )
+        } else {
+            if plan.hasMutedAppsSidecar {
+                let mutedCount = plan.restorableMutedAppCount
+                restoreMutedAppsCheckbox = makeSidecarCheckbox(
+                    title: loc.p("import.preview.sidecars.mutedApps", count: mutedCount, mutedCount),
+                    isOn: restoreMutedApps,
+                    action: #selector(mutedAppsCheckboxChanged(_:))
+                )
+            }
+
+            if plan.hasInjectionPoliciesSidecar {
+                restoreInjectionPoliciesCheckbox = makeSidecarCheckbox(
+                    title: loc.s("import.preview.sidecars.injectionPolicies"),
+                    isOn: restoreInjectionPolicies,
+                    action: #selector(injectionPoliciesCheckboxChanged(_:))
+                )
+            }
         }
 
         if plan.hasPreferencesSidecar {
@@ -741,14 +767,6 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
                 title: loc.s("import.preview.sidecars.preferences"),
                 isOn: restorePreferences,
                 action: #selector(preferencesCheckboxChanged(_:))
-            )
-        }
-
-        if plan.hasInjectionPoliciesSidecar {
-            restoreInjectionPoliciesCheckbox = makeSidecarCheckbox(
-                title: loc.s("import.preview.sidecars.injectionPolicies"),
-                isOn: restoreInjectionPolicies,
-                action: #selector(injectionPoliciesCheckboxChanged(_:))
             )
         }
 
@@ -779,6 +797,10 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     @objc private func injectionPoliciesCheckboxChanged(_ sender: NSButton) {
         setRestoreInjectionPolicies(sender.state == .on)
+    }
+
+    @objc private func appRulesCheckboxChanged(_ sender: NSButton) {
+        setRestoreAppRules(sender.state == .on)
     }
 
     private func navigateMode(by delta: Int) {
@@ -1026,6 +1048,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     @discardableResult
     func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
         let sidecarSection: [NSView] = [
+            restoreAppRulesCheckbox,
             restoreMutedAppsCheckbox,
             restorePreferencesCheckbox,
             restoreInjectionPoliciesCheckbox

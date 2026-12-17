@@ -10,6 +10,7 @@ import Foundation
 /// - `muted-apps.json`
 /// - `preferences.json`
 /// - `injection-policies.json`
+/// - `app-rules.json`
 /// - `secrets.syncvault` (optional, opt-in passphrase-encrypted sync vault)
 ///
 /// Live `secrets.enc` and the device-local encryption key never enter the package.
@@ -24,6 +25,7 @@ public enum LibraryPackage {
     public static let mutedAppsFileName = "muted-apps.json"
     public static let preferencesFileName = "preferences.json"
     public static let injectionPoliciesFileName = "injection-policies.json"
+    public static let appRulesFileName = "app-rules.json"
     public static let secretSyncVaultFileName = "secrets.syncvault"
 
     public static let maxSidecarBytes = 4 * 1_024 * 1_024
@@ -89,6 +91,10 @@ public enum LibraryPackage {
 
     public static func injectionPoliciesFileURL(in packageURL: URL) -> URL {
         packageURL.appendingPathComponent(injectionPoliciesFileName, isDirectory: false)
+    }
+
+    public static func appRulesFileURL(in packageURL: URL) -> URL {
+        packageURL.appendingPathComponent(appRulesFileName, isDirectory: false)
     }
 
     public static func secretSyncVaultURL(in packageURL: URL) -> URL {

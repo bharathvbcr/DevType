@@ -1468,13 +1468,23 @@ extension SnippetStore {
         // target (a loose synced `.json`, a per-group directory, or the local default) leaves them in
         // Application Support.
         if let packageURL = libraryLocation.packageURL {
-            muteStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
+            appRuleStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
+            if !muteStore.isBackedByRuleStore {
+                muteStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
+            }
             preferencesStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
-            injectionPolicyStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
+            if !injectionPolicyStore.isBackedByRuleStore {
+                injectionPolicyStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
+            }
         } else {
-            muteStore.releaseLibraryPackage()
+            appRuleStore.releaseLibraryPackage()
+            if !muteStore.isBackedByRuleStore {
+                muteStore.releaseLibraryPackage()
+            }
             preferencesStore.releaseLibraryPackage()
-            injectionPolicyStore.releaseLibraryPackage()
+            if !injectionPolicyStore.isBackedByRuleStore {
+                injectionPolicyStore.releaseLibraryPackage()
+            }
         }
         let hasLockedSecretSyncVault: Bool
         if let newPackageURL = libraryLocation.packageURL,

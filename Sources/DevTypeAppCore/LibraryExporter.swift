@@ -471,6 +471,7 @@ enum LibraryExporter {
                 mutedApps: AppMuteStore.shared.allMuted(),
                 preferences: SyncedPreferencesStore.shared.currentSnapshot(),
                 injectionPolicies: AppInjectionPolicyStore.shared.currentSnapshot(),
+                appRules: AppRuleStore.shared.currentSnapshot(),
                 encryptedSyncVault: encryptedSyncVault,
                 layout: packageLayout,
                 options: options
@@ -481,6 +482,7 @@ enum LibraryExporter {
                 mutedApps: AppMuteStore.shared.allMuted(),
                 preferences: SyncedPreferencesStore.shared.currentSnapshot(),
                 injectionPolicies: AppInjectionPolicyStore.shared.currentSnapshot(),
+                appRules: AppRuleStore.shared.currentSnapshot(),
                 encryptedSyncVault: encryptedSyncVault,
                 layout: packageLayout,
                 options: options

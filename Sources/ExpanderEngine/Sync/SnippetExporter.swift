@@ -184,6 +184,7 @@ public enum SnippetExporter {
         mutedApps: [String]? = nil,
         preferences: SyncedPreferencesSnapshot? = nil,
         injectionPolicies: AppInjectionPolicySnapshot? = nil,
+        appRules: AppRuleSnapshot? = nil,
         encryptedSyncVault: Data? = nil,
         layout: LibraryLocation.PackageLayout = .monolithicFile,
         options: Options = .default
@@ -193,6 +194,7 @@ public enum SnippetExporter {
             mutedApps: mutedApps,
             preferences: preferences,
             injectionPolicies: injectionPolicies,
+            appRules: appRules,
             encryptedSyncVault: encryptedSyncVault,
             options: options
         )
@@ -256,6 +258,13 @@ public enum SnippetExporter {
                 compress: true
             ))
         }
+        if let appRulesData = prepared.appRulesData {
+            entries.append(InMemoryZipWriter.Entry(
+                name: LibraryPackage.appRulesFileName,
+                data: appRulesData,
+                compress: true
+            ))
+        }
         if let encryptedSyncVault = prepared.encryptedSyncVault {
             entries.append(InMemoryZipWriter.Entry(
                 name: LibraryPackage.secretSyncVaultFileName,
@@ -273,6 +282,7 @@ public enum SnippetExporter {
         mutedApps: [String]? = nil,
         preferences: SyncedPreferencesSnapshot? = nil,
         injectionPolicies: AppInjectionPolicySnapshot? = nil,
+        appRules: AppRuleSnapshot? = nil,
         encryptedSyncVault: Data? = nil,
         layout: LibraryLocation.PackageLayout = .monolithicFile,
         options: Options = .default
@@ -282,6 +292,7 @@ public enum SnippetExporter {
             mutedApps: mutedApps,
             preferences: preferences,
             injectionPolicies: injectionPolicies,
+            appRules: appRules,
             encryptedSyncVault: encryptedSyncVault,
             options: options
         )
@@ -347,6 +358,12 @@ public enum SnippetExporter {
                     options: .atomic
                 )
             }
+            if let appRulesData = prepared.appRulesData {
+                try appRulesData.write(
+                    to: LibraryPackage.appRulesFileURL(in: staging),
+                    options: .atomic
+                )
+            }
             if let encryptedSyncVault = prepared.encryptedSyncVault {
                 try FilePermissions.atomicWrite(
                     encryptedSyncVault,
@@ -373,6 +390,7 @@ public enum SnippetExporter {
         let mutedAppsData: Data?
         let preferencesData: Data?
         let injectionPoliciesData: Data?
+        let appRulesData: Data?
         let encryptedSyncVault: Data?
     }
 
@@ -381,6 +399,7 @@ public enum SnippetExporter {
         mutedApps: [String]?,
         preferences: SyncedPreferencesSnapshot?,
         injectionPolicies: AppInjectionPolicySnapshot?,
+        appRules: AppRuleSnapshot?,
         encryptedSyncVault: Data?,
         options: Options
     ) throws -> PreparedPackagePayload {
@@ -457,6 +476,13 @@ public enum SnippetExporter {
             injectionPoliciesData = nil
         }
 
+        let appRulesData: Data?
+        if let appRules {
+            appRulesData = try AppRuleStore.encodeSnapshot(appRules)
+        } else {
+            appRulesData = nil
+        }
+
         let validatedVault: Data?
         if let encryptedSyncVault, !encryptedSyncVault.isEmpty,
            encryptedSyncVault.count <= SecretSyncVault.maximumVaultBytes {
@@ -473,6 +499,7 @@ public enum SnippetExporter {
             mutedAppsData: mutedAppsData,
             preferencesData: preferencesData,
             injectionPoliciesData: injectionPoliciesData,
+            appRulesData: appRulesData,
             encryptedSyncVault: validatedVault
         )
     }

@@ -191,7 +191,7 @@ public struct AppInjectionPolicySnapshot: Codable, Equatable, Sendable {
 /// Global and per-app injection policy store persisted under Application Support or inside
 /// an active `.devtype` package.
 public final class AppInjectionPolicyStore {
-    public static let shared = AppInjectionPolicyStore()
+    public static let shared = AppInjectionPolicyStore(ruleStore: .shared)
     public static let persistenceFileName = LibraryPackage.injectionPoliciesFileName
     /// Stays 1: `postPasteActions` and `forcePlainText` are optional, additive fields that v1
     /// decoding already tolerates. A bump would make every v1 reader (an older install, or a Mac
@@ -199,6 +199,7 @@ public final class AppInjectionPolicyStore {
     /// rules.
     public static let persistenceSchemaVersion = 1
 
+    private let backingRuleStore: AppRuleStore?
     private let explicitFileURL: URL?
     /// Where `injection-policies.json` lives whenever the library is not a `.devtype` package:
     /// the Application Support directory every earlier build used. A loose synced `.json` library
@@ -221,7 +222,19 @@ public final class AppInjectionPolicyStore {
     /// Ceiling on the synchronous wait for a policy write (mirrors `AppMuteStore.persistTimeout`).
     static let persistTimeout: TimeInterval = 2.0
 
+    /// True when this facade delegates all reads and writes to an `AppRuleStore`.
+    var isBackedByRuleStore: Bool { backingRuleStore != nil }
+
+    /// Creates a compatibility facade backed by `ruleStore`.
+    public init(ruleStore: AppRuleStore) {
+        self.backingRuleStore = ruleStore
+        self.explicitFileURL = nil
+        self.localDirectory = SupportDirectory.devType
+        self.document = AppInjectionPolicySnapshot()
+    }
+
     public init(fileURL: URL? = nil, localDirectory: URL = SupportDirectory.devType) {
+        self.backingRuleStore = nil
         self.localDirectory = localDirectory
         if let fileURL {
             let parent = fileURL.deletingLastPathComponent()
@@ -233,7 +246,7 @@ public final class AppInjectionPolicyStore {
         // `document` is not initialized yet, so resolve without calling instance methods.
         let initialURL = explicitFileURL
             ?? Self.defaultDirectory(localDirectory: localDirectory)
-                .appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+            .appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
         if explicitFileURL == nil {
             try? FileManager.default.createDirectory(
                 at: initialURL.deletingLastPathComponent(),
@@ -278,7 +291,8 @@ public final class AppInjectionPolicyStore {
     }
 
     public var activeFileURL: URL {
-        resolvedFileURL()
+        if let backingRuleStore { return backingRuleStore.activeFileURL }
+        return resolvedFileURL()
     }
 
     /// The active library's `.devtype` package when there is one, otherwise `localDirectory`.
@@ -295,7 +309,8 @@ public final class AppInjectionPolicyStore {
 
     /// True while delivery rules are read from and written to a `.devtype` package.
     public var isFollowingLibraryPackage: Bool {
-        explicitFileURL == nil && LibraryPackage.isPackageURL(resolvedFileURL().deletingLastPathComponent())
+        if let backingRuleStore { return backingRuleStore.isFollowingLibraryPackage }
+        return explicitFileURL == nil && LibraryPackage.isPackageURL(resolvedFileURL().deletingLastPathComponent())
     }
 
     private func resolvedFileURL() -> URL {
@@ -315,6 +330,10 @@ public final class AppInjectionPolicyStore {
     /// Delivery rules return to `localDirectory`, carrying the package's current rules there so
     /// edits made while syncing are kept. A store that was not following a package is untouched.
     public func releaseLibraryPackage() {
+        if let backingRuleStore {
+            backingRuleStore.releaseLibraryPackage()
+            return
+        }
         guard isFollowingLibraryPackage else { return }
         adoptLibraryDirectory(localDirectory, migrateExisting: true)
     }
@@ -328,6 +347,10 @@ public final class AppInjectionPolicyStore {
     ///     into `directory/injection-policies.json`. When `false` (Link), adopts whatever
     ///     `directory/injection-policies.json` holds on disk.
     public func adoptLibraryDirectory(_ directory: URL, migrateExisting: Bool = true) {
+        if let backingRuleStore {
+            backingRuleStore.adoptLibraryDirectory(directory, migrateExisting: migrateExisting)
+            return
+        }
         lock.lock()
         guard explicitFileURL == nil else {
             lock.unlock()
@@ -371,6 +394,10 @@ public final class AppInjectionPolicyStore {
     /// rejecting future schema versions and symlinks, sanitizing bundle IDs, and notifying
     /// listeners on the main thread when the snapshot changed.
     public func reloadFromDisk() {
+        if let backingRuleStore {
+            backingRuleStore.reloadFromDisk()
+            return
+        }
         let url = resolvedFileURL()
         guard let loaded = Self.loadSnapshotFromDisk(fileURL: url) else {
             return
@@ -411,6 +438,10 @@ public final class AppInjectionPolicyStore {
     }
 
     public func addListener(_ listener: @escaping () -> Void) {
+        if let backingRuleStore {
+            backingRuleStore.addListener(listener)
+            return
+        }
         lock.lock()
         listeners.append(listener)
         lock.unlock()
@@ -423,6 +454,9 @@ public final class AppInjectionPolicyStore {
     }
 
     public func isSelfBundleIdentifier(_ bundleID: String) -> Bool {
+        if let backingRuleStore {
+            return backingRuleStore.isSelfBundleIdentifier(bundleID)
+        }
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let selfID = selfBundleIdentifierProvider()?
@@ -436,18 +470,21 @@ public final class AppInjectionPolicyStore {
     // MARK: - Queries
 
     public func currentSnapshot() -> AppInjectionPolicySnapshot {
+        if let backingRuleStore { return backingRuleStore.injectionPolicySnapshot() }
         lock.lock()
         defer { lock.unlock() }
         return document
     }
 
     public func globalPolicy() -> AppInjectionPolicy {
+        if let backingRuleStore { return backingRuleStore.globalInjectionPolicy() }
         lock.lock()
         defer { lock.unlock() }
         return document.globalPolicy
     }
 
     public func policy(for bundleID: String) -> AppInjectionPolicy? {
+        if let backingRuleStore { return backingRuleStore.injectionPolicy(for: bundleID) }
         guard let canonical = Self.normalizeBundleID(bundleID) else { return nil }
         lock.lock()
         defer { lock.unlock() }
@@ -455,6 +492,7 @@ public final class AppInjectionPolicyStore {
     }
 
     public func allAppPolicies() -> [(bundleID: String, policy: AppInjectionPolicy)] {
+        if let backingRuleStore { return backingRuleStore.allInjectionPolicies() }
         lock.lock()
         let snapshot = document.appPolicies
         lock.unlock()
@@ -470,6 +508,7 @@ public final class AppInjectionPolicyStore {
     /// global `postPasteActions` defaulting to `.disabled` and global `forcePlainText` defaulting
     /// to `false`).
     public func resolvedPolicy(for bundleID: String?) -> ResolvedInjectionPolicy {
+        if let backingRuleStore { return backingRuleStore.resolvedInjectionPolicy(for: bundleID) }
         lock.lock()
         let global = document.globalPolicy
         let appPolicy: AppInjectionPolicy?
@@ -510,6 +549,10 @@ public final class AppInjectionPolicyStore {
     // MARK: - Mutations
 
     public func setGlobalPolicy(_ policy: AppInjectionPolicy) {
+        if let backingRuleStore {
+            backingRuleStore.setGlobalInjectionPolicy(policy)
+            return
+        }
         let clean = policy.sanitized()
         persistSynchronized { doc in
             doc.globalPolicy = clean
@@ -517,6 +560,10 @@ public final class AppInjectionPolicyStore {
     }
 
     public func setPolicy(_ policy: AppInjectionPolicy, for bundleID: String) {
+        if let backingRuleStore {
+            backingRuleStore.setInjectionPolicy(policy, for: bundleID)
+            return
+        }
         guard let canonical = Self.normalizeBundleID(bundleID),
               !isSelfBundleIdentifier(canonical) else {
             return
@@ -534,6 +581,10 @@ public final class AppInjectionPolicyStore {
     }
 
     public func removePolicy(for bundleID: String) {
+        if let backingRuleStore {
+            backingRuleStore.removeInjectionPolicy(for: bundleID)
+            return
+        }
         guard let canonical = Self.normalizeBundleID(bundleID) else { return }
         persistSynchronized { doc in
             let matchingKeys = doc.appPolicies.keys.filter {
@@ -547,6 +598,10 @@ public final class AppInjectionPolicyStore {
 
     /// Replaces all global and per-app policies (used when importing a `.devtype` package backup).
     public func replaceAll(_ snapshot: AppInjectionPolicySnapshot) {
+        if let backingRuleStore {
+            backingRuleStore.replaceInjectionPolicies(snapshot)
+            return
+        }
         let sanitized = sanitizeExcludingSelf(snapshot)
         persistSynchronized { doc in
             doc = sanitized
@@ -554,6 +609,10 @@ public final class AppInjectionPolicyStore {
     }
 
     public func reset() {
+        if let backingRuleStore {
+            backingRuleStore.resetInjectionPolicies()
+            return
+        }
         persistSynchronized { doc in
             doc = AppInjectionPolicySnapshot()
         }
