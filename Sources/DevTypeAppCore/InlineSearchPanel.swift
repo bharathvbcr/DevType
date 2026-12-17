@@ -343,8 +343,13 @@ enum InlineSearchPanel {
     ) {
         suspension = EventTapEngine.shared.suspendMatching(reason: "InlineSearchPanel")
 
+        let initialSize = AdaptiveFloatingPanelLayout.scaledSize(
+            base: NSSize(width: collapsedPanelWidth, height: panelHeight),
+            snapshot: ThemeEngine.shared.snapshot,
+            visibleFrame: AdaptiveFloatingPanelLayout.activeVisibleFrame()
+        )
         let panel = FormKeyablePanel(
-            contentRect: NSRect(x: 0, y: 0, width: collapsedPanelWidth, height: panelHeight),
+            contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -476,7 +481,12 @@ final class PaletteHeaderCellView: NSView {
 // MARK: - Result cell
 
 /// One result row: crimson trigger/badge pill, title + preview, section/group tag, ⌘n jump hint.
-final class SearchHitCellView: NSView {
+final class SearchHitCellView: NSView, ThemeReactive {
+    private enum ConfiguredContent {
+        case command(PaletteCommandHit, jumpNumber: Int?, loc: LocalizationManager)
+        case snippet(SearchHit, jumpNumber: Int?, copiesOnReturn: Bool)
+    }
+
     private let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .caption, weight: .bold, family: .monospaced, truncates: true)
     let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
     let previewLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary)
@@ -484,6 +494,8 @@ final class SearchHitCellView: NSView {
     let jumpCap = KeyCapView("")
     private var trailingToGroupConstraints: [NSLayoutConstraint] = []
     private var trailingToJumpCapConstraints: [NSLayoutConstraint] = []
+    private var lastConfiguredContent: ConfiguredContent?
+    private var lastRenderedSnapshot: ThemeSnapshot?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -524,7 +536,6 @@ final class SearchHitCellView: NSView {
         NSLayoutConstraint.activate([
             triggerPill.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             triggerPill.centerYAnchor.constraint(equalTo: centerYAnchor),
-            triggerPill.widthAnchor.constraint(equalToConstant: 92),
 
             titleLabel.leadingAnchor.constraint(equalTo: triggerPill.trailingAnchor, constant: 12),
             titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 7),
@@ -536,15 +547,45 @@ final class SearchHitCellView: NSView {
             jumpCap.centerYAnchor.constraint(equalTo: centerYAnchor),
 
             groupLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            groupLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            groupLabel.widthAnchor.constraint(equalToConstant: 88)
+            groupLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
         ] + trailingToGroupConstraints)
+
+        triggerPill.dtBindWidth(base: 92)
+        groupLabel.dtBindWidth(base: 88)
+        ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        refreshForTheme(snapshot)
+    }
+
+    /// Re-renders highlighted attributed strings using `snapshot` so live Dynamic Type
+    /// broadcasts update baked-in `NSAttributedString` fonts without reloading the table.
+    func refreshForTheme(_ snapshot: ThemeSnapshot) {
+        guard lastRenderedSnapshot != snapshot, let content = lastConfiguredContent else { return }
+        switch content {
+        case .command(let hit, let jumpNumber, let loc):
+            renderCommand(hit, jumpNumber: jumpNumber, loc: loc, snapshot: snapshot)
+        case .snippet(let hit, let jumpNumber, let copiesOnReturn):
+            renderSnippet(with: hit, jumpNumber: jumpNumber, copiesOnReturn: copiesOnReturn, snapshot: snapshot)
+        }
+    }
+
     func configureCommand(_ hit: PaletteCommandHit, jumpNumber: Int?, loc: LocalizationManager) {
+        lastConfiguredContent = .command(hit, jumpNumber: jumpNumber, loc: loc)
+        renderCommand(hit, jumpNumber: jumpNumber, loc: loc, snapshot: ThemeEngine.shared.snapshot)
+    }
+
+    private func renderCommand(
+        _ hit: PaletteCommandHit,
+        jumpNumber: Int?,
+        loc: LocalizationManager,
+        snapshot: ThemeSnapshot
+    ) {
+        lastRenderedSnapshot = snapshot
         alphaValue = 1.0
         let tint: NSColor
         switch hit.command.section {
@@ -588,6 +629,22 @@ final class SearchHitCellView: NSView {
     }
 
     func configureSnippet(with hit: SearchHit, jumpNumber: Int?, copiesOnReturn: Bool = false) {
+        lastConfiguredContent = .snippet(hit, jumpNumber: jumpNumber, copiesOnReturn: copiesOnReturn)
+        renderSnippet(
+            with: hit,
+            jumpNumber: jumpNumber,
+            copiesOnReturn: copiesOnReturn,
+            snapshot: ThemeEngine.shared.snapshot
+        )
+    }
+
+    private func renderSnippet(
+        with hit: SearchHit,
+        jumpNumber: Int?,
+        copiesOnReturn: Bool,
+        snapshot: ThemeSnapshot
+    ) {
+        lastRenderedSnapshot = snapshot
         let loc = LocalizationManager.shared
         let isDimmed = !hit.snippet.enabled || hit.isOutOfScope
         alphaValue = hit.isOutOfScope ? 0.65 : 1.0
@@ -599,7 +656,7 @@ final class SearchHitCellView: NSView {
             triggerText,
             field: .trigger,
             in: hit,
-            font: DevTypeTheme.mono(.caption, .bold),
+            font: snapshot.font(for: .caption, weight: .bold, family: .monospaced),
             color: tint
         ) {
             triggerPill.update(attributed: attributed, tint: tint)
@@ -614,7 +671,7 @@ final class SearchHitCellView: NSView {
             hit.snippet.displayTitle,
             field: .title,
             in: hit,
-            font: DevTypeTheme.font(.body, .semibold),
+            font: snapshot.font(for: .body, weight: .semibold),
             color: titleColor
         ) {
             titleLabel.attributedStringValue = attributed
@@ -648,7 +705,7 @@ final class SearchHitCellView: NSView {
                    previewText,
                    field: .content,
                    in: hit,
-                   font: DevTypeTheme.font(.caption2),
+                   font: snapshot.font(for: .caption2),
                    color: previewColor
                ) {
                 previewLabel.attributedStringValue = attributed
@@ -662,7 +719,7 @@ final class SearchHitCellView: NSView {
             hit.groupName,
             field: .group,
             in: hit,
-            font: DevTypeTheme.font(.tiny, .medium),
+            font: snapshot.font(for: .tiny, weight: .medium),
             color: DevTypeTheme.textTertiary
         ) {
             groupLabel.attributedStringValue = attributed
@@ -748,7 +805,7 @@ final class SearchHitCellView: NSView {
 
 // MARK: - Controller
 
-final class InlineSearchController: AccessiblePanelController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+final class InlineSearchController: AccessiblePanelController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, ThemeReactive {
     private let store: SnippetStore
     private let loc: LocalizationManager
     private let mode: InlineSearchPanel.Mode
@@ -804,6 +861,7 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
     private var scrollViewTrailingToRootConstraint: NSLayoutConstraint?
     private var scrollViewTrailingToDividerConstraint: NSLayoutConstraint?
     private var previewWidthConstraint: NSLayoutConstraint?
+    private var actionPopoverWidthConstraint: NSLayoutConstraint?
     private(set) var isPreviewVisible = false
 
     init(
@@ -851,12 +909,15 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
                 snapshot.increaseContrast ? DevTypeTheme.contrastOverlay(0.45) : DevTypeTheme.hairline
             }
         )
-        glass.frame = NSRect(
-            x: 0,
-            y: 0,
-            width: InlineSearchPanel.collapsedPanelWidth,
-            height: InlineSearchPanel.panelHeight
+        let initialSize = AdaptiveFloatingPanelLayout.scaledSize(
+            base: NSSize(
+                width: InlineSearchPanel.collapsedPanelWidth,
+                height: InlineSearchPanel.panelHeight
+            ),
+            snapshot: ThemeEngine.shared.snapshot,
+            visibleFrame: AdaptiveFloatingPanelLayout.activeVisibleFrame()
         )
+        glass.frame = NSRect(origin: .zero, size: initialSize)
         let root = glass.contentView
 
         let magnifier = NSImageView()
@@ -962,10 +1023,23 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
 
         let trailingToRoot = scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor)
         let trailingToDivider = scrollView.trailingAnchor.constraint(equalTo: previewDivider.leadingAnchor)
-        let previewWidth = previewPane.widthAnchor.constraint(equalToConstant: InlineSearchPanel.previewPaneWidth)
+        let initialVisibleFrame = AdaptiveFloatingPanelLayout.activeVisibleFrame()
+        let initialPreviewWidth = AdaptiveFloatingPanelLayout.scaledWidth(
+            base: InlineSearchPanel.previewPaneWidth,
+            snapshot: ThemeEngine.shared.snapshot,
+            visibleFrame: initialVisibleFrame
+        )
+        let initialPopoverWidth = AdaptiveFloatingPanelLayout.scaledWidth(
+            base: 240,
+            snapshot: ThemeEngine.shared.snapshot,
+            visibleFrame: initialVisibleFrame
+        )
+        let previewWidth = previewPane.widthAnchor.constraint(equalToConstant: initialPreviewWidth)
+        let popoverWidth = actionPopover.widthAnchor.constraint(equalToConstant: initialPopoverWidth)
         scrollViewTrailingToRootConstraint = trailingToRoot
         scrollViewTrailingToDividerConstraint = trailingToDivider
         previewWidthConstraint = previewWidth
+        actionPopoverWidthConstraint = popoverWidth
 
         var headerConstraints: [NSLayoutConstraint] = [
             magnifier.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
@@ -1024,13 +1098,69 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
 
             actionPopover.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
             actionPopover.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -8),
-            actionPopover.widthAnchor.constraint(equalToConstant: 240)
+            popoverWidth
         ])
         trailingToRoot.isActive = !isPreviewVisible
         trailingToDivider.isActive = isPreviewVisible
         previewWidth.isActive = isPreviewVisible
 
         view = glass
+        ThemeEngine.shared.register(self, applyImmediately: false)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        applyScaledPanelDimensions(using: snapshot, animate: false)
+        tableView.enumerateAvailableRowViews { rowView, _ in
+            guard rowView.numberOfColumns > 0,
+                  let cell = rowView.view(atColumn: 0) as? SearchHitCellView else {
+                return
+            }
+            cell.refreshForTheme(snapshot)
+        }
+        view.layoutSubtreeIfNeeded()
+    }
+
+    private func applyScaledPanelDimensions(using snapshot: ThemeSnapshot, animate: Bool) {
+        let visibleFrame = AdaptiveFloatingPanelLayout.activeVisibleFrame(for: view.window)
+        let baseWidth = isPreviewVisible
+            ? InlineSearchPanel.expandedPanelWidth
+            : InlineSearchPanel.collapsedPanelWidth
+        let targetSize = AdaptiveFloatingPanelLayout.scaledSize(
+            base: NSSize(width: baseWidth, height: InlineSearchPanel.panelHeight),
+            snapshot: snapshot,
+            visibleFrame: visibleFrame
+        )
+
+        let rawPreviewWidth = AdaptiveFloatingPanelLayout.scaledWidth(
+            base: InlineSearchPanel.previewPaneWidth,
+            snapshot: snapshot,
+            visibleFrame: visibleFrame
+        )
+        let clampedPreviewWidth = min(rawPreviewWidth, max(160, floor(targetSize.width * 0.45)))
+        previewWidthConstraint?.constant = clampedPreviewWidth
+
+        let rawPopoverWidth = AdaptiveFloatingPanelLayout.scaledWidth(
+            base: 240,
+            snapshot: snapshot,
+            visibleFrame: visibleFrame
+        )
+        actionPopoverWidthConstraint?.constant = min(rawPopoverWidth, max(180, floor(targetSize.width - 24)))
+
+        if let window = view.window {
+            let currentFrame = window.frame
+            var proposed = NSRect(
+                x: currentFrame.midX - targetSize.width / 2,
+                y: currentFrame.maxY - targetSize.height,
+                width: targetSize.width,
+                height: targetSize.height
+            )
+            if let visibleFrame {
+                proposed = AdaptiveFloatingPanelLayout.clampedFrame(proposed, to: visibleFrame, inset: 12)
+            }
+            window.setFrame(proposed, display: true, animate: animate)
+        } else {
+            view.frame.size = targetSize
+        }
     }
 
     private func setupEmptyState(in root: NSView) {
@@ -1429,23 +1559,10 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         scrollViewTrailingToDividerConstraint?.isActive = visible
         previewWidthConstraint?.isActive = visible
 
-        let targetWidth = visible
-            ? InlineSearchPanel.expandedPanelWidth
-            : InlineSearchPanel.collapsedPanelWidth
-        if let window = view.window {
-            var frame = window.frame
-            let centerX = frame.midX
-            frame.size.width = targetWidth
-            frame.origin.x = centerX - targetWidth / 2
-            if let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame {
-                let minX = visibleFrame.minX + 12
-                let maxX = max(minX, visibleFrame.maxX - targetWidth - 12)
-                frame.origin.x = min(max(frame.origin.x, minX), maxX)
-            }
-            window.setFrame(frame, display: true, animate: !DevTypeAccessibility.reduceMotion)
-        } else {
-            view.frame.size.width = targetWidth
-        }
+        applyScaledPanelDimensions(
+            using: ThemeEngine.shared.snapshot,
+            animate: !DevTypeAccessibility.reduceMotion
+        )
 
         if visible {
             updatePreviewPane()
