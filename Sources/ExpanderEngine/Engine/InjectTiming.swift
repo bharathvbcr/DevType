@@ -115,6 +115,32 @@ public enum InjectTiming {
     public static let arrowPerKeyDelay: TimeInterval = 0.0015
     public static let arrowTrailingDelay: TimeInterval = 0.005
 
+    /// Bounds for per-app synthetic keystroke and backspace pacing delays (milliseconds).
+    public static let keystrokeDelayFloorMs = 0
+    public static let keystrokeDelayCeilingMs = 50
+    public static let backspaceDelayFloorMs = 0
+    public static let backspaceDelayCeilingMs = 50
+
+    /// Pure clamp for a keystroke pacing delay in milliseconds (`0...50`).
+    public static func clampedKeystrokeDelayMs(_ raw: Int) -> Int {
+        min(keystrokeDelayCeilingMs, max(keystrokeDelayFloorMs, raw))
+    }
+
+    /// Pure clamp for a backspace pacing delay in milliseconds (`0...50`).
+    public static func clampedBackspaceDelayMs(_ raw: Int) -> Int {
+        min(backspaceDelayCeilingMs, max(backspaceDelayFloorMs, raw))
+    }
+
+    /// Pure optional clamp for a keystroke pacing delay in milliseconds (`0...50`).
+    public static func clampedOptionalKeystrokeDelayMs(_ raw: Int?) -> Int? {
+        raw.map(clampedKeystrokeDelayMs)
+    }
+
+    /// Pure optional clamp for a backspace pacing delay in milliseconds (`0...50`).
+    public static func clampedOptionalBackspaceDelayMs(_ raw: Int?) -> Int? {
+        raw.map(clampedBackspaceDelayMs)
+    }
+
     /// Most left-arrow presses one expansion may post to place the caret.
     ///
     /// The HID fallback runs wherever AX cannot set the caret — Chrome, VS Code, every Electron
@@ -148,6 +174,18 @@ public enum InjectTiming {
     /// §1.3: hard upper bound on one inject. Generous — the secure-clipboard path legitimately
     /// holds for `secureClipboardPasteHoldTimeout` (8 s) before restoring.
     public static let injectCompletionTimeout: TimeInterval = 10.0
+    /// Hard ceiling for `injectCompletionTimeout(expectedPacedDuration:)` so a stuck paced inject
+    /// still trips the watchdog instead of wedging the serial inject queue forever.
+    public static let maxPacedCompletionTimeout: TimeInterval = 60.0
+
+    /// Computes the watchdog timeout for an inject that may pace synthetic backspaces and/or
+    /// Unicode keystrokes. Returns `injectCompletionTimeout` unchanged when no pacing is active.
+    public static func injectCompletionTimeout(expectedPacedDuration: TimeInterval) -> TimeInterval {
+        guard expectedPacedDuration.isFinite, expectedPacedDuration > 0 else {
+            return injectCompletionTimeout
+        }
+        return min(maxPacedCompletionTimeout, injectCompletionTimeout + expectedPacedDuration)
+    }
     /// §1.7: delay before retrying a pasteboard restore whose write did not land.
     public static let pasteboardRestoreRetryDelay: TimeInterval = 0.05
     public static let maxPasteboardRestoreAttempts = 3
