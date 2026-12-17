@@ -71,7 +71,7 @@
 "alert.import.body" = "%3$@에서 %1$d개의 스니펫을 %2$d개 그룹으로 가져왔습니다.";
 "alert.import.failed.title" = "가져오기 실패";
 "alert.import.prompt" = "가져오기";
-"alert.import.message" = "DevType 패키지(.devtype 또는 .devtype.zip), DevType 아카이브(.devtypelib), TextExpander 설정 폴더, Espanso 폴더나 .yml 파일, Typinator Sets 폴더나 .tyset/.typinator 파일, DevType 또는 Raycast .json 파일, .csv 파일, Alfred .alfredsnippets 아카이브, 또는 macOS 텍스트 대치 .plist 파일을 선택하세요";
+"alert.import.message" = "DevType 패키지(.devtype 또는 .devtype.zip), DevType 아카이브(.devtypelib), TextExpander 설정 폴더, Espanso 폴더나 .yml 파일, Typinator Sets 폴더나 .tyset/.typinator 파일, DevType 또는 Raycast .json 파일, .csv 파일, Alfred 스니펫 폴더나 .alfredsnippets 아카이브, 또는 macOS 텍스트 대치 .plist 파일을 선택하세요";
 "import.source.file" = "파일에서 가져오기…";
 "import.source.macOSTextReplacements" = "macOS 텍스트 대치 가져오기";
 "alert.import.summary" = "추가 %d · 갱신 %d · 변경 없음 %d";
@@ -83,7 +83,7 @@
 "alert.import.progress.committing.title" = "가져오기 저장 중";
 "alert.import.progress.committing.message" = "준비된 가져오기를 현재 스니펫 라이브러리에 적용하는 중입니다…";
 "alert.import.failed.unavailable" = "선택한 항목을 더 이상 사용할 수 없습니다. 다시 선택한 후 재시도하세요.";
-"alert.import.failed.unsupported" = "지원되는 스니펫 라이브러리로 인식되지 않았습니다. DevType 패키지(.devtype 또는 .devtype.zip), DevType 아카이브(.devtypelib), TextExpander 설정 폴더, Espanso 폴더나 YAML 파일, Typinator Sets 폴더나 .tyset/.typinator 파일, DevType 또는 Raycast JSON 파일, CSV 파일, Alfred .alfredsnippets 아카이브, 또는 macOS 텍스트 대치 .plist 파일을 선택하세요.";
+"alert.import.failed.unsupported" = "지원되는 스니펫 라이브러리로 인식되지 않았습니다. DevType 패키지(.devtype 또는 .devtype.zip), DevType 아카이브(.devtypelib), TextExpander 설정 폴더, Espanso 폴더나 YAML 파일, Typinator Sets 폴더나 .tyset/.typinator 파일, DevType 또는 Raycast JSON 파일, CSV 파일, Alfred 스니펫 폴더나 .alfredsnippets 아카이브, 또는 macOS 텍스트 대치 .plist 파일을 선택하세요.";
 "alert.import.failed.empty" = "가져올 수 있는 스니펫이 없습니다. 선택한 소스에 지원되는 형식의 유효한 스니펫이 있는지 확인하세요.";
 "alert.import.failed.liveMacOSEmpty" = "이 Mac의 환경설정에서 macOS 텍스트 대치를 찾지 못했습니다. 최신 macOS는 DevType이 직접 읽을 수 없는 위치에 저장합니다. 가져오려면 시스템 설정 > 키보드 > 텍스트 대치에서 항목을 선택해 데스크탑으로 드래그하여 .plist 파일로 저장한 다음 그 파일을 가져오세요.";
 "alert.import.failed.schema" = "이 스니펫 파일은 더 새로운 DevType 버전에서 생성되었습니다. 가져오기 전에 DevType을 업데이트하세요.";
