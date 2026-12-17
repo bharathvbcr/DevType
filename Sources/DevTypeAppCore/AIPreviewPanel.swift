@@ -113,6 +113,7 @@ enum AIPreviewPanel {
 
     static var activeSpeechControlBar: InlineSpeechControlBar? { controller?.speechControlBar }
     static var activeSpeechSession: InlineSpeechSessionController? { controller?.speechSession }
+    static var activeFocusManagerForTesting: WindowFocusManager? { controller?.focusManager }
 
     /// Closing always stops generation. There used to be a `discard: false` path for the
     /// Replace button, on the theory that an accepted result had nothing left to cancel —
@@ -878,8 +879,11 @@ private final class AIPreviewController: NSViewController {
             return false
         }
     }
+    let focusManager = WindowFocusManager()
+    var focusManagerForTesting: WindowFocusManager { focusManager }
+
     private lazy var accessibilityCoordinator = FloatingPanelAccessibilityCoordinator(
-        keyViewLoopCoordinator: KeyViewLoopCoordinator(),
+        keyViewLoopCoordinator: focusManager.coordinator,
         announcementCoordinator: VoiceOverAnnouncementCoordinator(
             post: { [weak self] message, priority, allowDuringVoiceCapture in
                 self?.onAnnouncement?(message, priority)
@@ -1004,6 +1008,7 @@ private final class AIPreviewController: NSViewController {
         supersededHandle = nil
         abandoned?.discard()
         accessibilityCoordinator.resetAnnouncements(clearHistory: true)
+        focusManager.detach()
         ThemeEngine.shared.unregister(self)
         return abandoned
     }
@@ -1418,24 +1423,38 @@ private final class AIPreviewController: NSViewController {
         rebuildKeyViewLoop()
     }
 
-    @discardableResult
-    func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
+    private func keyViewLoopSections() -> [[NSView]] {
         guard tonePopup != nil, kindPopup != nil, diffModeControl != nil,
               diffButton != nil, retryButton != nil, copyButton != nil,
               cancelButton != nil, replaceAndCopyButton != nil, replaceButton != nil else {
             return []
         }
+        return [
+            [tonePopup, kindPopup],
+            [diffModeControl],
+            [textView, diffListView.tableView, splitDiffView.tableView],
+            speechControlBar.keyLoopControls,
+            [diffButton, retryButton, copyButton],
+            [cancelButton, replaceAndCopyButton, replaceButton]
+        ]
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
+        let sections = keyViewLoopSections()
+        guard !sections.isEmpty else {
+            return []
+        }
         let targetPanel = panel ?? (isViewLoaded ? view.window as? FormKeyablePanel : nil)
         accessibilityCoordinator.updateTitle(loc.s(kind.localizationKey), on: targetPanel)
+        _ = focusManager.configure(
+            window: targetPanel,
+            rootView: isViewLoaded ? view : nil,
+            preferredInitialFirstResponder: { [weak self] in self?.preferredResultFocusView },
+            sectionsProvider: { [weak self] in self?.keyViewLoopSections() ?? [] }
+        )
         return accessibilityCoordinator.updateKeyViewLoop(
-            sections: [
-                [tonePopup, kindPopup],
-                [diffModeControl],
-                [textView, diffListView.tableView, splitDiffView.tableView],
-                speechControlBar.keyLoopControls,
-                [diffButton, retryButton, copyButton],
-                [cancelButton, replaceAndCopyButton, replaceButton]
-            ],
+            sections: sections,
             in: targetPanel,
             preferredInitialFirstResponder: preferredResultFocusView,
             allowAsyncFocusHandoff: !showingDiff

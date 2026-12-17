@@ -4,12 +4,22 @@ import ExpanderEngine
 /// Maps spoken UTF-16 word ranges onto temporary `NSLayoutManager` attributes inside a
 /// read-only preview `NSTextView` without mutating `textStorage` or undo history.
 @MainActor
-final class SpokenWordRangeHighlighter {
+final class SpokenWordRangeHighlighter: ThemeReactive {
+    private static let temporaryAttributeKeys: [NSAttributedString.Key] = [
+        .backgroundColor,
+        .foregroundColor,
+        .underlineStyle,
+        .underlineColor
+    ]
+
     private weak var textView: NSTextView?
+    private var lastThemeSnapshot: ThemeSnapshot
     private(set) var highlightedRange: NSRange?
 
     init(textView: NSTextView? = nil) {
         self.textView = textView
+        self.lastThemeSnapshot = ThemeEngine.shared.snapshot
+        ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
     func attach(to textView: NSTextView?) {
@@ -82,12 +92,35 @@ final class SpokenWordRangeHighlighter {
         return NSRange(location: range.location, length: clampedLength)
     }
 
-    static func highlightAttributes() -> [NSAttributedString.Key: Any] {
-        let backgroundAlpha: CGFloat = DevTypeAccessibility.increaseContrast ? 0.34 : 0.24
-        return [
-            .backgroundColor: DevTypeTheme.accent.withAlphaComponent(backgroundAlpha),
-            .foregroundColor: DevTypeTheme.accentBright
-        ]
+    static func highlightAttributes(
+        snapshot: ThemeSnapshot = ThemeEngine.currentSnapshot
+    ) -> [NSAttributedString.Key: Any] {
+        SpokenWordHighlightStyle.attributes(
+            snapshot: snapshot,
+            foregroundColor: DevTypeTheme.accentBright,
+            includeBackground: true,
+            underlineColor: DevTypeTheme.accentBright
+        )
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastThemeSnapshot = snapshot
+        guard let textView,
+              let layoutManager = textView.layoutManager,
+              let activeRange = highlightedRange else {
+            return
+        }
+        let totalLength = (textView.string as NSString).length
+        removeTemporaryAttributes(in: layoutManager, totalLength: totalLength)
+        guard let validRange = Self.clampedRange(activeRange, length: totalLength) else {
+            highlightedRange = nil
+            return
+        }
+        layoutManager.addTemporaryAttributes(
+            Self.highlightAttributes(snapshot: snapshot),
+            forCharacterRange: validRange
+        )
+        highlightedRange = validRange
     }
 
     /// Applies temporary highlight attributes for `progress` in the attached `NSTextView`.
@@ -111,7 +144,10 @@ final class SpokenWordRangeHighlighter {
         removeTemporaryAttributes(in: layoutManager, totalLength: (displayedText as NSString).length)
 
         if let newRange {
-            layoutManager.addTemporaryAttributes(Self.highlightAttributes(), forCharacterRange: newRange)
+            layoutManager.addTemporaryAttributes(
+                Self.highlightAttributes(snapshot: lastThemeSnapshot),
+                forCharacterRange: newRange
+            )
             highlightedRange = newRange
             textView.scrollRangeToVisible(newRange)
         } else {
@@ -135,8 +171,9 @@ final class SpokenWordRangeHighlighter {
         guard totalLength > 0 else { return }
         if let previous = highlightedRange,
            let validPrevious = Self.clampedRange(previous, length: totalLength) {
-            layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: validPrevious)
-            layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: validPrevious)
+            for key in Self.temporaryAttributeKeys {
+                layoutManager.removeTemporaryAttribute(key, forCharacterRange: validPrevious)
+            }
         }
     }
 }
@@ -160,7 +197,10 @@ private final class InlineBarHUDRegistration: @unchecked Sendable {
 @MainActor
 final class InlineSpeechControlBar: NSView, ThemeReactive {
     private static let buttonBaseSize: CGFloat = 24
+    private static let playPauseSymbolBaseSize: CGFloat = 11
+    private static let stopSymbolBaseSize: CGFloat = 10
     private static let progressTrackHeight: CGFloat = 4
+    private static let progressTrackBaseBorderWidth: CGFloat = 0.5
 
     var onPlay: (() -> Void)?
     var onTogglePause: (() -> Void)?
@@ -170,26 +210,30 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
     private let loc: LocalizationManager
     private weak var speechController: VoiceSpeechController?
     private var hudRegistration: InlineBarHUDRegistration?
+    private var lastThemeSnapshot: ThemeSnapshot
 
     private let containerCard: ThemedSurfaceView
     let playPauseButton: ThemedButton
     let stopButton: ThemedButton
-    private let progressTrackView: ThemedSurfaceView
-    private let progressFillView: ThemedSurfaceView
+    let progressBar: AccessibleProgressBarView
     let statusLabel: NSTextField
 
     private var playPauseWidthConstraint: NSLayoutConstraint?
     private var playPauseHeightConstraint: NSLayoutConstraint?
     private var stopWidthConstraint: NSLayoutConstraint?
     private var stopHeightConstraint: NSLayoutConstraint?
-    private var progressFillWidthConstraint: NSLayoutConstraint?
+    private var progressBarHeightConstraint: NSLayoutConstraint?
 
     private(set) var playbackState: SpeechPlaybackState = .idle
     private var lastProgress: SpeechSynthesisProgress?
     private(set) var progressFraction: Double = 0
     private(set) var isPlaybackEnabled = true
+    private(set) var playPauseSymbolSizeForTesting: CGFloat = playPauseSymbolBaseSize
+    private(set) var stopSymbolSizeForTesting: CGFloat = stopSymbolBaseSize
 
-    override var isHidden: Bool {
+    // `dynamic` so Swift call sites go through the Objective-C setter that KVO wraps; without it
+    // observers (WindowFocusManager's key-view-loop rebuilds) never hear the change.
+    override dynamic var isHidden: Bool {
         didSet {
             if oldValue != isHidden {
                 syncHUDVisibilitySuppression()
@@ -217,6 +261,7 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         self.compact = compact
         self.loc = loc
         self.speechController = speechController
+        self.lastThemeSnapshot = ThemeEngine.shared.snapshot
 
         self.containerCard = ThemedSurfaceView(
             background: { DevTypeTheme.subtleControlFill },
@@ -236,15 +281,12 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
             borderWidth: 1,
             cornerRadius: 6
         )
-        self.progressTrackView = ThemedSurfaceView(
-            background: { DevTypeTheme.editorWellBackground },
-            border: { DevTypeTheme.hairline },
-            borderWidth: 0.5,
-            cornerRadius: 2
-        )
-        self.progressFillView = ThemedSurfaceView(
-            background: { DevTypeTheme.accent },
-            cornerRadius: 2
+        self.progressBar = AccessibleProgressBarView(
+            baseHeight: Self.progressTrackHeight,
+            baseBorderWidth: Self.progressTrackBaseBorderWidth,
+            trackColorProvider: { DevTypeTheme.editorWellBackground },
+            fillColorProvider: { DevTypeTheme.accent },
+            borderColorProvider: { DevTypeTheme.hairline }
         )
         self.statusLabel = DevTypeTheme.makeLabel(
             loc.s("voice.inline.status.ready"),
@@ -289,11 +331,6 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         syncHUDVisibilitySuppression()
     }
 
-    override func layout() {
-        super.layout()
-        updateProgressFillWidth()
-    }
-
     func update(
         state: SpeechPlaybackState,
         progress: SpeechSynthesisProgress?,
@@ -326,10 +363,15 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
             statusKey = "voice.inline.status.paused"
         }
 
+        let playSymbolSize = lastThemeSnapshot.scaled(Self.playPauseSymbolBaseSize)
+        let stopSymbolSize = lastThemeSnapshot.scaled(Self.stopSymbolBaseSize)
+        playPauseSymbolSizeForTesting = playSymbolSize
+        stopSymbolSizeForTesting = stopSymbolSize
+
         let iconColor: NSColor = state.isActive ? .white : DevTypeTheme.accent
         playPauseButton.image = DevTypeTheme.tintedSymbol(
             playSymbol,
-            size: 11,
+            size: playSymbolSize,
             weight: .semibold,
             color: iconColor
         )
@@ -345,7 +387,7 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         let stopLabel = loc.s("voice.inline.stop")
         stopButton.image = DevTypeTheme.tintedSymbol(
             "stop.fill",
-            size: 10,
+            size: stopSymbolSize,
             weight: .semibold,
             color: state.isActive ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
         )
@@ -356,10 +398,7 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         statusLabel.textColor = state.isActive ? DevTypeTheme.textPrimary : DevTypeTheme.textSecondary
         statusLabel.isHidden = compact
 
-        let percent = Int((progressFraction * 100).rounded())
-        progressTrackView.setAccessibilityValue("\(percent)%")
-
-        updateProgressFillWidth()
+        progressBar.fraction = progressFraction
     }
 
     func reset(isEnabled: Bool = true) {
@@ -367,11 +406,14 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
     }
 
     func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastThemeSnapshot = snapshot
         let buttonSide = snapshot.scaled(Self.buttonBaseSize)
         playPauseWidthConstraint?.constant = buttonSide
         playPauseHeightConstraint?.constant = buttonSide
         stopWidthConstraint?.constant = buttonSide
         stopHeightConstraint?.constant = buttonSide
+        progressBar.applyTheme(snapshot)
+        progressBarHeightConstraint?.constant = progressBar.currentTrackHeight
         update(state: playbackState, progress: lastProgress, isEnabled: isPlaybackEnabled)
     }
 
@@ -399,14 +441,10 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         stopButton.setContentHuggingPriority(.required, for: .horizontal)
         stopButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        progressTrackView.translatesAutoresizingMaskIntoConstraints = false
-        progressTrackView.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        progressTrackView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        progressTrackView.setAccessibilityRole(.progressIndicator)
-        progressTrackView.setAccessibilityLabel(loc.s("voice.inline.progress.ax"))
-
-        progressFillView.translatesAutoresizingMaskIntoConstraints = false
-        progressTrackView.addSubview(progressFillView)
+        progressBar.translatesAutoresizingMaskIntoConstraints = false
+        progressBar.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        progressBar.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        progressBar.setAccessibilityLabel(loc.s("voice.inline.progress.ax"))
 
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.lineBreakMode = .byTruncatingTail
@@ -415,7 +453,7 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.isHidden = compact
 
-        let rowStack = NSStackView(views: [playPauseButton, stopButton, progressTrackView, statusLabel])
+        let rowStack = NSStackView(views: [playPauseButton, stopButton, progressBar, statusLabel])
         rowStack.orientation = .horizontal
         rowStack.alignment = .centerY
         rowStack.spacing = compact ? 6 : 8
@@ -426,12 +464,12 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         let playH = playPauseButton.heightAnchor.constraint(equalToConstant: Self.buttonBaseSize)
         let stopW = stopButton.widthAnchor.constraint(equalToConstant: Self.buttonBaseSize)
         let stopH = stopButton.heightAnchor.constraint(equalToConstant: Self.buttonBaseSize)
-        let fillW = progressFillView.widthAnchor.constraint(equalToConstant: 0)
+        let progressH = progressBar.heightAnchor.constraint(equalToConstant: progressBar.currentTrackHeight)
         playPauseWidthConstraint = playW
         playPauseHeightConstraint = playH
         stopWidthConstraint = stopW
         stopHeightConstraint = stopH
-        progressFillWidthConstraint = fillW
+        progressBarHeightConstraint = progressH
 
         let horizontalPad: CGFloat = compact ? 8 : 10
         let verticalPad: CGFloat = compact ? 5 : 6
@@ -452,23 +490,13 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
             stopW,
             stopH,
 
-            progressTrackView.heightAnchor.constraint(equalToConstant: Self.progressTrackHeight),
-            progressTrackView.widthAnchor.constraint(greaterThanOrEqualToConstant: compact ? 48 : 64),
-
-            progressFillView.topAnchor.constraint(equalTo: progressTrackView.topAnchor),
-            progressFillView.leadingAnchor.constraint(equalTo: progressTrackView.leadingAnchor),
-            progressFillView.bottomAnchor.constraint(equalTo: progressTrackView.bottomAnchor),
-            fillW
+            progressH,
+            progressBar.widthAnchor.constraint(greaterThanOrEqualToConstant: compact ? 48 : 64)
         ])
 
+        setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(loc.s("voice.inline.bar.ax"))
-    }
-
-    private func updateProgressFillWidth() {
-        let trackWidth = progressTrackView.bounds.width
-        let fillWidth = max(0, min(trackWidth, trackWidth * CGFloat(progressFraction)))
-        progressFillWidthConstraint?.constant = fillWidth
     }
 
     /// Window events that change whether this bar is on screen. `orderOut` and `orderFront` post
