@@ -30,7 +30,7 @@ expect_ok() {
     FAIL=$((FAIL + 1))
     return
   fi
-  [[ "${out}" == "verified published asset inventory: ${expected}, ${expected}.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256" ]] || {
+  [[ "${out}" == "verified published asset inventory: ${expected}, ${expected}.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256, benchmark-report.json, benchmark-report.json.sha256" ]] || {
     echo "FAIL: ${label} — unexpected output: ${out}" >&2
     FAIL=$((FAIL + 1))
     return
@@ -38,15 +38,17 @@ expect_ok() {
   PASS=$((PASS + 1))
 }
 
-BASE_CONTRACTS=$'devtype-claims.json\ndevtype-claims.json.sha256\ndevtype-capabilities.json\ndevtype-capabilities.json.sha256\n'
+BASE_CONTRACTS=$'devtype-claims.json\ndevtype-claims.json.sha256\ndevtype-capabilities.json\ndevtype-capabilities.json.sha256\nbenchmark-report.json\nbenchmark-report.json.sha256\n'
 BASE_SET=$'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\n'"${BASE_CONTRACTS}"
 
 expect_fail "empty release rejected" "DevType-0.1.2.dmg" ""
 expect_ok "DMG, checksum, and checksummed contracts accepted" "DevType-0.1.2.dmg" "${BASE_SET}"
-expect_ok "reordered contracts, checksum, and DMG accepted" "DevType-0.1.2.dmg" $'devtype-capabilities.json.sha256\ndevtype-claims.json\nDevType-0.1.2.dmg.sha256\ndevtype-capabilities.json\ndevtype-claims.json.sha256\nDevType-0.1.2.dmg\n'
+expect_ok "reordered contracts, checksum, and DMG accepted" "DevType-0.1.2.dmg" $'benchmark-report.json.sha256\ndevtype-capabilities.json.sha256\ndevtype-claims.json\nDevType-0.1.2.dmg.sha256\nbenchmark-report.json\ndevtype-capabilities.json\ndevtype-claims.json.sha256\nDevType-0.1.2.dmg\n'
 expect_fail "DMG and checksum without contracts rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\n'
-expect_fail "missing capabilities contract rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\ndevtype-claims.json.sha256\n'
-expect_fail "missing claims checksum rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\ndevtype-capabilities.json\ndevtype-capabilities.json.sha256\n'
+expect_fail "missing benchmark report rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\ndevtype-claims.json.sha256\ndevtype-capabilities.json\ndevtype-capabilities.json.sha256\n'
+expect_fail "missing benchmark report checksum rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\ndevtype-claims.json.sha256\ndevtype-capabilities.json\ndevtype-capabilities.json.sha256\nbenchmark-report.json\n'
+expect_fail "missing capabilities contract rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\ndevtype-claims.json.sha256\nbenchmark-report.json\nbenchmark-report.json.sha256\n'
+expect_fail "missing claims checksum rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\ndevtype-capabilities.json\ndevtype-capabilities.json.sha256\nbenchmark-report.json\nbenchmark-report.json.sha256\n'
 expect_fail "single DMG without checksum rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\n'
 expect_fail "single checksum without DMG rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg.sha256\n'
 expect_fail "duplicate DMG rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg\n'"${BASE_CONTRACTS}"
@@ -60,8 +62,8 @@ expect_fail "unexpected side asset beside expected set rejected" "DevType-0.1.2.
 expect_fail "blank asset name beside expected set rejected" "DevType-0.1.2.dmg" "${BASE_SET}"$'\n'
 expect_fail "malformed expected name rejected" "DevType-0.1.2-rc1.dmg" $'DevType-0.1.2-rc1.dmg\nDevType-0.1.2-rc1.dmg.sha256\n'"${BASE_CONTRACTS}"
 
-# --with-benchmark-report inventory checks
-if out="$(printf '%s' "${BASE_SET}"$'benchmark-report.json\nbenchmark-report.json.sha256\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-benchmark-report 2>&1)" \
+# --with-benchmark-report remains accepted as a compatibility no-op
+if out="$(printf '%s' "${BASE_SET}" | "${VERIFIER}" "DevType-0.1.2.dmg" --with-benchmark-report 2>&1)" \
   && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256, benchmark-report.json, benchmark-report.json.sha256" ]]; then
   PASS=$((PASS + 1))
 else
@@ -69,16 +71,9 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-if printf '%s' "${BASE_SET}"$'benchmark-report.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-benchmark-report >/dev/null 2>&1; then
-  echo "FAIL: --with-benchmark-report missing sha256 accepted" >&2
-  FAIL=$((FAIL + 1))
-else
-  PASS=$((PASS + 1))
-fi
-
 # --with-benchmark inventory checks
 if out="$(printf '%s' "${BASE_SET}"$'macos-text-replacement-baseline.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-benchmark 2>&1)" \
-  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256, macos-text-replacement-baseline.json" ]]; then
+  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256, benchmark-report.json, benchmark-report.json.sha256, macos-text-replacement-baseline.json" ]]; then
   PASS=$((PASS + 1))
 else
   echo "FAIL: --with-benchmark valid set rejected: ${out:-}" >&2
@@ -103,7 +98,7 @@ expect_fail_with_benchmark "--with-benchmark side asset beside the full set" "${
 
 # --with-ai-eval-scorecard inventory checks
 if out="$(printf '%s' "${BASE_SET}"$'ai-eval-scorecard.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-ai-eval-scorecard 2>&1)" \
-  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256, ai-eval-scorecard.json" ]]; then
+  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256, benchmark-report.json, benchmark-report.json.sha256, ai-eval-scorecard.json" ]]; then
   PASS=$((PASS + 1))
 else
   echo "FAIL: --with-ai-eval-scorecard valid set rejected: ${out:-}" >&2
@@ -111,7 +106,7 @@ else
 fi
 
 if out="$(printf '%s' "${BASE_SET}"$'macos-text-replacement-baseline.json\nai-eval-scorecard.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-benchmark --with-ai-eval-scorecard 2>&1)" \
-  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256, macos-text-replacement-baseline.json, ai-eval-scorecard.json" ]]; then
+  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256, benchmark-report.json, benchmark-report.json.sha256, macos-text-replacement-baseline.json, ai-eval-scorecard.json" ]]; then
   PASS=$((PASS + 1))
 else
   echo "FAIL: --with-benchmark --with-ai-eval-scorecard valid set rejected: ${out:-}" >&2
@@ -127,7 +122,7 @@ fi
 
 # --with-resource-soak inventory checks
 if out="$(printf '%s' "${BASE_SET}"$'resource-soak-report.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-resource-soak 2>&1)" \
-  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256, resource-soak-report.json" ]]; then
+  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256, benchmark-report.json, benchmark-report.json.sha256, resource-soak-report.json" ]]; then
   PASS=$((PASS + 1))
 else
   echo "FAIL: --with-resource-soak valid set rejected: ${out:-}" >&2
@@ -135,7 +130,7 @@ else
 fi
 
 if out="$(printf '%s' "${BASE_SET}"$'macos-text-replacement-baseline.json\nresource-soak-report.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-benchmark --with-resource-soak 2>&1)" \
-  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256, macos-text-replacement-baseline.json, resource-soak-report.json" ]]; then
+  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256, benchmark-report.json, benchmark-report.json.sha256, macos-text-replacement-baseline.json, resource-soak-report.json" ]]; then
   PASS=$((PASS + 1))
 else
   echo "FAIL: --with-benchmark --with-resource-soak valid set rejected: ${out:-}" >&2
@@ -143,7 +138,7 @@ else
 fi
 
 if out="$(printf '%s' "${BASE_SET}"$'macos-text-replacement-baseline.json\nresource-soak-report.json\nai-eval-scorecard.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-benchmark --with-resource-soak --with-ai-eval-scorecard 2>&1)" \
-  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256, macos-text-replacement-baseline.json, resource-soak-report.json, ai-eval-scorecard.json" ]]; then
+  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, devtype-claims.json.sha256, devtype-capabilities.json, devtype-capabilities.json.sha256, benchmark-report.json, benchmark-report.json.sha256, macos-text-replacement-baseline.json, resource-soak-report.json, ai-eval-scorecard.json" ]]; then
   PASS=$((PASS + 1))
 else
   echo "FAIL: --with-benchmark --with-resource-soak --with-ai-eval-scorecard valid set rejected: ${out:-}" >&2

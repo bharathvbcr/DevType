@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,8 +57,14 @@ class DocClaimsTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def write_report(self, metrics: dict, git_sha: str = "c" * 40) -> Path:
-        report = self.repo / "benchmark-report.json"
+    def write_report(
+        self,
+        metrics: dict,
+        git_sha: str = "c" * 40,
+        dest: Path | None = None,
+    ) -> Path:
+        report = dest or (self.repo / "docs/benchmarks/benchmark-report.json")
+        report.parent.mkdir(parents=True, exist_ok=True)
         report.write_text(
             json.dumps(
                 {
@@ -74,7 +81,7 @@ class DocClaimsTests(unittest.TestCase):
         )
         return report
 
-    def emit_fixture(self, tag: str = "v1.2.0"):
+    def emit_fixture(self, tag: str = "v1.2.0", git_sha: str = "c" * 40):
         report = self.write_report(
             {
                 "audit.p3_matcher_20k": {
@@ -83,12 +90,13 @@ class DocClaimsTests(unittest.TestCase):
                     "measured_ms": 1.69,
                     "ceiling_ms": 40.0,
                 }
-            }
+            },
+            git_sha=git_sha,
         )
         doc = EMIT.build_claims_document(
             self.repo,
             tag=tag,
-            commit="a" * 40,
+            commit=git_sha,
             report_path=report,
             recorded_date="2026-10-14",
             generated_at="2026-10-14T00:00:00Z",
@@ -409,14 +417,90 @@ class DocClaimsTests(unittest.TestCase):
             )
 
         write_baseline(provisional=False)
-        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        errors = VERIFY.verify_repo(self.repo)
         self.assertTrue(any("PendingSuiteTests" in e for e in errors), errors)
         self.assertTrue(any("pending.metric_key" in e for e in errors), errors)
 
         write_baseline(provisional=True)
-        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        # Non-release checks exempt provisional rows until release-prep runs.
+        errors = VERIFY.verify_repo(self.repo)
         self.assertFalse(any("PendingSuiteTests" in e for e in errors), errors)
         self.assertFalse(any("pending.metric_key" in e for e in errors), errors)
+
+        # Under --release-tag, provisional exemptions are removed so releases fail closed.
+        release_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("PendingSuiteTests" in e for e in release_errors), release_errors)
+        self.assertTrue(any("pending.metric_key" in e for e in release_errors), release_errors)
+
+    def test_release_tag_requires_benchmark_report_matching_sha256_and_commit_alignment(self):
+        self.emit_fixture("v1.2.0")
+        report_path = self.repo / "docs/benchmarks/benchmark-report.json"
+
+        # Tampered report fails SHA-256 check under --release-tag.
+        report_path.write_text('{"configuration":"release","git_sha":"' + "c" * 40 + '"}\n', encoding="utf-8")
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("reportSha256" in e for e in errors), errors)
+
+        # Missing report fails closed under --release-tag.
+        report_path.unlink()
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("missing required benchmark report" in e for e in errors), errors)
+
+        # Mismatched commit vs provenance.gitSha fails closed under --release-tag.
+        self.emit_fixture("v1.2.0")
+        claims_path = self.repo / "docs/benchmarks/devtype-claims.json"
+        claims = json.loads(claims_path.read_text(encoding="utf-8"))
+        claims["commit"] = "b" * 40
+        claims_path.write_text(json.dumps(claims, indent=2) + "\n", encoding="utf-8")
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("does not match benchmarks.provenance.gitSha" in e for e in errors), errors)
+
+    def test_release_tag_blocks_code_changes_after_provenance_git_sha_but_allows_docs_only(self):
+        def git(*args: str) -> str:
+            return subprocess.run(
+                ["git", *args],
+                cwd=self.repo,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+
+        (self.repo / "Package.swift").write_text("// swift-tools-version: 5.9\n", encoding="utf-8")
+        (self.repo / "Tests").mkdir(parents=True, exist_ok=True)
+        (self.repo / "Tests/PlaceholderTests.swift").write_text("final class PlaceholderTests {}\n", encoding="utf-8")
+        git("init", "-q")
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.invalid")
+        git("add", ".")
+        git("commit", "-qm", "initial code")
+        measured_sha = git("rev-parse", "HEAD")
+
+        # Docs-only commit (like a merged release-prep PR) after measured_sha is allowed.
+        self.emit_fixture("v1.2.0", git_sha=measured_sha)
+        (self.repo / "docs/releases/v1.2.0.md").write_text("# v1.2.0\n", encoding="utf-8")
+        git("add", "docs")
+        git("commit", "-qm", "chore(release): refresh benchmarks and notes")
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+        # Editing Sources/, Tests/, or Package.swift after provenance.gitSha fails closed.
+        for rel_path, content in (
+            ("Sources/ExpanderEngine/AI/Extra.swift", "let x = 1\n"),
+            ("Tests/PlaceholderTests.swift", "final class PlaceholderTests { let y = 2 }\n"),
+            ("Package.swift", "// swift-tools-version: 5.9\n// edited\n"),
+        ):
+            with self.subTest(path=rel_path):
+                target = self.repo / rel_path
+                original = target.read_text(encoding="utf-8") if target.exists() else None
+                target.write_text(content, encoding="utf-8")
+                errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+                self.assertTrue(
+                    any("code changed under Sources/, Tests/, or Package.swift" in e for e in errors),
+                    errors,
+                )
+                if original is None:
+                    target.unlink()
+                else:
+                    target.write_text(original, encoding="utf-8")
 
     def test_new_retired_claim_patterns_are_rejected(self):
         self.emit_fixture("v1.2.0")
