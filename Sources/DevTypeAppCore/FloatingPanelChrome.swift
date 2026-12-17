@@ -150,9 +150,23 @@ final class KeyViewLoopCoordinator {
 
     private var registeredSections: [[WeakView]] = []
     private var previousLoop: [WeakView] = []
+    /// Called after `apply(to:preferredInitialFirstResponder:)` moved focus off an invalid,
+    /// disabled, hidden, detached, or departed responder onto an eligible control.
+    var onFocusRepaired: ((NSView) -> Void)?
     /// The controls currently linked into the loop. Held weakly, like the registered sections, so
     /// a loop owner (and a WindowFocusManager that outlives its window) never keeps views alive.
     var activeViews: [NSView] { previousLoop.compactMap(\.view) }
+
+    /// Unwraps a window's shared field editor to its owning control so responder checks
+    /// operate on stable views, matching `AccessiblePanelController.resolvedFocusedView(in:)`.
+    static func resolvedFocusedView(in window: NSWindow) -> NSView? {
+        if let textView = window.firstResponder as? NSTextView,
+           textView.isFieldEditor,
+           let delegateView = textView.delegate as? NSView {
+            return delegateView
+        }
+        return window.firstResponder as? NSView
+    }
 
     /// Returns `true` when `view` is visible and interactive enough to participate
     /// in keyboard traversal.
@@ -185,8 +199,9 @@ final class KeyViewLoopCoordinator {
         return apply(to: window, preferredInitialFirstResponder: preferredInitialFirstResponder)
     }
 
-    /// Re-evaluates eligibility for the currently registered sections and re-links
-    /// `nextKeyView` in reading order.
+    /// Re-evaluates eligibility for the currently registered sections, re-links
+    /// `nextKeyView` in reading order, and rescues `window.firstResponder` when it
+    /// points to a disabled, hidden, detached, or departed control.
     @discardableResult
     func apply(
         to window: NSWindow? = nil,
@@ -209,6 +224,11 @@ final class KeyViewLoopCoordinator {
         }
 
         let activeIDs = Set(active.map(ObjectIdentifier.init))
+        let hadDepartedActiveView = previousLoop.contains { entry in
+            guard let view = entry.view else { return true }
+            return !activeIDs.contains(ObjectIdentifier(view))
+        }
+
         for view in staleViews where !activeIDs.contains(ObjectIdentifier(view)) {
             view.nextKeyView = nil
         }
@@ -220,17 +240,37 @@ final class KeyViewLoopCoordinator {
             active[index].nextKeyView = active[(index + 1) % active.count]
         }
 
+        previousLoop = active.map { WeakView(view: $0) }
+
         if let window {
             window.autorecalculatesKeyViewLoop = false
+            let initialTarget: NSView?
             if let preferred = preferredInitialFirstResponder,
                active.contains(where: { $0 === preferred }) {
-                window.initialFirstResponder = preferred
+                initialTarget = preferred
             } else {
-                window.initialFirstResponder = active.first
+                initialTarget = active.first
+            }
+            window.initialFirstResponder = initialTarget
+
+            if let rescueTarget = initialTarget {
+                let needsRescue: Bool
+                if let focused = Self.resolvedFocusedView(in: window), focused !== window.contentView {
+                    needsRescue = focused.window !== window || !Self.isEligible(focused)
+                } else if window.firstResponder == nil
+                    || window.firstResponder === window
+                    || window.firstResponder === window.contentView {
+                    needsRescue = hadDepartedActiveView
+                } else {
+                    needsRescue = false
+                }
+
+                if needsRescue, window.makeFirstResponder(rescueTarget) {
+                    onFocusRepaired?(rescueTarget)
+                }
             }
         }
 
-        previousLoop = active.map { WeakView(view: $0) }
         return active
     }
 }
@@ -274,6 +314,16 @@ final class FloatingPanelAccessibilityCoordinator {
         preferredInitialFirstResponder: NSView? = nil,
         allowAsyncFocusHandoff: Bool = true
     ) -> [NSView] {
+        var rescuedTarget: NSView?
+        let previousRepairHandler = keyViewLoopCoordinator.onFocusRepaired
+        keyViewLoopCoordinator.onFocusRepaired = { target in
+            rescuedTarget = target
+            previousRepairHandler?(target)
+        }
+        defer {
+            keyViewLoopCoordinator.onFocusRepaired = previousRepairHandler
+        }
+
         let active = keyViewLoopCoordinator.update(
             sections: sections,
             in: window,
@@ -296,14 +346,17 @@ final class FloatingPanelAccessibilityCoordinator {
                 }
             } else if allowAsyncFocusHandoff {
                 pendingPreferredResponder = preferred
-                if fallbackResponderAtDeferral == nil {
+                if let rescuedTarget {
+                    fallbackResponderAtDeferral = rescuedTarget
+                } else if fallbackResponderAtDeferral == nil {
                     fallbackResponderAtDeferral = active.first
                 }
             }
         }
 
-        // Hiding a focused view makes AppKit resign it, leaving the window itself as first
-        // responder; recover to the preferred target when eligible, otherwise the first active view.
+        // Disabled, hidden, detached, and departed-responder repair is delegated to
+        // `KeyViewLoopCoordinator.update`. Handle the initial-presentation window-responder
+        // handoff when no previous loop existed yet.
         let recoveryTarget: NSView?
         if let preferred = preferredInitialFirstResponder,
            active.contains(where: { $0 === preferred }) {
@@ -313,9 +366,8 @@ final class FloatingPanelAccessibilityCoordinator {
         }
         if let window,
            let recoveryTarget,
-           (window.firstResponder as? NSView)?.isHiddenOrHasHiddenAncestor == true
-            || (window.firstResponder === window
-                && (pendingPreferredResponder != nil || recoveryTarget === preferredInitialFirstResponder)) {
+           window.firstResponder === window,
+           pendingPreferredResponder != nil || recoveryTarget === preferredInitialFirstResponder {
             window.makeFirstResponder(recoveryTarget)
             if pendingPreferredResponder != nil {
                 fallbackResponderAtDeferral = recoveryTarget
@@ -373,8 +425,10 @@ final class FloatingPanelAccessibilityCoordinator {
     private func shouldHandOffFocus(in window: NSWindow, fallback: NSView?) -> Bool {
         guard let current = window.firstResponder else { return true }
         if current === window { return true }
-        if let fallback, current === fallback { return true }
-        if let currentView = current as? NSView, currentView.isHiddenOrHasHiddenAncestor {
+        let resolved = KeyViewLoopCoordinator.resolvedFocusedView(in: window)
+        if let fallback, current === fallback || resolved === fallback { return true }
+        if let currentView = resolved,
+           currentView.window !== window || !KeyViewLoopCoordinator.isEligible(currentView) {
             return true
         }
         return false

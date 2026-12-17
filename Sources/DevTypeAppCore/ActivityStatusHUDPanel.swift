@@ -666,8 +666,20 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
             in: self,
             preferredInitialFirstResponder: cancelButtons.first
         )
-        if active.isEmpty, isExplicitFocusActive {
-            releaseKeyFocusAndRestorePriorApp()
+        if active.isEmpty {
+            if isExplicitFocusActive {
+                releaseKeyFocusAndRestorePriorApp()
+            }
+        } else if isExplicitFocusActive {
+            let current = KeyViewLoopCoordinator.resolvedFocusedView(in: self)
+            let hasFocusedActiveCancel = current.map { view in
+                active.contains(where: { $0 === view })
+                    && view.window === self
+                    && KeyViewLoopCoordinator.isEligible(view)
+            } ?? false
+            if !hasFocusedActiveCancel, let fallback = active.first {
+                makeFirstResponder(fallback)
+            }
         }
         return active
     }

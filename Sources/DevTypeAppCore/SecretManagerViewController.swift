@@ -299,6 +299,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let secretAccessCoordinator: SecretAccessCoordinator
     let vaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator
     let listErgonomics: ManagerListErgonomics
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private let vaultMonitor: VaultHealthMonitor
     private let vaultCoordinator: SecretVaultOperationCoordinator
     private let clock: () -> Date
@@ -404,6 +405,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var exportVaultButtonForTesting: NSButton? { exportVaultButton }
     var restoreVaultButtonForTesting: NSButton? { restoreVaultButton }
     var copyButtonForTesting: NSButton? { copyButton }
+    var selectionButtonsForTesting: [NSButton] { selectionButtons }
     var actionBarRowForTesting: WrappingActionRowView? { actionBarRowView }
     var keyGuardTextForTesting: String { keyGuardBadge.accessibilityValue() as? String ?? "" }
     var clearClipboardButtonForTesting: NSButton { clearClipboardButton }
@@ -1435,7 +1437,16 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         if let repairButton {
             chain.append(repairButton)
         }
-        listErgonomics.connectKeyViewLoop(chain, emptyState: emptyState, after: table)
+        if let cta = emptyState.focusableCTAButton,
+           let tableIndex = chain.firstIndex(where: { $0 === table }) {
+            chain.insert(cta, at: tableIndex + 1)
+        }
+        let targetWindow = isViewLoaded ? view.window : nil
+        keyViewLoopCoordinator.update(
+            sections: [chain],
+            in: targetWindow,
+            preferredInitialFirstResponder: table
+        )
     }
 
     /// The key-epoch banner (#248): a missing, mismatched, unreadable or malformed master key
@@ -1571,6 +1582,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private func refreshActions() {
         for button in selectionButtons { button.isEnabled = selection != nil }
         copyButton?.isEnabled = !isCopyingSecret && !secretAccessCoordinator.isResolving && selection?.enabled == true
+        rebuildKeyViewLoop()
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) { refreshActions() }
