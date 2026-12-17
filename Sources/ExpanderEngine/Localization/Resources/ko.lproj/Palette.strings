@@ -197,6 +197,9 @@
 "macro.case.lower" = "소문자";
 "macro.case.title" = "제목 형식";
 "macro.case.sentence" = "문장 형식";
+"macro.case.trim" = "앞뒤 공백 제거";
+"macro.case.percentEncoded" = "퍼센트 인코딩 (URL)";
+"macro.case.jsonEncoded" = "JSON 이스케이프 문자열";
 "macro.case.detail" = "TextExpander 블록 형식 — 두 표시 사이의 모든 텍스트가 변환됩니다.";
 "macro.mustacheCase.detail" = "mustache 인라인 형식 — 감싼 텍스트가 변환됩니다.";
 "macro.uuid" = "UUID";

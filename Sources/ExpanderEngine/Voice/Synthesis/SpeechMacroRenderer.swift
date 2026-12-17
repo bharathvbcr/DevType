@@ -116,7 +116,7 @@ public struct SpeechMacroRenderer: Sendable {
                     condEndsByStart[start] = index
                 }
             case .text, .fillText, .fillArea, .fillPopup, .snippet, .clipboard, .selection,
-                 .key, .cursor, .date, .uuid, .random, .counter, .caseStart, .caseEnd,
+                 .key, .cursor, .date, .uuid, .random, .counter, .caseStart, .caseChainStart, .caseEnd,
                  .shell, .script:
                 break
             }
@@ -124,7 +124,7 @@ public struct SpeechMacroRenderer: Sendable {
 
         var document = MacroDocument()
         var i = 0
-        var caseStack: [(transform: TextCaseTransform, start: Int)] = []
+        var caseStack: [(transforms: [TextCaseTransform], start: Int)] = []
         var condStack: [(selectedBranch: String, branchActive: Bool)] = []
 
         while i < tokens.count, document.failure == nil {
@@ -240,18 +240,21 @@ public struct SpeechMacroRenderer: Sendable {
                 document.append(String(counterStore.value(for: name)), literal: true)
 
             case .caseStart(let transform):
-                caseStack.append((transform: transform, start: document.length))
+                caseStack.append((transforms: [transform], start: document.length))
+
+            case .caseChainStart(let transforms):
+                caseStack.append((transforms: transforms, start: document.length))
 
             case .caseEnd:
                 if let open = caseStack.popLast() {
-                    document.addCase(open.transform, from: open.start)
+                    document.addCase(open.transforms, from: open.start)
                 }
             }
             i += 1
         }
 
         while document.failure == nil, let open = caseStack.popLast() {
-            document.addCase(open.transform, from: open.start)
+            document.addCase(open.transforms, from: open.start)
         }
 
         let evaluator = SpeechMustacheEvaluator(
@@ -327,6 +330,9 @@ public struct SpeechMacroRenderer: Sendable {
                 return .replace(MacroDocument(String(counterStore.value(for: name)), literal: true))
             case .transform(let transform, let innerRange):
                 let replacement = document.slice(innerRange).transformed(transform, locale: locale)
+                return .replace(replacement, mapsInteriorCursors: true)
+            case .transformChain(let transforms, let innerRange):
+                let replacement = document.slice(innerRange).transformed(transforms, locale: locale)
                 return .replace(replacement, mapsInteriorCursors: true)
             case .snippet(let abbreviation):
                 return .replace(MacroDocument(abbreviation, literal: true))
