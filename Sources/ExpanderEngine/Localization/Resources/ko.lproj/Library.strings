@@ -425,6 +425,16 @@
 "editor.richtext.color" = "텍스트 색상";
 "editor.richtext.insertImage" = "이미지 삽입";
 "editor.richtext.imageRejected" = "지원되지 않거나 DevType 첨부 파일 제한을 초과하여 이 이미지를 삽입할 수 없습니다.";
+"editor.richtext.altText.label" = "이미지 설명(대체 텍스트)";
+"editor.richtext.altText.placeholder" = "VoiceOver용 설명(선택 사항)";
+"editor.richtext.altText.help" = "VoiceOver 사용자를 위한 이미지 설명을 입력하세요. 비워 두면 파일 이름이 사용됩니다.";
+"ax.editor.richtext.toolbar" = "리치 텍스트 서식 도구 막대";
+"ax.editor.richtext.styleGroup" = "텍스트 스타일";
+"ax.editor.richtext.imageFallback" = "인라인 이미지: %@";
+"ax.editor.richtext.imageGeneric" = "인라인 이미지";
+"ax.announce.editor.richtext.styleOn" = "%@ 켜짐";
+"ax.announce.editor.richtext.styleOff" = "%@ 꺼짐";
+"ax.announce.editor.richtext.fontSize" = "텍스트 크기 %d포인트";
 "editor.markdown.bold" = "굵게";
 "editor.markdown.italic" = "기울임꼴";
 "editor.markdown.link" = "링크";
@@ -432,7 +442,9 @@
 "editor.markdown.list" = "목록";
 "editor.markdown.preview" = "미리보기";
 "editor.markdown.preview.help" = "저장하기 전에 서식이 적용된 Markdown 출력을 미리 봅니다.";
+"ax.editor.markdown.toolbar" = "Markdown 서식 도구 막대";
 "ax.editor.markdownPreview" = "서식이 적용된 Markdown 미리보기";
+"ax.announce.editor.markdown.applied" = "%@ 서식을 적용했습니다";
 "editor.hint.save" = "⌘↩ 저장";
 "editor.hint.macros" = "⌘⇧/ 매크로";
 "edit.menu" = "편집";

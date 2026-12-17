@@ -340,11 +340,15 @@ extension SnippetEditorController {
         if let regexChip { setControlEnabled(regexChip, isEnabled: editable) }
         if let ignoreGroupAffixesChip { setControlEnabled(ignoreGroupAffixesChip, isEnabled: editable) }
         if let plainChip { setControlEnabled(plainChip, isEnabled: editable) }
+        if let richTextChip { setControlEnabled(richTextChip, isEnabled: editable) }
         if let appScopeChip { setControlEnabled(appScopeChip, isEnabled: editable) }
         for chip in existingTagChips { setControlEnabled(chip, isEnabled: editable) }
         for chip in suggestionChips { setControlEnabled(chip, isEnabled: editable) }
         if let helpButton { setControlEnabled(helpButton, isEnabled: editable) }
+        for button in markdownFormatButtons { setControlEnabled(button, isEnabled: editable) }
         if let markdownPreviewToggle { setControlEnabled(markdownPreviewToggle, isEnabled: editable) }
+        if let richTextStyleControl { setControlEnabled(richTextStyleControl, isEnabled: editable) }
+        for button in richTextFormatButtons { setControlEnabled(button, isEnabled: editable) }
         if let scriptTrustActionButton {
             setControlEnabled(scriptTrustActionButton, isEnabled: editable && !isApprovingScript)
         }

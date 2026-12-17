@@ -515,7 +515,7 @@ extension SnippetEditorController {
         mdRule.isHidden = true
         markdownBar = mdBar
         markdownBarRule = mdRule
-        let mdHeight = mdBar.heightAnchor.constraint(equalToConstant: 0)
+        let mdHeight = mdBar.heightConstraint
         markdownBarHeightConstraint = mdHeight
 
         let rtBar = makeRichTextToolbar()
@@ -523,7 +523,7 @@ extension SnippetEditorController {
         rtRule.isHidden = true
         richTextBar = rtBar
         richTextBarRule = rtRule
-        let rtHeight = rtBar.heightAnchor.constraint(equalToConstant: 0)
+        let rtHeight = rtBar.heightConstraint
         richTextBarHeightConstraint = rtHeight
 
         configureMarkdownPreview()
