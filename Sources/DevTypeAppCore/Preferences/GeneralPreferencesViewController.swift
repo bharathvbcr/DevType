@@ -28,6 +28,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     private var checkNowButton: CapsuleButton?
     private var installUpdateButton: CapsuleButton?
     private var releaseNotesButton: CapsuleButton?
+    private var updatesButtonsBar: AdaptiveButtonBar?
     private var rollbackButton: CapsuleButton?
     private var rollbackRow: NSStackView?
     private var verifiedBackup: PreviousBackupInfo?
@@ -267,11 +268,13 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         rollbackRow.isHidden = true
         self.rollbackRow = rollbackRow
 
+        let updatesButtons = AdaptiveButtonBar(
+            buttons: [installUpdateButton, checkNowButton, releaseNotesButton],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        updatesButtonsBar = updatesButtons
         refreshUpdateCheckButton()
-        let updatesButtons = NSStackView(views: [installUpdateButton, checkNowButton, releaseNotesButton])
-        updatesButtons.orientation = .horizontal
-        updatesButtons.spacing = 8
-        updatesButtons.translatesAutoresizingMaskIntoConstraints = false
         stackInCard(
             updatesCard,
             views: [updatesRow, updatesNote, updateStatusLabel, updateAlertLabel, updatesButtons, rollbackRow]
@@ -392,11 +395,13 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             }
         }
         rollbackButton?.isEnabled = !busy
+        updatesButtonsBar?.invalidateLayout()
     }
 
     var checkNowButtonForTesting: CapsuleButton? { checkNowButton }
     var installUpdateButtonForTesting: CapsuleButton? { installUpdateButton }
     var releaseNotesButtonForTesting: CapsuleButton? { releaseNotesButton }
+    var updatesButtonsBarForTesting: AdaptiveButtonBar? { updatesButtonsBar }
     var rollbackButtonForTesting: CapsuleButton? { rollbackButton }
     var updateStatusLabelForTesting: NSTextField { updateStatusLabel }
     var updateAlertLabelForTesting: NSTextField { updateAlertLabel }

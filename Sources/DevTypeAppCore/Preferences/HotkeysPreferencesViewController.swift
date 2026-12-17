@@ -42,6 +42,9 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
     let macroKindPopup = DevTypeTheme.makePopUpButton()
     let macroArgumentField = NSTextField()
     let macroAITargetPopup = DevTypeTheme.makePopUpButton()
+    private var macroEditorRow: AdaptiveFlowRow?
+
+    var macroEditorRowForTesting: AdaptiveFlowRow? { macroEditorRow }
 
     override func build(into stack: NSStackView) {
         let searchCard = makeCard(title: loc.s("prefs.hotkeys.inlineSearch"), symbol: "magnifyingglass")
@@ -419,10 +422,12 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         macroAITargetPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
         macroAITargetPopup.isHidden = true
 
-        let editorRow = NSStackView(views: [newRecorder, macroKindPopup, macroArgumentField, macroAITargetPopup])
-        editorRow.orientation = .horizontal
-        editorRow.spacing = 8
-        editorRow.translatesAutoresizingMaskIntoConstraints = false
+        let editorRow = AdaptiveFlowRow(
+            views: [newRecorder, macroKindPopup, macroArgumentField, macroAITargetPopup],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        macroEditorRow = editorRow
 
         let addMacroButton = CapsuleButton(
             title: loc.s("prefs.hotkeys.macros.add"),
@@ -521,6 +526,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         let isAI = selectedMacroKind == .aiTransform
         macroArgumentField.isHidden = isAI
         macroAITargetPopup.isHidden = !isAI
+        macroEditorRow?.invalidateLayout()
     }
 
     private var selectedMacroKind: HotkeyMacroAction.Kind {

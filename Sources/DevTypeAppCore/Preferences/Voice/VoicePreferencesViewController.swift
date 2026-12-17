@@ -164,6 +164,8 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     )
     var voiceSpeechUseLocalDefaultButton: CapsuleButton?
     var voiceSpeechSwitchAllMacsDefaultButton: CapsuleButton?
+    var voiceSpeechUnavailableButtonBar: AdaptiveButtonBar?
+    var voiceSpeechUnavailableButtonBarForTesting: AdaptiveButtonBar? { voiceSpeechUnavailableButtonBar }
     let voiceSpeechLocalOverrideContainer = NSStackView()
     let voiceSpeechLocalOverrideLabel = DevTypeTheme.makeLabel(
         "",

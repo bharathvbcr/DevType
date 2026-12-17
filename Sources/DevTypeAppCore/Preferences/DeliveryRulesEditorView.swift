@@ -15,7 +15,7 @@ extension PasteShortcut {
 /// Native AppKit editor for global and per-app injection delivery policies
 /// (backend mode, optional custom paste chord, post-paste actions, plain-text override,
 /// and per-app settle delay).
-final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelegate, ThemeReactive {
 
     private let policyStore: AppInjectionPolicyStore
     private let timingStore: InjectTimingStore
@@ -62,6 +62,17 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
     private var rules: [(bundleID: String, policy: AppInjectionPolicy)] = []
     private var trackerToken: UUID?
     private var keyWindowObserver: NSObjectProtocol?
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
+    private var tableHeightConstraint: NSLayoutConstraint?
+    private var settleDelayWidthConstraint: NSLayoutConstraint?
+    private var appPickerFlowRow: AdaptiveFlowRow?
+    private var flowRows: [AdaptiveFlowRow] = []
+
+    var tableContainerForTesting: NSView { tableContainer }
+    var feedbackBannerForTesting: NSView { feedbackBanner }
+    var tableHeightConstraintForTesting: NSLayoutConstraint? { tableHeightConstraint }
+    var settleDelayWidthConstraintForTesting: NSLayoutConstraint? { settleDelayWidthConstraint }
+    var flowRowsForTesting: [AdaptiveFlowRow] { flowRows }
 
     var validationFeedback: String? {
         feedbackBanner.isHidden ? nil : feedbackLabel.stringValue
@@ -94,6 +105,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         setupUI()
+        ThemeEngine.shared.register(self)
         trackerToken = tracker.addObserver { [weak self] in
             if Thread.isMainThread {
                 self?.refreshQuickAction()
@@ -141,6 +153,19 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         applyDynamicLayerColors()
     }
 
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        tableContainer.layer?.borderWidth = snapshot.borderWidth
+        feedbackBanner.layer?.borderWidth = snapshot.borderWidth
+        tableHeightConstraint?.constant = snapshot.scaled(110)
+        settleDelayWidthConstraint?.constant = snapshot.scaled(110)
+        applyDynamicLayerColors()
+        for row in flowRows {
+            row.invalidateLayout()
+        }
+        needsLayout = true
+    }
+
     // MARK: - Reload
 
     func reload() {
@@ -167,6 +192,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             quickActionButton.title = loc.s("applist.noRecentApp")
             quickActionButton.isEnabled = false
         }
+        appPickerFlowRow?.invalidateLayout()
     }
 
     func clearFeedback() {
@@ -215,17 +241,17 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             color: DevTypeTheme.textSecondary
         )
 
-        let globalControlsRow = NSStackView(views: [
-            globalBackendLabel,
-            globalBackendPopup,
-            globalShortcutLabel,
-            globalShortcutRecorder,
-            globalResetShortcutButton
-        ])
-        globalControlsRow.orientation = .horizontal
-        globalControlsRow.alignment = .centerY
-        globalControlsRow.spacing = 8
-        globalControlsRow.translatesAutoresizingMaskIntoConstraints = false
+        let globalControlsRow = AdaptiveFlowRow(
+            views: [
+                globalBackendLabel,
+                globalBackendPopup,
+                globalShortcutLabel,
+                globalShortcutRecorder,
+                globalResetShortcutButton
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
 
         configurePostPasteActionsPopup(
             globalPostPasteActionsPopup,
@@ -317,7 +343,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         tableContainer.translatesAutoresizingMaskIntoConstraints = false
         tableContainer.wantsLayer = true
         tableContainer.layer?.cornerRadius = DevTypeTheme.Radius.control
-        tableContainer.layer?.borderWidth = 1
+        tableContainer.layer?.borderWidth = lastSnapshot.borderWidth
 
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyLabel.alignment = .center
@@ -326,8 +352,11 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         tableContainer.addSubview(scroll)
         tableContainer.addSubview(emptyLabel)
 
+        let tableHeight = tableContainer.heightAnchor.constraint(equalToConstant: lastSnapshot.scaled(110))
+        tableHeightConstraint = tableHeight
+
         NSLayoutConstraint.activate([
-            tableContainer.heightAnchor.constraint(equalToConstant: 110),
+            tableHeight,
             scroll.topAnchor.constraint(equalTo: tableContainer.topAnchor, constant: 4),
             scroll.leadingAnchor.constraint(equalTo: tableContainer.leadingAnchor, constant: 6),
             scroll.trailingAnchor.constraint(equalTo: tableContainer.trailingAnchor, constant: -6),
@@ -363,11 +392,12 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         )
         quickActionButton.isEnabled = false
 
-        let appPickerRow = NSStackView(views: [bundleIDField, chooseAppButton, quickActionButton])
-        appPickerRow.orientation = .horizontal
-        appPickerRow.alignment = .centerY
-        appPickerRow.spacing = 8
-        appPickerRow.translatesAutoresizingMaskIntoConstraints = false
+        let appPickerRow = AdaptiveFlowRow(
+            views: [bundleIDField, chooseAppButton, quickActionButton],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        appPickerFlowRow = appPickerRow
 
         configureBackendPopup(
             appBackendPopup,
@@ -388,15 +418,15 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         )
         appResetShortcutButton.isEnabled = false
 
-        let appRuleControlsRow = NSStackView(views: [
-            appBackendPopup,
-            appShortcutRecorder,
-            appResetShortcutButton
-        ])
-        appRuleControlsRow.orientation = .horizontal
-        appRuleControlsRow.alignment = .centerY
-        appRuleControlsRow.spacing = 8
-        appRuleControlsRow.translatesAutoresizingMaskIntoConstraints = false
+        let appRuleControlsRow = AdaptiveFlowRow(
+            views: [
+                appBackendPopup,
+                appShortcutRecorder,
+                appResetShortcutButton
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
 
         configurePostPasteActionsPopup(
             appPostPasteActionsPopup,
@@ -425,18 +455,21 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         appSettleDelayField.setAccessibilityHelp(loc.s("prefs.general.deliveryRules.settleDelay.help"))
         appSettleDelayField.target = self
         appSettleDelayField.action = #selector(saveRuleTapped)
-        appSettleDelayField.widthAnchor.constraint(equalToConstant: 110).isActive = true
+        let settleDelayWidth = appSettleDelayField.widthAnchor.constraint(equalToConstant: lastSnapshot.scaled(110))
+        settleDelayWidth.isActive = true
+        settleDelayWidthConstraint = settleDelayWidth
 
-        let appPostPasteRow = NSStackView(views: [
-            appPostPasteLabel,
-            appPostPasteActionsPopup,
-            appSettleDelayLabel,
-            appSettleDelayField
-        ])
-        appPostPasteRow.orientation = .horizontal
-        appPostPasteRow.alignment = .centerY
-        appPostPasteRow.spacing = 8
-        appPostPasteRow.translatesAutoresizingMaskIntoConstraints = false
+        let appPostPasteRow = AdaptiveFlowRow(
+            views: [
+                appPostPasteLabel,
+                appPostPasteActionsPopup,
+                appSettleDelayLabel,
+                appSettleDelayField
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        flowRows = [globalControlsRow, appPickerRow, appRuleControlsRow, appPostPasteRow]
 
         configureForcePlainTextPopup(
             appForcePlainTextPopup,
@@ -486,7 +519,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         feedbackBanner.translatesAutoresizingMaskIntoConstraints = false
         feedbackBanner.wantsLayer = true
         feedbackBanner.layer?.cornerRadius = DevTypeTheme.Radius.control
-        feedbackBanner.layer?.borderWidth = 1
+        feedbackBanner.layer?.borderWidth = lastSnapshot.borderWidth
         feedbackBanner.isHidden = true
 
         feedbackLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -525,10 +558,13 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
             rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
             rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            globalControlsRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             unicodeHint.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             postPasteHint.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             tableContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             appPickerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            appRuleControlsRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            appPostPasteRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             feedbackBanner.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
         ])
 
