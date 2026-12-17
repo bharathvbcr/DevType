@@ -1,4 +1,5 @@
 import AppKit
+import CoreAudio
 import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
@@ -10,6 +11,19 @@ private final class InlineSpeechTestBackend: SpeechSynthesizingBackend, @uncheck
     private var spokenGenerationsStorage: [SessionGeneration] = []
     private var spokenTextsStorage: [String] = []
     private var stopCountStorage = 0
+    private let voices: [SynthesisVoiceCandidate]
+
+    init(
+        voices: [SynthesisVoiceCandidate] = [
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US"
+            )
+        ]
+    ) {
+        self.voices = voices
+    }
 
     var spokenGenerations: [SessionGeneration] { lock.withLock { spokenGenerationsStorage } }
     var spokenTexts: [String] { lock.withLock { spokenTextsStorage } }
@@ -20,13 +34,7 @@ private final class InlineSpeechTestBackend: SpeechSynthesizingBackend, @uncheck
     }
 
     func availableVoices() -> [SynthesisVoiceCandidate] {
-        [
-            SynthesisVoiceCandidate(
-                identifier: "com.apple.voice.compact.en-US.Samantha",
-                name: "Samantha",
-                language: "en-US"
-            )
-        ]
+        voices
     }
 
     func speak(
@@ -76,29 +84,96 @@ private final class LockedProgressLog: @unchecked Sendable {
     }
 }
 
+private final class InlineSpeechMutableOutputInspector: OutputDeviceInspecting, @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var route: AudioDeviceRoute
+    private var onChange: (@Sendable (AudioDeviceRoute) -> Void)?
+
+    init(route: AudioDeviceRoute) {
+        self.route = route
+    }
+
+    func defaultOutputDevice() -> AudioObjectID? {
+        lock.withLock { route.deviceID }
+    }
+
+    func transportType(of device: AudioObjectID) -> UInt32? {
+        lock.withLock { route.deviceID == device ? route.transportType : nil }
+    }
+
+    func currentOutputRoute() -> AudioDeviceRoute {
+        lock.withLock { route }
+    }
+
+    func startObservingDefaultOutputChanges(_ onChange: @escaping @Sendable (AudioDeviceRoute) -> Void) {
+        lock.withLock { self.onChange = onChange }
+    }
+
+    func stopObservingDefaultOutputChanges() {
+        lock.withLock { self.onChange = nil }
+    }
+
+    func emitRouteChange(_ newRoute: AudioDeviceRoute) {
+        let callback = lock.withLock { () -> (@Sendable (AudioDeviceRoute) -> Void)? in
+            route = newRoute
+            return onChange
+        }
+        callback?(newRoute)
+    }
+}
+
+private struct InlineSpeechNoOpCuePlayer: VoiceSoundCuePlaying {
+    func play(_ cue: VoiceSoundCue) async {
+        _ = cue
+    }
+}
+
 @MainActor
 final class InlineSpeechPlaybackTests: XCTestCase {
 
     override func tearDown() {
         super.tearDown()
         AIPreviewPanel.close()
+        DevTypeAccessibility.announcementObserverForTesting = nil
         VoicePreferences.resetAllForTesting()
+    }
+
+    private func makeArbitrator(
+        outputInspector: any OutputDeviceInspecting
+    ) -> VoiceAudioArbitrator {
+        VoiceAudioArbitrator(
+            outputInspector: outputInspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: InlineSpeechNoOpCuePlayer(),
+            startCueSettlingNanoseconds: 0
+        )
     }
 
     private func makeSpeechController(
         backend: InlineSpeechTestBackend,
         hud: VoiceHUDPanel? = nil,
-        isEnabled: Bool = true
+        isEnabled: Bool = true,
+        admissionGate: SpeechSynthesisAdmissionGate = SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+        audioArbitrator: VoiceAudioArbitrator = .shared,
+        routeRecoveryDebounceNanoseconds: UInt64 = SpeechSynthesisCoordinator.defaultRouteRecoveryDebounceNanoseconds,
+        maximumRouteRecoveryAttempts: Int = SpeechSynthesisCoordinator.defaultMaximumRouteRecoveryAttempts
     ) -> VoiceSpeechController {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
-            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            admissionGate: admissionGate,
+            audioArbitrator: audioArbitrator,
             isEnabledProvider: { isEnabled },
-            preferredLanguageProvider: { "en-US" }
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: routeRecoveryDebounceNanoseconds,
+            maximumRouteRecoveryAttempts: maximumRouteRecoveryAttempts
         )
         return VoiceSpeechController(
             coordinator: coordinator,
-            hudProvider: { hud ?? VoiceHUDPanel() }
+            hudProvider: { hud ?? VoiceHUDPanel() },
+            isEnabledProvider: { isEnabled },
+            activityPublisher: { _ in }
         )
     }
 
@@ -161,14 +236,17 @@ final class InlineSpeechPlaybackTests: XCTestCase {
             spokenTexts.append(text)
             playbackState = .speaking
         }
+
         func speak(selection: SelectionReader.Result) {}
         func stop() { playbackState = .idle }
+
         @discardableResult
         func addStateObserver(_ observer: @escaping (SpeechPlaybackState) -> Void) -> UUID {
             let token = UUID()
             observers[token] = observer
             return token
         }
+
         func removeStateObserver(_ token: UUID) {
             observers.removeValue(forKey: token)
         }
@@ -325,8 +403,8 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         XCTAssertFalse(inspector.macroPreviewTextView.isEditable)
 
         XCTAssertTrue(inspector.startSpeechPlaybackIfEligible())
+        waitForCondition { backend.spokenGenerations.count == 1 && inspector.speechSession.isActive }
         XCTAssertFalse(inspector.followAlongLabel.isHidden)
-        waitForCondition { backend.spokenGenerations.count == 1 }
         if let gen = backend.spokenGenerations.first {
             backend.emit(.willSpeak(utf16Location: 5, utf16Length: 7), generation: gen)
             waitForCondition { inspector.speechSession.highlighter.highlightedRange == NSRange(location: 5, length: 7) }
@@ -373,11 +451,342 @@ final class InlineSpeechPlaybackTests: XCTestCase {
 
         XCTAssertFalse(bar.isHidden)
         bar.playPauseButton.performClick(nil)
-        waitForCondition { backend.spokenGenerations.count == 1 }
+        waitForCondition { backend.spokenGenerations.count == 1 && session.isActive }
         XCTAssertTrue(session.isActive)
 
         AIPreviewPanel.close()
         XCTAssertFalse(session.isActive)
         XCTAssertNil(session.activeHandle)
+    }
+
+    // MARK: - Inline Error State & VoiceOver Announcements
+
+    func testAdmissionFailuresDisplayLocalizedErrorWithoutFlashingSpeakingAndAnnounceHighPriority() {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+
+        struct AdmissionCase {
+            let name: String
+            let text: String
+            let gate: SpeechSynthesisAdmissionGate
+            let voices: [SynthesisVoiceCandidate]
+            let preferredVoiceID: String?
+            let expectedFailure: SpeechSynthesisFailure
+        }
+
+        let defaultVoices = [
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US"
+            )
+        ]
+        let oversizedText = String(repeating: "a", count: SpeechSynthesisAdmissionGate.defaultMaximumUTF8Bytes + 1)
+
+        let cases: [AdmissionCase] = [
+            AdmissionCase(
+                name: "exceedsByteLimit",
+                text: oversizedText,
+                gate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+                voices: defaultVoices,
+                preferredVoiceID: nil,
+                expectedFailure: .exceedsByteLimit(
+                    byteCount: oversizedText.utf8.count,
+                    limit: SpeechSynthesisAdmissionGate.defaultMaximumUTF8Bytes
+                )
+            ),
+            AdmissionCase(
+                name: "secureInputActive",
+                text: "Hello DevType",
+                gate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+                voices: defaultVoices,
+                preferredVoiceID: nil,
+                expectedFailure: .secureInputActive
+            ),
+            AdmissionCase(
+                name: "noPermittedVoice",
+                text: "Hello DevType",
+                gate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+                voices: [],
+                preferredVoiceID: nil,
+                expectedFailure: .noPermittedVoice
+            ),
+            AdmissionCase(
+                name: "voiceNotPermitted",
+                text: "Hello DevType",
+                gate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+                voices: [
+                    SynthesisVoiceCandidate(
+                        identifier: "com.apple.voice.compact.en-US.Spoofed",
+                        name: "Spoofed",
+                        language: "en-US",
+                        isThirdPartyAudioUnitExtension: true
+                    )
+                ],
+                preferredVoiceID: "com.apple.voice.compact.en-US.Spoofed",
+                expectedFailure: .voiceNotPermitted
+            )
+        ]
+
+        for testCase in cases {
+            VoicePreferences.resetAllForTesting()
+            VoicePreferences.speechVoiceIdentifier = testCase.preferredVoiceID
+
+            var announcements: [(String, NSAccessibilityPriorityLevel)] = []
+            DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+                announcements.append((message, priority))
+            }
+
+            let backend = InlineSpeechTestBackend(voices: testCase.voices)
+            let hud = VoiceHUDPanel()
+            defer { hud.hide() }
+
+            let controller = makeSpeechController(
+                backend: backend,
+                hud: hud,
+                admissionGate: testCase.gate
+            )
+            let bar = InlineSpeechControlBar(compact: false, loc: loc, speechController: controller)
+            let session = InlineSpeechSessionController(controlBar: bar, speechController: controller)
+            session.setContentEligibility(isVisible: true, isPlayable: true)
+
+            var observedStates: [SpeechPlaybackState] = []
+            session.onPlaybackStateChanged = { state in
+                observedStates.append(state)
+            }
+
+            let expectedMessage = loc.s(testCase.expectedFailure.localizationKey)
+            let handle = session.play(text: testCase.text)
+            XCTAssertNotNil(handle, "Expected handle for \(testCase.name)")
+            XCTAssertEqual(bar.playbackState, .idle, "Pending handle must not flash Speaking for \(testCase.name)")
+
+            waitForCondition { bar.errorMessage == expectedMessage }
+
+            XCTAssertEqual(handle?.state, .failed(testCase.expectedFailure), "Expected failure payload for \(testCase.name)")
+
+            XCTAssertEqual(bar.errorMessage, expectedMessage, "Expected localized error for \(testCase.name)")
+            XCTAssertEqual(bar.statusLabel.stringValue, expectedMessage, "Expected statusLabel text for \(testCase.name)")
+            XCTAssertEqual(bar.statusLabel.toolTip, expectedMessage, "Expected full-text tooltip for \(testCase.name)")
+            XCTAssertFalse(bar.statusLabel.isHidden, "Expected visible statusLabel for \(testCase.name)")
+            XCTAssertFalse(observedStates.contains(.speaking), "Admission failure \(testCase.name) must never flash Speaking")
+            XCTAssertEqual(bar.playbackState, .idle, "Control bar must remain idle after \(testCase.name)")
+            XCTAssertTrue(bar.playPauseButton.isEnabled, "Play button must remain enabled for retry after \(testCase.name)")
+            XCTAssertFalse(bar.stopButton.isEnabled, "Stop button must stay disabled after \(testCase.name)")
+            XCTAssertFalse(hud.isVisible, "VoiceHUDPanel must stay hidden on inline failure \(testCase.name)")
+            XCTAssertEqual(announcements.count, 1, "Expected one VoiceOver announcement for \(testCase.name)")
+            XCTAssertEqual(announcements.first?.0, expectedMessage)
+            XCTAssertEqual(announcements.first?.1, .high)
+        }
+    }
+
+    func testMidUtteranceOutputUnavailableClearsHighlightResetsControlsDisplaysErrorAndAnnounces() {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        var announcements: [(String, NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announcements.append((message, priority))
+        }
+
+        let inspector = InlineSpeechMutableOutputInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let backend = InlineSpeechTestBackend()
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let controller = makeSpeechController(
+            backend: backend,
+            hud: hud,
+            audioArbitrator: makeArbitrator(outputInspector: inspector),
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 1
+        )
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        textView.isEditable = false
+        textView.string = "Hello DevType world"
+
+        let bar = InlineSpeechControlBar(compact: false, loc: loc, speechController: controller)
+        let session = InlineSpeechSessionController(controlBar: bar, textView: textView, speechController: controller)
+        session.setContentEligibility(isVisible: true, isPlayable: true)
+
+        let handle = session.play(text: "Hello DevType world")
+        XCTAssertNotNil(handle)
+        waitForCondition { backend.spokenGenerations.count == 1 && session.isActive }
+        guard let generation = backend.spokenGenerations.first else {
+            return XCTFail("Expected backend to begin speaking")
+        }
+
+        backend.emit(.willSpeak(utf16Location: 6, utf16Length: 7), generation: generation)
+        waitForCondition { session.highlighter.highlightedRange == NSRange(location: 6, length: 7) }
+        XCTAssertEqual(session.highlighter.highlightedRange, NSRange(location: 6, length: 7))
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
+        let expectedMessage = loc.s(SpeechSynthesisFailure.outputDeviceUnavailable.localizationKey)
+        waitForCondition { bar.errorMessage == expectedMessage }
+
+        XCTAssertNil(session.highlighter.highlightedRange, "Mid-utterance failure must clear word highlight")
+        XCTAssertFalse(session.isActive)
+        XCTAssertEqual(bar.playbackState, .idle)
+        XCTAssertTrue(bar.playPauseButton.isEnabled)
+        XCTAssertFalse(bar.stopButton.isEnabled)
+        XCTAssertEqual(bar.statusLabel.stringValue, expectedMessage)
+        XCTAssertEqual(bar.statusLabel.toolTip, expectedMessage)
+        XCTAssertFalse(bar.statusLabel.isHidden)
+        XCTAssertFalse(hud.isVisible, "VoiceHUDPanel must stay hidden on inline mid-utterance failure")
+        XCTAssertEqual(announcements.last?.0, expectedMessage)
+        XCTAssertEqual(announcements.last?.1, .high)
+    }
+
+    func testMidUtteranceRouteRecoveryExhaustedDisplaysLocalizedErrorAndAnnounces() {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        var announcements: [(String, NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announcements.append((message, priority))
+        }
+
+        let inspector = InlineSpeechMutableOutputInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let backend = InlineSpeechTestBackend()
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let controller = makeSpeechController(
+            backend: backend,
+            hud: hud,
+            audioArbitrator: makeArbitrator(outputInspector: inspector),
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 1
+        )
+        let bar = InlineSpeechControlBar(compact: false, loc: loc, speechController: controller)
+        let session = InlineSpeechSessionController(controlBar: bar, speechController: controller)
+        session.setContentEligibility(isVisible: true, isPlayable: true)
+
+        _ = session.play(text: "Route recovery exhaustion utterance")
+        waitForCondition { backend.spokenGenerations.count == 1 && session.isActive }
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeUSB))
+        waitForCondition { backend.spokenGenerations.count == 2 }
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 21, transportType: kAudioDeviceTransportTypeBluetooth))
+        let expectedMessage = loc.s(SpeechSynthesisFailure.routeRecoveryExhausted.localizationKey)
+        waitForCondition { bar.errorMessage == expectedMessage }
+
+        XCTAssertFalse(session.isActive)
+        XCTAssertEqual(bar.playbackState, .idle)
+        XCTAssertEqual(bar.statusLabel.stringValue, expectedMessage)
+        XCTAssertEqual(bar.statusLabel.toolTip, expectedMessage)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertEqual(announcements.last?.0, expectedMessage)
+        XCTAssertEqual(announcements.last?.1, .high)
+    }
+
+    func testCompactModeInPalettePreviewPaneRevealsErrorWithTooltipAndClearsOnSelectionChange() {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        let backend = InlineSpeechTestBackend()
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let controller = makeSpeechController(
+            backend: backend,
+            hud: hud,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true })
+        )
+        let pane = PalettePreviewPaneView(frame: NSRect(x: 0, y: 0, width: 240, height: 320), speechController: controller)
+
+        let snippetA = SnippetModel(title: "Greeting", triggerKeyword: ";hi", replacementText: "Hello DevType world")
+        let hitA = SearchHit(snippet: snippetA, groupID: UUID(), groupName: "General", score: 100)
+        pane.configure(for: .snippet(hitA), loc: loc)
+
+        XCTAssertFalse(pane.speechControlBar.isHidden)
+        XCTAssertTrue(pane.speechControlBar.statusLabel.isHidden, "Compact bar hides statusLabel while Ready")
+
+        XCTAssertTrue(pane.startSpeechPlaybackIfEligible())
+        let expectedMessage = loc.s(SpeechSynthesisFailure.secureInputActive.localizationKey)
+        waitForCondition { pane.speechControlBar.errorMessage == expectedMessage }
+
+        XCTAssertFalse(pane.speechControlBar.statusLabel.isHidden, "Compact bar must reveal statusLabel during an error")
+        XCTAssertEqual(pane.speechControlBar.statusLabel.stringValue, expectedMessage)
+        XCTAssertEqual(pane.speechControlBar.statusLabel.toolTip, expectedMessage)
+        XCTAssertTrue(pane.speechControlBar.playPauseButton.isEnabled)
+        XCTAssertFalse(hud.isVisible)
+
+        // Switching to another snippet clears the inline error and re-hides the compact status label.
+        let snippetB = SnippetModel(title: "Signoff", triggerKeyword: ";bye", replacementText: "See you soon")
+        let hitB = SearchHit(snippet: snippetB, groupID: UUID(), groupName: "General", score: 90)
+        pane.configure(for: .snippet(hitB), loc: loc)
+
+        XCTAssertNil(pane.speechControlBar.errorMessage)
+        XCTAssertTrue(pane.speechControlBar.statusLabel.isHidden)
+        XCTAssertNil(pane.speechControlBar.statusLabel.toolTip)
+        XCTAssertEqual(pane.speechControlBar.statusLabel.stringValue, loc.s("voice.inline.status.ready"))
+    }
+
+    func testInlineErrorClearsOnNewPlaybackStopEligibilityChangeAndAutoClearTimer() {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        final class SecureFlag: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var value = true
+            var isSecure: Bool {
+                get { lock.withLock { value } }
+                set { lock.withLock { value = newValue } }
+            }
+        }
+
+        let flag = SecureFlag()
+        let backend = InlineSpeechTestBackend()
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let controller = makeSpeechController(
+            backend: backend,
+            hud: hud,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { flag.isSecure })
+        )
+        let bar = InlineSpeechControlBar(compact: false, loc: loc, speechController: controller)
+        let session = InlineSpeechSessionController(controlBar: bar, speechController: controller)
+        session.setContentEligibility(isVisible: true, isPlayable: true)
+        let expectedError = loc.s(SpeechSynthesisFailure.secureInputActive.localizationKey)
+        let readyText = loc.s("voice.inline.status.ready")
+
+        // 1. stop() clears displayed error and restores Ready.
+        _ = session.play(text: "Blocked text")
+        waitForCondition { bar.errorMessage == expectedError }
+        session.stop()
+        XCTAssertNil(bar.errorMessage)
+        XCTAssertEqual(bar.statusLabel.stringValue, readyText)
+        XCTAssertNil(bar.statusLabel.toolTip)
+
+        // 2. setContentEligibility clears displayed error and restores Ready.
+        _ = session.play(text: "Blocked text")
+        waitForCondition { bar.errorMessage == expectedError }
+        session.setContentEligibility(isVisible: true, isPlayable: true)
+        XCTAssertNil(bar.errorMessage)
+        XCTAssertEqual(bar.statusLabel.stringValue, readyText)
+
+        // 3. Auto-clear timer clears displayed error after bounded duration.
+        bar.errorAutoClearDuration = 0.05
+        _ = session.play(text: "Blocked text")
+        waitForCondition { bar.errorMessage == expectedError }
+        waitForCondition { bar.errorMessage == nil }
+        XCTAssertEqual(bar.statusLabel.stringValue, readyText)
+        XCTAssertNil(bar.statusLabel.toolTip)
+
+        // 4. Starting new successful playback clears error and enters Speaking.
+        bar.errorAutoClearDuration = InlineSpeechControlBar.defaultErrorAutoClearDuration
+        _ = session.play(text: "Blocked text")
+        waitForCondition { bar.errorMessage == expectedError }
+        flag.isSecure = false
+        _ = session.play(text: "Allowed text")
+        XCTAssertNil(bar.errorMessage, "Starting new playback must clear the previous error immediately")
+        waitForCondition { backend.spokenGenerations.count == 1 && session.isActive }
+        XCTAssertEqual(bar.playbackState, .speaking)
+        XCTAssertEqual(bar.statusLabel.stringValue, loc.s("voice.inline.status.speaking"))
+        XCTAssertFalse(hud.isVisible)
+
+        session.stop()
     }
 }
