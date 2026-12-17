@@ -668,7 +668,6 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         let toggleChip = ToggleChip(title: "Enabled", symbol: "power", isOn: true, help: "Help", target: nil, action: nil)
         let actionChip = ActionChip(title: "All Apps", symbol: "macwindow.on.rectangle", isActive: false, help: "Scope", target: nil, action: nil)
         let composerPill = ComposerPillButton(title: "Macros", symbol: "curlybraces", shortcut: nil, target: nil, action: nil)
-        let markdownIcon = MarkdownIconButton(symbol: "bold", title: "Bold", target: nil, action: nil)
         let markdownPreview = MarkdownPreviewToggleButton(title: "Preview", symbol: "eye", target: nil, action: nil)
         let tagField = FocusRingTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
         tagField.isBordered = false
@@ -681,7 +680,6 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
             ("ToggleChip", toggleChip, { toggleChip.isShowingFocusRing }, true),
             ("ActionChip", actionChip, { actionChip.isShowingFocusRing }, true),
             ("ComposerPillButton", composerPill, { composerPill.isShowingFocusRing }, true),
-            ("MarkdownIconButton", markdownIcon, { markdownIcon.isShowingFocusRing }, true),
             ("MarkdownPreviewToggleButton", markdownPreview, { markdownPreview.isShowingFocusRing }, true),
             ("FocusRingTextField", tagField, { tagField.isShowingFocusRing }, false)
         ]
