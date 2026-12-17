@@ -504,6 +504,17 @@
 "library.diff.restore.selected.count" = "선택 항목 복원 (%d)";
 "library.diff.selectGroup.accessibility" = "그룹 %@ 선택";
 "library.diff.selectSnippet.accessibility" = "스니펫 %@ 선택";
+"library.diff.filter.conflicts" = "충돌";
+"library.diff.filter.autoMerged" = "자동 병합";
+"library.diff.status.conflict" = "충돌";
+"library.diff.status.autoMerged" = "자동 병합";
+"library.diff.choice.local" = "로컬";
+"library.diff.choice.remote" = "원격";
+"library.diff.choice.keepBoth" = "둘 다 유지";
+"library.diff.choice.accessibility" = "%@ 해결 방법";
+"library.diff.conflict.applyResolution" = "해결 적용";
+"library.diff.conflict.summary" = "충돌 %d건 · 자동 병합 %d건";
+"library.diff.conflict.twoWayNotice" = "이전 동기화 스냅샷이 없습니다. 각 항목에 대해 로컬, 원격 또는 둘 다 유지를 선택하세요.";
 "library.banner.details" = "자세히…";
 "library.banner.dismiss" = "닫기";
 "export.title" = "스니펫 내보내기";

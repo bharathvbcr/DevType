@@ -297,6 +297,893 @@ public struct LibraryDiff: Equatable {
         return result
     }
 
+    // MARK: - Three-Way Merge
+
+    /// Per-item resolution choice offered to the user for true concurrent conflicts
+    /// or two-way fallback items.
+    public enum ConflictResolutionChoice: String, Equatable, CaseIterable, Hashable {
+        case local
+        case remote
+        case keepBoth
+    }
+
+    /// Which side(s) produced an auto-merged change relative to the common base snapshot.
+    public enum MergeSide: String, Equatable, Hashable {
+        case local
+        case remote
+        case both
+    }
+
+    /// Why an item requires explicit user resolution.
+    public enum ConflictKind: String, Equatable, Hashable {
+        /// Both local and remote modified (or added) the same item differently.
+        case bothModified
+        /// Local modified the item while remote deleted it.
+        case localModifiedRemoteDeleted
+        /// Local deleted the item while remote modified it.
+        case localDeletedRemoteModified
+        /// No common base snapshot was available, so the two-way difference requires selection.
+        case twoWayDifference
+    }
+
+    /// Classification of a single changed item in a three-way (or fallback two-way) merge.
+    public enum ThreeWayItemStatus: Equatable, Hashable {
+        case autoMerged(side: MergeSide)
+        case conflict(ConflictKind)
+    }
+
+    /// Per-snippet (or secret metadata) record produced by three-way merge analysis.
+    public struct ThreeWaySnippetItem: Equatable {
+        public let snippetID: UUID
+        public let groupName: String
+        public let snippetTitle: String
+        public let triggerKeyword: String
+        public let kind: ChangeKind
+        public let status: ThreeWayItemStatus
+        public let baseSummary: String?
+        public let localSummary: String?
+        public let remoteSummary: String?
+        public let isSecret: Bool
+
+        public var isConflict: Bool {
+            if case .conflict = status { return true }
+            return false
+        }
+
+        public var isAutoMerged: Bool { !isConflict }
+
+        public init(
+            snippetID: UUID,
+            groupName: String,
+            snippetTitle: String,
+            triggerKeyword: String,
+            kind: ChangeKind,
+            status: ThreeWayItemStatus,
+            baseSummary: String?,
+            localSummary: String?,
+            remoteSummary: String?,
+            isSecret: Bool
+        ) {
+            self.snippetID = snippetID
+            self.groupName = groupName
+            self.snippetTitle = snippetTitle
+            self.triggerKeyword = triggerKeyword
+            self.kind = kind
+            self.status = status
+            self.baseSummary = baseSummary
+            self.localSummary = localSummary
+            self.remoteSummary = remoteSummary
+            self.isSecret = isSecret
+        }
+    }
+
+    /// Result of `LibraryDiff.mergeThreeWay(base:local:remote:)` or `twoWayConflictReview(local:remote:)`.
+    public struct ThreeWayMergeResult: Equatable {
+        /// Auto-merged document (conflicted items default to local until `applying(choices:)` is called).
+        public let mergedDocument: SnippetDocument
+        /// Every snippet or secret that changed relative to base (or differed between local and remote).
+        public let items: [ThreeWaySnippetItem]
+        /// `true` when computed against a common base snapshot; `false` when falling back to two-way review.
+        public let hasBaseSnapshot: Bool
+        public let localDocument: SnippetDocument
+        public let remoteDocument: SnippetDocument
+        public let baseDocument: SnippetDocument?
+
+        public var conflicts: [ThreeWaySnippetItem] { items.filter(\.isConflict) }
+        public var autoMergedItems: [ThreeWaySnippetItem] { items.filter(\.isAutoMerged) }
+        public var hasConflicts: Bool { items.contains(where: \.isConflict) }
+        public var conflictCount: Int { conflicts.count }
+        public var autoMergedCount: Int { autoMergedItems.count }
+
+        public init(
+            mergedDocument: SnippetDocument,
+            items: [ThreeWaySnippetItem],
+            hasBaseSnapshot: Bool,
+            localDocument: SnippetDocument,
+            remoteDocument: SnippetDocument,
+            baseDocument: SnippetDocument?
+        ) {
+            self.mergedDocument = mergedDocument
+            self.items = items
+            self.hasBaseSnapshot = hasBaseSnapshot
+            self.localDocument = localDocument
+            self.remoteDocument = remoteDocument
+            self.baseDocument = baseDocument
+        }
+
+        /// Projects `items` into a standard `LibraryDiff` grouped by `groupName` for compatibility
+        /// with diff summaries and table presentation.
+        public func asLibraryDiff() -> LibraryDiff {
+            var orderedGroupNames: [String] = []
+            var seen = Set<String>()
+            var changesByGroup: [String: [SnippetChange]] = [:]
+            for item in items {
+                if seen.insert(item.groupName).inserted {
+                    orderedGroupNames.append(item.groupName)
+                }
+                let change = SnippetChange(
+                    snippetID: item.snippetID,
+                    groupName: item.groupName,
+                    snippetTitle: item.snippetTitle,
+                    triggerKeyword: item.triggerKeyword,
+                    kind: item.kind,
+                    beforeSummary: item.localSummary ?? item.baseSummary,
+                    afterSummary: item.remoteSummary,
+                    isSecret: item.isSecret
+                )
+                changesByGroup[item.groupName, default: []].append(change)
+            }
+            let groupDiffs = orderedGroupNames.compactMap { name -> GroupDiff? in
+                guard let changes = changesByGroup[name], !changes.isEmpty else { return nil }
+                return GroupDiff(groupName: name, changes: changes)
+            }
+            return LibraryDiff(groups: groupDiffs)
+        }
+
+        /// Produces the final `SnippetDocument` by keeping all auto-merged changes and applying
+        /// per-item `choices` to conflicted items. Any conflicted item omitted from `choices`
+        /// defaults to `.local` (in three-way mode) or `.keepBoth` (in two-way fallback mode).
+        public func applying(choices: [UUID: ConflictResolutionChoice]) -> SnippetDocument {
+            LibraryDiff.buildResolvedDocument(
+                base: baseDocument,
+                local: localDocument,
+                remote: remoteDocument,
+                items: items,
+                hasBaseSnapshot: hasBaseSnapshot,
+                choices: choices
+            )
+        }
+    }
+
+    private struct SnippetPlacement {
+        let groupID: UUID
+        let groupName: String
+        let snippet: SnippetModel
+    }
+
+    /// True three-way merge comparing `local` and `remote` against their common ancestor `base`.
+    ///
+    /// - One-sided edits, additions, moves, and deletions are auto-merged without relying on
+    ///   `updatedAt` timestamps and without resurrecting deleted snippets or groups.
+    /// - Concurrent edits to the same snippet/secret, or edit-vs-delete on opposite sides, are
+    ///   marked as `.conflict(...)` so the user can choose `.local`, `.remote`, or `.keepBoth`.
+    public static func mergeThreeWay(
+        base: SnippetDocument,
+        local: SnippetDocument,
+        remote: SnippetDocument
+    ) -> ThreeWayMergeResult {
+        let baseSnippets = indexSnippets(in: base.groups)
+        let localSnippets = indexSnippets(in: local.groups)
+        let remoteSnippets = indexSnippets(in: remote.groups)
+
+        let orderedSnippetIDs = orderedUniqueIDs(
+            local.groups.flatMap { $0.snippets.map(\.id) },
+            remote.groups.flatMap { $0.snippets.map(\.id) },
+            base.groups.flatMap { $0.snippets.map(\.id) }
+        )
+
+        var items: [ThreeWaySnippetItem] = []
+
+        for id in orderedSnippetIDs {
+            let b = baseSnippets[id]
+            let l = localSnippets[id]
+            let r = remoteSnippets[id]
+
+            if let item = classifySnippetThreeWay(id: id, base: b, local: l, remote: r) {
+                items.append(item)
+            }
+        }
+
+        let baseSecrets = Dictionary(base.secrets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let localSecrets = Dictionary(local.secrets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let remoteSecrets = Dictionary(remote.secrets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+
+        let orderedSecretIDs = orderedUniqueIDs(
+            local.secrets.map(\.id),
+            remote.secrets.map(\.id),
+            base.secrets.map(\.id)
+        )
+
+        for id in orderedSecretIDs {
+            if let item = classifySecretThreeWay(
+                id: id,
+                base: baseSecrets[id],
+                local: localSecrets[id],
+                remote: remoteSecrets[id]
+            ) {
+                items.append(item)
+            }
+        }
+
+        let mergedDocument = buildResolvedDocument(
+            base: base,
+            local: local,
+            remote: remote,
+            items: items,
+            hasBaseSnapshot: true,
+            choices: [:]
+        )
+
+        return ThreeWayMergeResult(
+            mergedDocument: mergedDocument,
+            items: items,
+            hasBaseSnapshot: true,
+            localDocument: local,
+            remoteDocument: remote,
+            baseDocument: base
+        )
+    }
+
+    /// Two-way fallback used when no device-local base snapshot exists for the library.
+    ///
+    /// Every differing snippet or secret between `local` and `remote` is classified as
+    /// `.conflict(.twoWayDifference)` so the user can choose `.local`, `.remote`, or `.keepBoth`
+    /// per item without silently dropping edits or guessing deletions.
+    public static func twoWayConflictReview(
+        local: SnippetDocument,
+        remote: SnippetDocument
+    ) -> ThreeWayMergeResult {
+        let localSnippets = indexSnippets(in: local.groups)
+        let remoteSnippets = indexSnippets(in: remote.groups)
+
+        let orderedSnippetIDs = orderedUniqueIDs(
+            local.groups.flatMap { $0.snippets.map(\.id) },
+            remote.groups.flatMap { $0.snippets.map(\.id) },
+            []
+        )
+
+        var items: [ThreeWaySnippetItem] = []
+
+        for id in orderedSnippetIDs {
+            let l = localSnippets[id]
+            let r = remoteSnippets[id]
+            switch (l, r) {
+            case (let localP?, let remoteP?):
+                let sameGroup = localP.groupID == remoteP.groupID || localP.groupName == remoteP.groupName
+                if sameGroup && localP.snippet == remoteP.snippet { continue }
+                items.append(ThreeWaySnippetItem(
+                    snippetID: id,
+                    groupName: localP.groupName,
+                    snippetTitle: displayTitle(for: localP.snippet),
+                    triggerKeyword: localP.snippet.triggerKeyword,
+                    kind: .modified,
+                    status: .conflict(.twoWayDifference),
+                    baseSummary: nil,
+                    localSummary: summary(for: localP.snippet),
+                    remoteSummary: summary(for: remoteP.snippet),
+                    isSecret: localP.snippet.isSecret
+                ))
+            case (nil, let remoteP?):
+                items.append(ThreeWaySnippetItem(
+                    snippetID: id,
+                    groupName: remoteP.groupName,
+                    snippetTitle: displayTitle(for: remoteP.snippet),
+                    triggerKeyword: remoteP.snippet.triggerKeyword,
+                    kind: .added,
+                    status: .conflict(.twoWayDifference),
+                    baseSummary: nil,
+                    localSummary: nil,
+                    remoteSummary: summary(for: remoteP.snippet),
+                    isSecret: remoteP.snippet.isSecret
+                ))
+            case (let localP?, nil):
+                items.append(ThreeWaySnippetItem(
+                    snippetID: id,
+                    groupName: localP.groupName,
+                    snippetTitle: displayTitle(for: localP.snippet),
+                    triggerKeyword: localP.snippet.triggerKeyword,
+                    kind: .removed,
+                    status: .conflict(.twoWayDifference),
+                    baseSummary: nil,
+                    localSummary: summary(for: localP.snippet),
+                    remoteSummary: nil,
+                    isSecret: localP.snippet.isSecret
+                ))
+            case (nil, nil):
+                break
+            }
+        }
+
+        let localSecrets = Dictionary(local.secrets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let remoteSecrets = Dictionary(remote.secrets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let orderedSecretIDs = orderedUniqueIDs(local.secrets.map(\.id), remote.secrets.map(\.id), [])
+
+        for id in orderedSecretIDs {
+            let l = localSecrets[id]
+            let r = remoteSecrets[id]
+            switch (l, r) {
+            case (let localS?, let remoteS?):
+                if localS == remoteS { continue }
+                let adapter = localS.snippetAdapter
+                items.append(ThreeWaySnippetItem(
+                    snippetID: id,
+                    groupName: "Secrets",
+                    snippetTitle: displayTitle(for: adapter),
+                    triggerKeyword: "",
+                    kind: .modified,
+                    status: .conflict(.twoWayDifference),
+                    baseSummary: nil,
+                    localSummary: summary(for: adapter),
+                    remoteSummary: summary(for: remoteS.snippetAdapter),
+                    isSecret: true
+                ))
+            case (nil, let remoteS?):
+                let adapter = remoteS.snippetAdapter
+                items.append(ThreeWaySnippetItem(
+                    snippetID: id,
+                    groupName: "Secrets",
+                    snippetTitle: displayTitle(for: adapter),
+                    triggerKeyword: "",
+                    kind: .added,
+                    status: .conflict(.twoWayDifference),
+                    baseSummary: nil,
+                    localSummary: nil,
+                    remoteSummary: summary(for: adapter),
+                    isSecret: true
+                ))
+            case (let localS?, nil):
+                let adapter = localS.snippetAdapter
+                items.append(ThreeWaySnippetItem(
+                    snippetID: id,
+                    groupName: "Secrets",
+                    snippetTitle: displayTitle(for: adapter),
+                    triggerKeyword: "",
+                    kind: .removed,
+                    status: .conflict(.twoWayDifference),
+                    baseSummary: nil,
+                    localSummary: summary(for: adapter),
+                    remoteSummary: nil,
+                    isSecret: true
+                ))
+            case (nil, nil):
+                break
+            }
+        }
+
+        let defaultMerged = buildResolvedDocument(
+            base: nil,
+            local: local,
+            remote: remote,
+            items: items,
+            hasBaseSnapshot: false,
+            choices: [:]
+        )
+
+        return ThreeWayMergeResult(
+            mergedDocument: defaultMerged,
+            items: items,
+            hasBaseSnapshot: false,
+            localDocument: local,
+            remoteDocument: remote,
+            baseDocument: nil
+        )
+    }
+
+    private static func classifySnippetThreeWay(
+        id: UUID,
+        base: SnippetPlacement?,
+        local: SnippetPlacement?,
+        remote: SnippetPlacement?
+    ) -> ThreeWaySnippetItem? {
+        let localSameAsBase = placementsEqual(local, base)
+        let remoteSameAsBase = placementsEqual(remote, base)
+        let localSameAsRemote = placementsEqual(local, remote)
+
+        if localSameAsBase && remoteSameAsBase {
+            return nil
+        }
+
+        let representative = local ?? remote ?? base
+        guard let rep = representative else { return nil }
+
+        let baseSum = base.map { summary(for: $0.snippet) }
+        let localSum = local.map { summary(for: $0.snippet) }
+        let remoteSum = remote.map { summary(for: $0.snippet) }
+
+        if localSameAsRemote {
+            let kind: ChangeKind
+            if base == nil {
+                kind = .added
+            } else if local == nil {
+                kind = .removed
+            } else {
+                kind = .modified
+            }
+            return ThreeWaySnippetItem(
+                snippetID: id,
+                groupName: rep.groupName,
+                snippetTitle: displayTitle(for: rep.snippet),
+                triggerKeyword: rep.snippet.triggerKeyword,
+                kind: kind,
+                status: .autoMerged(side: .both),
+                baseSummary: baseSum,
+                localSummary: localSum,
+                remoteSummary: remoteSum,
+                isSecret: rep.snippet.isSecret
+            )
+        }
+
+        if localSameAsBase {
+            let kind: ChangeKind = base == nil ? .added : (remote == nil ? .removed : .modified)
+            let display = remote ?? rep
+            return ThreeWaySnippetItem(
+                snippetID: id,
+                groupName: display.groupName,
+                snippetTitle: displayTitle(for: display.snippet),
+                triggerKeyword: display.snippet.triggerKeyword,
+                kind: kind,
+                status: .autoMerged(side: .remote),
+                baseSummary: baseSum,
+                localSummary: localSum,
+                remoteSummary: remoteSum,
+                isSecret: display.snippet.isSecret
+            )
+        }
+
+        if remoteSameAsBase {
+            let kind: ChangeKind = base == nil ? .added : (local == nil ? .removed : .modified)
+            let display = local ?? rep
+            return ThreeWaySnippetItem(
+                snippetID: id,
+                groupName: display.groupName,
+                snippetTitle: displayTitle(for: display.snippet),
+                triggerKeyword: display.snippet.triggerKeyword,
+                kind: kind,
+                status: .autoMerged(side: .local),
+                baseSummary: baseSum,
+                localSummary: localSum,
+                remoteSummary: remoteSum,
+                isSecret: display.snippet.isSecret
+            )
+        }
+
+        // Both sides diverged from base and differ from each other -> true conflict.
+        let conflictKind: ConflictKind
+        let changeKind: ChangeKind
+        switch (local, remote) {
+        case (.some, .none):
+            conflictKind = .localModifiedRemoteDeleted
+            changeKind = .removed
+        case (.none, .some):
+            conflictKind = .localDeletedRemoteModified
+            changeKind = .modified
+        case (.some, .some):
+            conflictKind = .bothModified
+            changeKind = .modified
+        case (.none, .none):
+            return nil
+        }
+
+        return ThreeWaySnippetItem(
+            snippetID: id,
+            groupName: rep.groupName,
+            snippetTitle: displayTitle(for: rep.snippet),
+            triggerKeyword: rep.snippet.triggerKeyword,
+            kind: changeKind,
+            status: .conflict(conflictKind),
+            baseSummary: baseSum,
+            localSummary: localSum,
+            remoteSummary: remoteSum,
+            isSecret: rep.snippet.isSecret
+        )
+    }
+
+    private static func classifySecretThreeWay(
+        id: UUID,
+        base: SecretModel?,
+        local: SecretModel?,
+        remote: SecretModel?
+    ) -> ThreeWaySnippetItem? {
+        let localSameAsBase = local == base
+        let remoteSameAsBase = remote == base
+        let localSameAsRemote = local == remote
+        if localSameAsBase && remoteSameAsBase { return nil }
+
+        guard let rep = local ?? remote ?? base else { return nil }
+        let repAdapter = rep.snippetAdapter
+        let baseSum = base.map { summary(for: $0.snippetAdapter) }
+        let localSum = local.map { summary(for: $0.snippetAdapter) }
+        let remoteSum = remote.map { summary(for: $0.snippetAdapter) }
+
+        if localSameAsRemote {
+            let kind: ChangeKind = base == nil ? .added : (local == nil ? .removed : .modified)
+            return ThreeWaySnippetItem(
+                snippetID: id,
+                groupName: "Secrets",
+                snippetTitle: displayTitle(for: repAdapter),
+                triggerKeyword: "",
+                kind: kind,
+                status: .autoMerged(side: .both),
+                baseSummary: baseSum,
+                localSummary: localSum,
+                remoteSummary: remoteSum,
+                isSecret: true
+            )
+        }
+        if localSameAsBase {
+            let kind: ChangeKind = base == nil ? .added : (remote == nil ? .removed : .modified)
+            return ThreeWaySnippetItem(
+                snippetID: id,
+                groupName: "Secrets",
+                snippetTitle: displayTitle(for: (remote ?? rep).snippetAdapter),
+                triggerKeyword: "",
+                kind: kind,
+                status: .autoMerged(side: .remote),
+                baseSummary: baseSum,
+                localSummary: localSum,
+                remoteSummary: remoteSum,
+                isSecret: true
+            )
+        }
+        if remoteSameAsBase {
+            let kind: ChangeKind = base == nil ? .added : (local == nil ? .removed : .modified)
+            return ThreeWaySnippetItem(
+                snippetID: id,
+                groupName: "Secrets",
+                snippetTitle: displayTitle(for: (local ?? rep).snippetAdapter),
+                triggerKeyword: "",
+                kind: kind,
+                status: .autoMerged(side: .local),
+                baseSummary: baseSum,
+                localSummary: localSum,
+                remoteSummary: remoteSum,
+                isSecret: true
+            )
+        }
+
+        let conflictKind: ConflictKind
+        let changeKind: ChangeKind
+        switch (local, remote) {
+        case (.some, .none):
+            conflictKind = .localModifiedRemoteDeleted
+            changeKind = .removed
+        case (.none, .some):
+            conflictKind = .localDeletedRemoteModified
+            changeKind = .modified
+        case (.some, .some):
+            conflictKind = .bothModified
+            changeKind = .modified
+        case (.none, .none):
+            return nil
+        }
+
+        return ThreeWaySnippetItem(
+            snippetID: id,
+            groupName: "Secrets",
+            snippetTitle: displayTitle(for: repAdapter),
+            triggerKeyword: "",
+            kind: changeKind,
+            status: .conflict(conflictKind),
+            baseSummary: baseSum,
+            localSummary: localSum,
+            remoteSummary: remoteSum,
+            isSecret: true
+        )
+    }
+
+    private static func buildResolvedDocument(
+        base: SnippetDocument?,
+        local: SnippetDocument,
+        remote: SnippetDocument,
+        items: [ThreeWaySnippetItem],
+        hasBaseSnapshot: Bool,
+        choices: [UUID: ConflictResolutionChoice]
+    ) -> SnippetDocument {
+        let itemByID = Dictionary(items.map { ($0.snippetID, $0) }, uniquingKeysWith: { first, _ in first })
+        let localSnippets = indexSnippets(in: local.groups)
+        let remoteSnippets = indexSnippets(in: remote.groups)
+        let baseSnippets = base.map { indexSnippets(in: $0.groups) } ?? [:]
+
+        // Build merged group shells (empty snippets arrays) preserving three-way group metadata
+        // and omitting groups cleanly deleted on one side when base exists.
+        var mergedGroups = mergeGroupShells(base: base?.groups, local: local.groups, remote: remote.groups)
+
+        let groupTemplatesByID: [UUID: SnippetGroup] = {
+            var map: [UUID: SnippetGroup] = [:]
+            for g in local.groups where map[g.id] == nil { map[g.id] = g }
+            for g in remote.groups where map[g.id] == nil { map[g.id] = g }
+            if let base {
+                for g in base.groups where map[g.id] == nil { map[g.id] = g }
+            }
+            return map
+        }()
+
+        func ensureGroupIndex(for placement: SnippetPlacement) -> Int {
+            if let idx = mergedGroups.firstIndex(where: { $0.id == placement.groupID })
+                ?? mergedGroups.firstIndex(where: { $0.name == placement.groupName }) {
+                return idx
+            }
+            var template = groupTemplatesByID[placement.groupID] ?? SnippetGroup(id: placement.groupID, name: placement.groupName)
+            template.snippets = []
+            mergedGroups.append(template)
+            return mergedGroups.count - 1
+        }
+
+        let orderedSnippetIDs = orderedUniqueIDs(
+            local.groups.flatMap { $0.snippets.map(\.id) },
+            remote.groups.flatMap { $0.snippets.map(\.id) },
+            base?.groups.flatMap { $0.snippets.map(\.id) } ?? []
+        )
+
+        for id in orderedSnippetIDs {
+            let l = localSnippets[id]
+            let r = remoteSnippets[id]
+            let b = baseSnippets[id]
+
+            guard let item = itemByID[id] else {
+                // Unchanged on both sides: retain local (or base/remote) copy.
+                if let unchanged = l ?? r ?? b {
+                    let idx = ensureGroupIndex(for: unchanged)
+                    mergedGroups[idx].snippets.append(unchanged.snippet)
+                }
+                continue
+            }
+
+            switch item.status {
+            case .autoMerged(let side):
+                let chosen: SnippetPlacement?
+                switch side {
+                case .local, .both: chosen = l
+                case .remote: chosen = r
+                }
+                if let chosen {
+                    let idx = ensureGroupIndex(for: chosen)
+                    mergedGroups[idx].snippets.append(chosen.snippet)
+                }
+            case .conflict:
+                let defaultChoice: ConflictResolutionChoice = hasBaseSnapshot ? .local : .keepBoth
+                let resolution = choices[id] ?? defaultChoice
+                switch resolution {
+                case .local:
+                    if let l {
+                        let idx = ensureGroupIndex(for: l)
+                        mergedGroups[idx].snippets.append(l.snippet)
+                    }
+                case .remote:
+                    if let r {
+                        let idx = ensureGroupIndex(for: r)
+                        mergedGroups[idx].snippets.append(r.snippet)
+                    }
+                case .keepBoth:
+                    switch (l, r) {
+                    case (let localP?, let remoteP?):
+                        let localIdx = ensureGroupIndex(for: localP)
+                        mergedGroups[localIdx].snippets.append(localP.snippet)
+                        let remoteIdx = ensureGroupIndex(for: remoteP)
+                        let duplicated = duplicateSnippetForKeepBoth(remoteP.snippet, collidingWith: localP.snippet)
+                        mergedGroups[remoteIdx].snippets.append(duplicated)
+                    case (let localP?, nil):
+                        let localIdx = ensureGroupIndex(for: localP)
+                        mergedGroups[localIdx].snippets.append(localP.snippet)
+                    case (nil, let remoteP?):
+                        let remoteIdx = ensureGroupIndex(for: remoteP)
+                        mergedGroups[remoteIdx].snippets.append(remoteP.snippet)
+                    case (nil, nil):
+                        break
+                    }
+                }
+            }
+        }
+
+        // Resolve secrets metadata (never secret values).
+        let localSecrets = Dictionary(local.secrets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let remoteSecrets = Dictionary(remote.secrets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let baseSecrets = Dictionary((base?.secrets ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let orderedSecretIDs = orderedUniqueIDs(
+            local.secrets.map(\.id),
+            remote.secrets.map(\.id),
+            base?.secrets.map(\.id) ?? []
+        )
+
+        var mergedSecrets: [SecretModel] = []
+        for id in orderedSecretIDs {
+            let l = localSecrets[id]
+            let r = remoteSecrets[id]
+            let b = baseSecrets[id]
+            guard let item = itemByID[id] else {
+                if let unchanged = l ?? r ?? b {
+                    mergedSecrets.append(unchanged)
+                }
+                continue
+            }
+            switch item.status {
+            case .autoMerged(let side):
+                let chosen: SecretModel? = (side == .remote) ? r : l
+                if let chosen { mergedSecrets.append(chosen) }
+            case .conflict:
+                let defaultChoice: ConflictResolutionChoice = hasBaseSnapshot ? .local : .keepBoth
+                let resolution = choices[id] ?? defaultChoice
+                switch resolution {
+                case .local:
+                    if let l { mergedSecrets.append(l) }
+                case .remote:
+                    if let r { mergedSecrets.append(r) }
+                case .keepBoth:
+                    // Secret values live in SecretStore keyed by UUID; never fabricate an orphan secret UUID.
+                    if let surviving = l ?? r {
+                        mergedSecrets.append(surviving)
+                    }
+                }
+            }
+        }
+
+        let schemaVersion = max(
+            local.schemaVersion,
+            remote.schemaVersion,
+            base?.schemaVersion ?? SnippetDocument.currentSchemaVersion,
+            SnippetDocument.currentSchemaVersion
+        )
+        return SnippetDocument(schemaVersion: schemaVersion, groups: mergedGroups, secrets: mergedSecrets)
+    }
+
+    private static func mergeGroupShells(
+        base: [SnippetGroup]?,
+        local: [SnippetGroup],
+        remote: [SnippetGroup]
+    ) -> [SnippetGroup] {
+        guard let base else {
+            var shells = local.map { group -> SnippetGroup in
+                var copy = group
+                copy.snippets = []
+                return copy
+            }
+            for remoteGroup in remote {
+                let exists = shells.contains { $0.id == remoteGroup.id || $0.name == remoteGroup.name }
+                if !exists {
+                    var copy = remoteGroup
+                    copy.snippets = []
+                    shells.append(copy)
+                }
+            }
+            return shells
+        }
+
+        let baseByID = Dictionary(base.map { ($0.id, stripSnippets($0)) }, uniquingKeysWith: { first, _ in first })
+        let localByID = Dictionary(local.map { ($0.id, stripSnippets($0)) }, uniquingKeysWith: { first, _ in first })
+        let remoteByID = Dictionary(remote.map { ($0.id, stripSnippets($0)) }, uniquingKeysWith: { first, _ in first })
+
+        let orderedIDs = orderedUniqueIDs(local.map(\.id), remote.map(\.id), base.map(\.id))
+        var shells: [SnippetGroup] = []
+        for id in orderedIDs {
+            let b = baseByID[id]
+            let l = localByID[id]
+            let r = remoteByID[id]
+            switch (b, l, r) {
+            case (.none, let lg?, _):
+                shells.append(lg)
+            case (.none, .none, let rg?):
+                shells.append(rg)
+            case (.some(let bg), let lg?, let rg?):
+                if lg == bg && rg != bg {
+                    shells.append(rg)
+                } else {
+                    shells.append(lg)
+                }
+            case (.some(let bg), let lg?, .none):
+                // Deleted on remote; keep only if local modified the group metadata.
+                if lg != bg {
+                    shells.append(lg)
+                }
+            case (.some(let bg), .none, let rg?):
+                // Deleted on local; keep only if remote modified the group metadata.
+                if rg != bg {
+                    shells.append(rg)
+                }
+            case (_, .none, .none):
+                break
+            }
+        }
+        return shells
+    }
+
+    private static func stripSnippets(_ group: SnippetGroup) -> SnippetGroup {
+        var copy = group
+        copy.snippets = []
+        return copy
+    }
+
+    private static func indexSnippets(in groups: [SnippetGroup]) -> [UUID: SnippetPlacement] {
+        var map: [UUID: SnippetPlacement] = [:]
+        for group in groups {
+            for snippet in group.snippets where map[snippet.id] == nil {
+                map[snippet.id] = SnippetPlacement(
+                    groupID: group.id,
+                    groupName: group.name,
+                    snippet: snippet
+                )
+            }
+        }
+        return map
+    }
+
+    private static func placementsEqual(_ lhs: SnippetPlacement?, _ rhs: SnippetPlacement?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil):
+            return true
+        case (let l?, let r?):
+            let sameGroup = l.groupID == r.groupID || l.groupName == r.groupName
+            return sameGroup && l.snippet == r.snippet
+        default:
+            return false
+        }
+    }
+
+    private static func orderedUniqueIDs(_ first: [UUID], _ second: [UUID], _ third: [UUID]) -> [UUID] {
+        var result: [UUID] = []
+        var seen = Set<UUID>()
+        for id in first where seen.insert(id).inserted { result.append(id) }
+        for id in second where seen.insert(id).inserted { result.append(id) }
+        for id in third where seen.insert(id).inserted { result.append(id) }
+        return result
+    }
+
+    private static func duplicateSnippetForKeepBoth(
+        _ remote: SnippetModel,
+        collidingWith local: SnippetModel
+    ) -> SnippetModel {
+        let baseTitle = remote.title.isEmpty ? remote.displayTitle : remote.title
+        let resolvedTitle = baseTitle == (local.title.isEmpty ? local.displayTitle : local.title)
+            ? "\(baseTitle) (Remote)"
+            : remote.title
+        return SnippetModel(
+            id: UUID(),
+            title: resolvedTitle,
+            label: remote.label,
+            triggerKeyword: remote.triggerKeyword,
+            triggerAliases: remote.triggerAliases,
+            replacementText: remote.replacementText,
+            isCaseSensitive: remote.isCaseSensitive,
+            propagateCase: remote.propagateCase,
+            requireWordBoundary: remote.requireWordBoundary,
+            delimiterModeOverride: remote.delimiterModeOverride,
+            isPlainText: remote.isPlainText,
+            contentFormat: remote.contentFormat,
+            enabled: remote.enabled,
+            imagePath: remote.imagePath,
+            rtfdPath: remote.rtfdPath,
+            createdAt: remote.createdAt,
+            updatedAt: remote.updatedAt,
+            usageCount: remote.usageCount,
+            tags: remote.tags,
+            includeApps: remote.includeApps,
+            excludeApps: remote.excludeApps,
+            includeWindowTitles: remote.includeWindowTitles,
+            excludeWindowTitles: remote.excludeWindowTitles,
+            includeWindowTitleRegexes: remote.includeWindowTitleRegexes,
+            excludeWindowTitleRegexes: remote.excludeWindowTitleRegexes,
+            includeURLs: remote.includeURLs,
+            excludeURLs: remote.excludeURLs,
+            includeExecPatterns: remote.includeExecPatterns,
+            excludeExecPatterns: remote.excludeExecPatterns,
+            aiTransform: remote.aiTransform,
+            isRegexTrigger: remote.isRegexTrigger,
+            isSecret: remote.isSecret,
+            isParameterizedTrigger: remote.isParameterizedTrigger,
+            isPinned: remote.isPinned,
+            ignoreGroupAffixes: remote.ignoreGroupAffixes
+        )
+    }
+
     private static func displayTitle(for snippet: SnippetModel) -> String {
         let candidate = snippet.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if !candidate.isEmpty { return candidate }

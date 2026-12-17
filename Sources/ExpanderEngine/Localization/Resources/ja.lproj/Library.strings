@@ -504,6 +504,17 @@
 "library.diff.restore.selected.count" = "選択項目を復元 (%d)";
 "library.diff.selectGroup.accessibility" = "グループ %@ を選択";
 "library.diff.selectSnippet.accessibility" = "スニペット %@ を選択";
+"library.diff.filter.conflicts" = "競合";
+"library.diff.filter.autoMerged" = "自動マージ";
+"library.diff.status.conflict" = "競合";
+"library.diff.status.autoMerged" = "自動マージ";
+"library.diff.choice.local" = "ローカル";
+"library.diff.choice.remote" = "リモート";
+"library.diff.choice.keepBoth" = "両方保持";
+"library.diff.choice.accessibility" = "%@ の解決方法";
+"library.diff.conflict.applyResolution" = "解決を適用";
+"library.diff.conflict.summary" = "%d 件の競合 · %d 件の自動マージ";
+"library.diff.conflict.twoWayNotice" = "以前の同期スナップショットが見つかりません。項目ごとにローカル・リモート・両方保持を選択してください。";
 "library.banner.details" = "詳細…";
 "library.banner.dismiss" = "閉じる";
 "export.title" = "スニペットを書き出す";

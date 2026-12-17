@@ -550,19 +550,20 @@ enum LibraryHealthPresenter {
         }
     }
 
-    // §1.13: preview diff and choose Keep Local / Keep Remote / Merge instead of blind overwrite.
+    // §1.13: preview three-way diff and choose per-item Local / Remote / Keep Both or whole-library resolution.
     private static func presentConflicts(
         _ versions: [SnippetStore.ConflictVersion],
         window: NSWindow?,
         store: SnippetStore
     ) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let diff = store.previewConflictDiff()
+            let mergeResult = store.previewThreeWayConflictMerge()
+            let diff = mergeResult?.asLibraryDiff() ?? store.previewConflictDiff()
             DispatchQueue.main.async {
                 if let diff {
                     LibraryDiffReviewSheet.present(
                         from: window,
-                        mode: .conflictResolution(versions: versions),
+                        mode: .conflictResolution(versions: versions, mergeResult: mergeResult),
                         diff: diff
                     ) { action in
                         let choice: SnippetStore.ConflictChoice
@@ -570,6 +571,7 @@ enum LibraryHealthPresenter {
                         case .keepLocal: choice = .local
                         case .keepRemote: choice = .remote
                         case .merge: choice = .merge
+                        case .resolveSelective(let choices): choice = .selective(choices)
                         case .restore, .restoreSelected, .cancel: return
                         }
                         applyConflictChoice(choice, window: window, store: store)
