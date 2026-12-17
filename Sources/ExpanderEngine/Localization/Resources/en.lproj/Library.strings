@@ -308,6 +308,12 @@
 "editor.regex.help" = "Match this trigger with a linear-time regular expression. Supports (?P<name>...) and (?<name>...) captures; lookarounds and backreferences are disabled for guaranteed low latency.";
 "editor.ignoreGroupAffixes" = "Ignore group affixes";
 "editor.ignoreGroupAffixes.help" = "Expand this snippet on its exact trigger keyword without inheriting its group's prefix or suffix.";
+"editor.searchOnly" = "Search Only";
+"editor.searchOnly.help" = "Keep this snippet searchable in Command Palette without expanding on typed triggers. Any trigger text is preserved while dormant.";
+"editor.searchOnly.switchAction" = "Switch to Search Only";
+"editor.trigger.searchOnlyStatus" = "Search Only";
+"editor.trigger.searchOnlyRule" = "Search-only snippet — available in Command Palette without a typed trigger.";
+"editor.trigger.searchOnlyRetainedRule" = "Search-only snippet — trigger “%@” is kept dormant and will not expand on typing.";
 "editor.wordBoundary" = "Word Boundary";
 "editor.wordBoundary.inert" = "Not used for this trigger — it starts with “%@”, so it fires the moment you type it. The prefix already acts as the boundary.";
 "editor.trigger.regexRule" = "Linear-time regex trigger. Named groups like (?P<id>\\d+) expand as {{id}}.";

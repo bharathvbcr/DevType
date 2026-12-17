@@ -51,7 +51,7 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
         // Regex and parameterized triggers are not literal keys: neither can be a prefix of
         // another trigger the way a literal one can, so neither participates in hold decisions.
         for snippet in snippets
-            where snippet.enabled && !snippet.triggerKeyword.isEmpty
+            where snippet.enabled && snippet.isTypedTriggerExpandable
             && !snippet.isRegexTrigger && !snippet.isParameterizedTrigger {
             let scope = EffectiveAppScope(scoped: snippet)
             if scope.isEmpty { continue }

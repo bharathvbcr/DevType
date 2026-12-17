@@ -763,4 +763,112 @@ final class SnippetEditorFormStateTests: XCTestCase {
         XCTAssertTrue(parameterized.isParameterizedTrigger)
         XCTAssertFalse(parameterized.isRegexTrigger)
     }
+
+    func testSearchOnlyModeAllowsEmptyAndRetainedTriggersWhileTypedModeStillRequiresTrigger() {
+        let loc = self.loc
+        let colliding = SnippetModel(title: "Existing", triggerKeyword: ";sig", replacementText: "Existing body")
+        let group = SnippetGroup(name: "General", snippets: [colliding])
+
+        let emptySearchOnly = SnippetTriggerAuthoringEvaluator.evaluate(
+            rawTrigger: "",
+            existingSnippet: nil,
+            isRegexTrigger: false,
+            isCaseSensitive: false,
+            ignoreGroupAffixes: false,
+            invocationMode: .searchOnly,
+            groupID: group.id,
+            groups: [group],
+            detectionEnabled: true
+        )
+        XCTAssertEqual(emptySearchOnly.validation, .valid)
+        XCTAssertEqual(emptySearchOnly.effectiveTrigger, "")
+
+        let retainedColliding = SnippetTriggerAuthoringEvaluator.evaluate(
+            rawTrigger: ";sig",
+            existingSnippet: nil,
+            isRegexTrigger: false,
+            isCaseSensitive: false,
+            ignoreGroupAffixes: false,
+            invocationMode: .searchOnly,
+            groupID: group.id,
+            groups: [group],
+            detectionEnabled: true
+        )
+        XCTAssertEqual(retainedColliding.validation, .valid)
+        XCTAssertEqual(retainedColliding.effectiveTrigger, "")
+
+        var searchOnlyState = SnippetEditorFormState()
+        searchOnlyState.reduce(
+            .submitAttempted(
+                triggerValidation: .empty,
+                invocationMode: .searchOnly,
+                hasImage: false,
+                replacement: "Search only body",
+                aiTransformKind: nil
+            ),
+            loc: loc
+        )
+        XCTAssertEqual(searchOnlyState.triggerValidation, .valid)
+        XCTAssertEqual(searchOnlyState.savePhase, .saving)
+
+        var typedState = SnippetEditorFormState()
+        typedState.reduce(
+            .submitAttempted(
+                triggerValidation: .empty,
+                invocationMode: .typedAndSearch,
+                hasImage: false,
+                replacement: "Typed body",
+                aiTransformKind: nil
+            ),
+            loc: loc
+        )
+        XCTAssertEqual(typedState.triggerValidation, .emptySubmitted)
+        XCTAssertEqual(typedState.savePhase, .idle)
+    }
+
+    @MainActor
+    func testEditorSheetSearchOnlyToggleAndOneClickSwitchSaveTriggerlessSnippet() throws {
+        _ = NSApplication.shared
+        var savedSnippet: SnippetModel?
+        let persisted = expectation(description: "searchOnly snippet persisted")
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General", snippets: [])],
+            currentGroupID: nil,
+            loc: loc,
+            announcement: { _ in },
+            persist: { snippet, _ in
+                DispatchQueue.main.async {
+                    savedSnippet = snippet
+                    persisted.fulfill()
+                }
+                return SnippetEditorPersistenceReceipt(outcome: .saved, rollback: { .saved }, finalize: {})
+            },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        controller.titleField.stringValue = "Runbook"
+        controller.triggerField.stringValue = ""
+        controller.replacementView.string = "Step 1: Check status"
+        controller.triggerDidChange()
+
+        // Attempting to save without a trigger in typed mode reveals the one-click switch button.
+        controller.saveTapped()
+        XCTAssertEqual(controller.switchToSearchOnlyButton?.isHidden, false)
+        XCTAssertNil(savedSnippet)
+
+        // Switching to Search Only clears the error, hides the button, and allows saving.
+        controller.switchToSearchOnlyTapped()
+        XCTAssertTrue(controller.searchOnlyChip.isOn)
+        XCTAssertEqual(controller.switchToSearchOnlyButton?.isHidden, true)
+        XCTAssertEqual(controller.evaluateTriggerValidation(), .valid)
+
+        controller.saveTapped()
+        wait(for: [persisted], timeout: 5)
+        XCTAssertEqual(savedSnippet?.invocationMode, .searchOnly)
+        XCTAssertEqual(savedSnippet?.triggerKeyword, "")
+        XCTAssertEqual(savedSnippet?.replacementText, "Step 1: Check status")
+    }
 }

@@ -110,7 +110,9 @@ public enum AlfredImporter {
 
             let rawTitle = (payload.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let rawKeyword = (payload.keyword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !rawKeyword.isEmpty else {
+            let adapted = DynamicPlaceholderAdapter.adapt(payload.snippet, dialect: .alfred)
+            let isSearchOnly = rawKeyword.isEmpty
+            if isSearchOnly && adapted.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 skippedEmptyKeyword += 1
                 diagnostics.append(SnippetImporter.ImportDiagnostic(
                     trigger: "",
@@ -122,9 +124,10 @@ public enum AlfredImporter {
                 continue
             }
 
-            let effectiveTrigger = keywordPrefix + rawKeyword + keywordSuffix
-            let adapted = DynamicPlaceholderAdapter.adapt(payload.snippet, dialect: .alfred)
-            let resolvedTitle = rawTitle.isEmpty ? effectiveTrigger : rawTitle
+            let effectiveTrigger = isSearchOnly ? "" : (keywordPrefix + rawKeyword + keywordSuffix)
+            let resolvedTitle = rawTitle.isEmpty
+                ? (effectiveTrigger.isEmpty ? RaycastJSONImporter.derivedTitle(from: adapted.text) : effectiveTrigger)
+                : rawTitle
 
             if SnippetImporter.SnippetImportLimits.isOversized(
                 trigger: effectiveTrigger,
@@ -154,7 +157,8 @@ public enum AlfredImporter {
                 isCaseSensitive: false,
                 requireWordBoundary: true,
                 isPlainText: true,
-                enabled: enabled
+                enabled: enabled,
+                invocationMode: isSearchOnly ? .searchOnly : .typedAndSearch
             )
             snippets.append(snippet)
 

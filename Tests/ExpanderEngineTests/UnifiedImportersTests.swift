@@ -352,7 +352,12 @@ final class UnifiedImportersTests: XCTestCase {
           },
           {
             "name": "No Keyword",
-            "text": "Should be skipped",
+            "text": "Imported as search only",
+            "keyword": ""
+          },
+          {
+            "name": "Empty Entry",
+            "text": "",
             "keyword": ""
           }
         ]
@@ -362,7 +367,7 @@ final class UnifiedImportersTests: XCTestCase {
 
         let plan = try SnippetImporter.prepareImport(from: url)
         XCTAssertEqual(plan.kind, .raycastJSON)
-        XCTAssertEqual(plan.snippetCount, 4)
+        XCTAssertEqual(plan.snippetCount, 5)
         XCTAssertEqual(plan.groups.first?.name, "Raycast")
         XCTAssertTrue(plan.notes.contains(.dynamicPlaceholderNotAdapted(1)))
         XCTAssertTrue(plan.notes.contains(.missingAbbreviationSkipped(1)))
@@ -392,7 +397,7 @@ final class UnifiedImportersTests: XCTestCase {
         })
         XCTAssertTrue(plan.diagnostics.contains {
             $0.trigger.isEmpty
-                && $0.title == "No Keyword"
+                && $0.title == "Empty Entry"
                 && $0.groupName == "Raycast"
                 && $0.severity == .skipped
                 && $0.reason == .missingTrigger
@@ -409,6 +414,10 @@ final class UnifiedImportersTests: XCTestCase {
         XCTAssertEqual(due.replacementText, "Due {{date:+1d}} — %filltext:name=owner%")
         let code = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":code" })
         XCTAssertEqual(code.replacementText, "func run() { return 1 }")
+        let noKeyword = try XCTUnwrap(snippets.first { $0.title == "No Keyword" })
+        XCTAssertTrue(noKeyword.triggerKeyword.isEmpty)
+        XCTAssertEqual(noKeyword.invocationMode, .searchOnly)
+        XCTAssertEqual(noKeyword.replacementText, "Imported as search only")
     }
 
     // MARK: - CSV
@@ -666,6 +675,7 @@ final class UnifiedImportersTests: XCTestCase {
             SnippetExporter.csvColumns.joined(separator: ","),
             "Ops,;ok,Valid,,Hello,false,true,true,true,,,,",
             "Ops,,NoTrigger,,Missing trigger body,false,true,true,true,,,,",
+            "Ops,,EmptyBoth,,,false,true,true,true,,,,",
             "Ops,;big,TooBig,,\(oversizedBody),false,true,true,true,,,,",
             "Ops,;mixed,MixedImage,,Keep text,false,true,true,true,/private/var/secret.png,,,",
             "Ops,;img,ImageOnly,,,false,true,true,true,/private/var/only.png,,,"
@@ -675,13 +685,18 @@ final class UnifiedImportersTests: XCTestCase {
 
         let devTypePlan = try SnippetImporter.prepareImport(from: devTypeURL)
         XCTAssertEqual(devTypePlan.kind, .csv)
-        XCTAssertEqual(devTypePlan.snippetCount, 2)
+        XCTAssertEqual(devTypePlan.snippetCount, 3)
         XCTAssertTrue(devTypePlan.notes.contains(.missingAbbreviationSkipped(1)))
         XCTAssertTrue(devTypePlan.notes.contains(.oversizedItemSkipped(1)))
         XCTAssertTrue(devTypePlan.notes.contains(.externalImageCleared(2)))
         XCTAssertTrue(devTypePlan.diagnostics.contains {
-            $0.severity == .skipped && $0.reason == .missingTrigger && $0.title == "NoTrigger"
+            $0.severity == .skipped && $0.reason == .missingTrigger && $0.title == "EmptyBoth"
         })
+        let devTypeSearchOnly = try XCTUnwrap(
+            devTypePlan.groups.flatMap(\.snippets).first { $0.title == "NoTrigger" }
+        )
+        XCTAssertTrue(devTypeSearchOnly.triggerKeyword.isEmpty)
+        XCTAssertEqual(devTypeSearchOnly.invocationMode, .searchOnly)
         XCTAssertTrue(devTypePlan.diagnostics.contains {
             $0.severity == .skipped && $0.reason == .oversizedItem && $0.trigger == ";big"
         })
@@ -700,16 +715,22 @@ final class UnifiedImportersTests: XCTestCase {
         XCTAssertFalse(report.contains("/private/var/secret.png"))
         XCTAssertFalse(report.contains("/private/var/only.png"))
 
-        // Generic CSV with missing keyword
+        // Generic CSV with missing keyword (non-empty body imports as searchOnly; empty body skips)
         let genericCSV = """
         keyword,snippet,name,group
         :ok,Hello,Greeting,Daily
-        ,No keyword body,EmptyRow,Daily
+        ,No keyword body,SearchOnlyRow,Daily
+        ,,EmptyRow,Daily
         """
         let genericURL = dir.appendingPathComponent("generic.csv")
         try genericCSV.write(to: genericURL, atomically: true, encoding: .utf8)
         let genericPlan = try SnippetImporter.prepareImport(from: genericURL)
-        XCTAssertEqual(genericPlan.snippetCount, 1)
+        XCTAssertEqual(genericPlan.snippetCount, 2)
+        let genericSearchOnly = try XCTUnwrap(
+            genericPlan.groups.flatMap(\.snippets).first { $0.title == "SearchOnlyRow" }
+        )
+        XCTAssertTrue(genericSearchOnly.triggerKeyword.isEmpty)
+        XCTAssertEqual(genericSearchOnly.invocationMode, .searchOnly)
         XCTAssertTrue(genericPlan.diagnostics.contains {
             $0.severity == .skipped && $0.reason == .missingTrigger && $0.title == "EmptyRow"
         })
@@ -719,11 +740,16 @@ final class UnifiedImportersTests: XCTestCase {
         )
 
         // Headerless TextExpander CSV with missing trigger
-        let headerlessCSV = ";ok,Hello,Valid\n,No trigger,Missing\n"
+        let headerlessCSV = ";ok,Hello,Valid\n,No trigger,SearchOnly\n,,Missing\n"
         let headerlessURL = dir.appendingPathComponent("TextExpander.csv")
         try headerlessCSV.write(to: headerlessURL, atomically: true, encoding: .utf8)
         let headerlessPlan = try SnippetImporter.prepareImport(from: headerlessURL)
-        XCTAssertEqual(headerlessPlan.snippetCount, 1)
+        XCTAssertEqual(headerlessPlan.snippetCount, 2)
+        let headerlessSearchOnly = try XCTUnwrap(
+            headerlessPlan.groups.flatMap(\.snippets).first { $0.title == "SearchOnly" }
+        )
+        XCTAssertTrue(headerlessSearchOnly.triggerKeyword.isEmpty)
+        XCTAssertEqual(headerlessSearchOnly.invocationMode, .searchOnly)
         XCTAssertTrue(headerlessPlan.diagnostics.contains {
             $0.severity == .skipped && $0.reason == .missingTrigger && $0.title == "Missing"
         })
@@ -809,7 +835,7 @@ final class UnifiedImportersTests: XCTestCase {
 
         // 6. CSV
         let csvURL = dir.appendingPathComponent("sample.csv")
-        try ";ok,Hello,OK\n,NoTrigger,Missing\n".write(to: csvURL, atomically: true, encoding: .utf8)
+        try ";ok,Hello,OK\n,,Missing\n".write(to: csvURL, atomically: true, encoding: .utf8)
         plans.append(try SnippetImporter.prepareImport(from: csvURL))
 
         // 7. Alfred (.alfredsnippets)

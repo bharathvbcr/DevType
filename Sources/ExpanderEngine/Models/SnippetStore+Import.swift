@@ -302,6 +302,21 @@ extension SnippetStore {
         var statuses: [ImportPreview.Status]
     }
 
+    private struct SearchOnlyMergeKey: Hashable {
+        let normalizedTitle: String
+        let normalizedReplacement: String
+    }
+
+    private static func searchOnlyMergeKey(for snippet: SnippetModel) -> SearchOnlyMergeKey? {
+        guard snippet.invocationMode == .searchOnly, snippet.triggerKeyword.isEmpty else {
+            return nil
+        }
+        return SearchOnlyMergeKey(
+            normalizedTitle: snippet.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            normalizedReplacement: snippet.replacementText.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
     private static func mergeSnippets(
         incoming: [SnippetModel],
         into local: [SnippetModel],
@@ -310,13 +325,18 @@ extension SnippetStore {
         var result = local
         var exactIndex: [String: Int] = [:]
         var foldedIndex: [String: Int] = [:]
-        for (i, snippet) in result.enumerated() where !snippet.triggerKeyword.isEmpty {
-            if exactIndex[snippet.triggerKeyword] == nil {
-                exactIndex[snippet.triggerKeyword] = i
-            }
-            let folded = snippet.triggerKeyword.lowercased()
-            if foldedIndex[folded] == nil {
-                foldedIndex[folded] = i
+        var searchOnlyIndex: [SearchOnlyMergeKey: Int] = [:]
+        for (i, snippet) in result.enumerated() {
+            if !snippet.triggerKeyword.isEmpty {
+                if exactIndex[snippet.triggerKeyword] == nil {
+                    exactIndex[snippet.triggerKeyword] = i
+                }
+                let folded = snippet.triggerKeyword.lowercased()
+                if foldedIndex[folded] == nil {
+                    foldedIndex[folded] = i
+                }
+            } else if let key = searchOnlyMergeKey(for: snippet), searchOnlyIndex[key] == nil {
+                searchOnlyIndex[key] = i
             }
         }
 
@@ -330,14 +350,18 @@ extension SnippetStore {
             let folded = trigger.lowercased()
             let exactMatch = trigger.isEmpty ? nil : exactIndex[trigger]
             let foldedMatch = trigger.isEmpty ? nil : foldedIndex[folded]
-            let match = exactMatch ?? foldedMatch
+            let searchOnlyKey = searchOnlyMergeKey(for: candidate)
+            let searchOnlyMatch = searchOnlyKey.flatMap { searchOnlyIndex[$0] }
+            let match = exactMatch ?? foldedMatch ?? searchOnlyMatch
 
             guard let idx = match else {
                 result.append(candidate)
+                let position = result.count - 1
                 if !trigger.isEmpty {
-                    let position = result.count - 1
                     if exactIndex[trigger] == nil { exactIndex[trigger] = position }
                     if foldedIndex[folded] == nil { foldedIndex[folded] = position }
+                } else if let searchOnlyKey, searchOnlyIndex[searchOnlyKey] == nil {
+                    searchOnlyIndex[searchOnlyKey] = position
                 }
                 added += 1
                 statuses.append(.isNew)
@@ -351,7 +375,9 @@ extension SnippetStore {
                 continue
             }
             statuses.append(
-                exactMatch != nil || localSnippet.id == candidate.id ? .isUpdate : .isConflict
+                exactMatch != nil || searchOnlyMatch != nil || localSnippet.id == candidate.id
+                    ? .isUpdate
+                    : .isConflict
             )
             var mergedTags = localSnippet.tags
             for tag in candidate.tags where !mergedTags.contains(tag) {
@@ -394,11 +420,13 @@ extension SnippetStore {
                 excludeURLs: candidate.excludeURLs.isEmpty ? localSnippet.excludeURLs : candidate.excludeURLs,
                 includeExecPatterns: candidate.includeExecPatterns.isEmpty ? localSnippet.includeExecPatterns : candidate.includeExecPatterns,
                 excludeExecPatterns: candidate.excludeExecPatterns.isEmpty ? localSnippet.excludeExecPatterns : candidate.excludeExecPatterns,
-                aiTransform: candidate.aiTransform.isEmpty ? localSnippet.aiTransform : candidate.aiTransform
+                aiTransform: candidate.aiTransform.isEmpty ? localSnippet.aiTransform : candidate.aiTransform,
+                invocationMode: candidate.invocationMode
             )
 
             let identical = localSnippet.title == merged.title
                 && localSnippet.label == merged.label
+                && localSnippet.invocationMode == merged.invocationMode
                 && localSnippet.triggerAliases == merged.triggerAliases
                 && localSnippet.replacementText == merged.replacementText
                 && localSnippet.isCaseSensitive == merged.isCaseSensitive
