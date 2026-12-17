@@ -136,7 +136,6 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private var wiringTask: Task<Void, Never>?
     private var stateObservers: [UUID: (SpeechPlaybackState) -> Void] = [:]
     private var progressObservers: [UUID: (UUID, SpeechSynthesisProgress) -> Void] = [:]
-    private var activeInlineBarVisibilityTokens: Set<UUID> = []
 
     private convenience init() {
         self.init(
@@ -301,31 +300,6 @@ public final class VoiceSpeechController: @unchecked Sendable {
         lock.withLock {
             progressObservers.removeValue(forKey: token)
         }
-    }
-
-    /// Registers an actively visible inline speech control bar so `VoiceHUDPanel` does not overlap it
-    /// while global Escape cancellation remains active.
-    @discardableResult
-    func registerVisibleInlineBar() -> UUID {
-        let token = UUID()
-        lock.withLock {
-            activeInlineBarVisibilityTokens.insert(token)
-        }
-        return token
-    }
-
-    func unregisterVisibleInlineBar(_ token: UUID) {
-        lock.withLock {
-            activeInlineBarVisibilityTokens.remove(token)
-        }
-    }
-
-    var hasVisibleInlineBar: Bool {
-        lock.withLock { !activeInlineBarVisibilityTokens.isEmpty }
-    }
-
-    private func shouldSuppressHUDLocked(for handle: SpeechPlaybackHandle) -> Bool {
-        handle.suppressHUD || !activeInlineBarVisibilityTokens.isEmpty
     }
 
     /// Creates a `SpeechSynthesizing` adapter for Preferences voice previews that routes through
@@ -877,7 +851,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
 
                 if let incoming {
                     let preempted = (previous !== incoming) ? previous : nil
-                    let hideHUD = shouldSuppressHUDLocked(for: incoming) && (preempted.map { !$0.suppressHUD } ?? false)
+                    let hideHUD = incoming.suppressHUD && (preempted.map { !$0.suppressHUD } ?? false)
                     activeHandle = incoming
                     clearHUDPresentationLocked()
                     activeGeneration = generation
@@ -931,7 +905,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     current = existing
                     change = before != .speaking ? .speaking : nil
                 }
-                let suppress = shouldSuppressHUDLocked(for: current)
+                let suppress = current.suppressHUD
                 let steadyState = !suppress
                     && hudPresentedHandleID == current.id
                     && hudPresentedGeneration == generation
@@ -1017,7 +991,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     return (nil, false, true)
                 }
                 let wasPaused = isPlaybackPaused
-                let suppress = shouldSuppressHUDLocked(for: current)
+                let suppress = current.suppressHUD
                 activeGeneration = generation
                 isPlaybackPaused = true
                 shouldSuppressVoiceOver = false
