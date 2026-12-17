@@ -111,10 +111,13 @@ public enum CSVImporter {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 let groupName = groupNameRaw.isEmpty ? SnippetDocument.defaultGroupName : groupNameRaw
                 let trigger = unescapeDevTypeField(cell(row, at: 1))
+                let trimmedTrigger = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
                 let title = unescapeDevTypeField(cell(row, at: 2))
                 let label = unescapeDevTypeField(cell(row, at: 3))
+                let replacement = unescapeDevTypeField(cell(row, at: 4))
                 let diagnosticTitle = !label.isEmpty ? label : title
-                guard !trigger.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                let hasBody = !replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                guard !trimmedTrigger.isEmpty || hasBody else {
                     skippedEmptyTrigger += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
                         trigger: "",
@@ -125,7 +128,14 @@ public enum CSVImporter {
                     ))
                     continue
                 }
-                let replacement = unescapeDevTypeField(cell(row, at: 4))
+                let resolvedTrigger = trimmedTrigger.isEmpty ? "" : trigger
+                let resolvedTitle = !title.isEmpty
+                    ? title
+                    : (!label.isEmpty
+                        ? label
+                        : (!resolvedTrigger.isEmpty
+                            ? resolvedTrigger
+                            : SnippetImporter.fallbackTitle(from: replacement)))
                 let caseSensitive = parseBool(unescapeDevTypeField(cell(row, at: 5)), defaultValue: false)
                 let wordBoundary = parseBool(unescapeDevTypeField(cell(row, at: 6)), defaultValue: true)
                 let plainText = parseBool(unescapeDevTypeField(cell(row, at: 7)), defaultValue: true)
@@ -166,9 +176,9 @@ public enum CSVImporter {
 
                 try budget.consumeSnippets(1)
                 let snippet = SnippetModel(
-                    title: title,
+                    title: resolvedTitle,
                     label: label,
-                    triggerKeyword: trigger,
+                    triggerKeyword: resolvedTrigger,
                     replacementText: replacement,
                     isCaseSensitive: caseSensitive,
                     requireWordBoundary: wordBoundary,
@@ -194,7 +204,9 @@ public enum CSVImporter {
                 let rawGroup = groupIdx.map { cell(row, at: $0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
                 let groupName = rawGroup.isEmpty ? fallbackGroupName : rawGroup
                 let diagnosticTitle = title.isEmpty ? label : title
-                guard !trigger.isEmpty else {
+                let replacement = cell(row, at: replacementIdx)
+                let hasBody = !replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                guard !trigger.isEmpty || hasBody else {
                     skippedEmptyTrigger += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
                         trigger: "",
@@ -205,12 +217,18 @@ public enum CSVImporter {
                     ))
                     continue
                 }
-                let replacement = cell(row, at: replacementIdx)
+                let resolvedTitle = !title.isEmpty
+                    ? title
+                    : (!label.isEmpty
+                        ? label
+                        : (!trigger.isEmpty
+                            ? trigger
+                            : SnippetImporter.fallbackTitle(from: replacement)))
                 if SnippetImporter.SnippetImportLimits.isOversized(trigger: trigger, replacement: replacement) {
                     skippedOversized += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
                         trigger: trigger,
-                        title: diagnosticTitle.isEmpty ? trigger : diagnosticTitle,
+                        title: resolvedTitle,
                         groupName: groupName,
                         severity: .skipped,
                         reason: .oversizedItem
@@ -220,7 +238,7 @@ public enum CSVImporter {
                 try budget.consumeSnippets(1)
 
                 let snippet = SnippetModel(
-                    title: title.isEmpty ? (label.isEmpty ? trigger : label) : title,
+                    title: resolvedTitle,
                     label: label,
                     triggerKeyword: trigger,
                     replacementText: replacement
@@ -234,7 +252,9 @@ public enum CSVImporter {
             case .headerlessTextExpander(let hasLabel):
                 let trigger = cell(row, at: 0).trimmingCharacters(in: .whitespacesAndNewlines)
                 let label = hasLabel ? cell(row, at: 2).trimmingCharacters(in: .whitespacesAndNewlines) : ""
-                guard !trigger.isEmpty else {
+                let replacement = cell(row, at: 1)
+                let hasBody = !replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                guard !trigger.isEmpty || hasBody else {
                     skippedEmptyTrigger += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
                         trigger: "",
@@ -245,12 +265,16 @@ public enum CSVImporter {
                     ))
                     continue
                 }
-                let replacement = cell(row, at: 1)
+                let resolvedTitle = !label.isEmpty
+                    ? label
+                    : (!trigger.isEmpty
+                        ? trigger
+                        : SnippetImporter.fallbackTitle(from: replacement))
                 if SnippetImporter.SnippetImportLimits.isOversized(trigger: trigger, replacement: replacement) {
                     skippedOversized += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
                         trigger: trigger,
-                        title: label.isEmpty ? trigger : label,
+                        title: resolvedTitle,
                         groupName: fallbackGroupName,
                         severity: .skipped,
                         reason: .oversizedItem
@@ -260,7 +284,7 @@ public enum CSVImporter {
                 try budget.consumeSnippets(1)
 
                 let snippet = SnippetModel(
-                    title: label.isEmpty ? trigger : label,
+                    title: resolvedTitle,
                     label: label,
                     triggerKeyword: trigger,
                     replacementText: replacement

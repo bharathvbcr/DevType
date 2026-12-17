@@ -56,6 +56,22 @@ enum SnippetTriggerAuthoringEvaluator {
     ) -> Result {
         let trimmed = rawTrigger.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else {
+            if isRegexTrigger {
+                return Result(
+                    trimmedTrigger: "",
+                    effectiveTrigger: "",
+                    isParameterizedTrigger: false,
+                    validation: .invalidRegex(detail: LinearRegexError.emptyPattern.detailDescription)
+                )
+            }
+            if !triggerAliases.isEmpty {
+                return Result(
+                    trimmedTrigger: "",
+                    effectiveTrigger: "",
+                    isParameterizedTrigger: false,
+                    validation: .emptySubmitted
+                )
+            }
             return Result(
                 trimmedTrigger: "",
                 effectiveTrigger: "",

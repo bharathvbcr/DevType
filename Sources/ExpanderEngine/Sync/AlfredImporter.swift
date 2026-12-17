@@ -110,7 +110,9 @@ public enum AlfredImporter {
 
             let rawTitle = (payload.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let rawKeyword = (payload.keyword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !rawKeyword.isEmpty else {
+            let adapted = DynamicPlaceholderAdapter.adapt(payload.snippet, dialect: .alfred)
+            let hasBody = !adapted.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            guard !rawKeyword.isEmpty || hasBody else {
                 skippedEmptyKeyword += 1
                 diagnostics.append(SnippetImporter.ImportDiagnostic(
                     trigger: "",
@@ -122,9 +124,15 @@ public enum AlfredImporter {
                 continue
             }
 
-            let effectiveTrigger = keywordPrefix + rawKeyword + keywordSuffix
-            let adapted = DynamicPlaceholderAdapter.adapt(payload.snippet, dialect: .alfred)
-            let resolvedTitle = rawTitle.isEmpty ? effectiveTrigger : rawTitle
+            let effectiveTrigger = rawKeyword.isEmpty ? "" : (keywordPrefix + rawKeyword + keywordSuffix)
+            let resolvedTitle: String
+            if !rawTitle.isEmpty {
+                resolvedTitle = rawTitle
+            } else if !effectiveTrigger.isEmpty {
+                resolvedTitle = effectiveTrigger
+            } else {
+                resolvedTitle = SnippetImporter.fallbackTitle(from: adapted.text)
+            }
 
             if SnippetImporter.SnippetImportLimits.isOversized(
                 trigger: effectiveTrigger,

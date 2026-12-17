@@ -287,7 +287,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         )
 
         let emptyTrigger = SnippetInspectorDraft(title: "Alpha", triggerKeyword: "   ", replacementText: "Updated")
-        XCTAssertFalse(
+        XCTAssertTrue(
             SnippetInspectorValidator.validate(
                 draft: emptyTrigger,
                 baseline: baseline,
@@ -295,6 +295,13 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
                 groups: [group]
             ).isValid
         )
+        var withAliases = baseline
+        withAliases.triggerAliases = [":a1"]
+        let appliedEmpty = emptyTrigger.applying(to: withAliases)
+        XCTAssertEqual(appliedEmpty.triggerKeyword, "")
+        XCTAssertTrue(appliedEmpty.triggerAliases.isEmpty)
+        XCTAssertFalse(appliedEmpty.isRegexTrigger)
+        XCTAssertFalse(appliedEmpty.isParameterizedTrigger)
 
         let emptyBody = SnippetInspectorDraft(title: "Alpha", triggerKeyword: ":alpha", replacementText: "")
         XCTAssertFalse(

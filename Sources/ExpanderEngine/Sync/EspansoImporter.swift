@@ -950,20 +950,13 @@ public enum EspansoImporter {
                 return
             }
             let regexTrigger = regexString.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !regexTrigger.isEmpty else {
-                counters.skippedEmptyTrigger += 1
-                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: "",
-                    title: label,
-                    groupName: groupName,
-                    severity: .skipped,
-                    reason: .missingTrigger
-                ))
-                return
-            }
-            // Simple patterns become structured parameterized triggers (prefix-indexed, no regex
-            // engine); anything else must compile on the linear-time engine, or it is skipped.
-            if let translated = translateSimpleRegex(regexTrigger) {
+            if regexTrigger.isEmpty {
+                // Empty regex falls through as a triggerless search-only candidate (never saved as regex).
+                rawTriggers = []
+                primaryTrigger = ""
+            } else if let translated = translateSimpleRegex(regexTrigger) {
+                // Simple patterns become structured parameterized triggers (prefix-indexed, no regex
+                // engine); anything else must compile on the linear-time engine, or it is skipped.
                 isParameterizedTrigger = true
                 translatedRegex = true
                 regexCaptureNames = translated.slotNames
@@ -1143,18 +1136,6 @@ public enum EspansoImporter {
             return
         }
 
-        if rawTriggers.isEmpty {
-            counters.skippedEmptyTrigger += 1
-            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                trigger: "",
-                title: label,
-                groupName: groupName,
-                severity: .skipped,
-                reason: .missingTrigger
-            ))
-            return
-        }
-
         // §3.8: `word` / `left_word` / `right_word` → requireWordBoundary.
         // Parameterized triggers always require a trailing delimiter.
         let word = boolValue(match["word"])
@@ -1185,22 +1166,14 @@ public enum EspansoImporter {
 
         var validTriggers: [String] = []
         var seenTriggers: Set<String> = []
+        var sawOversized = false
         for trigger in rawTriggers {
             let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else {
-                counters.skippedEmptyTrigger += 1
-                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: "",
-                    title: label,
-                    groupName: groupName,
-                    severity: .skipped,
-                    reason: .missingTrigger
-                ))
-                continue
-            }
+            guard !trimmed.isEmpty else { continue }
             if SnippetImporter.SnippetImportLimits.isOversized(
                 trigger: trimmed, replacement: replacement
             ) {
+                sawOversized = true
                 counters.skippedOversized += 1
                 counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
                     trigger: trimmed,
@@ -1215,19 +1188,57 @@ public enum EspansoImporter {
                 validTriggers.append(trimmed)
             }
         }
-        guard let primary = validTriggers.first else { return }
-        let aliases: [String] = (isRegexTrigger || isParameterizedTrigger)
-            ? []
-            : Array(validTriggers.dropFirst().prefix(SnippetModel.maxTriggerAliases))
-        let title = label.isEmpty ? primary : label
-        if validTriggers.count - 1 > aliases.count {
-            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                trigger: primary,
-                title: title,
-                groupName: groupName,
-                severity: .downgraded,
-                reason: .triggerAliasesDropped
-            ))
+        let primary: String
+        let aliases: [String]
+        let title: String
+        if let firstTrigger = validTriggers.first {
+            primary = firstTrigger
+            aliases = (isRegexTrigger || isParameterizedTrigger)
+                ? []
+                : Array(validTriggers.dropFirst().prefix(SnippetModel.maxTriggerAliases))
+            title = label.isEmpty ? primary : label
+            if validTriggers.count - 1 > aliases.count {
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: primary,
+                    title: title,
+                    groupName: groupName,
+                    severity: .downgraded,
+                    reason: .triggerAliasesDropped
+                ))
+            }
+        } else {
+            if sawOversized { return }
+            let hasBody = !replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            guard hasBody else {
+                counters.skippedEmptyTrigger += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: label,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .missingTrigger
+                ))
+                return
+            }
+            let derivedTitle = label.isEmpty
+                ? SnippetImporter.fallbackTitle(from: replacement)
+                : label
+            if SnippetImporter.SnippetImportLimits.isOversized(
+                trigger: "", replacement: replacement
+            ) {
+                counters.skippedOversized += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: derivedTitle,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .oversizedItem
+                ))
+                return
+            }
+            primary = ""
+            aliases = []
+            title = derivedTitle
         }
         snippets.append(SnippetModel(
             title: title,
