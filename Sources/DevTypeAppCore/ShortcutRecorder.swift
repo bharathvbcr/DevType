@@ -554,6 +554,10 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
     private var errorTopConstraint: NSLayoutConstraint?
     private var minWidthConstraint: NSLayoutConstraint?
     private var lastSnapshot: ThemeSnapshot
+    private var lastAccessibilityValue: String?
+
+    /// Internal test seam invoked whenever `refreshAccessibility()` posts `.valueChanged`.
+    var valueChangedObserverForTesting: ((String) -> Void)?
 
     private let loc = LocalizationManager.shared
 
@@ -648,7 +652,13 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        beginRecording()
+    }
+
+    private func beginRecording() {
+        guard !isRecording else { return }
         isRecording = true
+        DevTypeAccessibility.announce(loc.s("shortcut.recording"))
     }
 
     // MARK: Capture
@@ -665,7 +675,7 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
         guard isRecording else {
             // Space, Return, or keypad Enter arms the recorder for keyboard-only users.
             if KeyboardNavigation.isSpaceKey(event) || KeyboardNavigation.isConfirmKey(event) {
-                isRecording = true
+                beginRecording()
                 return
             }
             super.keyDown(with: event)
@@ -702,10 +712,11 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
         } else if pendingModifierKey == modifierKey {
             pendingModifierKey = nil
             let recorded = DevTypeShortcut.modifierOnly(modifierKey)
-            isRecording = false
-            validationMessage = nil
             shortcut = recorded
+            validationMessage = nil
+            isRecording = false
             onChange?(recorded)
+            DevTypeAccessibility.announce(loc.s("shortcut.saved", recorded.displayString))
         }
     }
 
@@ -722,16 +733,18 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
         pendingModifierKey = nil
         let code = Int(event.keyCode)
         if code == kVK_Escape {
-            isRecording = false
             validationMessage = nil
+            isRecording = false
+            DevTypeAccessibility.announce(loc.s("shortcut.cancelled"))
             return true
         }
         if code == kVK_Delete || code == kVK_ForwardDelete,
            event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
-            isRecording = false
-            validationMessage = nil
             shortcut = nil
+            validationMessage = nil
+            isRecording = false
             onChange?(nil)
+            DevTypeAccessibility.announce(loc.s("shortcut.cleared"))
             return true
         }
         let carbon = DevTypeShortcut.carbonModifiers(from: event.modifierFlags)
@@ -744,10 +757,11 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
             return true
         }
         let recorded = DevTypeShortcut(keyCode: UInt32(event.keyCode), carbonModifiers: carbon)
-        isRecording = false
-        validationMessage = nil
         shortcut = recorded
+        validationMessage = nil
+        isRecording = false
         onChange?(recorded)
+        DevTypeAccessibility.announce(loc.s("shortcut.saved", recorded.displayString))
         return true
     }
 
@@ -835,7 +849,7 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
 
     override func accessibilityPerformPress() -> Bool {
         window?.makeFirstResponder(self)
-        isRecording = true
+        beginRecording()
         return true
     }
 
@@ -843,15 +857,20 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
         dtSetAccessibilityElement(true)
         setAccessibilityRole(NSAccessibility.Role.button)
         setAccessibilityLabel(recorderAccessibilityLabel)
-        if isRecording {
-            setAccessibilityValue(loc.s("shortcut.recording"))
-        } else {
-            setAccessibilityValue(shortcut?.displayString ?? loc.s("shortcut.none"))
-        }
+        let newValue = isRecording
+            ? loc.s("shortcut.recording")
+            : (shortcut?.displayString ?? loc.s("shortcut.none"))
+        let valueChanged = lastAccessibilityValue != nil && lastAccessibilityValue != newValue
+        lastAccessibilityValue = newValue
+        setAccessibilityValue(newValue)
         if let validationMessage, !validationMessage.isEmpty {
             setAccessibilityHelp("\(validationMessage) \(loc.s("shortcut.help"))")
         } else {
             setAccessibilityHelp(loc.s("shortcut.help"))
+        }
+        if valueChanged, window != nil {
+            valueChangedObserverForTesting?(newValue)
+            NSAccessibility.post(element: self, notification: .valueChanged)
         }
     }
 }
