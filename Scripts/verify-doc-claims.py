@@ -536,7 +536,21 @@ def _extract_job_if_condition(job_header: str) -> str:
     return ""
 
 
-def _verify_baseline_provenance(repo_root: Path, baseline_rel: str) -> list[str]:
+REQUIRED_BLOCKING_HOSTED_CALIBRATION_FIELDS = (
+    "git_sha",
+    "xcode_version",
+    "macos_version",
+    "workflow_run_url",
+)
+
+
+def _verify_baseline_provenance(
+    repo_root: Path,
+    baseline_rel: str,
+    *,
+    require_blocking_hosted_provenance: bool = False,
+    forbid_provisional: bool = False,
+) -> list[str]:
     baseline_path = repo_root / baseline_rel
     if not baseline_path.is_file():
         return [f"CI references missing benchmark baseline: {baseline_rel}"]
@@ -553,6 +567,17 @@ def _verify_baseline_provenance(repo_root: Path, baseline_rel: str) -> list[str]
         errors.append(
             f"{baseline_rel} missing calibration metadata with pure_release=true"
         )
+    elif require_blocking_hosted_provenance:
+        for field in REQUIRED_BLOCKING_HOSTED_CALIBRATION_FIELDS:
+            value = calibration.get(field)
+            if (
+                not isinstance(value, str)
+                or not value.strip()
+                or value.strip().lower() == "unknown"
+            ):
+                errors.append(
+                    f"{baseline_rel}: blocking hosted calibration missing non-empty '{field}'"
+                )
     env_text = str(doc.get("environment", ""))
     for pat in UNMEASURED_PROVENANCE_PATTERNS:
         if pat.search(env_text):
@@ -564,6 +589,10 @@ def _verify_baseline_provenance(repo_root: Path, baseline_rel: str) -> list[str]
         if not isinstance(entry, dict):
             errors.append(f"{baseline_rel}: metric '{metric_id}' must be a JSON object")
             continue
+        if forbid_provisional and entry.get("provisional") is True:
+            errors.append(
+                f"{baseline_rel}: metric '{metric_id}' must not be marked provisional in blocking mode"
+            )
         provenance = entry.get("provenance")
         if not isinstance(provenance, str) or not provenance.strip():
             errors.append(f"{baseline_rel}: metric '{metric_id}' missing measured provenance")
@@ -660,11 +689,24 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
         )
 
     for baseline_rel in sorted(referenced_baselines):
-        errors.extend(_verify_baseline_provenance(repo_root, baseline_rel))
+        errors.extend(
+            _verify_baseline_provenance(
+                repo_root,
+                baseline_rel,
+                require_blocking_hosted_provenance=True,
+                forbid_provisional=True,
+            )
+        )
 
     release_baseline_rel = "docs/benchmarks/release-baseline.json"
     if (repo_root / release_baseline_rel).is_file():
-        errors.extend(_verify_baseline_provenance(repo_root, release_baseline_rel))
+        errors.extend(
+            _verify_baseline_provenance(
+                repo_root,
+                release_baseline_rel,
+                forbid_provisional=True,
+            )
+        )
 
     return errors
 
