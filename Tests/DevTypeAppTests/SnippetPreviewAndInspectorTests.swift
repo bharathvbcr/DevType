@@ -17,6 +17,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
     }
 
     override func tearDown() {
+        ThemeEngine.shared.resetSimulation()
         SnippetManagerViewController.libraryOverride = nil
         DevTypeAlert.presenterOverride = nil
         if let previousInspectorPref {
@@ -1013,5 +1014,294 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
                 XCTAssertNotNil(table[key], "Missing \(key) in \(language.rawValue)")
             }
         }
+    }
+
+    // MARK: - 5. Popover Focus Management, Dynamic Type & Hidden Draft Indicators
+
+    private func isFirstResponder(_ responder: NSResponder?, matching view: NSView) -> Bool {
+        if responder === view {
+            return true
+        }
+        if let textView = responder as? NSTextView,
+           textView.isFieldEditor,
+           let delegateView = textView.delegate as? NSView {
+            return delegateView === view
+        }
+        return false
+    }
+
+    private func walkClosedKeyViewLoop(startingAt start: NSView, limit: Int = 32) -> [NSView] {
+        var visited: [NSView] = [start]
+        var current = start.nextKeyView
+        while let next = current, next !== start, visited.count < limit {
+            visited.append(next)
+            current = next.nextKeyView
+        }
+        XCTAssertTrue(
+            current === start,
+            "Expected key-view loop starting at \(type(of: start)) to close back on itself"
+        )
+        return visited
+    }
+
+    func testPopoverFocusEntryAndRestorationAcrossDismissalPaths() throws {
+        let first = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Alpha body")
+        let store = try makeStore(snippets: [first])
+        let (window, controller) = makeHostedManager(store: store, width: 920, initiallyVisible: false)
+        defer {
+            controller.inspectorPopover.close()
+            window.orderOut(nil)
+        }
+
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        XCTAssertTrue(window.makeFirstResponder(controller.tableView))
+        XCTAssertTrue(isFirstResponder(window.firstResponder, matching: controller.tableView))
+
+        // 1. Opening below 940pt attaches WindowFocusManager, sets initialFirstResponder, and moves focus in.
+        controller.toggleInspector()
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+        XCTAssertTrue(controller.inspectorPopoverFocusManager.isAttached)
+        XCTAssertGreaterThan(controller.inspectorPopoverFocusManager.totalObserverCount, 0)
+
+        let popoverWindow = try XCTUnwrap(controller.inspectorController.view.window)
+        XCTAssertFalse(popoverWindow.autorecalculatesKeyViewLoop)
+        XCTAssertTrue(popoverWindow.initialFirstResponder === controller.inspectorController.titleField)
+        XCTAssertTrue(
+            isFirstResponder(popoverWindow.firstResponder, matching: controller.inspectorController.titleField),
+            "Opening the popover must move keyboard focus to the first active inspector control"
+        )
+
+        // 2. Closing via toggleInspector() (applyInspectorUserPreference(false)) detaches and restores tableView.
+        controller.toggleInspector()
+        XCTAssertFalse(controller.isInspectorPopoverShown)
+        XCTAssertFalse(controller.inspectorPopoverFocusManager.isAttached)
+        XCTAssertEqual(controller.inspectorPopoverFocusManager.totalObserverCount, 0)
+        XCTAssertTrue(
+            isFirstResponder(window.firstResponder, matching: controller.tableView),
+            "Closing the popover must restore focus to the saved responder"
+        )
+
+        // 3. Closing via Escape restores focus to a previously focused text field (filterField).
+        XCTAssertTrue(window.makeFirstResponder(controller.filterField))
+        controller.toggleInspector()
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+        controller.inspectorController.cancelOperation(nil)
+        XCTAssertFalse(controller.isInspectorPopoverShown)
+        XCTAssertFalse(controller.inspectorPopoverFocusManager.isAttached)
+        XCTAssertTrue(
+            isFirstResponder(window.firstResponder, matching: controller.filterField),
+            "Escape dismissal must restore focus to the saved control"
+        )
+
+        // 4. Transient AppKit dismissal with no prior control focused falls back to inspectorToggleButton.
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        controller.toggleInspector()
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+        XCTAssertTrue(controller.inspectorPopoverFocusManager.isAttached)
+
+        controller.inspectorPopover.close()
+        spinMainLoop(until: { !controller.isInspectorPopoverShown })
+        XCTAssertFalse(controller.inspectorPopoverFocusManager.isAttached)
+        XCTAssertEqual(controller.inspectorPopoverFocusManager.totalObserverCount, 0)
+        let toggleButton = try XCTUnwrap(controller.inspectorToggleButton)
+        XCTAssertTrue(
+            isFirstResponder(window.firstResponder, matching: toggleButton),
+            "Transient dismissal without a saved control must fall back to inspectorToggleButton"
+        )
+
+        // 5. If the saved responder becomes disabled while the popover is open, restore falls back to toggleButton.
+        let editButton = try XCTUnwrap(controller.keyLoopEditSnippetButton)
+        editButton.isEnabled = true
+        XCTAssertTrue(window.makeFirstResponder(editButton))
+        controller.toggleInspector()
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+        editButton.isEnabled = false
+        controller.toggleInspector()
+        XCTAssertFalse(controller.isInspectorPopoverShown)
+        XCTAssertTrue(
+            isFirstResponder(window.firstResponder, matching: toggleButton),
+            "Closing the popover must fall back to inspectorToggleButton when the saved responder is ineligible"
+        )
+    }
+
+    func testPopoverKeyViewLoopRefreshesAcrossSelectionStatesAndRepairsFocus() throws {
+        let editable = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Alpha body")
+        let editableSecond = SnippetModel(title: "Beta", triggerKeyword: ":beta", replacementText: "Beta body")
+        var readOnlyMarkdown = SnippetModel(title: "Rich", triggerKeyword: ":rich", replacementText: "**bold**")
+        readOnlyMarkdown.isPlainText = false
+        readOnlyMarkdown.contentFormat = .markdown
+        let secret = SnippetModel(title: "API Key", triggerKeyword: ":sec", replacementText: "secret", isSecret: true)
+        var image = SnippetModel(title: "Logo", triggerKeyword: ":logo", replacementText: "")
+        image.imagePath = "logo.png"
+
+        let store = try makeStore(snippets: [editable, editableSecond, readOnlyMarkdown, secret, image])
+        let (window, controller) = makeHostedManager(store: store, width: 920, initiallyVisible: false)
+        defer {
+            controller.inspectorPopover.close()
+            window.orderOut(nil)
+        }
+
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        controller.toggleInspector()
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+
+        let inspector = controller.inspectorController
+        let popoverWindow = try XCTUnwrap(inspector.view.window)
+
+        // Editable state: titleField, triggerField, bodyTextView, and advancedEditorButton form a closed loop.
+        let editableActive = controller.inspectorPopoverFocusManager.activeViews
+        XCTAssertTrue(editableActive.contains(where: { $0 === inspector.titleField }))
+        XCTAssertTrue(editableActive.contains(where: { $0 === inspector.triggerField }))
+        XCTAssertTrue(editableActive.contains(where: { $0 === inspector.bodyTextView }))
+        XCTAssertTrue(editableActive.contains(where: { $0 === inspector.advancedEditorButton }))
+        let editableLoop = walkClosedKeyViewLoop(startingAt: inspector.titleField)
+        XCTAssertEqual(editableLoop.count, editableActive.count)
+        XCTAssertTrue(isFirstResponder(popoverWindow.firstResponder, matching: inspector.titleField))
+
+        // Switch to read-only markdown snippet while popover stays open: editable fields drop out and focus repairs.
+        controller.tableView.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        let readOnlyActive = controller.inspectorPopoverFocusManager.activeViews
+        XCTAssertFalse(readOnlyActive.contains(where: { $0 === inspector.titleField }))
+        XCTAssertFalse(readOnlyActive.contains(where: { $0 === inspector.triggerField }))
+        XCTAssertFalse(readOnlyActive.contains(where: { $0 === inspector.bodyTextView }))
+        XCTAssertTrue(readOnlyActive.contains(where: { $0 === inspector.advancedEditorButton }))
+        XCTAssertNil(inspector.titleField.nextKeyView)
+        XCTAssertNil(inspector.triggerField.nextKeyView)
+        XCTAssertTrue(popoverWindow.initialFirstResponder === inspector.advancedEditorButton)
+        XCTAssertTrue(
+            isFirstResponder(popoverWindow.firstResponder, matching: inspector.advancedEditorButton),
+            "Focus on a disabled editable field must repair to the next active control"
+        )
+
+        // Switch to image snippet: only advancedEditorButton remains active (speech controls hidden).
+        controller.tableView.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
+        let imageActive = controller.inspectorPopoverFocusManager.activeViews
+        XCTAssertEqual(imageActive.count, 1)
+        XCTAssertTrue(imageActive.first === inspector.advancedEditorButton)
+
+        // Switch to secret snippet: all controls are hidden/excluded.
+        controller.tableView.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
+        XCTAssertTrue(controller.inspectorPopoverFocusManager.activeViews.isEmpty)
+        XCTAssertNil(inspector.advancedEditorButton.nextKeyView)
+
+        // Multi-select state: no active inspector controls.
+        controller.tableView.selectRowIndexes(IndexSet([0, 1]), byExtendingSelection: false)
+        XCTAssertTrue(controller.inspectorPopoverFocusManager.activeViews.isEmpty)
+
+        // Empty selection state: no active inspector controls.
+        controller.tableView.deselectAll(nil)
+        XCTAssertTrue(controller.inspectorPopoverFocusManager.activeViews.isEmpty)
+
+        // Switching back to an editable snippet restores the closed popover loop.
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        let restoredActive = controller.inspectorPopoverFocusManager.activeViews
+        XCTAssertTrue(restoredActive.contains(where: { $0 === inspector.titleField }))
+        XCTAssertTrue(restoredActive.contains(where: { $0 === inspector.bodyTextView }))
+        XCTAssertEqual(walkClosedKeyViewLoop(startingAt: inspector.titleField).count, restoredActive.count)
+    }
+
+    func testInspectorTextViewsScaleLiveWithThemeEnginePreservingUndoAndSpeechHighlight() throws {
+        let first = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Hello world preview text")
+        let store = try makeStore(snippets: [first])
+        let (window, controller) = makeHostedManager(store: store, width: 920, initiallyVisible: true)
+        defer {
+            ThemeEngine.shared.resetSimulation()
+            controller.inspectorPopover.close()
+            window.orderOut(nil)
+        }
+
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        let inspector = controller.inspectorController
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        let baseBodyFont = try XCTUnwrap(inspector.bodyTextView.font)
+        let basePreviewFont = try XCTUnwrap(inspector.macroPreviewTextView.font)
+
+        // Seed undo history on bodyTextView and a temporary speech highlight on macroPreviewTextView.
+        let bodyUndo = try XCTUnwrap(inspector.bodyTextView.undoManager)
+        bodyUndo.registerUndo(withTarget: inspector.bodyTextView) { textView in
+            textView.string = "Restored"
+        }
+        XCTAssertTrue(bodyUndo.canUndo)
+
+        let previewText = inspector.macroPreviewTextView.string
+        let highlightRange = inspector.speechSession.highlighter.apply(
+            progress: SpeechSynthesisProgress(
+                utf16Location: 0,
+                utf16Length: 5,
+                totalUTF16Length: (previewText as NSString).length
+            ),
+            spokenText: previewText
+        )
+        XCTAssertNotNil(highlightRange)
+
+        // Applying textScale 1.5 updates both fonts live without reopening the popover.
+        let scaledSnapshot = ThemeSnapshot(textScale: 1.5)
+        ThemeEngine.shared.applySimulatedSnapshot(scaledSnapshot)
+
+        let expectedBodyFont = scaledSnapshot.font(for: .callout, family: .monospaced)
+        let expectedPreviewFont = scaledSnapshot.font(for: .caption2, family: .system)
+        XCTAssertEqual(inspector.bodyTextView.font?.pointSize ?? 0, expectedBodyFont.pointSize, accuracy: 0.01)
+        XCTAssertEqual(inspector.macroPreviewTextView.font?.pointSize ?? 0, expectedPreviewFont.pointSize, accuracy: 0.01)
+        XCTAssertGreaterThan(inspector.bodyTextView.font?.pointSize ?? 0, baseBodyFont.pointSize)
+        XCTAssertGreaterThan(inspector.macroPreviewTextView.font?.pointSize ?? 0, basePreviewFont.pointSize)
+
+        // Undo history and temporary speech highlight attributes remain intact.
+        XCTAssertTrue(bodyUndo.canUndo)
+        let tempAttributes = inspector.macroPreviewTextView.layoutManager?.temporaryAttributes(
+            atCharacterIndex: 0,
+            effectiveRange: nil
+        )
+        XCTAssertNotNil(tempAttributes?[.backgroundColor])
+        XCTAssertEqual(inspector.speechSession.highlighter.highlightedRange, highlightRange)
+    }
+
+    func testHiddenUnsavedDraftExposesNonColorBadgeTooltipAndVoiceOverStatus() throws {
+        let first = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Original body")
+        let store = try makeStore(snippets: [first])
+        SnippetManagerViewController.libraryOverride = store
+
+        let controller = SnippetManagerViewController()
+        controller.view.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        controller.view.layoutSubtreeIfNeeded()
+        controller.updateInspectorLayoutForCurrentWidth()
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+
+        let loc = LocalizationManager.shared
+        let toggleButton = try XCTUnwrap(controller.inspectorToggleButton)
+        XCTAssertTrue(controller.isInspectorCurrentlyVisible)
+        XCTAssertFalse(toggleButton.showsStatusBadge)
+        XCTAssertEqual(toggleButton.accessibilityValue() as? String, loc.s("ax.selected"))
+
+        // Create an unsaved draft while visible: still no hidden-draft badge.
+        controller.inspectorController.triggerField.stringValue = ""
+        controller.inspectorController.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: controller.inspectorController.triggerField)
+        )
+        XCTAssertTrue(controller.inspectorController.hasUnsavedChanges)
+        XCTAssertFalse(toggleButton.showsStatusBadge)
+
+        // Collapse inspector below 940pt (no window to host popover) so the unsaved draft is hidden.
+        controller.view.frame = NSRect(x: 0, y: 0, width: 700, height: 460)
+        controller.view.layoutSubtreeIfNeeded()
+        controller.updateInspectorLayoutForCurrentWidth()
+
+        XCTAssertFalse(controller.isInspectorCurrentlyVisible)
+        XCTAssertTrue(controller.inspectorController.hasUnsavedChanges)
+        XCTAssertTrue(toggleButton.showsStatusBadge)
+
+        let unsavedText = loc.s("inspector.unsaved")
+        let accessibilityValue = try XCTUnwrap(toggleButton.accessibilityValue() as? String)
+        XCTAssertTrue(accessibilityValue.contains(loc.s("ax.notSelected")))
+        XCTAssertTrue(accessibilityValue.contains(unsavedText))
+        XCTAssertTrue(toggleButton.toolTip?.contains(unsavedText) == true)
+        XCTAssertTrue(toggleButton.accessibilityHelp()?.contains(unsavedText) == true)
+
+        // Clearing the draft removes the badge and restores the normal VoiceOver/tooltip strings.
+        controller.inspectorController.discardChanges()
+        controller.updateInspectorToggleAppearance()
+        XCTAssertFalse(toggleButton.showsStatusBadge)
+        XCTAssertEqual(toggleButton.accessibilityValue() as? String, loc.s("ax.notSelected"))
+        XCTAssertEqual(toggleButton.toolTip, loc.s("inspector.toggle.popover.tooltip"))
     }
 }

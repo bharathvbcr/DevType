@@ -76,7 +76,7 @@ final class InspectorConflictBannerView: ThemedSurfaceView, AccessibleAlertBanne
 /// replacement text) with validation parity against `SnippetEditorSheet`, while secrets,
 /// images, and advanced features stay read-only with a one-click button to open
 /// `SnippetEditorSheet`.
-final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate {
+final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate, ThemeReactive {
     private static let imagePreviewEdge: CGFloat = 180
 
     struct Context {
@@ -94,6 +94,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     var onRequestSave: ((SnippetModel, SnippetModel, (() -> Void)?) -> Void)?
     var onRequestAdvancedEditor: ((SnippetModel) -> Void)?
     var onDraftStateChanged: (() -> Void)?
+    var onKeyLoopNeedsUpdate: (() -> Void)?
     var onRequestDismissPopover: (() -> Void)?
     var onRequestToggleInspector: (() -> Void)?
     var groupsProvider: (() -> [SnippetGroup])?
@@ -255,7 +256,22 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     }
 
     func configurePopoverKeyViewLoop() {
-        _ = KeyViewLoop.connect(keyLoopControls)
+        let active = KeyViewLoop.connect(keyLoopControls)
+        if let window = view.window {
+            window.autorecalculatesKeyViewLoop = false
+            window.initialFirstResponder = active.first
+        }
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        let bodyFont = snapshot.font(for: .callout, family: .monospaced)
+        if bodyTextView.font != bodyFont {
+            bodyTextView.font = bodyFont
+        }
+        let previewFont = snapshot.font(for: .caption2, family: .system)
+        if macroPreviewTextView.font != previewFont {
+            macroPreviewTextView.font = previewFont
+        }
     }
 
     init(
@@ -313,7 +329,9 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         }
         speechSession.onPlaybackStateChanged = { [weak self] state in
             self?.followAlongLabel.isHidden = !state.isActive
+            self?.onKeyLoopNeedsUpdate?()
         }
+        ThemeEngine.shared.register(self)
         display(.empty)
     }
 
@@ -477,7 +495,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         bodyTextView.isAutomaticDashSubstitutionEnabled = false
         bodyTextView.isAutomaticTextReplacementEnabled = false
         bodyTextView.drawsBackground = false
-        bodyTextView.font = DevTypeTheme.mono(.callout)
+        bodyTextView.font = ThemeEngine.shared.snapshot.font(for: .callout, family: .monospaced)
         bodyTextView.textColor = DevTypeTheme.textPrimary
         bodyTextView.insertionPointColor = DevTypeTheme.accent
         bodyTextView.textContainerInset = NSSize(width: 6, height: 6)
@@ -587,7 +605,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         macroPreviewTextView.isSelectable = true
         macroPreviewTextView.isRichText = false
         macroPreviewTextView.drawsBackground = false
-        macroPreviewTextView.font = DevTypeTheme.font(.caption2)
+        macroPreviewTextView.font = ThemeEngine.shared.snapshot.font(for: .caption2, family: .system)
         macroPreviewTextView.textColor = DevTypeTheme.textSecondary
         macroPreviewTextView.textContainerInset = NSSize(width: 4, height: 4)
         macroPreviewTextView.isHorizontallyResizable = false
@@ -735,6 +753,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         case .single(let context):
             loadContext(context, forceReload: true)
         }
+        onKeyLoopNeedsUpdate?()
     }
 
     /// Reconciles an external `SnippetStore` reload with the currently inspected snippet.
@@ -744,6 +763,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     /// - If the underlying snippet changed externally, a non-destructive reload banner appears.
     func reconcileExternalUpdate(_ context: Context) {
         _ = view
+        defer { onKeyLoopNeedsUpdate?() }
         guard let existing = baselineContext, existing.snippet.id == context.snippet.id else {
             loadContext(context, forceReload: true)
             return
