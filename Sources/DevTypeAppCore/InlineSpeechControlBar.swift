@@ -141,20 +141,6 @@ final class SpokenWordRangeHighlighter {
     }
 }
 
-private final class InlineBarHUDRegistration: @unchecked Sendable {
-    private let token: UUID
-    private weak var controller: VoiceSpeechController?
-
-    init(controller: VoiceSpeechController) {
-        self.controller = controller
-        self.token = controller.registerVisibleInlineBar()
-    }
-
-    deinit {
-        controller?.unregisterVisibleInlineBar(token)
-    }
-}
-
 /// Reusable inline transport bar for on-device speech playback with Play/Pause, Stop,
 /// a compact progress track, and a localized status label.
 @MainActor
@@ -168,8 +154,6 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
 
     private let compact: Bool
     private let loc: LocalizationManager
-    private weak var speechController: VoiceSpeechController?
-    private var hudRegistration: InlineBarHUDRegistration?
 
     private let containerCard: ThemedSurfaceView
     let playPauseButton: ThemedButton
@@ -188,14 +172,6 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
     private var lastProgress: SpeechSynthesisProgress?
     private(set) var progressFraction: Double = 0
     private(set) var isPlaybackEnabled = true
-
-    override var isHidden: Bool {
-        didSet {
-            if oldValue != isHidden {
-                syncHUDVisibilitySuppression()
-            }
-        }
-    }
 
     var keyLoopControls: [NSView] {
         guard !isHidden else { return [] }
@@ -216,7 +192,7 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
     ) {
         self.compact = compact
         self.loc = loc
-        self.speechController = speechController
+        _ = speechController
 
         self.containerCard = ThemedSurfaceView(
             background: { DevTypeTheme.subtleControlFill },
@@ -263,31 +239,6 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        if let oldWindow = window {
-            stopObservingWindowVisibility(oldWindow)
-        }
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if let window {
-            observeWindowVisibility(window)
-        }
-        syncHUDVisibilitySuppression()
-    }
-
-    override func viewDidHide() {
-        super.viewDidHide()
-        syncHUDVisibilitySuppression()
-    }
-
-    override func viewDidUnhide() {
-        super.viewDidUnhide()
-        syncHUDVisibilitySuppression()
-    }
 
     override func layout() {
         super.layout()
@@ -469,52 +420,6 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         let trackWidth = progressTrackView.bounds.width
         let fillWidth = max(0, min(trackWidth, trackWidth * CGFloat(progressFraction)))
         progressFillWidthConstraint?.constant = fillWidth
-    }
-
-    /// Window events that change whether this bar is on screen. `orderOut` and `orderFront` post
-    /// an occlusion change; closing and miniaturizing have their own notifications.
-    private static let windowVisibilityNotifications: [Notification.Name] = [
-        NSWindow.didChangeOcclusionStateNotification,
-        NSWindow.willCloseNotification,
-        NSWindow.didMiniaturizeNotification,
-        NSWindow.didDeminiaturizeNotification
-    ]
-
-    private func observeWindowVisibility(_ window: NSWindow) {
-        for name in Self.windowVisibilityNotifications {
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(windowVisibilityMayHaveChanged(_:)),
-                name: name,
-                object: window
-            )
-        }
-    }
-
-    private func stopObservingWindowVisibility(_ window: NSWindow) {
-        for name in Self.windowVisibilityNotifications {
-            NotificationCenter.default.removeObserver(self, name: name, object: window)
-        }
-    }
-
-    @objc private func windowVisibilityMayHaveChanged(_ notification: Notification) {
-        // willClose fires while the window is still visible; it is about to stop being so.
-        syncHUDVisibilitySuppression(windowIsClosing: notification.name == NSWindow.willCloseNotification)
-    }
-
-    /// The bar holds the controller's global HUD suppression only while it is actually on screen:
-    /// shown, in a window, and that window visible and not miniaturized. A bar left in an
-    /// ordered-out or closed window must not keep suppressing the HUD for unrelated playback.
-    private func syncHUDVisibilitySuppression(windowIsClosing: Bool = false) {
-        let windowIsOnScreen = window.map { $0.isVisible && !$0.isMiniaturized } ?? false
-        let shouldSuppress = !isHiddenOrHasHiddenAncestor && windowIsOnScreen && !windowIsClosing
-        if shouldSuppress {
-            if hudRegistration == nil, let controller = speechController {
-                hudRegistration = InlineBarHUDRegistration(controller: controller)
-            }
-        } else {
-            hudRegistration = nil
-        }
     }
 
     @objc private func playPauseTapped() {
