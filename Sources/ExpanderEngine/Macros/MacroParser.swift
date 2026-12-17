@@ -48,6 +48,7 @@ public enum MacroToken: Equatable {
     case random(spec: String)
     case counter(name: String, step: Int)
     case caseStart(TextCaseTransform)
+    case caseChainStart([TextCaseTransform])
     case caseEnd
     case shell(command: String)
     case script(command: String)
@@ -261,7 +262,7 @@ public enum MacroParser {
     /// anyone writes, while the case block around the selection is the documented composition.
     private static let sectionMarkersAfterBody = [
         "fillbranch:", "fillcond:", "fillcondend%", "fillpart:", "fillpartend%",
-        "filltext:", "fillarea:", "fillpopup:", "selection", "clipboard"
+        "filltext:", "fillarea:", "fillpopup:", "selection", "clipboard", "caseend%"
     ]
 
     /// True when `text` (the characters after a `%%` pair) starts one of `sectionMarkersAfterBody`.
@@ -365,8 +366,11 @@ public enum MacroParser {
             let spec = MacroCounterSpec.parse(body)
             return .counter(name: spec.name, step: spec.step)
         case "case":
-            guard let transform = TextCaseTransform.named(body) else { return nil }
-            return .caseStart(transform)
+            guard let transforms = TextCaseTransform.chain(named: body) else { return nil }
+            if transforms.count == 1 {
+                return .caseStart(transforms[0])
+            }
+            return .caseChainStart(transforms)
         case "shell":
             return .shell(command: body)
         case "script":
@@ -601,6 +605,8 @@ public enum MacroParser {
         case .counter(let name, let step):
             return step == 1 ? "%counter:\(name)%" : "%counter:\(name):\(step > 0 ? "+" : "")\(step)%"
         case .caseStart(let transform): return "%case:\(transform.rawValue)%"
+        case .caseChainStart(let transforms):
+            return "%case:\(transforms.map(\.rawValue).joined(separator: " | "))%"
         case .caseEnd: return "%caseend%"
         case .shell(let command): return "%shell:\(command)%"
         case .script(let command): return "%script:\(command)%"
@@ -873,7 +879,7 @@ public enum MacroParser {
              .cursor, .date, .uuid, .random, .counter, .shell, .script:
             return true
         case .key, .fillPartStart, .fillPartEnd, .fillCondStart, .fillBranch, .fillCondEnd,
-             .caseStart, .caseEnd:
+             .caseStart, .caseChainStart, .caseEnd:
             return false
         }
     }
@@ -1148,7 +1154,7 @@ public enum MacroParser {
         var blockStack: [BlockFrame] = []
         var volatileOccurrence = 0
         // Keep case spans, cursor anchors, and key anchors in the same UTF-16 document through both syntaxes.
-        var caseStack: [(transform: TextCaseTransform, start: Int)] = []
+        var caseStack: [(transforms: [TextCaseTransform], start: Int)] = []
 
         func closeFrame(_ frame: BlockFrame) {
             switch frame {
@@ -1275,10 +1281,12 @@ public enum MacroParser {
             case .counter(let name, let step):
                 out.append(environment.counterValue(name: name, step: step), literal: true)
             case .caseStart(let transform):
-                caseStack.append((transform: transform, start: out.length))
+                caseStack.append((transforms: [transform], start: out.length))
+            case .caseChainStart(let transforms):
+                caseStack.append((transforms: transforms, start: out.length))
             case .caseEnd:
                 guard let open = caseStack.popLast() else { break }
-                out.addCase(open.transform, from: open.start)
+                out.addCase(open.transforms, from: open.start)
             case .shell(let command):
                 guard let resolver = environment.scriptResolver else {
                     if environment.rendersScriptPlaceholders {
@@ -1315,7 +1323,7 @@ public enum MacroParser {
         }
 
         // Preserve the existing unbalanced-block convention: transform the remaining body.
-        while let open = caseStack.popLast() { out.addCase(open.transform, from: open.start) }
+        while let open = caseStack.popLast() { out.addCase(open.transforms, from: open.start) }
         while let openFrame = blockStack.popLast() { closeFrame(openFrame) }
         return (out, out.orderedKeyNames(), hasInlineKey)
     }

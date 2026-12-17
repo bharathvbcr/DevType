@@ -408,41 +408,43 @@ enum PaletteMacroTable {
     // MARK: Text transforms
 
     private static func textTransforms() -> [MacroDescriptor] {
-        // Sample body is deliberately lower case so the rendered example actually
-        // demonstrates the transform.
-        let sample = "sample text"
+        // Sample bodies are chosen so the rendered example actually demonstrates each transform.
+        let defaultSample = "sample text"
         var result: [MacroDescriptor] = []
-        let transforms: [(TextCaseTransform, String)] = [
-            (.upper, "macro.case.upper"),
-            (.lower, "macro.case.lower"),
-            (.title, "macro.case.title"),
-            (.sentence, "macro.case.sentence"),
-            (.snake, "palette.tool.snake"),
-            (.kebab, "palette.tool.kebab"),
-            (.camel, "palette.tool.camel"),
-            (.pascal, "palette.tool.pascal")
+        let transforms: [(transform: TextCaseTransform, nameKey: String, sample: String, extraKeywords: String)] = [
+            (.upper, "macro.case.upper", defaultSample, ""),
+            (.lower, "macro.case.lower", defaultSample, ""),
+            (.title, "macro.case.title", defaultSample, ""),
+            (.sentence, "macro.case.sentence", defaultSample, ""),
+            (.snake, "palette.tool.snake", defaultSample, ""),
+            (.kebab, "palette.tool.kebab", defaultSample, ""),
+            (.camel, "palette.tool.camel", defaultSample, ""),
+            (.pascal, "palette.tool.pascal", defaultSample, ""),
+            (.trim, "macro.case.trim", "  sample text  ", " whitespace strip"),
+            (.percentEncoded, "macro.case.percentEncoded", defaultSample, " percent-encode urlencode url encode query"),
+            (.jsonEncoded, "macro.case.jsonEncoded", "say \"hi\"", " json-encode json escape string")
         ]
-        for (transform, nameKey) in transforms {
+        for entry in transforms {
             // TextExpander block form: `%case:upper%…%caseend%`.
             result.append(MacroDescriptor(
-                id: "case.te.\(transform.rawValue)",
+                id: "case.te.\(entry.transform.rawValue)",
                 category: .textTransforms,
-                nameKey: nameKey,
+                nameKey: entry.nameKey,
                 detailKey: "macro.case.detail",
-                template: "%case:\(transform.rawValue)%⟦\(sample)⟧%caseend%",
-                keywords: "case \(transform.rawValue) transform textexpander caseend",
+                template: "%case:\(entry.transform.rawValue)%⟦\(entry.sample)⟧%caseend%",
+                keywords: "case \(entry.transform.rawValue) transform textexpander caseend\(entry.extraKeywords)",
                 example: { PaletteMacroTable.teExample($0) }
             ))
         }
-        for (transform, nameKey) in transforms {
+        for entry in transforms {
             // Mustache inline form: `{{upper:…}}`.
             result.append(MacroDescriptor(
-                id: "case.mustache.\(transform.rawValue)",
+                id: "case.mustache.\(entry.transform.rawValue)",
                 category: .textTransforms,
-                nameKey: nameKey,
+                nameKey: entry.nameKey,
                 detailKey: "macro.mustacheCase.detail",
-                template: "{{\(transform.rawValue):⟦\(sample)⟧}}",
-                keywords: "case \(transform.rawValue) transform mustache",
+                template: "{{\(entry.transform.rawValue):⟦\(entry.sample)⟧}}",
+                keywords: "case \(entry.transform.rawValue) transform mustache\(entry.extraKeywords)",
                 example: { PaletteMacroTable.mustacheExample($0) }
             ))
         }
