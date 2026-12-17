@@ -701,6 +701,7 @@ final class SnippetManagerViewController:
             title: loc.s("manager.moreActions"),
             symbol: "ellipsis.circle",
             actions: [
+                (loc.s("manager.bulk.findReplace"), #selector(bulkFindAndReplaceFromUtility)),
                 (loc.s("manager.import"), #selector(importSnippets)),
                 (loc.s("import.source.macOSTextReplacements"), #selector(importMacOSTextReplacements)),
                 (loc.s("manager.export"), #selector(exportSnippets)),
@@ -749,6 +750,7 @@ final class SnippetManagerViewController:
                 (loc.s("manager.bulk.moveToGroup"), #selector(bulkMoveFromOverflow(_:))),
                 (loc.s("manager.bulk.duplicate"), #selector(bulkDuplicateSelected)),
                 (loc.s("manager.bulk.prefixSuffix"), #selector(bulkPrefixSuffixSelected)),
+                (loc.s("manager.bulk.findReplace"), #selector(bulkFindAndReplaceSelected)),
                 (loc.s("manager.bulk.export"), #selector(bulkExportSelected))
             ]
         )
