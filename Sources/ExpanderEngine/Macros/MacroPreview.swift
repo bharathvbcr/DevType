@@ -43,7 +43,12 @@ public enum MacroPreview {
     /// frozen window. Ordinary snippets are thousands of times under this.
     static let maximumCaseTransformCharacters = 200_000
 
-    public static func render(_ content: String, now: Date = Date()) -> String {
+    public static func render(
+        _ content: String,
+        now: Date = Date(),
+        locale: Locale = .current,
+        timeZone: TimeZone = .current
+    ) -> String {
         let tokens = MacroParser.parse(content)
         // Bracket-match every `%fillpart…% … %fillpartend%` and `%fillcond…% … %fillcondend%`
         // pair in one linear pass. The old code re-scanned the remaining tokens for each skipped
@@ -82,6 +87,7 @@ public enum MacroPreview {
         var caseStack: [(transform: TextCaseTransform, start: Int)] = []
         var caseBudget = maximumCaseTransformCharacters
         var condStack: [(selectedBranch: String, branchActive: Bool)] = []
+        var effectiveDate = now
 
         func emit(_ text: String) {
             guard !text.isEmpty else { return }
@@ -195,7 +201,22 @@ public enum MacroPreview {
                 break
 
             case .date(let format):
-                emit(formattedDate(format, now: now))
+                emit(formattedDate(format, now: now, locale: locale, timeZone: timeZone))
+
+            case .textExpanderDateToken(_, let pattern):
+                emit(DateFormatLibrary.formatter(
+                    pattern: pattern,
+                    locale: locale,
+                    timeZone: timeZone
+                ).string(from: effectiveDate))
+
+            case .dateOffset(let spec):
+                if let offset = DateOffset.parse(spec) {
+                    effectiveDate = offset.apply(
+                        to: effectiveDate,
+                        calendar: DateFormatLibrary.arithmeticCalendar(locale: locale, timeZone: timeZone)
+                    )
+                }
 
             case .uuid:
                 emit("[uuid]")
@@ -227,9 +248,14 @@ public enum MacroPreview {
         return out
     }
 
-    private static func formattedDate(_ format: String, now: Date) -> String {
+    private static func formattedDate(
+        _ format: String,
+        now: Date,
+        locale: Locale,
+        timeZone: TimeZone
+    ) -> String {
         guard !format.isEmpty else { return format }
-        let result = DateFormatLibrary.format(format, now: now)
+        let result = DateFormatLibrary.format(format, now: now, locale: locale, timeZone: timeZone)
         return result.isEmpty ? format : result
     }
 }
