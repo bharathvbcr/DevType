@@ -1098,6 +1098,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             clearSpeakingPresentation()
             DevTypeAccessibility.isVoiceCaptureActive = false
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
+            canonicalTranscript = ""
             stopTimer()
             updateStatus(loc.s("voice.hud.status.failed"), color: DevTypeTheme.statusOrange)
             updatePauseButton(isSpeaking: false, isPaused: false, loc: loc)
