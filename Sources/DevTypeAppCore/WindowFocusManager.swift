@@ -25,7 +25,7 @@ final class WindowFocusManager {
         }
     }
 
-    let coordinator = KeyViewLoopCoordinator()
+    let coordinator: KeyViewLoopCoordinator
     private weak var window: NSWindow?
     private weak var rootView: NSView?
     private var preferredInitialFirstResponderProvider: (() -> NSView?)?
@@ -38,8 +38,16 @@ final class WindowFocusManager {
 
     private(set) var rebuildCountForTesting = 0
 
-    /// Called after a rebuild moved focus off a control that became hidden or disabled.
+    /// Called after a rebuild moved focus off a control that became hidden, disabled, or detached.
     var onFocusRepaired: ((NSView) -> Void)?
+
+    /// Called after a rebuild completes (including KVO-coalesced rebuilds), after observers have
+    /// been reconciled and invalid first responders repaired.
+    var onDidRebuild: (([NSView]) -> Void)?
+
+    init(coordinator: KeyViewLoopCoordinator = KeyViewLoopCoordinator()) {
+        self.coordinator = coordinator
+    }
 
     deinit {
         detach()
@@ -190,6 +198,7 @@ final class WindowFocusManager {
             sections = []
         }
 
+        let previousActiveIDs = Set(coordinator.activeViews.map(ObjectIdentifier.init))
         let preferred = preferredInitialFirstResponderProvider?()
         let active = coordinator.update(
             sections: sections,
@@ -207,9 +216,12 @@ final class WindowFocusManager {
                 in: window,
                 rootView: resolvedRoot,
                 activeViews: active,
+                previousActiveIDs: previousActiveIDs,
                 preferred: preferred
             )
         }
+
+        onDidRebuild?(active)
 
         return active
     }
@@ -332,33 +344,55 @@ final class WindowFocusManager {
         in window: NSWindow,
         rootView: NSView,
         activeViews: [NSView],
+        previousActiveIDs: Set<ObjectIdentifier>,
         preferred: NSView?
     ) {
-        guard let responder = window.firstResponder as? NSView,
-              responder !== window.contentView,
-              responder.isDescendant(of: rootView) else {
-            return
-        }
+        let activeIDs = Set(activeViews.map(ObjectIdentifier.init))
+        let activeControlLeftLoop = !previousActiveIDs.isSubset(of: activeIDs)
+        let currentResponder = window.firstResponder
 
-        // Resolve field editor to its owning NSTextField when a text field is being edited.
-        let effectiveView: NSView
-        if let textView = responder as? NSTextView,
-           textView.isFieldEditor,
-           let delegateField = textView.delegate as? NSView {
-            effectiveView = delegateField
+        let needsRepair: Bool
+        if currentResponder == nil || currentResponder === window || currentResponder === window.contentView {
+            let contentViewIsActive = (currentResponder as? NSView).map {
+                activeIDs.contains(ObjectIdentifier($0))
+            } ?? false
+            needsRepair = activeControlLeftLoop && !contentViewIsActive
+        } else if let responder = currentResponder as? NSView {
+            // Resolve field editor to its owning NSTextField when a text field is being edited.
+            let effectiveView: NSView
+            if let textView = responder as? NSTextView,
+               textView.isFieldEditor,
+               let delegateField = textView.delegate as? NSView {
+                effectiveView = delegateField
+            } else {
+                effectiveView = responder
+            }
+
+            let isDetachedFromWindow = effectiveView.window !== window
+            let leftRootView = !effectiveView.isDescendant(of: rootView)
+                && (rootView === window.contentView || previousActiveIDs.contains(ObjectIdentifier(effectiveView)))
+            if isDetachedFromWindow || leftRootView {
+                needsRepair = true
+            } else if effectiveView.isDescendant(of: rootView) {
+                needsRepair = !KeyViewLoopCoordinator.isEligible(effectiveView)
+            } else {
+                needsRepair = false
+            }
         } else {
-            effectiveView = responder
+            needsRepair = false
         }
 
-        guard !KeyViewLoopCoordinator.isEligible(effectiveView) else {
+        guard needsRepair else {
             return
         }
 
         let fallback: NSView?
-        if let preferred, activeViews.contains(where: { $0 === preferred }) {
+        if let preferred,
+           preferred.window === window,
+           activeViews.contains(where: { $0 === preferred }) {
             fallback = preferred
         } else {
-            fallback = activeViews.first
+            fallback = activeViews.first { $0.window === window } ?? activeViews.first
         }
 
         if let fallback, window.makeFirstResponder(fallback) {
