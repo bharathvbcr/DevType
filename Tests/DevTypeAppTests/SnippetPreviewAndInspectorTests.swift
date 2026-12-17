@@ -1005,7 +1005,8 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
             "inspector.save.tooltip",
             "inspector.revert.tooltip",
             "inspector.toggle.docked.tooltip",
-            "inspector.toggle.popover.tooltip"
+            "inspector.toggle.popover.tooltip",
+            "palette.preview.matchedAlias"
         ]
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)
@@ -1013,5 +1014,182 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
                 XCTAssertNotNil(table[key], "Missing \(key) in \(language.rawValue)")
             }
         }
+    }
+
+    // MARK: - Trigger Aliases Display (Preview, Inspector, Manager Row)
+
+    func testPalettePreviewPaneShowsTriggerAliasesAndNotesMatchedAlias() {
+        let loc = LocalizationManager.shared
+        let pane = PalettePreviewPaneView()
+        let groupID = UUID()
+        let aliased = SnippetModel(
+            title: "Work Signature",
+            triggerKeyword: "sig",
+            triggerAliases: ["sign", "s"],
+            replacementText: "Best regards"
+        )
+
+        // Browsing / primary match
+        pane.configure(
+            for: .snippet(SearchHit(
+                snippet: aliased,
+                groupID: groupID,
+                groupName: "Work",
+                score: 100,
+                highlights: [],
+                effectiveTrigger: ":w.sig",
+                effectiveTriggers: [":w.sig", ":w.sign", ":w.s"]
+            )),
+            loc: loc
+        )
+        XCTAssertEqual(pane.triggerPill.accessibilityValue() as? String, ":w.sig")
+        XCTAssertFalse(pane.aliasesLabel.isHidden)
+        XCTAssertTrue(pane.aliasesLabel.stringValue.contains(":w.sign"))
+        XCTAssertTrue(pane.aliasesLabel.stringValue.contains(":w.s"))
+        XCTAssertEqual(pane.triggerPill.toolTip, ":w.sig, :w.sign, :w.s")
+
+        // Matched alias keeps primary in triggerPill and marks matched alias in aliasesLabel
+        pane.configure(
+            for: .snippet(SearchHit(
+                snippet: aliased,
+                groupID: groupID,
+                groupName: "Work",
+                score: 100,
+                highlights: [],
+                effectiveTrigger: ":w.sign",
+                effectiveTriggers: [":w.sig", ":w.sign", ":w.s"]
+            )),
+            loc: loc
+        )
+        XCTAssertEqual(pane.triggerPill.accessibilityValue() as? String, ":w.sig")
+        XCTAssertFalse(pane.aliasesLabel.isHidden)
+        XCTAssertTrue(pane.aliasesLabel.stringValue.contains(loc.s("palette.preview.matchedAlias", ":w.sign")))
+        XCTAssertTrue(pane.aliasesLabel.stringValue.contains(":w.s"))
+
+        // Snippet without aliases hides aliasesLabel
+        let plain = SnippetModel(title: "Plain", triggerKeyword: ":plain", replacementText: "Body")
+        pane.configure(
+            for: .snippet(SearchHit(snippet: plain, groupID: groupID, groupName: "General", score: 100)),
+            loc: loc
+        )
+        XCTAssertTrue(pane.aliasesLabel.isHidden)
+
+        // Secret snippet hides aliasesLabel
+        let secret = SnippetModel(
+            title: "Secret",
+            triggerKeyword: ":sec",
+            triggerAliases: [":sec2"],
+            replacementText: "hidden",
+            isSecret: true
+        )
+        pane.configure(
+            for: .snippet(SearchHit(snippet: secret, groupID: groupID, groupName: "Secrets", score: 100)),
+            loc: loc
+        )
+        XCTAssertTrue(pane.aliasesLabel.isHidden)
+    }
+
+    func testInspectorDisplaysResolvedTriggerAliasesAndHidesWhenAbsent() throws {
+        let aliased = SnippetModel(
+            title: "Signature",
+            triggerKeyword: "sig",
+            triggerAliases: ["sign", "s"],
+            replacementText: "Best regards"
+        )
+        let plain = SnippetModel(
+            title: "Plain",
+            triggerKeyword: "plain",
+            replacementText: "Plain text"
+        )
+        let secret = SnippetModel(
+            title: "API Key",
+            triggerKeyword: ":key",
+            replacementText: "secret",
+            isSecret: true
+        )
+        let workGroup = SnippetGroup(
+            name: "Work",
+            snippets: [aliased, plain, secret],
+            triggerPrefix: ":w."
+        )
+        let store = try makeStore(groups: [workGroup])
+        let (window, controller) = makeHostedManager(store: store, width: 1080, initiallyVisible: true)
+        defer { window.orderOut(nil) }
+
+        let inspector = controller.inspectorController
+        inspector.groupsProvider = { [workGroup] }
+
+        inspector.display(.single(.init(snippet: aliased, groupName: workGroup.name, groupID: workGroup.id)))
+        XCTAssertFalse(inspector.triggerAliasesLabel.isHidden)
+        XCTAssertTrue(inspector.triggerAliasesLabel.stringValue.contains(":w.sign"))
+        XCTAssertTrue(inspector.triggerAliasesLabel.stringValue.contains(":w.s"))
+        XCTAssertFalse(inspector.triggerAliasesLabel.stringValue.contains(":w.sig,"))
+
+        // Editing primary trigger to match an alias still keeps the alias visible so the
+        // duplicate error is explainable inline.
+        inspector.triggerField.stringValue = "sign"
+        inspector.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: inspector.triggerField))
+        XCTAssertFalse(inspector.triggerAliasesLabel.isHidden)
+        XCTAssertTrue(inspector.triggerAliasesLabel.stringValue.contains(":w.sign"))
+
+        inspector.display(.single(.init(snippet: plain, groupName: workGroup.name, groupID: workGroup.id)))
+        XCTAssertTrue(inspector.triggerAliasesLabel.isHidden)
+        XCTAssertTrue(inspector.triggerAliasesLabel.stringValue.isEmpty)
+
+        inspector.display(.single(.init(snippet: secret, groupName: workGroup.name, groupID: workGroup.id)))
+        XCTAssertTrue(inspector.triggerAliasesLabel.isHidden)
+    }
+
+    func testSnippetRowViewShowsAliasBadgeTooltipsVoiceOverAndCompactLayout() {
+        let row = SnippetRowView(frame: NSRect(x: 0, y: 0, width: 420, height: 34))
+        row.translatesAutoresizingMaskIntoConstraints = false
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 34))
+        container.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            row.topAnchor.constraint(equalTo: container.topAnchor),
+            row.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            row.widthAnchor.constraint(equalToConstant: 420),
+            row.heightAnchor.constraint(equalToConstant: 34)
+        ])
+
+        let aliased = SnippetModel(
+            title: "Very Long Snippet Title That Should Truncate Cleanly In Compact Density",
+            triggerKeyword: "sig",
+            triggerAliases: ["sign", "s"],
+            replacementText: "Best regards"
+        )
+        row.configure(
+            with: aliased,
+            effectiveTrigger: ":w.sig",
+            effectiveAliases: [":w.sign", ":w.s", ":w.sig", ":w.sign"],
+            usageCount: 4,
+            isCompact: true
+        )
+        container.layoutSubtreeIfNeeded()
+
+        XCTAssertFalse(row.aliasBadge.isHidden)
+        XCTAssertEqual(row.aliasBadge.accessibilityValue() as? String, "+2")
+        XCTAssertEqual(row.triggerPill.toolTip, ":w.sig, :w.sign, :w.s")
+        XCTAssertEqual(row.aliasBadge.toolTip, ":w.sig, :w.sign, :w.s")
+        let axLabel = row.accessibilityLabel() ?? ""
+        XCTAssertTrue(axLabel.contains(":w.sig"))
+        XCTAssertTrue(axLabel.contains(":w.sign"))
+        XCTAssertTrue(axLabel.contains(":w.s"))
+        let triggerMinXInRow = row.convert(row.triggerPill.bounds, from: row.triggerPill).minX
+        XCTAssertGreaterThan(triggerMinXInRow, 160, "Compact row must leave room for titleLabel when aliasBadge is visible")
+
+        // Reusing the row for a snippet without aliases hides the badge
+        let plain = SnippetModel(title: "Plain", triggerKeyword: ":plain", replacementText: "Body")
+        row.configure(with: plain, effectiveTrigger: ":plain", effectiveAliases: [], usageCount: 0, isCompact: false)
+        XCTAssertTrue(row.aliasBadge.isHidden)
+        XCTAssertNil(row.aliasBadge.toolTip)
+        XCTAssertEqual(row.triggerPill.toolTip, ":plain")
+
+        // Empty trigger hides the badge
+        let noTrigger = SnippetModel(title: "No Trigger", triggerKeyword: "", replacementText: "Body")
+        row.configure(with: noTrigger, effectiveTrigger: "", effectiveAliases: [":ignored"], usageCount: 0, isCompact: false)
+        XCTAssertTrue(row.aliasBadge.isHidden)
     }
 }

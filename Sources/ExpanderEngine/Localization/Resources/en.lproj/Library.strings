@@ -945,3 +945,4 @@
 "ax.editor.aliases" = "Trigger aliases";
 "ax.announce.editor.aliasRejected" = "Enter a non-empty trigger alias.";
 "ax.announce.editor.aliasRemoved" = "Removed trigger alias %@.";
+"palette.preview.matchedAlias" = "%@ (matched)";

@@ -154,6 +154,14 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         color: DevTypeTheme.textSecondary,
         wrapping: true
     )
+    let triggerAliasesLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        weight: .medium,
+        family: .monospaced,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
     let triggerErrorLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
     private lazy var triggerValidationFeedback = InlineValidationFeedback(
         label: triggerErrorLabel,
@@ -457,6 +465,9 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         effectiveTriggerLabel.translatesAutoresizingMaskIntoConstraints = false
         effectiveTriggerLabel.isHidden = true
 
+        triggerAliasesLabel.translatesAutoresizingMaskIntoConstraints = false
+        triggerAliasesLabel.isHidden = true
+
         triggerErrorLabel.translatesAutoresizingMaskIntoConstraints = false
         triggerErrorLabel.isHidden = true
 
@@ -624,6 +635,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             triggerCaption,
             triggerField,
             effectiveTriggerLabel,
+            triggerAliasesLabel,
             triggerErrorLabel,
             bodyCaption,
             bodyContainer,
@@ -668,6 +680,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             titleField.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             triggerField.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             effectiveTriggerLabel.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            triggerAliasesLabel.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             triggerErrorLabel.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             bodyContainer.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             secretCard.widthAnchor.constraint(equalTo: formStack.widthAnchor),
@@ -933,34 +946,77 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     }
 
     private func updateEffectiveTriggerPreview() {
-        guard let context = baselineContext,
-              let groupID = context.groupID,
-              !context.snippet.isSecret,
-              !context.snippet.isRegexTrigger,
-              !context.snippet.ignoreGroupAffixes else {
+        guard let context = baselineContext else {
             effectiveTriggerLabel.stringValue = ""
             effectiveTriggerLabel.isHidden = true
+            triggerAliasesLabel.stringValue = ""
+            triggerAliasesLabel.isHidden = true
             return
         }
+
         let groups = groupsProvider?() ?? []
         let tree = SnippetGroupTree(groups: groups)
-        let affixes = tree.resolvedAffixes(for: groupID)
-        guard !affixes.prefix.isEmpty || !affixes.suffix.isEmpty else {
-            effectiveTriggerLabel.stringValue = ""
-            effectiveTriggerLabel.isHidden = true
-            return
-        }
+
+        // Effective primary trigger preview (shown only when group affixes compose onto the trigger).
         let rawTrigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
-        guard !rawTrigger.isEmpty else {
+        if let groupID = context.groupID,
+           !context.snippet.isSecret,
+           !context.snippet.isRegexTrigger,
+           !context.snippet.ignoreGroupAffixes,
+           !rawTrigger.isEmpty {
+            let affixes = tree.resolvedAffixes(for: groupID)
+            if !affixes.prefix.isEmpty || !affixes.suffix.isEmpty {
+                var draftSnippet = context.snippet
+                draftSnippet.triggerKeyword = rawTrigger
+                let effective = tree.effectiveTrigger(for: draftSnippet, in: groupID)
+                effectiveTriggerLabel.stringValue = loc.s("groupeditor.affixes.effectivePreview", effective)
+                effectiveTriggerLabel.isHidden = false
+            } else {
+                effectiveTriggerLabel.stringValue = ""
+                effectiveTriggerLabel.isHidden = true
+            }
+        } else {
             effectiveTriggerLabel.stringValue = ""
             effectiveTriggerLabel.isHidden = true
+        }
+
+        // Read-only trigger aliases (resolved through group affixes from baseline snippet so
+        // inline edits that collide with an alias still reveal the conflicting alias).
+        let snippet = context.snippet
+        guard !snippet.triggerKeyword.isEmpty,
+              !snippet.triggerAliases.isEmpty,
+              !snippet.isSecret,
+              snippet.isLiteralTrigger else {
+            triggerAliasesLabel.stringValue = ""
+            triggerAliasesLabel.isHidden = true
             return
         }
-        var draftSnippet = context.snippet
-        draftSnippet.triggerKeyword = rawTrigger
-        let effective = tree.effectiveTrigger(for: draftSnippet, in: groupID)
-        effectiveTriggerLabel.stringValue = loc.s("groupeditor.affixes.effectivePreview", effective)
-        effectiveTriggerLabel.isHidden = false
+
+        let resolvedTriggers: [String]
+        let primaryTrigger: String
+        if let groupID = context.groupID {
+            resolvedTriggers = tree.effectiveTriggers(for: snippet, in: groupID)
+            primaryTrigger = tree.effectiveTrigger(for: snippet, in: groupID)
+        } else {
+            resolvedTriggers = snippet.allTriggers
+            primaryTrigger = snippet.triggerKeyword
+        }
+
+        var seen: Set<String> = [primaryTrigger]
+        var resolvedAliases: [String] = []
+        for trigger in resolvedTriggers {
+            let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            resolvedAliases.append(trimmed)
+        }
+
+        if resolvedAliases.isEmpty {
+            triggerAliasesLabel.stringValue = ""
+            triggerAliasesLabel.isHidden = true
+        } else {
+            triggerAliasesLabel.stringValue = "\(loc.s("ax.editor.aliases")): \(resolvedAliases.joined(separator: ", "))"
+            triggerAliasesLabel.isHidden = false
+        }
     }
 
     private func updateMacroPreview(for text: String) {
