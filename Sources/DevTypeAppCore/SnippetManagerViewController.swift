@@ -172,6 +172,8 @@ final class SnippetManagerViewController:
     // Inline Inspector (third column or adaptive popover below 940pt)
     let inspectorCard = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.05))
     let inspectorPopover = NSPopover()
+    let inspectorPopoverFocusManager = WindowFocusManager()
+    weak var inspectorPopoverReturnResponder: NSResponder?
     lazy var inspectorController = SnippetInspectorPaneController(
         loc: loc,
         accessibilityCoordinator: accessibilityCoordinator
@@ -624,11 +626,10 @@ final class SnippetManagerViewController:
         inspectorController.onDraftStateChanged = { [weak self] in
             guard let self else { return }
             self.updateInspectorToggleAppearance()
-            if self.isInspectorPopoverShown {
-                self.inspectorController.configurePopoverKeyViewLoop()
-            } else {
-                self.rebuildKeyViewLoop()
-            }
+            self.refreshInspectorKeyViewLoop()
+        }
+        inspectorController.onKeyLoopNeedsUpdate = { [weak self] in
+            self?.refreshInspectorKeyViewLoop()
         }
 
         inspectorDockedConstraints = [
@@ -1031,6 +1032,7 @@ final class SnippetManagerViewController:
     }
 
     deinit {
+        inspectorPopoverFocusManager.detach()
         inspectorPopover.delegate = nil
         if inspectorPopover.isShown {
             inspectorPopover.close()
