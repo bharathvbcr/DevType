@@ -872,7 +872,7 @@ public enum SnippetImporter {
             switch self {
             case .pathNotFound(let p): return "Path not found: \(p)"
             case .unrecognizedSource(let p):
-                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType package (.devtype or .devtype.zip), a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings), an Espanso folder or .yml file, a Typinator Sets folder or .tyset/.typinator file, a DevType or Raycast .json file, a .csv file, an Alfred .alfredsnippets archive, or a macOS Text Replacement .plist file."
+                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType package (.devtype or .devtype.zip), a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings) or .textexpander group file, an Espanso folder or .yml file, a Typinator Sets folder or .tyset/.typinator file, a DevType or Raycast .json file, a .csv file, an Alfred .alfredsnippets archive, or a macOS Text Replacement .plist file."
             case .noImportableSnippets(let p):
                 return "No importable snippets were found at: \(p)"
             case .resourceLimitExceeded(.fileCount):
@@ -1174,6 +1174,8 @@ public enum SnippetImporter {
             }
             let ext = url.pathExtension.lowercased()
             switch ext {
+            case "textexpander":
+                return .textExpander
             case "yml", "yaml":
                 return .espanso
             case "tyset", "typinator":
@@ -1220,11 +1222,11 @@ public enum SnippetImporter {
         var foundEspanso = false
         for case let child as URL in enumerator {
             try budget.registerFile(child)
-            if child.lastPathComponent.contains("group_")
-                && child.pathExtension.lowercased() == "xml" {
+            let childExtension = child.pathExtension.lowercased()
+            if (child.lastPathComponent.contains("group_") && childExtension == "xml")
+                || childExtension == "textexpander" {
                 foundTextExpander = true
             }
-            let childExtension = child.pathExtension.lowercased()
             if childExtension == "tyset" || childExtension == "typinator" {
                 foundTypinator = true
             }
@@ -2018,7 +2020,7 @@ public enum SnippetImporter {
 
         switch kind {
         case .textExpander:
-            let result = try TEImporter.importFolder(
+            let result = try TEImporter.importFrom(
                 url,
                 imageStore: imageStore,
                 richTextStore: richTextStore,
