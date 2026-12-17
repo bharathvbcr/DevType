@@ -536,7 +536,12 @@ def _extract_job_if_condition(job_header: str) -> str:
     return ""
 
 
-def _verify_baseline_provenance(repo_root: Path, baseline_rel: str) -> list[str]:
+def _verify_baseline_provenance(
+    repo_root: Path,
+    baseline_rel: str,
+    *,
+    require_full_calibration: bool = False,
+) -> list[str]:
     baseline_path = repo_root / baseline_rel
     if not baseline_path.is_file():
         return [f"CI references missing benchmark baseline: {baseline_rel}"]
@@ -553,6 +558,18 @@ def _verify_baseline_provenance(repo_root: Path, baseline_rel: str) -> list[str]
         errors.append(
             f"{baseline_rel} missing calibration metadata with pure_release=true"
         )
+    elif require_full_calibration:
+        for field in ("git_sha", "xcode_version", "macos_version"):
+            value = calibration.get(field)
+            if (
+                not isinstance(value, str)
+                or not value.strip()
+                or value.strip().lower() == "unknown"
+            ):
+                errors.append(
+                    f"{baseline_rel} missing full calibration provenance field calibration.{field}"
+                )
+
     env_text = str(doc.get("environment", ""))
     for pat in UNMEASURED_PROVENANCE_PATTERNS:
         if pat.search(env_text):
@@ -564,6 +581,10 @@ def _verify_baseline_provenance(repo_root: Path, baseline_rel: str) -> list[str]
         if not isinstance(entry, dict):
             errors.append(f"{baseline_rel}: metric '{metric_id}' must be a JSON object")
             continue
+        if require_full_calibration and entry.get("provisional") is True:
+            errors.append(
+                f"{baseline_rel}: metric '{metric_id}' is still marked provisional: true"
+            )
         provenance = entry.get("provenance")
         if not isinstance(provenance, str) or not provenance.strip():
             errors.append(f"{baseline_rel}: metric '{metric_id}' missing measured provenance")
@@ -578,8 +599,9 @@ def _verify_baseline_provenance(repo_root: Path, baseline_rel: str) -> list[str]
 
 
 def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
-    """Ensure docs/benchmarks/README.md blocking claims match .github/workflows/ci.yml
-    and that referenced baselines carry measured pure-release provenance."""
+    """Ensure docs/benchmarks/README.md blocking and paired-PR claims match
+    .github/workflows/ci.yml and that referenced baselines carry measured pure-release
+    provenance (plus full calibration provenance and zero provisional rows when blocking)."""
     readme_path = repo_root / BENCHMARK_README_REL
     ci_path = repo_root / CI_WORKFLOW_REL
     if not readme_path.is_file() or not ci_path.is_file():
@@ -587,13 +609,26 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
 
     readme_text = readme_path.read_text(encoding="utf-8")
     claims_blocking = bool(re.search(r"\bblocking\b", readme_text, re.IGNORECASE))
-    # Until hosted calibration lands, the page documents the hosted jobs as advisory; CI must
-    # then say the same thing (continue-on-error: true on every benchmark job).
-    claims_advisory = not claims_blocking and bool(
-        re.search(r"\badvisory\b", readme_text, re.IGNORECASE)
-    )
+    claims_advisory = bool(re.search(r"\badvisory\b", readme_text, re.IGNORECASE))
     if not claims_blocking and not claims_advisory:
         return []
+
+    full_is_advisory = (not claims_blocking and claims_advisory) or bool(
+        re.search(
+            r"Full\s+`?main`?\s*&\s*release\s+gate\s*\([^)]*\badvisory\b",
+            readme_text,
+            re.IGNORECASE,
+        )
+    )
+    pr_is_blocking = claims_blocking
+    full_is_blocking = claims_blocking and not full_is_advisory
+    claims_paired_pr = bool(
+        re.search(
+            r"--compare-base-ref|\bpaired\s+base-(?:vs|versus)-head\b",
+            readme_text,
+            re.IGNORECASE,
+        )
+    )
 
     ci_text = ci_path.read_text(encoding="utf-8")
     jobs = _parse_workflow_jobs(ci_text)
@@ -609,7 +644,7 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
         )
         return errors
 
-    if claims_advisory:
+    if not pr_is_blocking and full_is_advisory:
         referenced_advisory: set[str] = set()
         for job_name, info in sorted(benchmark_jobs.items()):
             if not re.search(r"^\s*continue-on-error:\s*true\b", info["header"], re.MULTILINE):
@@ -627,24 +662,54 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
         return errors
 
     has_unlabeled_pr_job = False
+    has_paired_pr_job = False
     has_full_main_and_release_job = False
     referenced_baselines: set[str] = set()
 
     for job_name, info in sorted(benchmark_jobs.items()):
         header = info["header"]
         body = info["body"]
-        if re.search(r"^\s*continue-on-error:\s*true\b", body, re.MULTILINE):
-            errors.append(
-                f"{CI_WORKFLOW_REL} job '{job_name}' sets continue-on-error: true, "
-                f"contradicting blocking enforcement in {BENCHMARK_README_REL}"
-            )
+        has_coe = bool(re.search(r"^\s*continue-on-error:\s*true\b", body, re.MULTILINE))
+        has_header_coe = bool(re.search(r"^\s*continue-on-error:\s*true\b", header, re.MULTILINE))
         if_cond = _extract_job_if_condition(header)
         is_pr_job = "pull_request" in if_cond
         gates_on_label = "labels" in if_cond or "run-benchmarks" in if_cond
+        is_full_job = "refs/heads/main" in if_cond and "workflow_call" in if_cond
+        uses_paired_base = "--compare-base-ref" in body
+
         if is_pr_job and not gates_on_label:
             has_unlabeled_pr_job = True
-        if "refs/heads/main" in if_cond and "workflow_call" in if_cond:
+            if has_coe:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' sets continue-on-error: true, "
+                    f"contradicting blocking enforcement in {BENCHMARK_README_REL}"
+                )
+            if uses_paired_base:
+                has_paired_pr_job = True
+        elif is_full_job:
             has_full_main_and_release_job = True
+            if uses_paired_base:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' must not pass --compare-base-ref "
+                    f"on main pushes or workflow_call releases"
+                )
+            if full_is_blocking and has_coe:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' sets continue-on-error: true, "
+                    f"contradicting blocking enforcement in {BENCHMARK_README_REL}"
+                )
+            elif full_is_advisory and not has_header_coe:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' lacks continue-on-error: true, "
+                    f"contradicting the advisory status documented in {BENCHMARK_README_REL}"
+                )
+        else:
+            if full_is_blocking and has_coe:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' sets continue-on-error: true, "
+                    f"contradicting blocking enforcement in {BENCHMARK_README_REL}"
+                )
+
         for match in re.finditer(r"--baseline\s+([^\s'\"\\]+)", body):
             referenced_baselines.add(match.group(1))
 
@@ -653,18 +718,35 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
             f"{CI_WORKFLOW_REL} has no blocking pull_request benchmark job without an opt-in "
             f"label gate, contradicting {BENCHMARK_README_REL}"
         )
+    if claims_paired_pr and not has_paired_pr_job:
+        errors.append(
+            f"{CI_WORKFLOW_REL} pull_request benchmark job lacks --compare-base-ref, "
+            f"contradicting paired PR comparison documented in {BENCHMARK_README_REL}"
+        )
     if not has_full_main_and_release_job:
         errors.append(
-            f"{CI_WORKFLOW_REL} has no blocking full benchmark job covering main pushes and "
+            f"{CI_WORKFLOW_REL} has no full benchmark job covering main pushes and "
             f"workflow_call, contradicting {BENCHMARK_README_REL}"
         )
 
     for baseline_rel in sorted(referenced_baselines):
-        errors.extend(_verify_baseline_provenance(repo_root, baseline_rel))
+        errors.extend(
+            _verify_baseline_provenance(
+                repo_root,
+                baseline_rel,
+                require_full_calibration=full_is_blocking,
+            )
+        )
 
     release_baseline_rel = "docs/benchmarks/release-baseline.json"
     if (repo_root / release_baseline_rel).is_file():
-        errors.extend(_verify_baseline_provenance(repo_root, release_baseline_rel))
+        errors.extend(
+            _verify_baseline_provenance(
+                repo_root,
+                release_baseline_rel,
+                require_full_calibration=full_is_blocking,
+            )
+        )
 
     return errors
 
