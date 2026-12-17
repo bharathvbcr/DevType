@@ -5,6 +5,56 @@ import UniformTypeIdentifiers
 extension SnippetEditorController {
     @objc func saveTapped() {
         guard !isSaving else { return }
+        let replacement = replacementView.string
+        let aiTransformKind = selectedAITransformKind
+        let isBuiltInAI = aiTransformKind != nil && aiTransformKind != .custom
+        let isCustomAI = aiTransformKind == .custom
+        let isRTFD = isRichTextMode && !isBuiltInAI && !isCustomAI && !hasImage
+        let triggerEvaluation = evaluateTriggerAuthoring()
+
+        let needsRTFDConversionConfirmation = !didConfirmRTFDFormatConversion
+            && existing?.isRTFDFormatted == true
+            && !isRTFD
+            && !isBuiltInAI
+            && !isCustomAI
+            && !hasImage
+        if needsRTFDConversionConfirmation {
+            var previewState = formState
+            previewState.reduce(
+                .submitAttempted(
+                    triggerValidation: triggerEvaluation.validation,
+                    hasImage: hasImage,
+                    replacement: replacement,
+                    aiTransformKind: aiTransformKind
+                ),
+                loc: loc
+            )
+            if previewState.isSaving {
+                let targetFormatName = loc.s(plainChip.isOn ? "editor.plainText" : "editor.richtext.format.markdown")
+                DevTypeAlert.present(
+                    title: loc.s("editor.richtext.confirmConvert.title"),
+                    message: loc.s("editor.richtext.confirmConvert.message", targetFormatName),
+                    style: .warning,
+                    buttons: [
+                        loc.s("editor.richtext.confirmConvert.confirm"),
+                        loc.s("common.cancel")
+                    ],
+                    destructiveFirstButton: true,
+                    window: view.window
+                ) { [weak self] index in
+                    guard let self, index == 0 else { return }
+                    self.didConfirmRTFDFormatConversion = true
+                    self.commitSave()
+                }
+                return
+            }
+        }
+
+        commitSave()
+    }
+
+    private func commitSave() {
+        guard !isSaving else { return }
         let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
         let replacement = replacementView.string
         let aiTransformKind = selectedAITransformKind
@@ -131,10 +181,12 @@ extension SnippetEditorController {
             switch outcome {
             case .committed:
                 self.commitPendingScriptApprovalIfNeeded(for: snippet)
+                self.clearRichTextSessionSnapshot()
                 self.dispatch(.saveCompleted)
                 self.onDismiss()
             case .committedWithWarning:
                 self.commitPendingScriptApprovalIfNeeded(for: snippet)
+                self.clearRichTextSessionSnapshot()
                 self.dispatch(.saveCompleted)
                 DevTypeAlert.present(
                     title: self.loc.s("editor.transaction.commitWarning.title"),

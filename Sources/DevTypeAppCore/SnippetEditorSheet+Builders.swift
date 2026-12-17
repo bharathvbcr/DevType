@@ -526,12 +526,22 @@ extension SnippetEditorController {
         let rtHeight = rtBar.heightAnchor.constraint(equalToConstant: 0)
         richTextBarHeightConstraint = rtHeight
 
+        let rtBanner = makeRichTextBanner()
+        let rtBannerRule = DevTypeTheme.makeHairline()
+        rtBannerRule.isHidden = true
+        richTextBanner = rtBanner
+        richTextBannerRule = rtBannerRule
+        let rtBannerHeight = rtBanner.heightAnchor.constraint(equalToConstant: 0)
+        richTextBannerHeightConstraint = rtBannerHeight
+
         configureMarkdownPreview()
 
         container.addSubview(mdBar)
         container.addSubview(mdRule)
         container.addSubview(rtBar)
         container.addSubview(rtRule)
+        container.addSubview(rtBanner)
+        container.addSubview(rtBannerRule)
         container.addSubview(scroll)
         container.addSubview(markdownPreviewView)
         container.addSubview(toolbarRule)
@@ -560,7 +570,16 @@ extension SnippetEditorController {
             rtRule.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
             rtRule.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
 
-            scroll.topAnchor.constraint(equalTo: rtRule.bottomAnchor, constant: 3),
+            rtBanner.topAnchor.constraint(equalTo: rtRule.bottomAnchor),
+            rtBanner.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            rtBanner.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            rtBannerHeight,
+
+            rtBannerRule.topAnchor.constraint(equalTo: rtBanner.bottomAnchor),
+            rtBannerRule.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+            rtBannerRule.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+
+            scroll.topAnchor.constraint(equalTo: rtBannerRule.bottomAnchor, constant: 3),
             scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
             scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4),
             scroll.bottomAnchor.constraint(equalTo: toolbarRule.topAnchor, constant: -2),

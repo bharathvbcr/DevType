@@ -719,6 +719,12 @@ struct ModalSheetKeyboardPolicy: Equatable {
     }
 }
 
+enum RichTextFormattingCommand: Equatable {
+    case bold
+    case italic
+    case underline
+}
+
 /// Multi-line form `NSTextView` that traverses the window's key-view loop on Tab / Shift-Tab,
 /// inserts a literal tab on Option-Tab (when editable), and defers to active IME marked text.
 class FormMultilineTextView: NSTextView {
@@ -735,6 +741,38 @@ class FormMultilineTextView: NSTextView {
     /// Optional hook invoked when `isRichText` is enabled and the user pastes or drops content
     /// onto the text view. Return `true` when the hook handled or rejected the pasteboard payload.
     var onValidatedRichTextPaste: ((NSPasteboard, NSRange) -> Bool)?
+
+    /// Optional hook invoked when `isRichText` and `isEditable` are enabled and the user presses
+    /// a formatting key equivalent (`⌘B`, `⌘I`, `⌘U`). Return `true` when handled.
+    var onRichTextFormattingKeyEquivalent: ((RichTextFormattingCommand) -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if isRichText,
+           isEditable,
+           (window == nil || window?.firstResponder === self),
+           let onRichTextFormattingKeyEquivalent,
+           let command = Self.richTextFormattingCommand(for: event),
+           onRichTextFormattingKeyEquivalent(command) {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    static func richTextFormattingCommand(for event: NSEvent) -> RichTextFormattingCommand? {
+        guard event.type == .keyDown else { return nil }
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard modifiers == .command else { return nil }
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "b":
+            return .bold
+        case "i":
+            return .italic
+        case "u":
+            return .underline
+        default:
+            return nil
+        }
+    }
 
     override func paste(_ sender: Any?) {
         if isRichText,
