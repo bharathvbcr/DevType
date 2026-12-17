@@ -889,6 +889,7 @@
 "inspector.readonly.secret" = "비밀 스니펫은 마스킹되어 있으며 보안 창에서 관리됩니다.";
 "inspector.readonly.image" = "이미지 첨부는 여기에서 읽기 전용입니다. 고급 편집기에서 이미지를 변경하거나 제거하세요.";
 "inspector.readonly.markdown" = "서식이 있는 Markdown 스니펫은 인스펙터에서 읽기 전용입니다. 고급 편집기에서 서식을 편집하세요.";
+"inspector.readonly.richText" = "리치 텍스트 스니펫은 인스펙터에서 읽기 전용입니다. 고급 편집기에서 서식을 편집하세요.";
 "inspector.readonly.fillIns" = "입력 필드가 포함된 스니펫은 여기에서 읽기 전용입니다. 고급 편집기에서 편집하세요.";
 "inspector.readonly.regexTrigger" = "정규식 트리거는 여기에서 읽기 전용입니다. 고급 편집기에서 패턴을 편집하세요.";
 "inspector.readonly.parameterizedTrigger" = "매개변수 트리거는 여기에서 읽기 전용입니다. 고급 편집기에서 자리 표시자를 편집하세요.";

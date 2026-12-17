@@ -100,11 +100,13 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
 
     private let loc: LocalizationManager
     private let accessibilityCoordinator: SnippetManagerAccessibilityCoordinator
+    private let richTextStore: RichTextDocumentStore
     private(set) var baselineContext: Context?
     private(set) var editability: SnippetInspectorEditability = .editable
     private(set) var hasExternalConflict = false
     private var isApplyingModel = false
     private var currentImagePath: String = ""
+    private var rtfdMaterializationObserver: NSObjectProtocol?
 
     // MARK: - Views
 
@@ -234,6 +236,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         return currentDraft.hasChanges(comparedTo: baseline)
     }
 
+    var isShowingReadOnlyBanner: Bool { !readOnlyBanner.isHidden }
     var isShowingSecretPlaceholder: Bool { !secretCard.isHidden }
     var isShowingImagePreview: Bool { !imageCard.isHidden }
 
@@ -261,12 +264,14 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     init(
         loc: LocalizationManager = .shared,
         speechController: VoiceSpeechController = .shared,
-        accessibilityCoordinator: SnippetManagerAccessibilityCoordinator? = nil
+        accessibilityCoordinator: SnippetManagerAccessibilityCoordinator? = nil,
+        richTextStore: RichTextDocumentStore = .shared
     ) {
         self.loc = loc
         // Resolved here: a default argument runs in a nonisolated context and cannot call the
         // coordinator's main-actor initializer.
         self.accessibilityCoordinator = accessibilityCoordinator ?? SnippetManagerAccessibilityCoordinator()
+        self.richTextStore = richTextStore
         self.externalConflictBanner = InspectorConflictBannerView(loc: loc)
         self.speechControlBar = InlineSpeechControlBar(
             compact: false,
@@ -282,6 +287,12 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let rtfdMaterializationObserver {
+            NotificationCenter.default.removeObserver(rtfdMaterializationObserver)
+        }
+    }
 
     override func loadView() {
         let root = ThemedSurfaceView(background: { .clear })
@@ -313,6 +324,21 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         }
         speechSession.onPlaybackStateChanged = { [weak self] state in
             self?.followAlongLabel.isHidden = !state.isActive
+        }
+        if rtfdMaterializationObserver == nil {
+            rtfdMaterializationObserver = NotificationCenter.default.addObserver(
+                forName: RichTextDocumentStore.didMaterializePackageNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let self,
+                      let snippet = self.baselineContext?.snippet,
+                      snippet.isRTFDFormatted,
+                      let path = notification.userInfo?["path"] as? String,
+                      path == snippet.rtfdPath,
+                      let loaded = self.richTextStore.loadAttributedString(path: path) else { return }
+                self.applyMaterializedRTFDDocument(loaded, fallbackText: snippet.replacementText)
+            }
         }
         display(.empty)
     }
@@ -713,6 +739,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             hasExternalConflict = false
             setExternalConflictBannerVisible(false)
             currentImagePath = ""
+            applyPlainTextBody("")
             effectiveTriggerLabel.stringValue = ""
             effectiveTriggerLabel.isHidden = true
             contentScroll.isHidden = true
@@ -726,6 +753,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             hasExternalConflict = false
             setExternalConflictBannerVisible(false)
             currentImagePath = ""
+            applyPlainTextBody("")
             effectiveTriggerLabel.stringValue = ""
             effectiveTriggerLabel.isHidden = true
             contentScroll.isHidden = true
@@ -878,7 +906,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             macroPreviewHeaderRow.isHidden = true
             macroPreviewCard.isHidden = true
             macroPreviewTextView.string = ""
-            bodyTextView.string = ""
+            applyPlainTextBody("")
             bodyTextView.isEditable = false
             secretMaskLabel.stringValue = snippet.maskedReplacement
             secretNoticeLabel.stringValue = loc.s("search.preview.secretNotice")
@@ -891,9 +919,26 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             macroPreviewHeaderRow.isHidden = true
             macroPreviewCard.isHidden = true
             macroPreviewTextView.string = ""
-            bodyTextView.string = ""
+            applyPlainTextBody("")
             bodyTextView.isEditable = false
             loadImagePreview(for: snippet.imagePath)
+        } else if snippet.isRTFDFormatted {
+            currentImagePath = ""
+            secretCard.isHidden = true
+            imageCard.isHidden = true
+            bodyContainer.isHidden = false
+            macroPreviewHeaderRow.isHidden = false
+            macroPreviewCard.isHidden = false
+            bodyTextView.isEditable = editability.isEditable
+            if let loaded = richTextStore.loadAttributedString(path: snippet.rtfdPath) {
+                applyRichTextBody(loaded)
+                let previewSource = RTFDRichTextCompiler.plainTextFallback(from: loaded)
+                updateMacroPreview(for: previewSource.isEmpty ? snippet.replacementText : previewSource)
+            } else {
+                applyPlainTextBody(snippet.replacementText)
+                updateMacroPreview(for: snippet.replacementText)
+            }
+            bodyUndoManager.removeAllActions()
         } else {
             currentImagePath = ""
             secretCard.isHidden = true
@@ -901,13 +946,45 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             bodyContainer.isHidden = false
             macroPreviewHeaderRow.isHidden = false
             macroPreviewCard.isHidden = false
-            bodyTextView.string = snippet.replacementText
+            applyPlainTextBody(snippet.replacementText)
             bodyTextView.isEditable = editability.isEditable
             bodyUndoManager.removeAllActions()
             updateMacroPreview(for: snippet.replacementText)
         }
 
         updateDirtyAndValidationUI()
+    }
+
+    private func applyRichTextBody(_ attributedString: NSAttributedString) {
+        bodyTextView.isRichText = true
+        bodyTextView.textStorage?.setAttributedString(attributedString)
+    }
+
+    private func applyPlainTextBody(_ text: String) {
+        let plainFont = DevTypeTheme.mono(.callout)
+        let plainColor = DevTypeTheme.textPrimary
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: plainFont,
+            .foregroundColor: plainColor
+        ]
+        bodyTextView.isRichText = false
+        bodyTextView.font = plainFont
+        bodyTextView.textColor = plainColor
+        bodyTextView.typingAttributes = attributes
+        if let storage = bodyTextView.textStorage {
+            storage.setAttributedString(NSAttributedString(string: text, attributes: attributes))
+        } else {
+            bodyTextView.string = text
+        }
+    }
+
+    private func applyMaterializedRTFDDocument(_ document: NSAttributedString, fallbackText: String) {
+        isApplyingModel = true
+        defer { isApplyingModel = false }
+        applyRichTextBody(document)
+        bodyUndoManager.removeAllActions()
+        let previewSource = RTFDRichTextCompiler.plainTextFallback(from: document)
+        updateMacroPreview(for: previewSource.isEmpty ? fallbackText : previewSource)
     }
 
     private func loadImagePreview(for path: String) {
