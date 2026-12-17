@@ -92,7 +92,7 @@ jobs:
       (needs.resource-soak.result == 'success' || needs.resource-soak.result == 'skipped') &&
       (needs.ai-eval.result == 'success' || needs.ai-eval.result == 'skipped')
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -143,6 +143,35 @@ jobs:
         # a v0.1.6 publish after that suite had already passed. Fixtures are
         # the remaining publication-specific gate.
         run: ./Scripts/ci-release-fixtures.sh
+
+      - name: Run mandatory full-tier release benchmarks
+        # Mandatory on every tagged release without continue-on-error fallback:
+        # fails before signing or uploading if any suite fails or omits metrics.
+        run: >-
+          python3 ./Scripts/run-benchmark-gate.py
+          --tier full
+          --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --output .build/benchmark-report.json
+          --strict-new
+          --max-retries 1
+          --markdown-summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Emit and verify release claims contract
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp .build/benchmark-report.json dist/benchmark-report.json
+          python3 ./Scripts/emit-devtype-claims.py \
+            --require-report \
+            --report .build/benchmark-report.json \
+            --tag "${GITHUB_REF_NAME}" \
+            --commit "${GITHUB_SHA}" \
+            --output dist/devtype-claims.json
+          python3 ./Scripts/verify-doc-claims.py \
+            --release-tag "${GITHUB_REF_NAME}" \
+            --claims-path dist/devtype-claims.json \
+            --report-path dist/benchmark-report.json \
+            --expected-commit "${GITHUB_SHA}"
 
       - name: Configure signing keychain and notary profile
         env:
@@ -232,17 +261,13 @@ jobs:
           AI_EVAL_RESULT: ${{ needs.ai-eval.result }}
         run: |
           ./Scripts/release.sh
-          cp docs/benchmarks/devtype-claims.json dist/devtype-claims.json
           cp docs/capabilities.json dist/devtype-capabilities.json
           (
             cd dist
             shasum -a 256 devtype-claims.json > devtype-claims.json.sha256
             shasum -a 256 devtype-capabilities.json > devtype-capabilities.json.sha256
+            shasum -a 256 benchmark-report.json > benchmark-report.json.sha256
           )
-          if [[ -f .build/benchmark-report.json ]]; then
-            cp .build/benchmark-report.json dist/benchmark-report.json
-            (cd dist && shasum -a 256 benchmark-report.json > benchmark-report.json.sha256)
-          fi
           if [[ "${BASELINE_BENCH_RESULT}" == "success" ]]; then
             cp benchmark-artifacts/macos-text-replacement-baseline.json dist/macos-text-replacement-baseline.json
           fi
@@ -255,22 +280,20 @@ jobs:
 
       - name: Collect provenance subjects
         id: provenance-subjects
-        # Every published asset is attested. The baseline JSON, soak report, benchmark
-        # report and AI eval scorecard exist only when their jobs produced them, so the
-        # list is built from what is on disk.
+        # Every published asset is attested. The DMG, claims contract, capabilities
+        # manifest, benchmark report, and their SHA-256 files are always produced;
+        # the optional self-hosted artifacts exist only when their jobs ran.
         run: |
           {
             echo "paths<<DEVTYPE_SUBJECTS"
             echo "dist/DevType-*.dmg"
             echo "dist/DevType-*.dmg.sha256"
-            echo "docs/benchmarks/devtype-claims.json"
+            echo "dist/devtype-claims.json"
             echo "dist/devtype-claims.json.sha256"
             echo "dist/devtype-capabilities.json"
             echo "dist/devtype-capabilities.json.sha256"
-            if [[ -f dist/benchmark-report.json ]]; then
-              echo "dist/benchmark-report.json"
-              echo "dist/benchmark-report.json.sha256"
-            fi
+            echo "dist/benchmark-report.json"
+            echo "dist/benchmark-report.json.sha256"
             if [[ -f dist/macos-text-replacement-baseline.json ]]; then
               echo "dist/macos-text-replacement-baseline.json"
             fi
@@ -293,6 +316,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: ./Scripts/publish-release.sh "${GITHUB_REF_NAME}" dist
+
+      - name: Upload verified release contracts artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-contracts
+          path: |
+            dist/devtype-claims.json
+            dist/devtype-capabilities.json
+            dist/benchmark-report.json
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Update Homebrew Cask
         # Advisory: the release is already public when this runs. A refused write to main
@@ -407,19 +441,30 @@ jobs:
           python3 ./Scripts/verify-doc-claims.py
           python3 ./Scripts/sync-portfolio-contracts.py --dry-run
 
+      - name: Download verified release contracts artifact
+        if: github.ref_type == 'tag'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-contracts
+          path: release-contracts
+
       - name: Open or update Portfolio-VBCR contract-sync PR
         # Advisory post-release automation. PORTFOLIO_SYNC_TOKEN is a fine-grained token
         # limited to Portfolio-VBCR with Contents: write and Pull requests: write. The script
         # only pushes a chore/sync-devtype-contracts-<tag> branch and opens a PR (never
         # auto-merged), but Contents: write would also let the token push to Portfolio-VBCR's
-        # main, so that branch must stay protected (PRs required). A claims tag that differs
-        # from the release tag cannot reach this job: release-preflight.sh runs
-        # verify-doc-claims.py --release-tag and fails the release job first. Missing token
-        # or upstream refusal must not turn an already-published release red.
+        # main, so that branch must stay protected (PRs required). The release-generated
+        # devtype-claims.json is downloaded from the release job artifact and verified
+        # against benchmark-report.json and GITHUB_SHA. Missing token or upstream refusal
+        # must not turn an already-published release red.
         if: github.ref_type == 'tag'
         continue-on-error: true
         env:
           PORTFOLIO_SYNC_TOKEN: ${{ secrets.PORTFOLIO_SYNC_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          python3 ./Scripts/sync-portfolio-contracts.py --release-tag "${RELEASE_TAG}"
+          python3 ./Scripts/sync-portfolio-contracts.py \
+            --release-tag "${RELEASE_TAG}" \
+            --claims-path release-contracts/devtype-claims.json \
+            --report-path release-contracts/benchmark-report.json \
+            --expected-commit "${GITHUB_SHA}"

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
@@ -111,7 +112,13 @@ def compile_retired_patterns(entries: list[dict]) -> list[tuple[re.Pattern[str],
     return compiled
 
 
-def validate_claims_schema(claims: dict, release_tag: str | None = None) -> list[str]:
+def validate_claims_schema(
+    claims: dict,
+    release_tag: str | None = None,
+    *,
+    expected_commit: str | None = None,
+    report_path: Path | None = None,
+) -> list[str]:
     emitter = load_emitter_module()
     expected_schema = emitter.SCHEMA_VERSION
     required_domains = emitter.REQUIRED_MEASUREMENT_DOMAINS
@@ -139,6 +146,8 @@ def validate_claims_schema(claims: dict, release_tag: str | None = None) -> list
     commit = claims.get("commit")
     if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{7,40}", commit):
         errors.append(f"commit must be a valid hex SHA (got {commit!r})")
+    elif expected_commit is not None and commit != expected_commit:
+        errors.append(f"commit '{commit}' does not match expected commit '{expected_commit}'")
 
     caps = claims.get("capabilities")
     if not isinstance(caps, dict):
@@ -234,6 +243,19 @@ def validate_claims_schema(claims: dict, release_tag: str | None = None) -> list
             prov_sha = provenance.get("gitSha")
             if not isinstance(prov_sha, str) or not re.fullmatch(r"[0-9a-f]{7,40}", prov_sha):
                 errors.append(f"benchmarks.provenance.gitSha must be a valid hex SHA (got {prov_sha!r})")
+            else:
+                if expected_commit is not None and prov_sha != expected_commit:
+                    errors.append(
+                        f"benchmarks.provenance.gitSha '{prov_sha}' does not match expected commit '{expected_commit}'"
+                    )
+                if (
+                    (expected_commit is not None or report_path is not None)
+                    and isinstance(commit, str)
+                    and prov_sha != commit
+                ):
+                    errors.append(
+                        f"benchmarks.provenance.gitSha '{prov_sha}' does not match claims commit '{commit}'"
+                    )
             exec_tests = provenance.get("executedTests")
             if not isinstance(exec_tests, int) or isinstance(exec_tests, bool) or exec_tests <= 0:
                 errors.append(
@@ -258,6 +280,57 @@ def validate_claims_schema(claims: dict, release_tag: str | None = None) -> list
                 errors.append(
                     f"benchmarks.provenance.recordedAt must be an ISO-8601 UTC timestamp (got {recorded_at!r})"
                 )
+
+            if report_path is not None:
+                if not report_path.is_file():
+                    errors.append(f"missing benchmark report: {report_path}")
+                else:
+                    report_bytes = report_path.read_bytes()
+                    if not report_bytes:
+                        errors.append(f"benchmark report is empty: {report_path}")
+                    else:
+                        actual_report_sha = hashlib.sha256(report_bytes).hexdigest()
+                        if isinstance(report_sha, str) and report_sha != actual_report_sha:
+                            errors.append(
+                                f"benchmarks.provenance.reportSha256 '{report_sha}' does not match "
+                                f"SHA-256 of {report_path} ('{actual_report_sha}')"
+                            )
+                        try:
+                            report_doc = json.loads(report_bytes.decode("utf-8"))
+                        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                            errors.append(f"invalid JSON in benchmark report {report_path}: {exc}")
+                        else:
+                            if not isinstance(report_doc, dict):
+                                errors.append(f"benchmark report {report_path} must be a JSON object")
+                            else:
+                                if report_doc.get("configuration") != "release":
+                                    errors.append(
+                                        f"benchmark report {report_path} configuration must be 'release' "
+                                        f"(got {report_doc.get('configuration')!r})"
+                                    )
+                                report_git_sha = report_doc.get("git_sha")
+                                if not isinstance(report_git_sha, str) or not re.fullmatch(
+                                    r"[0-9a-f]{7,40}", report_git_sha
+                                ):
+                                    errors.append(
+                                        f"benchmark report {report_path} has invalid git_sha: {report_git_sha!r}"
+                                    )
+                                else:
+                                    if isinstance(prov_sha, str) and report_git_sha != prov_sha:
+                                        errors.append(
+                                            f"benchmark report git_sha '{report_git_sha}' does not match "
+                                            f"benchmarks.provenance.gitSha '{prov_sha}'"
+                                        )
+                                    if expected_commit is not None and report_git_sha != expected_commit:
+                                        errors.append(
+                                            f"benchmark report git_sha '{report_git_sha}' does not match "
+                                            f"expected commit '{expected_commit}'"
+                                        )
+                                report_metrics = report_doc.get("metrics")
+                                if not isinstance(report_metrics, dict) or not report_metrics:
+                                    errors.append(
+                                        f"benchmark report {report_path} must contain a non-empty 'metrics' object"
+                                    )
 
     return errors
 
@@ -346,7 +419,13 @@ def parse_expected_benchmark_suites(run_benchmarks_path: Path) -> set[str]:
     return suites
 
 
-def verify_benchmark_parity(repo_root: Path, claims: dict) -> list[str]:
+def verify_benchmark_parity(
+    repo_root: Path,
+    claims: dict,
+    *,
+    allow_provisional: bool = True,
+    claims_label: str | Path = CLAIMS_REL,
+) -> list[str]:
     """Enforce required-suite parity against Scripts/run-benchmarks.sh and exact metric-key parity
     against docs/benchmarks/release-baseline.json when those repository files are present."""
     errors: list[str] = []
@@ -357,8 +436,9 @@ def verify_benchmark_parity(repo_root: Path, claims: dict) -> list[str]:
     if not isinstance(metrics, dict):
         return errors
 
-    # Release-baseline rows marked "provisional" have no recorded measurement yet, so the
-    # published claims are not required to carry them (or a suite with only such rows).
+    # Release-baseline rows marked "provisional" are exempted only outside release verification
+    # mode (e.g. hygiene checks on committed docs/benchmarks/devtype-claims.json). Release
+    # verification requires every baseline metric and suite to be measured.
     baseline_doc: dict | None = None
     baseline_path = repo_root / RELEASE_BASELINE_REL
     if baseline_path.is_file():
@@ -370,7 +450,7 @@ def verify_benchmark_parity(repo_root: Path, claims: dict) -> list[str]:
     provisional_keys: set[str] = set()
     provisional_only_suites: set[str] = set()
     baseline_rows = baseline_doc.get("metrics") if isinstance(baseline_doc, dict) else None
-    if isinstance(baseline_rows, dict):
+    if allow_provisional and isinstance(baseline_rows, dict):
         measured_suites: set[str] = set()
         provisional_suites: set[str] = set()
         for key, row in baseline_rows.items():
@@ -396,7 +476,7 @@ def verify_benchmark_parity(repo_root: Path, claims: dict) -> list[str]:
         missing_metric_suites = sorted(expected_suites - metric_suites)
         if missing_metric_suites:
             errors.append(
-                f"{CLAIMS_REL} benchmarks.metrics is missing required suite(s) from {RUN_BENCHMARKS_REL}: "
+                f"{claims_label} benchmarks.metrics is missing required suite(s) from {RUN_BENCHMARKS_REL}: "
                 f"{', '.join(missing_metric_suites)}"
             )
         provenance = benchmarks.get("provenance")
@@ -405,7 +485,7 @@ def verify_benchmark_parity(repo_root: Path, claims: dict) -> list[str]:
             missing_prov_suites = sorted(expected_suites - prov_suites)
             if missing_prov_suites:
                 errors.append(
-                    f"{CLAIMS_REL} benchmarks.provenance.suites is missing required suite(s) from "
+                    f"{claims_label} benchmarks.provenance.suites is missing required suite(s) from "
                     f"{RUN_BENCHMARKS_REL}: {', '.join(missing_prov_suites)}"
                 )
 
@@ -420,12 +500,12 @@ def verify_benchmark_parity(repo_root: Path, claims: dict) -> list[str]:
             extra_keys = sorted(actual_keys - expected_keys)
             if missing_keys:
                 errors.append(
-                    f"{CLAIMS_REL} benchmarks.metrics is missing baseline key(s) from {RELEASE_BASELINE_REL}: "
+                    f"{claims_label} benchmarks.metrics is missing baseline key(s) from {RELEASE_BASELINE_REL}: "
                     f"{', '.join(missing_keys)}"
                 )
             if extra_keys:
                 errors.append(
-                    f"{CLAIMS_REL} benchmarks.metrics has unexpected key(s) absent from {RELEASE_BASELINE_REL}: "
+                    f"{claims_label} benchmarks.metrics has unexpected key(s) absent from {RELEASE_BASELINE_REL}: "
                     f"{', '.join(extra_keys)}"
                 )
 
@@ -669,25 +749,57 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
     return errors
 
 
-def verify_repo(repo_root: Path, release_tag: str | None = None) -> list[str]:
+def verify_repo(
+    repo_root: Path,
+    release_tag: str | None = None,
+    *,
+    claims_path: Path | None = None,
+    report_path: Path | None = None,
+    expected_commit: str | None = None,
+) -> list[str]:
     errors: list[str] = []
-    claims_path = repo_root / CLAIMS_REL
-    if not claims_path.is_file():
-        errors.append(f"missing claims contract: {CLAIMS_REL}")
+    if claims_path is not None:
+        resolved_claims = claims_path if claims_path.is_absolute() else (repo_root / claims_path)
+        claims_label: str | Path = claims_path
+    else:
+        resolved_claims = repo_root / CLAIMS_REL
+        claims_label = CLAIMS_REL
+
+    resolved_report: Path | None = None
+    if report_path is not None:
+        resolved_report = report_path if report_path.is_absolute() else (repo_root / report_path)
+
+    if not resolved_claims.is_file():
+        errors.append(f"missing claims contract: {claims_label}")
         return errors
 
     try:
-        claims = json.loads(claims_path.read_text(encoding="utf-8"))
+        claims = json.loads(resolved_claims.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        errors.append(f"invalid JSON in {CLAIMS_REL}: {exc}")
+        errors.append(f"invalid JSON in {claims_label}: {exc}")
         return errors
 
     if not isinstance(claims, dict):
-        errors.append(f"{CLAIMS_REL} top-level value must be a JSON object")
+        errors.append(f"{claims_label} top-level value must be a JSON object")
         return errors
 
-    errors.extend(validate_claims_schema(claims, release_tag=release_tag))
-    errors.extend(verify_benchmark_parity(repo_root, claims))
+    release_verification = resolved_report is not None or expected_commit is not None
+    errors.extend(
+        validate_claims_schema(
+            claims,
+            release_tag=release_tag,
+            expected_commit=expected_commit,
+            report_path=resolved_report,
+        )
+    )
+    errors.extend(
+        verify_benchmark_parity(
+            repo_root,
+            claims,
+            allow_provisional=not release_verification,
+            claims_label=claims_label,
+        )
+    )
     errors.extend(verify_requires_model_parity(repo_root, claims))
     errors.extend(verify_capabilities_agreement(repo_root, claims))
     errors.extend(verify_docs(repo_root, claims=claims))
@@ -699,16 +811,43 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify DevType doc claims and devtype-claims.json")
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--release-tag", default=None, help="Require devtype-claims.json to match this tag")
+    parser.add_argument(
+        "--claims-path",
+        type=Path,
+        default=None,
+        help="Path to devtype-claims.json to verify (defaults to <repo-root>/docs/benchmarks/devtype-claims.json)",
+    )
+    parser.add_argument(
+        "--report-path",
+        type=Path,
+        default=None,
+        help="Path to benchmark-report.json to verify reportSha256, git_sha, and full release metric parity",
+    )
+    parser.add_argument(
+        "--expected-commit",
+        default=None,
+        help="Require claims commit and benchmarks.provenance.gitSha to match this exact git SHA",
+    )
     args = parser.parse_args(argv)
 
-    errors = verify_repo(args.repo_root.resolve(), release_tag=args.release_tag)
+    claims_path = args.claims_path.resolve() if args.claims_path is not None else None
+    report_path = args.report_path.resolve() if args.report_path is not None else None
+
+    errors = verify_repo(
+        args.repo_root.resolve(),
+        release_tag=args.release_tag,
+        claims_path=claims_path,
+        report_path=report_path,
+        expected_commit=args.expected_commit,
+    )
     if errors:
         for err in errors:
             print(f"error: {err}", file=sys.stderr)
         return 1
 
+    claims_display = args.claims_path if args.claims_path is not None else CLAIMS_REL
     suffix = f" for release {args.release_tag}" if args.release_tag else ""
-    print(f"verified doc claims and {CLAIMS_REL}{suffix}")
+    print(f"verified doc claims and {claims_display}{suffix}")
     return 0
 
 

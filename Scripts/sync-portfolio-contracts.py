@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -22,21 +23,33 @@ TARGET_CAPABILITIES_PATH = "src/data/devtypeCapabilities.json"
 GITHUB_API_BASE = "https://api.github.com"
 
 
-def load_contract_files(repo_root: Path, release_tag: str | None = None) -> tuple[dict, dict, str, str]:
-    claims_path = repo_root / CLAIMS_REL
+def load_contract_files(
+    repo_root: Path,
+    release_tag: str | None = None,
+    *,
+    claims_path: Path | None = None,
+    report_path: Path | None = None,
+    expected_commit: str | None = None,
+) -> tuple[dict, dict, str, str]:
+    resolved_claims = (
+        claims_path
+        if claims_path is not None and claims_path.is_absolute()
+        else (repo_root / (claims_path if claims_path is not None else CLAIMS_REL))
+    )
     capabilities_path = repo_root / CAPABILITIES_REL
-    if not claims_path.is_file():
-        raise FileNotFoundError(f"Missing claims contract: {claims_path}")
+    if not resolved_claims.is_file():
+        raise FileNotFoundError(f"Missing claims contract: {resolved_claims}")
     if not capabilities_path.is_file():
         raise FileNotFoundError(f"Missing capabilities manifest: {capabilities_path}")
 
-    claims_text = claims_path.read_text(encoding="utf-8")
+    claims_label = str(claims_path) if claims_path is not None else str(CLAIMS_REL)
+    claims_text = resolved_claims.read_text(encoding="utf-8")
     capabilities_text = capabilities_path.read_text(encoding="utf-8")
     claims = json.loads(claims_text)
     capabilities = json.loads(capabilities_text)
 
     if not isinstance(claims, dict) or claims.get("schemaVersion") != 2:
-        raise ValueError(f"{CLAIMS_REL} must be a schemaVersion 2 JSON object")
+        raise ValueError(f"{claims_label} must be a schemaVersion 2 JSON object")
     if not isinstance(capabilities, dict):
         raise ValueError(f"{CAPABILITIES_REL} must be a JSON object")
 
@@ -44,15 +57,54 @@ def load_contract_files(repo_root: Path, release_tag: str | None = None) -> tupl
     claims_version = claims.get("version")
     capabilities_version = capabilities.get("version")
     if not isinstance(claims_tag, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", claims_tag):
-        raise ValueError(f"{CLAIMS_REL} has invalid SemVer tag: {claims_tag!r}")
+        raise ValueError(f"{claims_label} has invalid SemVer tag: {claims_tag!r}")
     if claims_version != claims_tag[1:]:
-        raise ValueError(f"{CLAIMS_REL} version {claims_version!r} disagrees with tag {claims_tag!r}")
+        raise ValueError(f"{claims_label} version {claims_version!r} disagrees with tag {claims_tag!r}")
     if capabilities_version != claims_version:
         raise ValueError(
-            f"{CAPABILITIES_REL} version {capabilities_version!r} disagrees with {CLAIMS_REL} version {claims_version!r}"
+            f"{CAPABILITIES_REL} version {capabilities_version!r} disagrees with {claims_label} version {claims_version!r}"
         )
     if release_tag is not None and claims_tag != release_tag:
-        raise ValueError(f"{CLAIMS_REL} tag {claims_tag!r} disagrees with requested release tag {release_tag!r}")
+        raise ValueError(f"{claims_label} tag {claims_tag!r} disagrees with requested release tag {release_tag!r}")
+
+    commit = claims.get("commit")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+        raise ValueError(f"{claims_label} has invalid commit SHA: {commit!r}")
+    provenance = claims.get("benchmarks", {}).get("provenance") if isinstance(claims.get("benchmarks"), dict) else None
+    if not isinstance(provenance, dict):
+        raise ValueError(f"{claims_label} is missing benchmarks.provenance")
+    prov_sha = provenance.get("gitSha")
+    if not isinstance(prov_sha, str) or not re.fullmatch(r"[0-9a-f]{7,40}", prov_sha):
+        raise ValueError(f"{claims_label} has invalid benchmarks.provenance.gitSha: {prov_sha!r}")
+    if prov_sha != commit:
+        raise ValueError(
+            f"{claims_label} benchmarks.provenance.gitSha {prov_sha!r} disagrees with commit {commit!r}"
+        )
+    if expected_commit is not None and commit != expected_commit:
+        raise ValueError(f"{claims_label} commit {commit!r} disagrees with expected commit {expected_commit!r}")
+
+    if report_path is not None:
+        resolved_report = report_path if report_path.is_absolute() else (repo_root / report_path)
+        if not resolved_report.is_file():
+            raise FileNotFoundError(f"Missing benchmark report: {resolved_report}")
+        report_bytes = resolved_report.read_bytes()
+        if not report_bytes:
+            raise ValueError(f"Benchmark report is empty: {resolved_report}")
+        actual_report_sha = hashlib.sha256(report_bytes).hexdigest()
+        expected_report_sha = provenance.get("reportSha256")
+        if expected_report_sha != actual_report_sha:
+            raise ValueError(
+                f"{claims_label} benchmarks.provenance.reportSha256 {expected_report_sha!r} "
+                f"does not match {resolved_report} ({actual_report_sha!r})"
+            )
+        report_doc = json.loads(report_bytes.decode("utf-8"))
+        if not isinstance(report_doc, dict) or report_doc.get("configuration") != "release":
+            raise ValueError(f"Benchmark report {resolved_report} must be a release-configuration JSON object")
+        report_git_sha = report_doc.get("git_sha")
+        if report_git_sha != commit:
+            raise ValueError(
+                f"Benchmark report git_sha {report_git_sha!r} disagrees with {claims_label} commit {commit!r}"
+            )
 
     return claims, capabilities, claims_text, capabilities_text
 
@@ -61,10 +113,20 @@ def build_sync_payload(
     repo_root: Path,
     *,
     release_tag: str | None = None,
+    claims_path: Path | None = None,
+    report_path: Path | None = None,
+    expected_commit: str | None = None,
     target_repo: str = DEFAULT_TARGET_REPO,
     base_branch: str = DEFAULT_BASE_BRANCH,
 ) -> dict:
-    claims, capabilities, claims_text, capabilities_text = load_contract_files(repo_root, release_tag=release_tag)
+    claims, capabilities, claims_text, capabilities_text = load_contract_files(
+        repo_root,
+        release_tag=release_tag,
+        claims_path=claims_path,
+        report_path=report_path,
+        expected_commit=expected_commit,
+    )
+    claims_source = str(claims_path) if claims_path is not None else str(CLAIMS_REL)
     tag = claims["tag"]
     version = claims["version"]
     commit = claims["commit"]
@@ -101,7 +163,7 @@ def build_sync_payload(
         },
         "files": [
             {
-                "source": str(CLAIMS_REL),
+                "source": claims_source,
                 "target": TARGET_CLAIMS_PATH,
                 "content": claims_text,
             },
@@ -229,15 +291,38 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Sync DevType release contracts to Portfolio-VBCR")
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--release-tag", default=None, help="Expected SemVer release tag (vMAJOR.MINOR.PATCH)")
+    parser.add_argument(
+        "--claims-path",
+        type=Path,
+        default=None,
+        help="Path to release-generated devtype-claims.json (defaults to docs/benchmarks/devtype-claims.json)",
+    )
+    parser.add_argument(
+        "--report-path",
+        type=Path,
+        default=None,
+        help="Optional path to benchmark-report.json to verify reportSha256 and git_sha",
+    )
+    parser.add_argument(
+        "--expected-commit",
+        default=None,
+        help="Optional git commit SHA that claims commit and provenance.gitSha must match",
+    )
     parser.add_argument("--target-repo", default=DEFAULT_TARGET_REPO)
     parser.add_argument("--base-branch", default=DEFAULT_BASE_BRANCH)
     parser.add_argument("--dry-run", action="store_true", help="Validate contracts and emit sync payload without network calls")
     parser.add_argument("--payload-out", type=Path, default=None, help="Optional path to write the sync payload JSON")
     args = parser.parse_args(argv)
 
+    claims_path = args.claims_path.resolve() if args.claims_path is not None else None
+    report_path = args.report_path.resolve() if args.report_path is not None else None
+
     payload = build_sync_payload(
         args.repo_root.resolve(),
         release_tag=args.release_tag,
+        claims_path=claims_path,
+        report_path=report_path,
+        expected_commit=args.expected_commit,
         target_repo=args.target_repo,
         base_branch=args.base_branch,
     )
