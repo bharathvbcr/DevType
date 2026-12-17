@@ -91,18 +91,29 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         case single(Context)
     }
 
-    var onRequestSave: ((SnippetModel, SnippetModel, (() -> Void)?) -> Void)?
+    struct PendingCommit {
+        let original: SnippetModel
+        let updated: SnippetModel
+        let pendingRTFDDocument: NSAttributedString?
+    }
+
+    var onRequestSave: ((PendingCommit, (() -> Void)?) -> Void)?
     var onRequestAdvancedEditor: ((SnippetModel) -> Void)?
     var onDraftStateChanged: (() -> Void)?
     var onRequestDismissPopover: (() -> Void)?
     var onRequestToggleInspector: (() -> Void)?
     var groupsProvider: (() -> [SnippetGroup])?
+    /// Injectable store for loading RTFD packages. Production defaults to `.shared`.
+    var richTextStore: RichTextDocumentStore = .shared
 
     private let loc: LocalizationManager
     private let accessibilityCoordinator: SnippetManagerAccessibilityCoordinator
     private(set) var baselineContext: Context?
     private(set) var editability: SnippetInspectorEditability = .editable
     private(set) var hasExternalConflict = false
+    private(set) var loadedRTFDData: Data?
+    private(set) var rtfdLoadFailed = false
+    private var rtfdMaterializationObserver: NSObjectProtocol?
     private var isApplyingModel = false
     private var currentImagePath: String = ""
 
@@ -168,7 +179,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         cornerRadius: 8
     )
     let bodyScrollView = NSScrollView()
-    let bodyTextView = NSTextView()
+    let bodyTextView = FormMultilineTextView()
     /// Typing history for `bodyTextView`, owned by the inspector. Without it the text view
     /// resolves its undo manager through the responder chain to the manager's snippet-level
     /// `undoManager`, and clearing typing history on every load wiped committed snippet edits.
@@ -220,9 +231,29 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
 
     var inspectedSnippetID: UUID? { baselineContext?.snippet.id }
     var macroPreviewText: String { macroPreviewTextView.string }
+    private var isCurrentSnippetRTFD: Bool { baselineContext?.snippet.isRTFDFormatted == true }
 
     var currentDraft: SnippetInspectorDraft {
-        SnippetInspectorDraft(
+        if let baseline = baselineContext?.snippet, baseline.isRTFDFormatted {
+            if rtfdLoadFailed {
+                return SnippetInspectorDraft(
+                    title: titleField.stringValue,
+                    triggerKeyword: triggerField.stringValue,
+                    replacementText: baseline.replacementText,
+                    attributedDocument: nil,
+                    rtfdData: nil
+                )
+            }
+            let snapshot = NSAttributedString(attributedString: bodyTextView.attributedString())
+            return SnippetInspectorDraft(
+                title: titleField.stringValue,
+                triggerKeyword: triggerField.stringValue,
+                replacementText: RTFDRichTextCompiler.plainTextFallback(from: snapshot),
+                attributedDocument: snapshot,
+                rtfdData: SnippetInspectorDraft.rtfdData(from: snapshot)
+            )
+        }
+        return SnippetInspectorDraft(
             title: titleField.stringValue,
             triggerKeyword: triggerField.stringValue,
             replacementText: bodyTextView.string
@@ -231,7 +262,16 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
 
     var hasUnsavedChanges: Bool {
         guard editability.isEditable, let baseline = baselineContext?.snippet else { return false }
-        return currentDraft.hasChanges(comparedTo: baseline)
+        return currentDraft.hasChanges(
+            comparedTo: baseline,
+            baselineRTFDData: loadedRTFDData,
+            rtfdLoadFailed: rtfdLoadFailed
+        )
+    }
+
+    func currentRTFDDataForDirtyCheck() -> Data? {
+        guard isCurrentSnippetRTFD, !rtfdLoadFailed else { return nil }
+        return SnippetInspectorDraft.rtfdData(from: bodyTextView.attributedString())
     }
 
     var isShowingSecretPlaceholder: Bool { !secretCard.isHidden }
@@ -282,6 +322,25 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let rtfdMaterializationObserver {
+            NotificationCenter.default.removeObserver(rtfdMaterializationObserver)
+        }
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        if rtfdMaterializationObserver == nil {
+            rtfdMaterializationObserver = NotificationCenter.default.addObserver(
+                forName: RichTextDocumentStore.didMaterializePackageNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                self?.handleRTFDMaterialization(notification)
+            }
+        }
+    }
 
     override func loadView() {
         let root = ThemedSurfaceView(background: { .clear })
@@ -692,7 +751,10 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             return false
         }
         if hasUnsavedChanges {
-            let rendered = MacroPreview.render(bodyTextView.string)
+            let source = isCurrentSnippetRTFD
+                ? RTFDRichTextCompiler.plainTextFallback(from: bodyTextView.attributedString())
+                : bodyTextView.string
+            let rendered = MacroPreview.render(source)
             return speechSession.play(text: rendered) != nil
         }
         return speechSession.play(snippet: snippet) != nil
@@ -712,6 +774,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             baselineContext = nil
             hasExternalConflict = false
             setExternalConflictBannerVisible(false)
+            resetBodyTextViewToPlainText()
             currentImagePath = ""
             effectiveTriggerLabel.stringValue = ""
             effectiveTriggerLabel.isHidden = true
@@ -725,6 +788,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             baselineContext = nil
             hasExternalConflict = false
             setExternalConflictBannerVisible(false)
+            resetBodyTextViewToPlainText()
             currentImagePath = ""
             effectiveTriggerLabel.stringValue = ""
             effectiveTriggerLabel.isHidden = true
@@ -771,22 +835,50 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         )
     }
 
-    /// Builds `(original, updated)` if the inspector has valid unsaved edits ready to commit.
-    func pendingValidCommit() -> (original: SnippetModel, updated: SnippetModel)? {
+    /// Builds the pending commit if the inspector has valid unsaved edits ready to commit.
+    func pendingValidCommit() -> PendingCommit? {
         guard hasUnsavedChanges,
               let baseline = baselineContext?.snippet,
               let validation = validateCurrentDraft(),
               validation.isValid else {
             return nil
         }
-        let updated = currentDraft.applying(to: baseline, loc: loc)
-        return (baseline, updated)
+        let draft = currentDraft
+        if baseline.isRTFDFormatted {
+            let plan = SnippetEditorController.rtfdSavePlan(
+                existingRTFDPath: baseline.rtfdPath,
+                loadFailed: rtfdLoadFailed,
+                loadedData: loadedRTFDData,
+                currentData: draft.rtfdData
+            )
+            let updated = draft.applying(
+                to: baseline,
+                rtfdPlan: plan,
+                rtfdLoadFailed: rtfdLoadFailed,
+                loc: loc
+            )
+            let pendingDoc: NSAttributedString? = (plan == .stageNew) ? draft.attributedDocument : nil
+            return PendingCommit(
+                original: baseline,
+                updated: updated,
+                pendingRTFDDocument: pendingDoc
+            )
+        }
+        let updated = draft.applying(to: baseline, loc: loc)
+        return PendingCommit(
+            original: baseline,
+            updated: updated,
+            pendingRTFDDocument: nil
+        )
     }
 
     /// Clears dirty state immediately after handing off a committed edit to the manager.
     func markCommitted(_ updated: SnippetModel) {
         guard let existing = baselineContext, existing.snippet.id == updated.id else { return }
         baselineContext = Context(snippet: updated, groupName: existing.groupName, groupID: existing.groupID)
+        if updated.isRTFDFormatted, !rtfdLoadFailed {
+            loadedRTFDData = currentRTFDDataForDirtyCheck()
+        }
         hasExternalConflict = false
         setExternalConflictBannerVisible(false)
         updateDirtyAndValidationUI()
@@ -871,6 +963,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         if snippet.isSecret {
             stopSpeechPlayback()
             speechSession.setContentEligibility(isVisible: false, isPlayable: false)
+            resetBodyTextViewToPlainText()
             currentImagePath = ""
             bodyContainer.isHidden = true
             imageCard.isHidden = true
@@ -885,6 +978,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         } else if snippet.isImageSnippet {
             stopSpeechPlayback()
             speechSession.setContentEligibility(isVisible: false, isPlayable: false)
+            resetBodyTextViewToPlainText()
             bodyContainer.isHidden = true
             secretCard.isHidden = true
             imageCard.isHidden = false
@@ -894,6 +988,15 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             bodyTextView.string = ""
             bodyTextView.isEditable = false
             loadImagePreview(for: snippet.imagePath)
+        } else if snippet.isRTFDFormatted {
+            currentImagePath = ""
+            secretCard.isHidden = true
+            imageCard.isHidden = true
+            bodyContainer.isHidden = false
+            macroPreviewHeaderRow.isHidden = false
+            macroPreviewCard.isHidden = false
+            configureBodyTextViewForRTFD(snippet: snippet)
+            bodyUndoManager.removeAllActions()
         } else {
             currentImagePath = ""
             secretCard.isHidden = true
@@ -901,6 +1004,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             bodyContainer.isHidden = false
             macroPreviewHeaderRow.isHidden = false
             macroPreviewCard.isHidden = false
+            resetBodyTextViewToPlainText()
             bodyTextView.string = snippet.replacementText
             bodyTextView.isEditable = editability.isEditable
             bodyUndoManager.removeAllActions()
@@ -1031,12 +1135,12 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     // MARK: - Actions
 
     @objc func saveTapped() {
-        guard let (original, updated) = pendingValidCommit() else {
+        guard let commit = pendingValidCommit() else {
             updateDirtyAndValidationUI()
             announceAndFocusFirstValidationFailure()
             return
         }
-        onRequestSave?(original, updated, nil)
+        onRequestSave?(commit, nil)
     }
 
     private func announceAndFocusFirstValidationFailure() {
@@ -1118,7 +1222,10 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         if speechSession.isActive {
             stopSpeechPlayback()
         }
-        updateMacroPreview(for: bodyTextView.string)
+        let previewSource = isCurrentSnippetRTFD
+            ? RTFDRichTextCompiler.plainTextFallback(from: bodyTextView.attributedString())
+            : bodyTextView.string
+        updateMacroPreview(for: previewSource)
         updateDirtyAndValidationUI()
         onDraftStateChanged?()
     }
@@ -1128,5 +1235,231 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             return handleEscapeCommand()
         }
         return ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(commandSelector, in: textView)
+    }
+
+    // MARK: - Inline RTFD Support
+
+    private func resetBodyTextViewToPlainText() {
+        loadedRTFDData = nil
+        rtfdLoadFailed = false
+        bodyTextView.onValidatedRichTextPaste = nil
+        bodyTextView.isRichText = false
+        bodyTextView.importsGraphics = false
+        bodyTextView.usesFontPanel = false
+        bodyTextView.font = DevTypeTheme.mono(.callout)
+        bodyTextView.textColor = DevTypeTheme.textPrimary
+        bodyTextView.typingAttributes = [
+            .font: DevTypeTheme.mono(.callout),
+            .foregroundColor: DevTypeTheme.textPrimary
+        ]
+    }
+
+    private func defaultRichTextTypingAttributes() -> [NSAttributedString.Key: Any] {
+        [
+            .font: DevTypeTheme.font(.body),
+            .foregroundColor: DevTypeTheme.textPrimary
+        ]
+    }
+
+    private func configureBodyTextViewForRTFD(snippet: SnippetModel) {
+        bodyTextView.isRichText = true
+        bodyTextView.importsGraphics = true
+        bodyTextView.allowsUndo = true
+
+        if let loaded = richTextStore.loadAttributedString(path: snippet.rtfdPath) {
+            bodyTextView.textStorage?.setAttributedString(loaded)
+            if bodyTextView.attributedString().length == 0 {
+                bodyTextView.typingAttributes = defaultRichTextTypingAttributes()
+            }
+            rtfdLoadFailed = false
+            loadedRTFDData = currentRTFDDataForDirtyCheck()
+            bodyTextView.isEditable = editability.isEditable
+            bodyTextView.usesFontPanel = editability.isEditable
+            wireValidatedRichTextPaste(enabled: editability.isEditable)
+            updateMacroPreview(for: RTFDRichTextCompiler.plainTextFallback(from: bodyTextView.attributedString()))
+        } else {
+            rtfdLoadFailed = true
+            loadedRTFDData = nil
+            bodyTextView.usesFontPanel = false
+            bodyTextView.onValidatedRichTextPaste = nil
+            bodyTextView.typingAttributes = defaultRichTextTypingAttributes()
+            bodyTextView.string = snippet.replacementText
+            bodyTextView.isEditable = false
+            updateMacroPreview(for: snippet.replacementText)
+        }
+    }
+
+    private func wireValidatedRichTextPaste(enabled: Bool) {
+        if enabled {
+            bodyTextView.onValidatedRichTextPaste = { [weak self] pasteboard, range in
+                self?.handleRichTextPaste(from: pasteboard, at: range) ?? false
+            }
+        } else {
+            bodyTextView.onValidatedRichTextPaste = nil
+        }
+    }
+
+    private func handleRTFDMaterialization(_ notification: Notification) {
+        guard let snippet = baselineContext?.snippet,
+              snippet.isRTFDFormatted,
+              !snippet.rtfdPath.isEmpty,
+              rtfdLoadFailed || !hasUnsavedChanges,
+              let path = notification.userInfo?["path"] as? String,
+              path == snippet.rtfdPath,
+              let loaded = richTextStore.loadAttributedString(path: path) else {
+            return
+        }
+        isApplyingModel = true
+        bodyTextView.isRichText = true
+        bodyTextView.importsGraphics = true
+        bodyTextView.textStorage?.setAttributedString(loaded)
+        if bodyTextView.attributedString().length == 0 {
+            bodyTextView.typingAttributes = defaultRichTextTypingAttributes()
+        }
+        rtfdLoadFailed = false
+        loadedRTFDData = currentRTFDDataForDirtyCheck()
+        bodyTextView.isEditable = editability.isEditable
+        bodyTextView.usesFontPanel = editability.isEditable
+        wireValidatedRichTextPaste(enabled: editability.isEditable)
+        bodyUndoManager.removeAllActions()
+        isApplyingModel = false
+
+        updateMacroPreview(for: RTFDRichTextCompiler.plainTextFallback(from: bodyTextView.attributedString()))
+        updateDirtyAndValidationUI()
+        onDraftStateChanged?()
+    }
+
+    func handleRichTextPaste(from pasteboard: NSPasteboard, at range: NSRange) -> Bool {
+        guard isCurrentSnippetRTFD, bodyTextView.isRichText, bodyTextView.isEditable, !rtfdLoadFailed else {
+            return false
+        }
+
+        // 1. Pasted RTFD payload: validate all embedded attachments before inserting.
+        if let rtfdData = pasteboard.data(forType: .rtfd) {
+            guard let attributed = NSAttributedString(rtfd: rtfdData, documentAttributes: nil) else {
+                reportRejectedRichTextAttachment()
+                return true
+            }
+            guard (try? RichTextDocumentStore.prepareDocument(from: attributed)) != nil else {
+                reportRejectedRichTextAttachment()
+                return true
+            }
+            let combinedCount = attachmentCount(in: bodyTextView.attributedString()) + attachmentCount(in: attributed)
+            guard combinedCount <= RichTextDocumentStore.maximumAttachmentCount else {
+                reportRejectedRichTextAttachment()
+                return true
+            }
+            return insertValidatedAttributedString(attributed, at: range)
+        }
+
+        // 2. Dropped or copied image file URLs.
+        if let urls = pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL], !urls.isEmpty {
+            let imageURLs = urls.filter { url in
+                ImageAttachmentStore.supportedExtensions.contains(url.pathExtension.lowercased())
+            }
+            if !imageURLs.isEmpty {
+                var insertRange = range
+                for url in imageURLs where embedValidatedImageFile(at: url, replacing: insertRange) {
+                    insertRange = NSRange(location: insertRange.location + 1, length: 0)
+                }
+                return true
+            }
+            // Non-image files must never be embedded as arbitrary file wrappers in RTFD.
+            reportRejectedRichTextAttachment()
+            return true
+        }
+
+        // 3. Direct image data on the pasteboard (screenshots, copied images).
+        if let pngData = pasteboard.data(forType: .png) {
+            embedValidatedImageData(pngData, filename: "Attachment.png", replacing: range)
+            return true
+        }
+        if let tiffData = pasteboard.data(forType: .tiff),
+           let bitmap = NSBitmapImageRep(data: tiffData),
+           let pngData = bitmap.representation(using: .png, properties: [:]) {
+            embedValidatedImageData(pngData, filename: "Attachment.png", replacing: range)
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    private func embedValidatedImageFile(at url: URL, replacing range: NSRange) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        guard ImageAttachmentStore.supportedExtensions.contains(ext) else {
+            reportRejectedRichTextAttachment()
+            return false
+        }
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+              !data.isEmpty else {
+            reportRejectedRichTextAttachment()
+            return false
+        }
+        let filename = url.lastPathComponent.isEmpty ? "Attachment.\(ext)" : url.lastPathComponent
+        return embedValidatedImageData(data, filename: filename, replacing: range)
+    }
+
+    @discardableResult
+    private func embedValidatedImageData(_ data: Data, filename: String, replacing range: NSRange) -> Bool {
+        guard RichTextDocumentStore.validateAttachmentImageData(data) else {
+            reportRejectedRichTextAttachment()
+            return false
+        }
+        guard attachmentCount(in: bodyTextView.attributedString()) < RichTextDocumentStore.maximumAttachmentCount else {
+            reportRejectedRichTextAttachment()
+            return false
+        }
+        let wrapper = FileWrapper(regularFileWithContents: data)
+        wrapper.preferredFilename = filename
+        let attachment = NSTextAttachment(fileWrapper: wrapper)
+        if let image = NSImage(data: data) {
+            attachment.image = image
+        }
+        let attachmentString = NSAttributedString(attachment: attachment)
+        return insertValidatedAttributedString(attachmentString, at: range)
+    }
+
+    @discardableResult
+    private func insertValidatedAttributedString(
+        _ attributed: NSAttributedString,
+        at range: NSRange
+    ) -> Bool {
+        guard let storage = bodyTextView.textStorage else { return false }
+        let safeLocation = min(max(range.location, 0), storage.length)
+        let safeLength = min(max(range.length, 0), storage.length - safeLocation)
+        let safeRange = NSRange(location: safeLocation, length: safeLength)
+        storage.beginEditing()
+        storage.replaceCharacters(in: safeRange, with: attributed)
+        storage.endEditing()
+        bodyTextView.setSelectedRange(NSRange(location: safeLocation + attributed.length, length: 0))
+        bodyTextView.didChangeText()
+        return true
+    }
+
+    private func attachmentCount(in attributed: NSAttributedString) -> Int {
+        var count = 0
+        attributed.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: attributed.length),
+            options: []
+        ) { value, _, _ in
+            if value is NSTextAttachment {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    private func reportRejectedRichTextAttachment() {
+        let message = loc.s("editor.richtext.imageRejected")
+        bodyValidationFeedback.showError(
+            message,
+            textColor: DevTypeTheme.accentBright,
+            announce: true
+        )
+        bodyContainer.borderColorProvider = { DevTypeTheme.accentBright.withAlphaComponent(0.70) }
     }
 }

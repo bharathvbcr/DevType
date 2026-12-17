@@ -1014,4 +1014,428 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - 5. Inline RTFD Inspector Editing & Package Sync
+
+    private func makeRichTextStore() throws -> RichTextDocumentStore {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypeInspectorRTFDTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        tempDirectories.append(directory)
+        return RichTextDocumentStore(directory: directory)
+    }
+
+    private func makeRTFDSnippet(
+        title: String = "Rich Snippet",
+        trigger: String = ":rich",
+        rtfdPath: String,
+        replacement: String = "Hello World"
+    ) -> SnippetModel {
+        SnippetModel(
+            title: title,
+            triggerKeyword: trigger,
+            replacementText: replacement,
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: rtfdPath
+        )
+    }
+
+    func testInspectorRTFDDirtyDetectionCoversFormattingChangesAndMetadataOnlyEdits() throws {
+        let rtfdStore = try makeRichTextStore()
+        let initial = NSMutableAttributedString(
+            string: "Hello World",
+            attributes: [.font: NSFont.systemFont(ofSize: 13)]
+        )
+        initial.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 13), range: NSRange(location: 0, length: 5))
+        let rtfdPath = try rtfdStore.save(attributedString: initial)
+        let snippet = makeRTFDSnippet(rtfdPath: rtfdPath, replacement: "Hello World")
+        let group = SnippetGroup(name: "General", snippets: [snippet])
+
+        let inspector = SnippetInspectorPaneController(loc: .shared)
+        inspector.richTextStore = rtfdStore
+        inspector.groupsProvider = { [group] }
+        _ = inspector.view
+        inspector.display(
+            .single(
+                SnippetInspectorPaneController.Context(
+                    snippet: snippet,
+                    groupName: group.name,
+                    groupID: group.id
+                )
+            )
+        )
+
+        XCTAssertTrue(inspector.bodyTextView.isRichText)
+        XCTAssertTrue(inspector.bodyTextView.importsGraphics)
+        XCTAssertTrue(inspector.bodyTextView.isEditable)
+        XCTAssertFalse(inspector.rtfdLoadFailed)
+        XCTAssertFalse(inspector.hasUnsavedChanges)
+        XCTAssertEqual(inspector.bodyTextView.string, "Hello World")
+
+        // Formatting-only edit (no text change) marks the RTFD draft dirty and plans a new package.
+        inspector.bodyTextView.textStorage?.addAttribute(
+            .underlineStyle,
+            value: NSUnderlineStyle.single.rawValue,
+            range: NSRange(location: 6, length: 5)
+        )
+        inspector.textDidChange(
+            Notification(name: NSText.didChangeNotification, object: inspector.bodyTextView)
+        )
+        XCTAssertTrue(inspector.hasUnsavedChanges)
+        let formattingCommit = try XCTUnwrap(inspector.pendingValidCommit())
+        XCTAssertNotNil(formattingCommit.pendingRTFDDocument)
+
+        // Reverting restores the clean baseline.
+        inspector.discardChanges()
+        XCTAssertFalse(inspector.hasUnsavedChanges)
+
+        // Editing only the title keeps the existing RTFD package without staging a duplicate.
+        inspector.titleField.stringValue = "Renamed Rich Snippet"
+        inspector.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: inspector.titleField)
+        )
+        XCTAssertTrue(inspector.hasUnsavedChanges)
+        let titleOnlyCommit = try XCTUnwrap(inspector.pendingValidCommit())
+        XCTAssertNil(titleOnlyCommit.pendingRTFDDocument)
+        XCTAssertEqual(titleOnlyCommit.updated.title, "Renamed Rich Snippet")
+        XCTAssertEqual(titleOnlyCommit.updated.rtfdPath, rtfdPath)
+    }
+
+    func testInspectorResetsBodyTextViewToPlainTextWhenSelectingNonRTFDSnippet() throws {
+        let rtfdStore = try makeRichTextStore()
+        let rtfdPath = try rtfdStore.save(
+            attributedString: NSAttributedString(
+                string: "Styled Body",
+                attributes: [.font: NSFont.boldSystemFont(ofSize: 14)]
+            )
+        )
+        let rtfdSnippet = makeRTFDSnippet(rtfdPath: rtfdPath, replacement: "Styled Body")
+        let plainSnippet = SnippetModel(title: "Plain", triggerKeyword: ":plain", replacementText: "Plain Body")
+        let group = SnippetGroup(name: "General", snippets: [rtfdSnippet, plainSnippet])
+
+        let inspector = SnippetInspectorPaneController(loc: .shared)
+        inspector.richTextStore = rtfdStore
+        inspector.groupsProvider = { [group] }
+        _ = inspector.view
+
+        inspector.display(
+            .single(
+                SnippetInspectorPaneController.Context(
+                    snippet: rtfdSnippet,
+                    groupName: group.name,
+                    groupID: group.id
+                )
+            )
+        )
+        XCTAssertTrue(inspector.bodyTextView.isRichText)
+        XCTAssertTrue(inspector.bodyTextView.importsGraphics)
+        XCTAssertNotNil(inspector.bodyTextView.onValidatedRichTextPaste)
+
+        inspector.display(
+            .single(
+                SnippetInspectorPaneController.Context(
+                    snippet: plainSnippet,
+                    groupName: group.name,
+                    groupID: group.id
+                )
+            )
+        )
+        XCTAssertFalse(inspector.bodyTextView.isRichText)
+        XCTAssertFalse(inspector.bodyTextView.importsGraphics)
+        XCTAssertNil(inspector.bodyTextView.onValidatedRichTextPaste)
+        XCTAssertEqual(inspector.bodyTextView.string, "Plain Body")
+        XCTAssertTrue(inspector.bodyTextView.isEditable)
+    }
+
+    func testInspectorPolicyKeepsRTFDReadOnlyWhenCombinedWithReadOnlyFeatures() {
+        let standardRTFD = makeRTFDSnippet(rtfdPath: "rich.rtfd", replacement: "Simple rich text")
+        XCTAssertEqual(SnippetInspectorPolicy.editability(for: standardRTFD), .editable)
+
+        let fillInRTFD = makeRTFDSnippet(rtfdPath: "fill.rtfd", replacement: "Hi %filltext:name=Name%")
+        XCTAssertEqual(SnippetInspectorPolicy.editability(for: fillInRTFD), .readOnly(.fillIns))
+
+        let scriptRTFD = makeRTFDSnippet(rtfdPath: "script.rtfd", replacement: "{{shell:date}}")
+        XCTAssertEqual(SnippetInspectorPolicy.editability(for: scriptRTFD), .readOnly(.executableScript))
+
+        var regexRTFD = makeRTFDSnippet(trigger: ":pr(?P<id>\\d+)", rtfdPath: "regex.rtfd", replacement: "#{{id}}")
+        regexRTFD.isRegexTrigger = true
+        XCTAssertEqual(SnippetInspectorPolicy.editability(for: regexRTFD), .readOnly(.regexTrigger))
+
+        var paramRTFD = makeRTFDSnippet(trigger: ":iss{num:digits}", rtfdPath: "param.rtfd", replacement: "#{{num}}")
+        paramRTFD.isParameterizedTrigger = true
+        XCTAssertEqual(SnippetInspectorPolicy.editability(for: paramRTFD), .readOnly(.parameterizedTrigger))
+    }
+
+    func testInspectorRTFDFailedLoadLocksBodyAndPreservesPackageOnTitleSave() throws {
+        let rtfdStore = try makeRichTextStore()
+        let missingPath = "missing-package.rtfd"
+        let snippet = makeRTFDSnippet(
+            title: "Unloaded Rich",
+            trigger: ":unloaded",
+            rtfdPath: missingPath,
+            replacement: "Fallback text"
+        )
+        let group = SnippetGroup(name: "General", snippets: [snippet])
+
+        let inspector = SnippetInspectorPaneController(loc: .shared)
+        inspector.richTextStore = rtfdStore
+        inspector.groupsProvider = { [group] }
+        _ = inspector.view
+        inspector.display(
+            .single(
+                SnippetInspectorPaneController.Context(
+                    snippet: snippet,
+                    groupName: group.name,
+                    groupID: group.id
+                )
+            )
+        )
+
+        XCTAssertTrue(inspector.rtfdLoadFailed)
+        XCTAssertFalse(inspector.bodyTextView.isEditable)
+        XCTAssertTrue(inspector.titleField.isEditable)
+        XCTAssertTrue(inspector.triggerField.isEditable)
+        XCTAssertFalse(inspector.hasUnsavedChanges)
+
+        inspector.titleField.stringValue = "Updated Title While Unloaded"
+        inspector.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: inspector.titleField)
+        )
+        XCTAssertTrue(inspector.hasUnsavedChanges)
+
+        let commit = try XCTUnwrap(inspector.pendingValidCommit())
+        XCTAssertNil(commit.pendingRTFDDocument)
+        XCTAssertEqual(commit.updated.title, "Updated Title While Unloaded")
+        XCTAssertEqual(commit.updated.rtfdPath, missingPath)
+        XCTAssertEqual(commit.updated.replacementText, "Fallback text")
+    }
+
+    func testInspectorRTFDMaterializationPopulatesUneditedSnippetAndProtectsDirtyDraft() throws {
+        let rtfdStore = try makeRichTextStore()
+        let rtfdPath = try rtfdStore.save(
+            attributedString: NSAttributedString(
+                string: "Materialized Rich Body",
+                attributes: [.font: NSFont.boldSystemFont(ofSize: 13)]
+            )
+        )
+        let packageURL = try XCTUnwrap(rtfdStore.containedURL(forRTFDPath: rtfdPath))
+        let stashedURL = packageURL.deletingLastPathComponent().appendingPathComponent("stashed-\(rtfdPath)")
+        try FileManager.default.moveItem(at: packageURL, to: stashedURL)
+
+        let snippet = makeRTFDSnippet(rtfdPath: rtfdPath, replacement: "Placeholder")
+        let group = SnippetGroup(name: "General", snippets: [snippet])
+
+        let inspector = SnippetInspectorPaneController(loc: .shared)
+        inspector.richTextStore = rtfdStore
+        inspector.groupsProvider = { [group] }
+        _ = inspector.view
+        inspector.display(
+            .single(
+                SnippetInspectorPaneController.Context(
+                    snippet: snippet,
+                    groupName: group.name,
+                    groupID: group.id
+                )
+            )
+        )
+        XCTAssertTrue(inspector.rtfdLoadFailed)
+        XCTAssertFalse(inspector.bodyTextView.isEditable)
+
+        // Restore package on disk and post materialization notification.
+        try FileManager.default.moveItem(at: stashedURL, to: packageURL)
+        NotificationCenter.default.post(
+            name: RichTextDocumentStore.didMaterializePackageNotification,
+            object: rtfdStore,
+            userInfo: ["path": rtfdPath, "url": packageURL]
+        )
+        spinMainLoop(until: { !inspector.rtfdLoadFailed })
+
+        XCTAssertFalse(inspector.rtfdLoadFailed)
+        XCTAssertTrue(inspector.bodyTextView.isEditable)
+        XCTAssertEqual(inspector.bodyTextView.string, "Materialized Rich Body")
+        XCTAssertFalse(inspector.hasUnsavedChanges)
+
+        // An unsaved inline edit must not be overwritten by a subsequent notification.
+        inspector.bodyTextView.string = "User Unsaved Rich Edit"
+        inspector.textDidChange(
+            Notification(name: NSText.didChangeNotification, object: inspector.bodyTextView)
+        )
+        XCTAssertTrue(inspector.hasUnsavedChanges)
+
+        NotificationCenter.default.post(
+            name: RichTextDocumentStore.didMaterializePackageNotification,
+            object: rtfdStore,
+            userInfo: ["path": rtfdPath, "url": packageURL]
+        )
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(inspector.bodyTextView.string, "User Unsaved Rich Edit")
+    }
+
+    func testInspectorRTFDPasteRejectsInvalidAttachmentPayload() throws {
+        let rtfdStore = try makeRichTextStore()
+        let rtfdPath = try rtfdStore.save(
+            attributedString: NSAttributedString(
+                string: "Safe Body",
+                attributes: [.font: NSFont.systemFont(ofSize: 13)]
+            )
+        )
+        let snippet = makeRTFDSnippet(rtfdPath: rtfdPath, replacement: "Safe Body")
+        let group = SnippetGroup(name: "General", snippets: [snippet])
+
+        let inspector = SnippetInspectorPaneController(loc: .shared)
+        inspector.richTextStore = rtfdStore
+        inspector.groupsProvider = { [group] }
+        _ = inspector.view
+        inspector.display(
+            .single(
+                SnippetInspectorPaneController.Context(
+                    snippet: snippet,
+                    groupName: group.name,
+                    groupID: group.id
+                )
+            )
+        )
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.declareTypes([.png], owner: nil)
+        pasteboard.setData(Data("corrupt-png-bytes".utf8), forType: .png)
+
+        let handled = inspector.handleRichTextPaste(from: pasteboard, at: NSRange(location: 0, length: 0))
+        XCTAssertTrue(handled)
+        XCTAssertEqual(inspector.bodyTextView.string, "Safe Body")
+        XCTAssertEqual(
+            inspector.bodyErrorLabel.stringValue,
+            LocalizationManager.shared.s("editor.richtext.imageRejected")
+        )
+    }
+
+    func testManagerInlineRTFDSaveCommitsNewPackageAndUpdatesReplacementText() throws {
+        let rtfdStore = try makeRichTextStore()
+        let initialPath = try rtfdStore.save(
+            attributedString: NSAttributedString(
+                string: "Original Rich",
+                attributes: [.font: NSFont.systemFont(ofSize: 13)]
+            )
+        )
+        let snippet = makeRTFDSnippet(rtfdPath: initialPath, replacement: "Original Rich")
+        let store = try makeStore(snippets: [snippet])
+        let (window, controller) = makeHostedManager(store: store, width: 1080, initiallyVisible: true)
+        defer { window.orderOut(nil) }
+
+        controller.inspectorController.richTextStore = rtfdStore
+        controller.tableView.deselectAll(nil)
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        XCTAssertEqual(controller.inspectorController.bodyTextView.string, "Original Rich")
+
+        let updatedDoc = NSAttributedString(
+            string: "Updated Rich Body",
+            attributes: [.font: NSFont.boldSystemFont(ofSize: 14)]
+        )
+        controller.inspectorController.bodyTextView.textStorage?.setAttributedString(updatedDoc)
+        controller.inspectorController.textDidChange(
+            Notification(name: NSText.didChangeNotification, object: controller.inspectorController.bodyTextView)
+        )
+        XCTAssertTrue(controller.inspectorController.hasUnsavedChanges)
+
+        controller.inspectorController.saveTapped()
+        spinMainLoop(until: {
+            let saved = store.loadGroups().flatMap(\.snippets).first { $0.id == snippet.id }
+            return saved?.rtfdPath != initialPath && !controller.inspectorController.hasUnsavedChanges
+        })
+
+        let saved = try XCTUnwrap(store.loadGroups().flatMap(\.snippets).first { $0.id == snippet.id })
+        XCTAssertNotEqual(saved.rtfdPath, initialPath)
+        XCTAssertFalse(saved.rtfdPath.isEmpty)
+        XCTAssertEqual(saved.replacementText, "Updated Rich Body")
+        XCTAssertEqual(rtfdStore.loadAttributedString(path: saved.rtfdPath)?.string, "Updated Rich Body")
+        XCTAssertFalse(controller.inspectorController.hasUnsavedChanges)
+    }
+
+    func testManagerInlineRTFDSaveConflictRollsBackStagedPackageAndPreservesOriginal() throws {
+        let rtfdStore = try makeRichTextStore()
+        let initialPath = try rtfdStore.save(
+            attributedString: NSAttributedString(
+                string: "Original Rich",
+                attributes: [.font: NSFont.systemFont(ofSize: 13)]
+            )
+        )
+        let snippet = makeRTFDSnippet(rtfdPath: initialPath, replacement: "Original Rich")
+        let store = try makeStore(snippets: [snippet])
+        let (window, controller) = makeHostedManager(store: store, width: 1080, initiallyVisible: true)
+        defer { window.orderOut(nil) }
+
+        let lock = NSLock()
+        var savedPaths: [String] = []
+        var deletedPaths: [String] = []
+        let baseResources = SnippetEditResourceAccess.using(
+            secretStore: .shared,
+            richTextStore: rtfdStore,
+            snippetStore: store
+        )
+        var trackedResources = baseResources
+        trackedResources.saveRTFD = { attributed in
+            let result = baseResources.saveRTFD(attributed)
+            if case .success(let path) = result {
+                lock.lock()
+                savedPaths.append(path)
+                lock.unlock()
+            }
+            return result
+        }
+        trackedResources.deleteRTFD = { path in
+            let result = baseResources.deleteRTFD(path)
+            lock.lock()
+            deletedPaths.append(path)
+            lock.unlock()
+            return result
+        }
+
+        controller.inspectorController.richTextStore = rtfdStore
+        controller.inlineEditResourcesOverride = trackedResources
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in handler?(0) }
+
+        controller.tableView.deselectAll(nil)
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        controller.inspectorController.bodyTextView.textStorage?.setAttributedString(
+            NSAttributedString(string: "Conflicting Inline Edit")
+        )
+        controller.inspectorController.textDidChange(
+            Notification(name: NSText.didChangeNotification, object: controller.inspectorController.bodyTextView)
+        )
+        XCTAssertTrue(controller.inspectorController.hasUnsavedChanges)
+
+        // Mutate the store concurrently before saving so the inline transaction detects a conflict.
+        _ = store.mutateGroups { groups in
+            groups[0].snippets[0].title = "Concurrent External Edit"
+            return true
+        }
+
+        controller.inspectorController.saveTapped()
+        spinMainLoop(until: {
+            lock.lock()
+            let count = deletedPaths.count
+            lock.unlock()
+            return count == 1 && controller.inspectorController.hasExternalConflict
+        })
+
+        lock.lock()
+        let staged = savedPaths
+        let rolledBack = deletedPaths
+        lock.unlock()
+
+        XCTAssertEqual(staged.count, 1)
+        XCTAssertEqual(rolledBack, staged)
+        if let stagedPath = staged.first {
+            XCTAssertNil(rtfdStore.loadAttributedString(path: stagedPath))
+        }
+        XCTAssertEqual(rtfdStore.loadAttributedString(path: initialPath)?.string, "Original Rich")
+
+        let persisted = try XCTUnwrap(store.loadGroups().flatMap(\.snippets).first { $0.id == snippet.id })
+        XCTAssertEqual(persisted.rtfdPath, initialPath)
+        XCTAssertEqual(persisted.title, "Concurrent External Edit")
+        XCTAssertTrue(controller.inspectorController.hasUnsavedChanges)
+        XCTAssertTrue(controller.inspectorController.hasExternalConflict)
+    }
 }
