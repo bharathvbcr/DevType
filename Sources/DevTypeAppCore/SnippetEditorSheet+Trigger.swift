@@ -60,12 +60,14 @@ extension SnippetEditorController {
         aliasChipsRow.addArrangedSubview(newAliasField)
     }
 
-    private func makeAliasChip(_ alias: String) -> ToggleChip {
-        ToggleChip(
+    private func makeAliasChip(_ alias: String) -> ActionChip {
+        ActionChip(
             title: alias,
             symbol: "xmark.circle",
-            isOn: true,
+            isActive: true,
             help: loc.s("editor.aliases.chip.help"),
+            accessibilityLabel: loc.s("ax.editor.aliases.remove", alias),
+            showsActiveCheckmark: false,
             target: self,
             action: #selector(aliasChipTapped(_:))
         )
@@ -96,19 +98,34 @@ extension SnippetEditorController {
             aliasChipsRow?.addArrangedSubview(chip)
         }
         triggerDidChange()
+        if !formState.triggerValidation.isError {
+            announcement(loc.s("ax.announce.editor.aliasAdded", trimmed))
+        }
         return true
     }
 
     func removeTriggerAlias(at index: Int) {
         guard aliasChips.indices.contains(index) else { return }
         let chip = aliasChips.remove(at: index)
+        let wasFocused = view.window?.firstResponder === chip
         aliasChipsRow?.removeArrangedSubview(chip)
         chip.removeFromSuperview()
         announcement(loc.s("ax.announce.editor.aliasRemoved", chip.title))
         triggerDidChange()
+        if wasFocused {
+            let nextTarget: NSView
+            if aliasChips.indices.contains(index) {
+                nextTarget = aliasChips[index]
+            } else if let previousChip = aliasChips.last {
+                nextTarget = previousChip
+            } else {
+                nextTarget = newAliasField
+            }
+            view.window?.makeFirstResponder(nextTarget)
+        }
     }
 
-    @objc private func aliasChipTapped(_ sender: ToggleChip) {
+    @objc private func aliasChipTapped(_ sender: ActionChip) {
         guard let index = aliasChips.firstIndex(where: { $0 === sender }) else { return }
         removeTriggerAlias(at: index)
     }
