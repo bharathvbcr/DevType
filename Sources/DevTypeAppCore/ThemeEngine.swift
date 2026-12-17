@@ -456,6 +456,54 @@ class ThemedTextField: NSTextField, ThemeReactive {
     }
 }
 
+// MARK: - Theme-Aware Text View
+
+/// `NSTextView` bound to a semantic `DevTypeTextStyle`, weight, and `DevTypeFontFamily`
+/// that rescales its font live whenever `ThemeEngine` publishes a new `ThemeSnapshot`
+/// without recording undo actions or clearing temporary layout-manager attributes.
+class ThemedTextView: NSTextView, ThemeReactive {
+    private var textStyle: DevTypeTextStyle = .body
+    private var fontWeight: NSFont.Weight = .regular
+    private var fontFamily: DevTypeFontFamily = .system
+
+    override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
+        super.init(frame: frameRect, textContainer: container)
+        ThemeEngine.shared.register(self)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    convenience init(
+        style: DevTypeTextStyle = .body,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) {
+        self.init(frame: .zero)
+        setTextStyle(style, weight: weight, family: family)
+    }
+
+    func setTextStyle(
+        _ style: DevTypeTextStyle,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) {
+        textStyle = style
+        fontWeight = weight
+        fontFamily = family
+        applyTheme(ThemeEngine.shared.snapshot)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        let resolvedFont = snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
+        guard font != resolvedFont else { return }
+        let activeUndoManager = undoManager
+        activeUndoManager?.disableUndoRegistration()
+        defer { activeUndoManager?.enableUndoRegistration() }
+        font = resolvedFont
+    }
+}
+
 // MARK: - Weak Associated Bindings for Controls, Text Views, and Tables
 
 private var dtControlFontBindingKey: UInt8 = 0
@@ -617,6 +665,10 @@ extension NSTextView {
         family: DevTypeFontFamily = .system
     ) {
         MainActor.assumeIsolated {
+            if let themedTextView = self as? ThemedTextView {
+                themedTextView.setTextStyle(style, weight: weight, family: family)
+                return
+            }
             let binding = TextViewFontThemeBinding(
                 textView: self,
                 style: style,
