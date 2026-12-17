@@ -26,7 +26,7 @@ extension SnippetEditorController {
         dispatch(
             .submitAttempted(
                 triggerValidation: triggerEvaluation.validation,
-                hasImage: hasImage,
+                hasImage: hasImage || (isRTFD && rtfdLoadFailed),
                 replacement: replacement,
                 aiTransformKind: aiTransformKind
             )

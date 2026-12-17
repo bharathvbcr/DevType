@@ -322,15 +322,18 @@ extension SnippetEditorController {
     }
 
     private func applyControlsEditable(_ editable: Bool) {
+        let bodyEditable = editable && !isRTFDBodyLocked
         setControlEnabled(titleField, isEnabled: editable)
         setControlEnabled(triggerField, isEnabled: editable)
         setControlEnabled(groupPopup, isEnabled: editable)
         setControlEnabled(aiTransformPopup, isEnabled: editable)
         setControlEnabled(delimiterModePopup, isEnabled: editable)
-        replacementView.isEditable = editable
-        if let macroButton { setControlEnabled(macroButton, isEnabled: editable) }
-        if let fillInButton { setControlEnabled(fillInButton, isEnabled: editable) }
-        if let imageButton { setControlEnabled(imageButton, isEnabled: editable) }
+        replacementView.isEditable = bodyEditable
+        for button in richTextFormatButtons { setControlEnabled(button, isEnabled: bodyEditable) }
+        if let rtfdLoadRetryButton { setControlEnabled(rtfdLoadRetryButton, isEnabled: editable) }
+        if let macroButton { setControlEnabled(macroButton, isEnabled: bodyEditable) }
+        if let fillInButton { setControlEnabled(fillInButton, isEnabled: bodyEditable) }
+        if let imageButton { setControlEnabled(imageButton, isEnabled: bodyEditable) }
         setControlEnabled(newTagField, isEnabled: editable)
         setControlEnabled(newAliasField, isEnabled: editable)
         for chip in aliasChips { setControlEnabled(chip, isEnabled: editable) }
@@ -340,6 +343,7 @@ extension SnippetEditorController {
         if let regexChip { setControlEnabled(regexChip, isEnabled: editable) }
         if let ignoreGroupAffixesChip { setControlEnabled(ignoreGroupAffixesChip, isEnabled: editable) }
         if let plainChip { setControlEnabled(plainChip, isEnabled: editable) }
+        if let richTextChip { setControlEnabled(richTextChip, isEnabled: editable) }
         if let appScopeChip { setControlEnabled(appScopeChip, isEnabled: editable) }
         for chip in existingTagChips { setControlEnabled(chip, isEnabled: editable) }
         for chip in suggestionChips { setControlEnabled(chip, isEnabled: editable) }

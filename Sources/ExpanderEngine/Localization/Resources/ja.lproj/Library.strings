@@ -425,6 +425,13 @@
 "editor.richtext.color" = "テキストカラー";
 "editor.richtext.insertImage" = "画像を挿入";
 "editor.richtext.imageRejected" = "この画像は非対応か DevType の添付制限を超えているため挿入できませんでした。";
+"editor.richtext.loadFailed" = "リッチテキストパッケージを読み込めませんでした。書式を保護するため本文はロックされています。再試行して読み込めます。";
+"editor.richtext.retry" = "再試行";
+"ax.editor.rtfdLoadWarning" = "リッチテキスト読み込み警告";
+"editor.richtext.leaveConfirm.title" = "リッチテキストの書式を削除しますか？";
+"editor.richtext.leaveConfirm.message" = "リッチテキストモードを終了すると、このスニペットのテキストスタイルと埋め込み画像が削除されます。";
+"editor.richtext.leaveConfirm.unloadedMessage" = "元のリッチテキストパッケージがまだ読み込まれていません。リッチテキストモードを終了すると、保存時にプレーンテキストに置き換わります。";
+"editor.richtext.leaveConfirm.confirm" = "プレーンテキストに変換";
 "editor.markdown.bold" = "太字";
 "editor.markdown.italic" = "斜体";
 "editor.markdown.link" = "リンク";

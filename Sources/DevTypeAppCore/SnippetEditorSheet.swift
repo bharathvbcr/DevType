@@ -186,6 +186,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     let announcement: (String) -> Void
     let speechController: SpeechPlaybackControlling
     let speechSnippetLookup: ((String) -> String?)?
+    let richTextStore: RichTextDocumentStore
     let resourceTransaction = SnippetEditTransaction()
     private var initialSnapshot: DraftSnapshot?
 
@@ -222,6 +223,15 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     var richTextBarRule: NSView?
     var richTextBarHeightConstraint: NSLayoutConstraint?
     var richTextFormatButtons: [MarkdownIconButton] = []
+    weak var richTextBoldButton: MarkdownIconButton?
+    weak var richTextItalicButton: MarkdownIconButton?
+    weak var richTextUnderlineButton: MarkdownIconButton?
+    /// Inline warning banner shown inside `editorContainer` when an existing `.rtfd` package fails to load.
+    var rtfdLoadBanner: NSView?
+    let rtfdLoadBannerLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
+    weak var rtfdLoadRetryButton: ThemedButton?
+    var rtfdLoadBannerHeightConstraint: NSLayoutConstraint?
+    var rtfdLoadBannerTopConstraint: NSLayoutConstraint?
     weak var markdownPreviewToggle: MarkdownPreviewToggleButton?
     let markdownPreviewController = MarkdownPreviewWebController()
     var markdownPreviewView: NSView { markdownPreviewController.containerView }
@@ -395,6 +405,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         loc: LocalizationManager,
         speechController: SpeechPlaybackControlling = VoiceSpeechController.shared,
         speechSnippetLookup: ((String) -> String?)? = nil,
+        richTextStore: RichTextDocumentStore = .shared,
         announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
         scriptApprovalHandler: @escaping ScriptApprovalHandler = SnippetEditorController.gatedScriptApproval,
         persist: @escaping (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt,
@@ -406,6 +417,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         self.loc = loc
         self.speechController = speechController
         self.speechSnippetLookup = speechSnippetLookup
+        self.richTextStore = richTextStore
         self.announcement = announcement
         self.scriptApprovalHandler = scriptApprovalHandler
         self.persist = persist
@@ -1109,6 +1121,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         }
         if isRichTextMode {
             richTextBarHeightConstraint?.constant = max(28, snapshot.scaled(28))
+            if isRTFDBodyLocked {
+                rtfdLoadBannerHeightConstraint?.constant = measuredRTFDLoadBannerHeight(snapshot: snapshot)
+            }
         } else if !(plainChip?.isOn ?? true) {
             markdownBarHeightConstraint?.constant = max(28, snapshot.scaled(28))
             if isMarkdownPreviewActive {
@@ -1150,6 +1165,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             composerSection.append(markdownPreviewToggle)
         }
         composerSection.append(contentsOf: richTextFormatButtons)
+        if let rtfdLoadRetryButton { composerSection.append(rtfdLoadRetryButton) }
         composerSection.append(replacementView)
         composerSection.append(markdownPreviewView)
         if let macroButton { composerSection.append(macroButton) }
@@ -1200,16 +1216,13 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             ) { [weak self] notification in
                 guard let self,
                       self.isRichTextMode,
-                      !self.hasUnsavedChanges,
+                      self.rtfdLoadFailed || !self.hasUnsavedChanges,
                       let expectedPath = self.seed?.rtfdPath,
                       !expectedPath.isEmpty,
                       let path = notification.userInfo?["path"] as? String,
                       path == expectedPath,
-                      let loaded = RichTextDocumentStore.shared.loadAttributedString(path: path) else { return }
-                self.applyLoadedRTFDDocument(loaded)
-                self.loadedRTFDData = self.currentRTFDDataForDirtyCheck()
-                self.rtfdLoadFailed = false
-                self.initialSnapshot = self.currentSnapshot()
+                      let loaded = self.richTextStore.loadAttributedString(path: path) else { return }
+                self.applyMaterializedRTFDDocument(loaded)
             }
         }
         triggerDidChange()
@@ -1245,6 +1258,11 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         schedulePreviewRefresh()
         dispatch(.bodyEdited)
         scheduleTagSuggestion()
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard (notification.object as? NSTextView) === replacementView else { return }
+        syncRichTextToolbarState()
     }
 
     /// Delegates Tab / Shift-Tab / Option-Tab handling (including `beforeTabTraversal`
@@ -1348,6 +1366,35 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     @objc func chipTapped(_ sender: ToggleChip) {
+        let isLeavingRichText = isRichTextMode && (
+            (sender === plainChip && !plainChip.isOn) ||
+                sender === richTextChip
+        )
+        if isLeavingRichText, needsConfirmationToLeaveRichTextMode() {
+            DevTypeAlert.present(
+                title: loc.s("editor.richtext.leaveConfirm.title"),
+                message: loc.s(
+                    rtfdLoadFailed
+                        ? "editor.richtext.leaveConfirm.unloadedMessage"
+                        : "editor.richtext.leaveConfirm.message"
+                ),
+                style: .warning,
+                buttons: [
+                    loc.s("editor.richtext.leaveConfirm.confirm"),
+                    loc.s("common.cancel")
+                ],
+                destructiveFirstButton: true,
+                window: view.window
+            ) { [weak self] buttonIndex in
+                guard let self, buttonIndex == 0 else { return }
+                self.completeChipToggle(sender)
+            }
+            return
+        }
+        completeChipToggle(sender)
+    }
+
+    private func completeChipToggle(_ sender: ToggleChip) {
         sender.isOn.toggle()
         if sender === caseChip { setViewVisibility(propagateCaseChip, isHidden: caseChip.isOn) }
         if sender === plainChip {
@@ -1376,6 +1423,31 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             triggerDidChange()
         }
         rebuildKeyViewLoop()
+    }
+
+    func updateInitialSnapshotAfterRTFDLoad() {
+        guard let previous = initialSnapshot else { return }
+        initialSnapshot = DraftSnapshot(
+            title: previous.title,
+            trigger: previous.trigger,
+            triggerAliases: previous.triggerAliases,
+            groupID: previous.groupID,
+            body: replacementView.string,
+            enabled: previous.enabled,
+            isCaseSensitive: previous.isCaseSensitive,
+            propagateCase: previous.propagateCase,
+            isRegexTrigger: previous.isRegexTrigger,
+            ignoreGroupAffixes: previous.ignoreGroupAffixes,
+            isPlainText: previous.isPlainText,
+            isRichText: previous.isRichText,
+            rtfdData: loadedRTFDData,
+            aiTransform: previous.aiTransform,
+            delimiterModeOverride: previous.delimiterModeOverride,
+            tags: previous.tags,
+            appScope: previous.appScope,
+            attachedImagePath: previous.attachedImagePath,
+            pickedImageURL: previous.pickedImageURL
+        )
     }
 
     func focusInitialField() {
