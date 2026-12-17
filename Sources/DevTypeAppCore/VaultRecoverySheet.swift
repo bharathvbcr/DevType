@@ -216,12 +216,10 @@ private final class QuarantinedArchiveRowView: NSView {
 /// Diagnostics, and confirmation-gated removal of obsolete quarantine files.
 ///
 /// Never displays secret values, snippet titles, or raw UUID accounts.
-final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewDataSource, NSTableViewDelegate {
     private let monitor: VaultHealthMonitor
     private let store: SecretStore
     private let loc: LocalizationManager
-    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
-    let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let onDismiss: () -> Void
     private let revealInFinder: (URL) -> Void
     private let copyToPasteboard: (String) -> Bool
@@ -275,6 +273,18 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
     var repairActionRowForTesting: WrappingActionRowView? { repairRowView }
     var repairButtonForTesting: NSButton? { repairButton }
     var doneButtonForTesting: NSButton? { doneButton }
+    var focusManagerForTesting: WindowFocusManager { focusManager }
+
+    override var keyViewLoopSections: [[NSView]] {
+        let issuesSection: [NSView] = [repairButton, refreshButton, copyDiagnosticsButton].compactMap { $0 }
+        let archiveSection: [NSView] = [archiveTable] + [revealButton, removeButton].compactMap { $0 }
+        let footerSection: [NSView] = [doneButton].compactMap { $0 }
+        return [issuesSection, archiveSection, footerSection]
+    }
+
+    override var preferredInitialFocusView: NSView? {
+        repairButton
+    }
 
     init(
         monitor: VaultHealthMonitor = .shared,
@@ -290,17 +300,14 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
         self.monitor = monitor
         self.store = store
         self.loc = loc
-        self.announcementCoordinator = announcementCoordinator
         self.revealInFinder = revealInFinder
         self.copyToPasteboard = copyToPasteboard
         self.onDismiss = onDismiss
-        super.init(nibName: nil, bundle: nil)
+        super.init(announcementCoordinator: announcementCoordinator)
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
     deinit {
+        focusManager.detach()
         announcementCoordinator.reset()
         if let observerToken {
             monitor.removeObserver(observerToken)
@@ -312,6 +319,14 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
             frame: NSRect(x: 0, y: 0, width: 580, height: 520),
             background: { DevTypeTheme.windowBackground }
         )
+        root.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.rebuildKeyViewLoop(in: window)
+            } else {
+                self.focusManager.detach()
+            }
+        }
         view = root
 
         let iconBadge = IconBadgeView(symbol: "lock.shield.fill", tint: DevTypeTheme.statusOrange, size: 34, pointSize: 15)
@@ -564,27 +579,9 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
         monitor.refresh()
     }
 
-    override func viewDidAppear() {
-        super.viewDidAppear()
-        rebuildKeyViewLoop()
-        if let preferred = repairButton, preferred.isEnabled {
-            view.window?.makeFirstResponder(preferred)
-        } else if let first = keyViewLoopCoordinator.activeViews.first {
-            view.window?.makeFirstResponder(first)
-        }
-    }
-
-    @discardableResult
-    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
-        let issuesSection: [NSView] = [repairButton, refreshButton, copyDiagnosticsButton].compactMap { $0 }
-        let archiveSection: [NSView] = [archiveTable] + [revealButton, removeButton].compactMap { $0 }
-        let footerSection: [NSView] = [doneButton].compactMap { $0 }
-        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
-        return keyViewLoopCoordinator.update(
-            sections: [issuesSection, archiveSection, footerSection],
-            in: targetWindow,
-            preferredInitialFirstResponder: repairButton
-        )
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        focusManager.detach()
     }
 
     private func renderSnapshot() {
@@ -642,11 +639,19 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
     }
 
     private func refreshActionButtons() {
-        repairButton?.isEnabled = !isRepairRunning
-        refreshButton?.isEnabled = !isRepairRunning
+        if let repairButton {
+            setControlEnabled(repairButton, isEnabled: !isRepairRunning)
+        }
+        if let refreshButton {
+            setControlEnabled(refreshButton, isEnabled: !isRepairRunning)
+        }
         let hasSelection = selectedArchive != nil
-        revealButton?.isEnabled = hasSelection
-        removeButton?.isEnabled = hasSelection && !isRepairRunning
+        if let revealButton {
+            setControlEnabled(revealButton, isEnabled: hasSelection)
+        }
+        if let removeButton {
+            setControlEnabled(removeButton, isEnabled: hasSelection && !isRepairRunning)
+        }
         rebuildKeyViewLoop()
     }
 

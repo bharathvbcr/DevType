@@ -371,6 +371,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var actionBarRowView: WrappingActionRowView?
     private let vaultOperationSpinner = NSProgressIndicator()
     private var repairButton: NSButton?
+    let focusManager = WindowFocusManager()
     private let protectionPopoverPresenter = PopoverFocusPresenter()
     private var activeProtectionPopoverController: SecretProtectionPopoverController? {
         protectionPopoverPresenter.activeContentViewController as? SecretProtectionPopoverController
@@ -408,6 +409,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var keyGuardTextForTesting: String { keyGuardBadge.accessibilityValue() as? String ?? "" }
     var clearClipboardButtonForTesting: NSButton { clearClipboardButton }
     var tableViewForTesting: NSTableView { table }
+    var selectionButtonsForTesting: [NSButton] { selectionButtons }
+    var focusManagerForTesting: WindowFocusManager { focusManager }
     var emptyStateViewForTesting: EmptyStateView { emptyState }
     var firstActionButtonForTesting: NSButton? { actionButtons.first }
 
@@ -497,6 +500,14 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         root.onPerformKeyEquivalent = { [weak self] event in
             guard let self else { return false }
             return KeyboardNavigation.handleSearchShortcut(event, searchField: self.search)
+        }
+        root.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.attachFocusManager(to: window)
+            } else {
+                self.focusManager.detach()
+            }
         }
         view = root
 
@@ -868,6 +879,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         super.viewDidAppear()
         isViewVisible = true
         installWindowCloseObserver()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
         refreshLockStatus()
         refreshSetupBanner()
         refreshClipboardAction()
@@ -887,6 +901,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     deinit {
+        focusManager.detach()
         countdownTimer?.invalidate()
         protectionPopoverPresenter.close(handoffToAnotherWindow: true)
         listErgonomics.resetAnnouncements()
@@ -1411,9 +1426,22 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         rebuildKeyViewLoop()
     }
 
-    private func rebuildKeyViewLoop() {
+    private func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in
+                self?.table
+            },
+            sectionsProvider: { [weak self] in
+                self?.focusSections() ?? []
+            }
+        )
+    }
+
+    private func focusSections() -> [[NSView]] {
         // Matches visual top-to-bottom stack order: header lock pill -> always-present sync bar ->
-        // whichever single banner occupies the banner slot -> search -> list -> actions -> footer.
+        // whichever single banner occupies the banner slot -> search -> list -> empty CTA -> actions -> footer.
         var chain: [NSView] = [
             lockStatusButton,
             vaultSyncDetailsButton,
@@ -1429,13 +1457,30 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         if !setupBanner.isHidden {
             chain.append(contentsOf: [enableProtectionButton, bannerAddSecretButton])
         }
-        chain.append(contentsOf: [search, table, clearClipboardButton])
+        chain.append(contentsOf: [search, table])
+        if let cta = emptyState.focusableCTAButton {
+            chain.append(cta)
+        }
+        chain.append(clearClipboardButton)
         chain.append(contentsOf: actionButtons)
         chain.append(contentsOf: vaultButtons)
         if let repairButton {
             chain.append(repairButton)
         }
-        listErgonomics.connectKeyViewLoop(chain, emptyState: emptyState, after: table)
+        return [chain]
+    }
+
+    private func rebuildKeyViewLoop() {
+        focusManager.configure(
+            window: isViewLoaded ? view.window : nil,
+            rootView: isViewLoaded ? view : nil,
+            preferredInitialFirstResponder: { [weak self] in
+                self?.table
+            },
+            sectionsProvider: { [weak self] in
+                self?.focusSections() ?? []
+            }
+        )
     }
 
     /// The key-epoch banner (#248): a missing, mismatched, unreadable or malformed master key
@@ -1680,63 +1725,66 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil
     ) {
         pendingDeletionClampIDs.insert(secret.id)
-        store.mutateGroupsAsync({ groups in
-            SecretLibraryEdit.applying(nil, replacing: secret, to: &groups)
-        }) { [weak self] result in
-            guard let self else { return }
-            self.reload()
-            // Whatever the outcome, this delete no longer owns a pending clamp: a save was seen
-            // by the reload above, and a refused save must not clamp a later, unrelated reload.
-            self.pendingDeletionClampIDs.remove(secret.id)
-            switch result {
-            case .saved:
-                SecretSyncVault.recordLocalDeletion(
-                    id: secret.id,
-                    packageURL: self.store.activePackageURL,
-                    secretStore: self.secretStore
-                )
-                self.listErgonomics.announceImmediate(
-                    "\(self.loc.s("secrets.delete")): \(secret.displayTitle)",
-                    priority: .medium,
-                    deduplicate: false
-                )
-                self.store.requestOrphanSecretCleanupRetry { [weak self] _ in
-                    DispatchQueue.main.async { self?.reload() }
-                }
-                if let packageURL = self.store.activePackageURL,
-                   SecretSyncVault.isUnlocked(for: packageURL),
-                   SecretSyncVault.hasSyncVault(in: packageURL) {
-                    let snippetStore = self.store
-                    let secretStore = self.secretStore
-                    snippetStore.mutationQueue.async {
-                        do {
-                            _ = try SecretSyncVault.pushLocalChangesIfUnlocked(
-                                in: packageURL,
-                                snippetStore: snippetStore,
-                                secretStore: secretStore
-                            )
-                        } catch {
-                            DevTypeLog.store.error(
-                                "[SecretSyncVault] Auto-push after delete failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
-                            )
+        store.mutateGroupsAsync(
+            { groups in
+                SecretLibraryEdit.applying(nil, replacing: secret, to: &groups)
+            },
+            completion: { [weak self] result in
+                guard let self else { return }
+                self.reload()
+                // Whatever the outcome, this delete no longer owns a pending clamp: a save was seen
+                // by the reload above, and a refused save must not clamp a later, unrelated reload.
+                self.pendingDeletionClampIDs.remove(secret.id)
+                switch result {
+                case .saved:
+                    SecretSyncVault.recordLocalDeletion(
+                        id: secret.id,
+                        packageURL: self.store.activePackageURL,
+                        secretStore: self.secretStore
+                    )
+                    self.listErgonomics.announceImmediate(
+                        "\(self.loc.s("secrets.delete")): \(secret.displayTitle)",
+                        priority: .medium,
+                        deduplicate: false
+                    )
+                    self.store.requestOrphanSecretCleanupRetry { [weak self] _ in
+                        DispatchQueue.main.async { self?.reload() }
+                    }
+                    if let packageURL = self.store.activePackageURL,
+                       SecretSyncVault.isUnlocked(for: packageURL),
+                       SecretSyncVault.hasSyncVault(in: packageURL) {
+                        let snippetStore = self.store
+                        let secretStore = self.secretStore
+                        snippetStore.mutationQueue.async {
+                            do {
+                                _ = try SecretSyncVault.pushLocalChangesIfUnlocked(
+                                    in: packageURL,
+                                    snippetStore: snippetStore,
+                                    secretStore: secretStore
+                                )
+                            } catch {
+                                DevTypeLog.store.error(
+                                    "[SecretSyncVault] Auto-push after delete failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                                )
+                            }
                         }
                     }
+                case .unchanged:
+                    self.store.requestOrphanSecretCleanupRetry { [weak self] _ in
+                        DispatchQueue.main.async { self?.reload() }
+                    }
+                case .rejected, .refused:
+                    let message = self.loc.s("secrets.save.failed")
+                    self.status.stringValue = message
+                    self.status.isHidden = false
+                    self.vaultAccessibilityCoordinator.announceError(
+                        key: "secrets.save.failed",
+                        priority: .high,
+                        deduplicate: false
+                    )
                 }
-            case .unchanged:
-                self.store.requestOrphanSecretCleanupRetry { [weak self] _ in
-                    DispatchQueue.main.async { self?.reload() }
-                }
-            case .rejected, .refused:
-                let message = self.loc.s("secrets.save.failed")
-                self.status.stringValue = message
-                self.status.isHidden = false
-                self.vaultAccessibilityCoordinator.announceError(
-                    key: "secrets.save.failed",
-                    priority: .high,
-                    deduplicate: false
-                )
+                completion?(result)
             }
-            completion?(result)
-        }
+        )
     }
 }
