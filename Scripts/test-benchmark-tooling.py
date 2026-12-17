@@ -367,6 +367,29 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
                     metrics[metric_id]["baseline_ms"],
                 )
 
+    def test_multi_segment_rtfd_alias_and_directory_metrics_are_baselined(self) -> None:
+        expected = {
+            "audit.b1_directory_save_to_snapshot_2000": "AuditBenchmarkTests",
+            "expansion.s7_multi_segment_key": "ExpansionHotPathBenchmarkTests",
+            "expansion.s8_rtfd_with_image": "ExpansionHotPathBenchmarkTests",
+            "expansion.s9_alias_dense_library_2000": "ExpansionHotPathBenchmarkTests",
+            "palette.q7_alias_dense_search_2000": "PaletteSearchBenchmarkTests",
+            "snippet_store.async_dispatch_directory_2000": "SnippetStoreAsyncMutationTests",
+            "trigger_conflict.single_candidate_alias_dense_2000": "TriggerConflictTests",
+        }
+        for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            metrics = baseline["metrics"]
+            for metric_id, suite in expected.items():
+                self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
+                self.assertEqual(metrics[metric_id]["suite"], suite)
+                self.assertIs(metrics[metric_id].get("provisional"), True, metric_id)
+                self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
+                self.assertGreaterEqual(
+                    metrics[metric_id]["ceiling_ms"],
+                    metrics[metric_id]["baseline_ms"],
+                )
+
     def test_ci_local_enforces_strict_new_against_release_baseline(self) -> None:
         ci_local = (ROOT / "Scripts" / "ci-local.sh").read_text(encoding="utf-8")
         self.assertIn("check-benchmark-baseline.py", ci_local)
@@ -1135,8 +1158,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
-            # 48 rows from #367's calibration plus #364's three provisional rows.
-            self.assertEqual(len(baseline["metrics"]), 51)
+            # 48 rows from #367's calibration plus #364's three provisional rows and 7 new hot-path rows.
+            self.assertEqual(len(baseline["metrics"]), 58)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)
