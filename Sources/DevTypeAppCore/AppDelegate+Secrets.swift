@@ -250,6 +250,8 @@ extension AppDelegate {
     }
 
     func openSecretManager(highlightSetup: Bool) {
+        let readiness = onboardingReadinessCoordinator.refresh()
+        let shouldHighlightSetup = highlightSetup && readiness.vault.shouldShowSetupBanner
         if secretWindowController == nil {
             if !secretAccessCoordinator.hasConfiguredRecovery {
                 bindSecretAccessCoordinator()
@@ -259,7 +261,8 @@ extension AppDelegate {
                 secretAccessCoordinator: secretAccessCoordinator,
                 vaultAccessibilityCoordinator: secretVaultAccessibilityCoordinator,
                 vaultCoordinator: secretVaultOperationCoordinator,
-                highlightSetup: highlightSetup,
+                readinessCoordinator: onboardingReadinessCoordinator,
+                highlightSetup: shouldHighlightSetup,
                 onCopy: { [weak self] secret in
                     self?.copyToClipboard(secret.snippetAdapter)
                 },
@@ -284,9 +287,8 @@ extension AppDelegate {
             window.dtRestoreFrame(named: "DevTypeSecretsWindow")
             window.isReleasedWhenClosed = false
             secretWindowController = NSWindowController(window: window)
-        } else if highlightSetup,
-                  let controller = secretWindowController?.contentViewController as? SecretManagerViewController {
-            controller.setHighlightSetup(true)
+        } else if let controller = secretWindowController?.contentViewController as? SecretManagerViewController {
+            controller.setHighlightSetup(shouldHighlightSetup)
         }
         AppActivationPolicyCoordinator.shared.trackWindow(secretWindowController?.window)
         NSApp.activate(ignoringOtherApps: true)
