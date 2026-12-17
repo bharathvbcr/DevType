@@ -6,7 +6,7 @@ import ExpanderEngine
 /// Renders full multi-line macro output via `MacroPreview.render`, shows trigger and group
 /// metadata, loads image snippet previews asynchronously through `SnippetThumbnailCache`, and
 /// keeps Keychain-backed secret snippets strictly masked.
-final class PalettePreviewPaneView: NSView {
+final class PalettePreviewPaneView: NSView, ThemeReactive {
     private static let imagePreviewEdge: CGFloat = 160
 
     let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
@@ -71,10 +71,26 @@ final class PalettePreviewPaneView: NSView {
             _ = self?.startSpeechPlaybackIfEligible()
         }
         updateSpeechBarVisibility(isVisible: false, isPlayable: false)
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        bodyTextView.font = snapshot.font(for: .callout)
+        bodyTextView.textColor = DevTypeTheme.textPrimary
+        let maxPillWidth = snapshot.scaled(110)
+        triggerPill.maximumWidth = maxPillWidth
+        outOfScopeBadge.maximumWidth = maxPillWidth
+        secretIconView.image = DevTypeTheme.tintedSymbol(
+            "lock.shield.fill",
+            size: snapshot.scaled(22),
+            weight: .medium,
+            color: DevTypeTheme.accent
+        )
+        needsLayout = true
+    }
 
     private func setupUI() {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -123,7 +139,7 @@ final class PalettePreviewPaneView: NSView {
         bodyTextView.isRichText = false
         bodyTextView.drawsBackground = false
         bodyTextView.textContainerInset = NSSize(width: 2, height: 6)
-        bodyTextView.font = DevTypeTheme.font(.callout)
+        bodyTextView.dtBindFont(style: .callout)
         bodyTextView.textColor = DevTypeTheme.textPrimary
         bodyTextView.isHorizontallyResizable = false
         bodyTextView.isVerticallyResizable = true
