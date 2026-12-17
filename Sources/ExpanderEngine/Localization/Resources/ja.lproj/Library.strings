@@ -502,6 +502,16 @@
 "library.diff.row.groupHeader.other" = "%@、%d件の変更";
 "library.diff.restore.selected" = "選択項目を復元";
 "library.diff.restore.selected.count" = "選択項目を復元 (%d)";
+"library.diff.restore.full" = "ライブラリ全体を復元";
+"library.diff.restore.scope.accessibility" = "復元の範囲";
+"library.diff.restore.scope.selected" = "選択したスニペット";
+"library.diff.restore.scope.full" = "ライブラリ全体";
+"library.diff.restore.selectAll" = "すべて選択";
+"library.diff.restore.clearSelection" = "選択を解除";
+"library.diff.restore.hiddenSelection.other" = "フィルターにより非表示の選択項目: %d件";
+"library.diff.restore.full.confirm.title" = "ライブラリ全体を復元しますか？";
+"library.diff.restore.full.confirm.message" = "すべてのスニペットグループが %@ に作成されたバックアップで置き換えられます。現在のライブラリは先に復元前バックアップ（pre-restore）として保存されます。";
+"library.diff.restore.full.confirm.action" = "ライブラリ全体を復元";
 "library.diff.selectGroup.accessibility" = "グループ %@ を選択";
 "library.diff.selectSnippet.accessibility" = "スニペット %@ を選択";
 "library.banner.details" = "詳細…";
