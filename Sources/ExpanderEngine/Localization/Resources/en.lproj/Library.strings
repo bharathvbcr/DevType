@@ -925,6 +925,7 @@
 "inspector.readonly.secret" = "Secret snippets are masked and managed in the Secrets window.";
 "inspector.readonly.image" = "Image attachments are read-only here. Use Advanced Editor to replace or remove the image.";
 "inspector.readonly.markdown" = "Rich Markdown snippets are read-only in the inspector. Open Advanced Editor to edit formatting.";
+"inspector.readonly.richText" = "Rich-text snippets are read-only in the inspector. Open Advanced Editor to edit formatting.";
 "inspector.readonly.fillIns" = "Snippets with fill-in fields are read-only here. Open Advanced Editor to edit fill-in macros.";
 "inspector.readonly.regexTrigger" = "Regex triggers are read-only here. Open Advanced Editor to edit the pattern.";
 "inspector.readonly.parameterizedTrigger" = "Parameterized triggers are read-only here. Open Advanced Editor to edit placeholders.";

@@ -6,6 +6,7 @@ enum SnippetInspectorReadOnlyReason: Equatable {
     case secret
     case image
     case markdown
+    case richText
     case fillIns
     case regexTrigger
     case parameterizedTrigger
@@ -17,6 +18,7 @@ enum SnippetInspectorReadOnlyReason: Equatable {
         case .secret: return "inspector.readonly.secret"
         case .image: return "inspector.readonly.image"
         case .markdown: return "inspector.readonly.markdown"
+        case .richText: return "inspector.readonly.richText"
         case .fillIns: return "inspector.readonly.fillIns"
         case .regexTrigger: return "inspector.readonly.regexTrigger"
         case .parameterizedTrigger: return "inspector.readonly.parameterizedTrigger"
@@ -59,6 +61,9 @@ enum SnippetInspectorPolicy {
         }
         if snippet.isMarkdownFormatted {
             return .readOnly(.markdown)
+        }
+        if snippet.isRTFDFormatted {
+            return .readOnly(.richText)
         }
         if snippet.isRegexTrigger {
             return .readOnly(.regexTrigger)

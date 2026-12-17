@@ -889,6 +889,7 @@
 "inspector.readonly.secret" = "シークレットスニペットはマスクされており、シークレットウィンドウで管理されます。";
 "inspector.readonly.image" = "画像添付はここでは読み取り専用です。詳細エディタで画像の変更や削除を行ってください。";
 "inspector.readonly.markdown" = "書式付き Markdown スニペットはインスペクタでは読み取り専用です。詳細エディタで書式を編集してください。";
+"inspector.readonly.richText" = "リッチテキストスニペットはインスペクタでは読み取り専用です。詳細エディタで書式を編集してください。";
 "inspector.readonly.fillIns" = "入力フィールドを含むスニペットはここでは読み取り専用です。詳細エディタで編集してください。";
 "inspector.readonly.regexTrigger" = "正規表現トリガーはここでは読み取り専用です。詳細エディタでパターンを編集してください。";
 "inspector.readonly.parameterizedTrigger" = "パラメータ付きトリガーはここでは読み取り専用です。詳細エディタでプレースホルダを編集してください。";

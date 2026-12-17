@@ -244,6 +244,13 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         markdown.contentFormat = .markdown
         XCTAssertEqual(SnippetInspectorPolicy.editability(for: markdown), .readOnly(.markdown))
 
+        var rtfd = SnippetModel(title: "Rich Doc", triggerKeyword: ":rtfd", replacementText: "Styled body")
+        rtfd.isPlainText = false
+        rtfd.contentFormat = .rtfd
+        rtfd.rtfdPath = "sample.rtfd"
+        XCTAssertEqual(SnippetInspectorPolicy.editability(for: rtfd), .readOnly(.richText))
+        XCTAssertEqual(SnippetInspectorReadOnlyReason.richText.localizationKey, "inspector.readonly.richText")
+
         let fillIn = SnippetModel(
             title: "Form",
             triggerKeyword: ":form",
@@ -1000,8 +1007,178 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertTrue(cancelled, "the caller's continuation was silently dropped")
     }
 
+    func testRTFDInspectorRendersReadOnlyRichPreviewAndRestoresPlainTextOnSwitch() throws {
+        let rtfdDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypeInspectorRTFD-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rtfdDirectory, withIntermediateDirectories: true)
+        tempDirectories.append(rtfdDirectory)
+
+        let richTextStore = RichTextDocumentStore(directory: rtfdDirectory)
+        let richFont = NSFont.boldSystemFont(ofSize: 18)
+        let styledDocument = NSAttributedString(
+            string: "Bold Greeting",
+            attributes: [
+                .font: richFont,
+                .foregroundColor: NSColor.systemRed
+            ]
+        )
+        let packagePath = try richTextStore.save(attributedString: styledDocument)
+
+        var rtfdSnippet = SnippetModel(
+            title: "Styled Note",
+            triggerKeyword: ":styled",
+            replacementText: "Bold Greeting"
+        )
+        rtfdSnippet.isPlainText = false
+        rtfdSnippet.contentFormat = .rtfd
+        rtfdSnippet.rtfdPath = packagePath
+
+        let plainSnippet = SnippetModel(
+            title: "Plain Note",
+            triggerKeyword: ":plain",
+            replacementText: "Plain body text"
+        )
+
+        let loc = LocalizationManager.shared
+        let inspector = SnippetInspectorPaneController(loc: loc, richTextStore: richTextStore)
+        _ = inspector.view
+        inspector.display(
+            .single(
+                SnippetInspectorPaneController.Context(
+                    snippet: rtfdSnippet,
+                    groupName: "General",
+                    groupID: nil
+                )
+            )
+        )
+
+        XCTAssertEqual(inspector.editability, .readOnly(.richText))
+        XCTAssertTrue(inspector.isShowingReadOnlyBanner)
+        XCTAssertEqual(inspector.readOnlyBannerLabel.stringValue, loc.s("inspector.readonly.richText"))
+        XCTAssertFalse(inspector.advancedEditorButton.isHidden)
+        XCTAssertFalse(inspector.titleField.isEditable)
+        XCTAssertFalse(inspector.triggerField.isEditable)
+        XCTAssertFalse(inspector.bodyTextView.isEditable)
+        XCTAssertTrue(inspector.saveButton.isHidden)
+        XCTAssertTrue(inspector.revertButton.isHidden)
+        XCTAssertTrue(inspector.dirtyBadge.isHidden)
+        XCTAssertFalse(inspector.hasUnsavedChanges)
+        XCTAssertNil(inspector.pendingValidCommit())
+
+        // Rich-text preview renders loaded attributed document and preserves macro preview & speech bar.
+        XCTAssertTrue(inspector.bodyTextView.isRichText)
+        XCTAssertEqual(inspector.bodyTextView.string, "Bold Greeting")
+        let renderedFont = inspector.bodyTextView.attributedString().attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertNotNil(renderedFont)
+        XCTAssertTrue(
+            renderedFont?.fontDescriptor.symbolicTraits.contains(.bold) == true,
+            "RTFD preview should preserve bold styling from the .rtfd package"
+        )
+        XCTAssertEqual(inspector.macroPreviewText, "Bold Greeting")
+        XCTAssertFalse(inspector.speechControlBar.isHidden)
+
+        // Attempting to trigger change delegate on a read-only RTFD snippet cannot produce dirty state.
+        inspector.titleField.stringValue = "Tampered Title"
+        inspector.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: inspector.titleField)
+        )
+        inspector.textDidChange(
+            Notification(name: NSText.didChangeNotification, object: inspector.bodyTextView)
+        )
+        XCTAssertFalse(inspector.hasUnsavedChanges)
+        XCTAssertNil(inspector.pendingValidCommit())
+        XCTAssertTrue(inspector.saveButton.isHidden)
+        XCTAssertTrue(inspector.revertButton.isHidden)
+
+        // Switching to a standard plain-text snippet resets isRichText and restores monospaced styling.
+        inspector.display(
+            .single(
+                SnippetInspectorPaneController.Context(
+                    snippet: plainSnippet,
+                    groupName: "General",
+                    groupID: nil
+                )
+            )
+        )
+
+        XCTAssertEqual(inspector.editability, .editable)
+        XCTAssertFalse(inspector.isShowingReadOnlyBanner)
+        XCTAssertTrue(inspector.titleField.isEditable)
+        XCTAssertTrue(inspector.triggerField.isEditable)
+        XCTAssertTrue(inspector.bodyTextView.isEditable)
+        XCTAssertFalse(inspector.bodyTextView.isRichText)
+        XCTAssertEqual(inspector.bodyTextView.string, "Plain body text")
+        XCTAssertEqual(inspector.bodyTextView.font, DevTypeTheme.mono(.callout))
+        let plainRenderedFont = inspector.bodyTextView.attributedString().attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertEqual(plainRenderedFont, DevTypeTheme.mono(.callout))
+        let plainRenderedColor = inspector.bodyTextView.attributedString().attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(plainRenderedColor, DevTypeTheme.textPrimary)
+    }
+
+    func testRTFDInspectorFallsBackToPlainTextAndRefreshesOnPackageMaterialization() throws {
+        let rtfdDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypeInspectorRTFDMaterialize-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rtfdDirectory, withIntermediateDirectories: true)
+        tempDirectories.append(rtfdDirectory)
+
+        let richTextStore = RichTextDocumentStore(directory: rtfdDirectory)
+        let pendingPath = "pending-\(UUID().uuidString).rtfd"
+
+        var rtfdSnippet = SnippetModel(
+            title: "Cloud Rich",
+            triggerKeyword: ":cloud",
+            replacementText: "Plain fallback while downloading"
+        )
+        rtfdSnippet.isPlainText = false
+        rtfdSnippet.contentFormat = .rtfd
+        rtfdSnippet.rtfdPath = pendingPath
+
+        let inspector = SnippetInspectorPaneController(loc: .shared, richTextStore: richTextStore)
+        _ = inspector.view
+        inspector.display(
+            .single(
+                SnippetInspectorPaneController.Context(
+                    snippet: rtfdSnippet,
+                    groupName: "General",
+                    groupID: nil
+                )
+            )
+        )
+
+        // Package not yet on disk: inspector stays read-only and shows replacementText fallback.
+        XCTAssertEqual(inspector.editability, .readOnly(.richText))
+        XCTAssertFalse(inspector.bodyTextView.isEditable)
+        XCTAssertFalse(inspector.bodyTextView.isRichText)
+        XCTAssertEqual(inspector.bodyTextView.string, "Plain fallback while downloading")
+        XCTAssertEqual(inspector.macroPreviewText, "Plain fallback while downloading")
+
+        // Materialize the package at pendingPath and post didMaterializePackageNotification.
+        let downloadedDoc = NSAttributedString(
+            string: "Materialized Rich Text",
+            attributes: [.font: NSFont.boldSystemFont(ofSize: 16)]
+        )
+        let savedName = try richTextStore.save(attributedString: downloadedDoc)
+        let savedURL = rtfdDirectory.appendingPathComponent(savedName, isDirectory: true)
+        let targetURL = rtfdDirectory.appendingPathComponent(pendingPath, isDirectory: true)
+        try FileManager.default.moveItem(at: savedURL, to: targetURL)
+
+        NotificationCenter.default.post(
+            name: RichTextDocumentStore.didMaterializePackageNotification,
+            object: richTextStore,
+            userInfo: ["path": pendingPath, "url": targetURL]
+        )
+        spinMainLoop(until: { inspector.bodyTextView.isRichText && inspector.bodyTextView.string == "Materialized Rich Text" })
+
+        XCTAssertTrue(inspector.bodyTextView.isRichText)
+        XCTAssertEqual(inspector.bodyTextView.string, "Materialized Rich Text")
+        XCTAssertEqual(inspector.macroPreviewText, "Materialized Rich Text")
+        XCTAssertFalse(inspector.bodyTextView.isEditable)
+        XCTAssertFalse(inspector.hasUnsavedChanges)
+    }
+
     func testAdaptiveInspectorLocalizationKeysExistInAllLanguages() {
         let keys = [
+            "inspector.readonly.richText",
             "inspector.save.tooltip",
             "inspector.revert.tooltip",
             "inspector.toggle.docked.tooltip",
