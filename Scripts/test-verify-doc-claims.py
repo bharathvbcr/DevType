@@ -544,6 +544,134 @@ class DocClaimsTests(unittest.TestCase):
         prov_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
         self.assertTrue(any("unmeasured/debug provenance" in e for e in prov_errors), prov_errors)
 
+    def test_release_mode_enforces_commit_report_sha_and_removes_provisional_exemptions(self):
+        expected_sha = "f" * 40
+        report = self.write_report(
+            {
+                "audit.p3_matcher_20k": {
+                    "suite": "AuditBenchmarkTests",
+                    "label": "P3 matcher x20k keystrokes (longest 61)",
+                    "measured_ms": 1.69,
+                    "ceiling_ms": 40.0,
+                }
+            },
+            git_sha=expected_sha,
+        )
+        doc = EMIT.build_claims_document(
+            self.repo,
+            tag="v1.2.0",
+            commit=expected_sha,
+            report_path=report,
+            recorded_date="2026-10-14",
+            generated_at="2026-10-14T00:00:00Z",
+            require_report=True,
+        )
+        dist_claims = self.repo / "dist/devtype-claims.json"
+        dist_claims.parent.mkdir(parents=True, exist_ok=True)
+        dist_claims.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+        # Matching commit and report pass even when committed docs/benchmarks/devtype-claims.json is absent.
+        self.assertEqual(
+            VERIFY.verify_repo(
+                self.repo,
+                release_tag="v1.2.0",
+                claims_path=dist_claims,
+                report_path=report,
+                expected_commit=expected_sha,
+            ),
+            [],
+        )
+
+        # CLI flags work end-to-end.
+        self.assertEqual(
+            VERIFY.main(
+                [
+                    "--repo-root",
+                    str(self.repo),
+                    "--release-tag",
+                    "v1.2.0",
+                    "--claims-path",
+                    str(dist_claims),
+                    "--report-path",
+                    str(report),
+                    "--expected-commit",
+                    expected_sha,
+                ]
+            ),
+            0,
+        )
+
+        # Stale expected commit is rejected.
+        stale_errors = VERIFY.verify_repo(
+            self.repo,
+            release_tag="v1.2.0",
+            claims_path=dist_claims,
+            report_path=report,
+            expected_commit="9" * 40,
+        )
+        self.assertTrue(any("does not match expected commit" in e for e in stale_errors), stale_errors)
+
+        # Mismatched provenance.gitSha vs claims commit is rejected.
+        mismatched_sha = json.loads(dist_claims.read_text(encoding="utf-8"))
+        mismatched_sha["benchmarks"]["provenance"]["gitSha"] = "8" * 40
+        dist_claims.write_text(json.dumps(mismatched_sha, indent=2) + "\n", encoding="utf-8")
+        git_sha_errors = VERIFY.verify_repo(
+            self.repo,
+            release_tag="v1.2.0",
+            claims_path=dist_claims,
+            report_path=report,
+            expected_commit=expected_sha,
+        )
+        self.assertTrue(any("benchmarks.provenance.gitSha" in e for e in git_sha_errors), git_sha_errors)
+
+        # Restore valid claims, then tamper with report bytes to trigger reportSha256 mismatch.
+        dist_claims.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        tampered_report = self.repo / "tampered-report.json"
+        tampered_report.write_text(report.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        sha_errors = VERIFY.verify_repo(
+            self.repo,
+            release_tag="v1.2.0",
+            claims_path=dist_claims,
+            report_path=tampered_report,
+            expected_commit=expected_sha,
+        )
+        self.assertTrue(any("reportSha256" in e for e in sha_errors), sha_errors)
+
+        # Provisional baseline rows are NOT exempted during release verification mode.
+        scripts_dir = self.repo / "Scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        (scripts_dir / "run-benchmarks.sh").write_text(
+            'full_suites = {"AuditBenchmarkTests", "PendingSuiteTests"}\n',
+            encoding="utf-8",
+        )
+        (self.repo / "docs/benchmarks").mkdir(parents=True, exist_ok=True)
+        (self.repo / "docs/benchmarks/release-baseline.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "metrics": {
+                        "audit.p3_matcher_20k": {"suite": "AuditBenchmarkTests", "ceiling_ms": 40.0},
+                        "pending.metric_key": {
+                            "suite": "PendingSuiteTests",
+                            "baseline_ms": 5.0,
+                            "ceiling_ms": 50.0,
+                            "provisional": True,
+                        },
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        prov_errors = VERIFY.verify_repo(
+            self.repo,
+            release_tag="v1.2.0",
+            claims_path=dist_claims,
+            report_path=report,
+            expected_commit=expected_sha,
+        )
+        self.assertTrue(any("PendingSuiteTests" in e for e in prov_errors), prov_errors)
+        self.assertTrue(any("pending.metric_key" in e for e in prov_errors), prov_errors)
+
     def test_live_repository_passes_verification(self):
         self.assertEqual(VERIFY.verify_repo(ROOT), [])
 
