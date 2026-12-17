@@ -536,9 +536,11 @@
 "export.done.title" = "내보내기 완료";
 "export.done.body" = "스니펫 %d개를 %@ 형식으로 저장했습니다.";
 "export.notice.jsonImages" = "일반 JSON에는 이미지 파일이 포함되지 않습니다. 이미지를 포함하려면 DevType 아카이브(.devtypelib)를 사용하세요.";
-"export.notice.espansoYAML" = "Espanso YAML에는 AI 변환 및 그룹 정책 등 DevType 전용 설정이 제외되며 이미지 파일이 포함되지 않습니다.";
-"export.notice.espansoDirectory" = "Espanso 폴더에는 AI 변환 및 그룹 정책 등 DevType 전용 설정이 제외됩니다.";
-"export.notice.csv" = "CSV에는 이미지 파일과 AI 변환, Markdown 서식, 대소문자 유지, 그룹 정책 등 DevType 전용 설정이 제외됩니다.";
+"export.notice.jsonRichText" = "일반 JSON에는 리치 텍스트 서식 및 인라인 이미지가 포함되지 않습니다. 이를 유지하려면 DevType 아카이브(.devtypelib)를 사용하세요.";
+"export.notice.jsonAttachments" = "일반 JSON에는 이미지 파일과 리치 텍스트 문서가 포함되지 않습니다. 이를 포함하려면 DevType 아카이브(.devtypelib)를 사용하세요.";
+"export.notice.espansoYAML" = "Espanso YAML에서는 리치 텍스트 서식, 이미지 파일, AI 변환 및 그룹 정책 등 DevType 전용 설정이 제외됩니다. 손실 없이 내보내려면 DevType 아카이브(.devtypelib)를 사용하세요.";
+"export.notice.espansoDirectory" = "Espanso 폴더에서는 리치 텍스트 서식과 AI 변환 및 그룹 정책 등 DevType 전용 설정이 제외됩니다. 손실 없이 내보내려면 DevType 아카이브(.devtypelib)를 사용하세요.";
+"export.notice.csv" = "CSV에서는 리치 텍스트 서식, 이미지 파일과 AI 변환, Markdown 서식, 대소문자 유지, 그룹 정책 등 DevType 전용 설정이 제외됩니다. 손실 없이 내보내려면 DevType 아카이브(.devtypelib)를 사용하세요.";
 "export.notice.encryptedSyncVault" = "이 내보내기에는 암호화된 비밀 보관함(secrets.syncvault)이 포함됩니다. 동기화 암호 없이는 열 수 없지만, 파일을 공유받는 사람은 암호화된 사본을 받게 됩니다. 의도하지 않았다면 공유하기 전에 패키지에서 secrets.syncvault를 삭제하세요.";
 "manager.snippet.new" = "새 스니펫";
 "manager.context.duplicate" = "복제";

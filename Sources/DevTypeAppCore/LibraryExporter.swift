@@ -524,6 +524,7 @@ enum LibraryExporter {
     ) -> String? {
         let snippets = groups.flatMap(\.snippets)
         let hasImages = snippets.contains(where: \.isImageSnippet)
+        let hasRichText = snippets.contains(where: \.isRTFDFormatted)
         let hasDevTypeOnlyFields = groups.contains(where: {
             $0.expansionPolicy != nil || !$0.includeInQuickSearch
                 || !$0.triggerPrefix.isEmpty || !$0.triggerSuffix.isEmpty
@@ -539,13 +540,19 @@ enum LibraryExporter {
         case .devTypePackage, .devTypePackageZip, .devTypeArchive:
             return nil
         case .json:
+            if hasImages && hasRichText {
+                return loc.s("export.notice.jsonAttachments")
+            }
+            if hasRichText {
+                return loc.s("export.notice.jsonRichText")
+            }
             return hasImages ? loc.s("export.notice.jsonImages") : nil
         case .espansoYAML:
-            return (hasImages || hasDevTypeOnlyFields) ? loc.s("export.notice.espansoYAML") : nil
+            return (hasImages || hasRichText || hasDevTypeOnlyFields) ? loc.s("export.notice.espansoYAML") : nil
         case .espansoDirectory:
-            return hasDevTypeOnlyFields ? loc.s("export.notice.espansoDirectory") : nil
+            return (hasRichText || hasDevTypeOnlyFields) ? loc.s("export.notice.espansoDirectory") : nil
         case .csv:
-            return (hasImages || hasDevTypeOnlyFields || hasCSVOnlyOmissions) ? loc.s("export.notice.csv") : nil
+            return (hasImages || hasRichText || hasDevTypeOnlyFields || hasCSVOnlyOmissions) ? loc.s("export.notice.csv") : nil
         }
     }
 

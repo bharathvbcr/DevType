@@ -556,9 +556,11 @@
 "export.done.title" = "Export Complete";
 "export.done.body" = "Wrote %d snippets as %@.";
 "export.notice.jsonImages" = "Plain JSON does not bundle image files. Use DevType Archive (.devtypelib) to include images.";
-"export.notice.espansoYAML" = "Espanso YAML omits DevType-only settings (such as AI transforms and group policies) and does not bundle image files.";
-"export.notice.espansoDirectory" = "Espanso Folder omits DevType-only settings such as AI transforms and group policies.";
-"export.notice.csv" = "CSV omits image files and DevType-only settings such as AI transforms, Markdown formatting, case propagation, and group policies.";
+"export.notice.jsonRichText" = "Plain JSON does not bundle rich-text formatting or inline images. Use DevType Archive (.devtypelib) to keep them.";
+"export.notice.jsonAttachments" = "Plain JSON does not bundle image files or rich-text documents. Use DevType Archive (.devtypelib) to include them.";
+"export.notice.espansoYAML" = "Espanso YAML omits rich-text formatting, image files, and DevType-only settings (such as AI transforms and group policies). Use DevType Archive (.devtypelib) for a lossless export.";
+"export.notice.espansoDirectory" = "Espanso Folder omits rich-text formatting and DevType-only settings (such as AI transforms and group policies). Use DevType Archive (.devtypelib) for a lossless export.";
+"export.notice.csv" = "CSV omits rich-text formatting, image files, and DevType-only settings (such as AI transforms, Markdown formatting, case propagation, and group policies). Use DevType Archive (.devtypelib) for a lossless export.";
 "export.notice.encryptedSyncVault" = "This export includes your encrypted secret vault (secrets.syncvault). It can only be opened with your sync passphrase, but anyone you share the file with receives the encrypted copy; delete secrets.syncvault from the package before sharing it if that is not intended.";
 "manager.snippet.new" = "New Snippet";
 "manager.context.duplicate" = "Duplicate";
