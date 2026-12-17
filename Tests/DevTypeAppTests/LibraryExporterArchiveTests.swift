@@ -418,6 +418,99 @@ final class LibraryExporterArchiveTests: XCTestCase {
         ])]
         XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .csv, groups: groups))
     }
+
+    func testLossyFormatNoticeWarnsForRTFDSnippetsInNonPackageFormatsAcrossLanguages() {
+        let rtfdGroups = [SnippetGroup(name: "Rich", snippets: [
+            SnippetModel(
+                title: "Formatted",
+                triggerKeyword: ";rich",
+                replacementText: "Plain fallback",
+                isPlainText: false,
+                contentFormat: .rtfd,
+                rtfdPath: "sample.rtfd"
+            )
+        ])]
+        let mixedGroups = [SnippetGroup(name: "Mixed", snippets: [
+            SnippetModel(
+                title: "Formatted",
+                triggerKeyword: ";rich",
+                replacementText: "Plain fallback",
+                isPlainText: false,
+                contentFormat: .rtfd,
+                rtfdPath: "sample.rtfd"
+            ),
+            SnippetModel(title: "Pic", triggerKeyword: ";pic", replacementText: "", imagePath: "pic.png")
+        ])]
+
+        let loc = LocalizationManager()
+        let savedLanguage = loc.language
+        defer { loc.language = savedLanguage }
+
+        for language in AppLanguage.concreteCases {
+            loc.language = language
+
+            // Lossless DevType formats return nil even when RTFD snippets are present.
+            XCTAssertNil(LibraryExporter.lossyFormatNotice(for: .devTypePackage, groups: rtfdGroups, loc: loc))
+            XCTAssertNil(LibraryExporter.lossyFormatNotice(for: .devTypePackageZip, groups: rtfdGroups, loc: loc))
+            XCTAssertNil(LibraryExporter.lossyFormatNotice(for: .devTypeArchive, groups: rtfdGroups, loc: loc))
+
+            // Lossy formats return non-nil localized notices.
+            for lossyChoice in [
+                LibraryExporter.Choice.json,
+                .espansoYAML,
+                .espansoDirectory,
+                .csv
+            ] {
+                let notice = LibraryExporter.lossyFormatNotice(for: lossyChoice, groups: rtfdGroups, loc: loc)
+                XCTAssertNotNil(notice, "Expected lossy notice for \(lossyChoice) in \(language.rawValue)")
+                XCTAssertFalse(notice?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            }
+
+            let jsonMixed = LibraryExporter.lossyFormatNotice(for: .json, groups: mixedGroups, loc: loc)
+            XCTAssertNotNil(jsonMixed, "Expected combined JSON notice in \(language.rawValue)")
+        }
+    }
+
+    func testWriteDevTypeArchiveWithMissingRTFDFailsCleanlyWithoutPartialFile() throws {
+        let richTextStore = RichTextDocumentStore(
+            directory: root.appendingPathComponent("RichText", isDirectory: true)
+        )
+        let group = SnippetGroup(name: "Broken", snippets: [
+            SnippetModel(
+                title: "Missing Rich",
+                triggerKeyword: ";missing",
+                replacementText: "fallback",
+                isPlainText: false,
+                contentFormat: .rtfd,
+                rtfdPath: "missing.rtfd"
+            )
+        ])
+
+        let target = root.appendingPathComponent("broken-rtfd.devtypelib")
+        var caughtError: Error?
+        XCTAssertThrowsError(
+            try LibraryExporter.write(
+                choice: .devTypeArchive,
+                groups: [group],
+                to: target,
+                options: SnippetExporter.Options(imageStore: nil, richTextStore: richTextStore)
+            )
+        ) { error in
+            caughtError = error
+        }
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: target.path),
+            "Failed archive export must leave no partial file on disk."
+        )
+
+        let error = try XCTUnwrap(caughtError)
+        let loc = LocalizationManager()
+        let message = LibraryExporter.failureMessage(for: error, choice: .devTypeArchive, loc: loc)
+        XCTAssertFalse(message.isEmpty)
+        XCTAssertFalse(message.contains("missing.rtfd"))
+        XCTAssertFalse(message.contains(root.path))
+    }
 }
 
 

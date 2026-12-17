@@ -3,11 +3,13 @@ import Foundation
 /// Imports lossless DevType Archive (`.devtypelib`) ZIP bundles safely in memory.
 ///
 /// The archive contains `library.json` (a `SnippetDocument` encoded by
-/// `SnippetStore.exportLibraryData(groups:)`) and an optional `images/` folder holding
-/// attachment bytes referenced by relative `images/<safe name>` keys. Every entry is read
-/// through `InMemoryZipReader` under `SnippetImporter.ResourceBudget` (rejecting symlinks,
-/// path traversal, and oversized archives) and images are validated and staged in memory so
-/// preview cancellation or commit failure leaves zero orphaned files in `ImageAttachmentStore`.
+/// `SnippetStore.exportLibraryData(groups:)`) and optional `images/` and `RichText/` folders
+/// holding attachment bytes referenced by relative `images/<safe name>` keys and
+/// `RichText/<name>.rtfd/<member>` packages. Every entry is read through `InMemoryZipReader`
+/// under `SnippetImporter.ResourceBudget` (rejecting symlinks, path traversal, and oversized
+/// archives) and images and rich-text documents are validated and staged in memory so preview
+/// cancellation or commit failure leaves zero orphaned files in `ImageAttachmentStore` or
+/// `RichTextDocumentStore`.
 public enum DevTypeArchiveImporter {
 
     public struct ImportResult: Equatable {
@@ -22,16 +24,19 @@ public enum DevTypeArchiveImporter {
         public var skippedOversized: Int
         public var diagnostics: [SnippetImporter.ImportDiagnostic]
         internal var stagedAttachments: [SnippetImporter.StagedAttachment]
+        internal var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument]
     }
 
     public static func importArchive(
         _ url: URL,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         limits: SnippetImporter.ResourceLimits = .production
     ) throws -> ImportResult {
         try importArchive(
             url,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: SnippetImporter.ResourceBudget(limits: limits),
             stageAttachments: false
         )
@@ -40,6 +45,7 @@ public enum DevTypeArchiveImporter {
     internal static func importArchive(
         _ url: URL,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore = .shared,
         budget: SnippetImporter.ResourceBudget,
         stageAttachments: Bool
     ) throws -> ImportResult {
@@ -76,9 +82,13 @@ public enum DevTypeArchiveImporter {
         }
 
         var imageEntries: [String: Data] = [:]
+        var richTextEntriesByPath: [String: Data] = [:]
+        let richTextRootPrefix = "\(LibraryPackage.richTextDirectoryName)/"
         for entry in entries where !isIgnoredResourceFork(entry.name) {
             if SnippetExporter.isSafeImageRelativePath(entry.name) {
                 imageEntries[entry.name] = entry.data
+            } else if entry.name.hasPrefix(richTextRootPrefix) {
+                richTextEntriesByPath[entry.name] = entry.data
             }
         }
 
@@ -102,6 +112,8 @@ public enum DevTypeArchiveImporter {
         var stagedAttachments: [SnippetImporter.StagedAttachment] = []
         var stagedByArchiveKey: [String: SnippetImporter.StagedAttachment] = [:]
         var savedNameByArchiveKey: [String: String] = [:]
+        var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument] = []
+        var richTextPathByName: [String: String] = [:]
 
         for group in document.groups {
             var sanitizedSnippets: [SnippetModel] = []
@@ -240,6 +252,59 @@ public enum DevTypeArchiveImporter {
                     }
                 }
 
+                if sanitized.contentFormat == .rtfd || !sanitized.rtfdPath.isEmpty {
+                    let name = sanitized.rtfdPath
+                    if let existing = richTextPathByName[name] {
+                        sanitized.rtfdPath = existing
+                    } else {
+                        var resolved: String?
+                        if sanitized.contentFormat == .rtfd, RichTextDocumentStore.isSafePackageName(name) {
+                            do {
+                                if let packageEntries = try richTextPackageEntries(
+                                    named: name,
+                                    in: richTextEntriesByPath
+                                ) {
+                                    let prepared = try RichTextDocumentStore.prepareDocument(
+                                        fromPackageEntries: packageEntries
+                                    )
+                                    if stageAttachments {
+                                        let token = "__staged_rtfd__\(UUID().uuidString)"
+                                        stagedRichTextDocuments.append(
+                                            SnippetImporter.StagedRichTextDocument(
+                                                token: token,
+                                                document: prepared
+                                            )
+                                        )
+                                        resolved = token
+                                    } else {
+                                        resolved = try richTextStore.save(prepared: prepared)
+                                    }
+                                }
+                            } catch let importError as SnippetImporter.ImportError {
+                                throw importError
+                            } catch {
+                                resolved = nil
+                            }
+                        }
+                        if let resolved {
+                            richTextPathByName[name] = resolved
+                            sanitized.rtfdPath = resolved
+                        } else {
+                            // The package is missing or invalid: keep the snippet as its plain-text
+                            // fallback rather than pointing at a document this library does not have.
+                            sanitized.rtfdPath = ""
+                            if sanitized.contentFormat == .rtfd { sanitized.contentFormat = nil }
+                            diagnostics.append(SnippetImporter.ImportDiagnostic(
+                                trigger: sanitized.triggerKeyword,
+                                title: sanitized.displayTitle,
+                                groupName: group.name,
+                                severity: .downgraded,
+                                reason: .richTextDowngraded
+                            ))
+                        }
+                    }
+                }
+
                 try budget.consumeSnippets(1)
                 sanitizedSnippets.append(sanitized)
                 totalSnippets += 1
@@ -263,8 +328,26 @@ public enum DevTypeArchiveImporter {
             skippedEmptyTrigger: skippedEmptyTrigger,
             skippedOversized: skippedOversized,
             diagnostics: diagnostics,
-            stagedAttachments: stagedAttachments
+            stagedAttachments: stagedAttachments,
+            stagedRichTextDocuments: stagedRichTextDocuments
         )
+    }
+
+    private static func richTextPackageEntries(
+        named name: String,
+        in entriesByPath: [String: Data]
+    ) throws -> [String: Data]? {
+        let prefix = "\(LibraryPackage.richTextDirectoryName)/\(name)/"
+        var members: [String: Data] = [:]
+        for (path, data) in entriesByPath where path.hasPrefix(prefix) {
+            let member = String(path.dropFirst(prefix.count))
+            guard !member.isEmpty else { continue }
+            guard !member.contains("/") else {
+                throw RichTextDocumentStore.StoreError.unsafeWrapper(member)
+            }
+            members[member] = data
+        }
+        return members.isEmpty ? nil : members
     }
 
     private static func isIgnoredResourceFork(_ path: String) -> Bool {

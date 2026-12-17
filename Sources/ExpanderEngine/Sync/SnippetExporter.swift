@@ -112,17 +112,22 @@ public enum SnippetExporter {
 
     // MARK: - DevType Archive (.devtypelib)
 
-    /// Builds a lossless `.devtypelib` ZIP archive containing `library.json` and validated
-    /// image attachment bytes under `images/`. Each image snippet's `imagePath` inside
-    /// `library.json` is rewritten to its relative archive key (`images/<safe name>`).
+    /// Builds a lossless `.devtypelib` ZIP archive containing `library.json`, validated image
+    /// attachment bytes under `images/`, and validated rich-text packages under
+    /// `RichText/<name>.rtfd/`. Each image snippet's `imagePath` inside `library.json` is
+    /// rewritten to its relative archive key (`images/<safe name>`).
     ///
     /// Secret snippets are never written into the archive. Missing, symlinked, or out-of-store
-    /// images fail with `ExportError.imageUnavailable` before any archive bytes are returned.
+    /// images fail with `ExportError.imageUnavailable`, and missing, unsafe, or unreadable
+    /// rich-text packages fail with `ExportError.richTextUnavailable`, before any archive bytes
+    /// are returned.
     public static func devTypeArchiveData(
         from groups: [SnippetGroup],
         options: Options = .default
     ) throws -> Data {
         var images = ImageExportPlan()
+        var richTextPackages: [(name: String, entries: [String: Data])] = []
+        var exportedRichTextNames: Set<String> = []
         var rewrittenGroups: [SnippetGroup] = []
         rewrittenGroups.reserveCapacity(groups.count)
 
@@ -146,6 +151,12 @@ public enum SnippetExporter {
                     }
                     copy.imagePath = relativePath
                 }
+                try collectRichTextPackage(
+                    for: copy,
+                    store: options.richTextStore,
+                    exportedNames: &exportedRichTextNames,
+                    packages: &richTextPackages
+                )
                 rewrittenSnippets.append(copy)
             }
 
@@ -154,6 +165,7 @@ public enum SnippetExporter {
         }
 
         let libraryJSON = try SnippetStore.exportLibraryData(groups: rewrittenGroups)
+        let richTextEntryCount = richTextPackages.reduce(0) { $0 + $1.entries.count }
         var entries: [InMemoryZipWriter.Entry] = [
             InMemoryZipWriter.Entry(
                 name: devTypeArchiveLibraryFileName,
@@ -161,7 +173,7 @@ public enum SnippetExporter {
                 compress: true
             )
         ]
-        entries.reserveCapacity(1 + images.files.count)
+        entries.reserveCapacity(1 + images.files.count + richTextEntryCount)
         for image in images.files {
             entries.append(InMemoryZipWriter.Entry(
                 name: image.relativePath,
@@ -169,6 +181,7 @@ public enum SnippetExporter {
                 compress: false
             ))
         }
+        appendRichTextZipEntries(from: richTextPackages, to: &entries)
         return try InMemoryZipWriter.writeArchive(entries: entries)
     }
 
@@ -225,16 +238,7 @@ public enum SnippetExporter {
                 compress: false
             ))
         }
-        for package in prepared.richTextPackages {
-            for member in package.entries.keys.sorted() {
-                guard let data = package.entries[member] else { continue }
-                entries.append(InMemoryZipWriter.Entry(
-                    name: "\(LibraryPackage.richTextDirectoryName)/\(package.name)/\(member)",
-                    data: data,
-                    compress: member == RichTextDocumentStore.rtfBodyFileName
-                ))
-            }
-        }
+        appendRichTextZipEntries(from: prepared.richTextPackages, to: &entries)
         if let mutedAppsData = prepared.mutedAppsData {
             entries.append(InMemoryZipWriter.Entry(
                 name: LibraryPackage.mutedAppsFileName,
@@ -408,18 +412,12 @@ public enum SnippetExporter {
                     }
                     copy.imagePath = (relativePath as NSString).lastPathComponent
                 }
-                if copy.contentFormat == .rtfd, !copy.rtfdPath.isEmpty {
-                    let name = copy.rtfdPath
-                    if !exportedRichTextNames.contains(name) {
-                        guard RichTextDocumentStore.isSafePackageName(name),
-                              let store = options.richTextStore,
-                              let entries = try? store.exportEntries(forRTFDPath: name) else {
-                            throw ExportError.richTextUnavailable(copy.triggerKeyword)
-                        }
-                        exportedRichTextNames.insert(name)
-                        richTextPackages.append((name: name, entries: entries))
-                    }
-                }
+                try collectRichTextPackage(
+                    for: copy,
+                    store: options.richTextStore,
+                    exportedNames: &exportedRichTextNames,
+                    packages: &richTextPackages
+                )
                 rewrittenSnippets.append(copy)
             }
 
@@ -475,6 +473,40 @@ public enum SnippetExporter {
             injectionPoliciesData: injectionPoliciesData,
             encryptedSyncVault: validatedVault
         )
+    }
+
+    private static func collectRichTextPackage(
+        for snippet: SnippetModel,
+        store: RichTextDocumentStore?,
+        exportedNames: inout Set<String>,
+        packages: inout [(name: String, entries: [String: Data])]
+    ) throws {
+        guard snippet.contentFormat == .rtfd, !snippet.rtfdPath.isEmpty else { return }
+        let name = snippet.rtfdPath
+        guard !exportedNames.contains(name) else { return }
+        guard RichTextDocumentStore.isSafePackageName(name),
+              let store,
+              let entries = try? store.exportEntries(forRTFDPath: name) else {
+            throw ExportError.richTextUnavailable(snippet.triggerKeyword)
+        }
+        exportedNames.insert(name)
+        packages.append((name: name, entries: entries))
+    }
+
+    private static func appendRichTextZipEntries(
+        from packages: [(name: String, entries: [String: Data])],
+        to entries: inout [InMemoryZipWriter.Entry]
+    ) {
+        for package in packages {
+            for member in package.entries.keys.sorted() {
+                guard let data = package.entries[member] else { continue }
+                entries.append(InMemoryZipWriter.Entry(
+                    name: "\(LibraryPackage.richTextDirectoryName)/\(package.name)/\(member)",
+                    data: data,
+                    compress: member == RichTextDocumentStore.rtfBodyFileName
+                ))
+            }
+        }
     }
 
     // MARK: - Espanso YAML
