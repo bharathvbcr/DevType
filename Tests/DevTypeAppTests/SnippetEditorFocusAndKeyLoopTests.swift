@@ -395,8 +395,9 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertFalse(plainLoop.contains(where: { $0 === controller.markdownPreviewToggle }))
         XCTAssertFalse(plainLoop.contains(where: { $0 === controller.propagateCaseChip }))
         XCTAssertFalse(plainLoop.contains(where: { $0 === controller.removeImageButton }))
+        XCTAssertTrue(plainLoop.contains(where: { $0 === controller.aliasTokenField }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.appScopeChip }))
-        XCTAssertTrue(plainLoop.contains(where: { $0 === controller.newTagField }))
+        XCTAssertTrue(plainLoop.contains(where: { $0 === controller.tagTokenField }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.macroButton }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.fillInButton }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.imageButton }))
@@ -429,21 +430,17 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertFalse(previewLoop.contains(where: { $0 === controller.replacementView }))
         XCTAssertTrue(previewLoop.contains(where: { $0 === controller.markdownPreviewView }))
 
-        // Dynamic tags: hand-typed tag + AI tag suggestions enter in reading order before newTagField.
-        controller.newTagField.stringValue = "urgent"
-        controller.newTagEntered()
-        XCTAssertEqual(controller.existingTagChips.count, 1)
-        let typedChip = controller.existingTagChips[0]
+        // Dynamic tags: hand-typed tag token + AI tag suggestions enter in reading order before tagTokenField.
+        XCTAssertTrue(controller.addTag("urgent"))
+        XCTAssertEqual(controller.keptExistingTags, ["urgent"])
 
         controller.applyTagSuggestion(SnippetTagSuggester.Suggestion(tags: ["docs"], groupName: "General"))
         XCTAssertEqual(controller.suggestionChips.count, 2)
         let tagLoop = walkLoop(from: controller.titleField)
         assertClosedLoop(tagLoop)
-        let typedIdx = try XCTUnwrap(tagLoop.firstIndex(where: { $0 === typedChip }))
         let suggestionIdx = try XCTUnwrap(tagLoop.firstIndex(where: { $0 === controller.suggestionChips[0] }))
-        let newTagIdx = try XCTUnwrap(tagLoop.firstIndex(where: { $0 === controller.newTagField }))
-        XCTAssertLessThan(typedIdx, newTagIdx)
-        XCTAssertLessThan(suggestionIdx, newTagIdx)
+        let tagFieldIdx = try XCTUnwrap(tagLoop.firstIndex(where: { $0 === controller.tagTokenField }))
+        XCTAssertLessThan(suggestionIdx, tagFieldIdx)
 
         // Clearing suggestions removes them cleanly from the loop.
         let removedSuggestion = controller.suggestionChips[0]
