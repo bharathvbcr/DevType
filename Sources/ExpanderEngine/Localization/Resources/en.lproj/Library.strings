@@ -559,6 +559,7 @@
 "export.notice.espansoYAML" = "Espanso YAML omits DevType-only settings (such as AI transforms and group policies) and does not bundle image files.";
 "export.notice.espansoDirectory" = "Espanso Folder omits DevType-only settings such as AI transforms and group policies.";
 "export.notice.csv" = "CSV omits image files and DevType-only settings such as AI transforms, Markdown formatting, case propagation, and group policies.";
+"export.notice.macOSTextReplacement" = "macOS Text Replacements omits images, rich text formatting, and DevType-only settings such as AI transforms, case propagation, and group policies.";
 "export.notice.encryptedSyncVault" = "This export includes your encrypted secret vault (secrets.syncvault). It can only be opened with your sync passphrase, but anyone you share the file with receives the encrypted copy; delete secrets.syncvault from the package before sharing it if that is not intended.";
 "manager.snippet.new" = "New Snippet";
 "manager.context.duplicate" = "Duplicate";

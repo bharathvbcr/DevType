@@ -41,6 +41,8 @@ enum LibraryExporter {
         /// a single concatenated document is convenient to hand around but not to install.
         case espansoDirectory
         case csv
+        /// Apple macOS Text Replacements XML `.plist` for dragging into System Settings.
+        case macOSTextReplacement
 
         var displayName: String {
             switch self {
@@ -51,6 +53,7 @@ enum LibraryExporter {
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.displayName
             case .espansoDirectory: return LocalizationManager.shared.s("export.espansoDirectory")
             case .csv: return SnippetExporter.Format.csv.displayName
+            case .macOSTextReplacement: return SnippetExporter.Format.macOSTextReplacement.displayName
             }
         }
 
@@ -63,6 +66,7 @@ enum LibraryExporter {
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.fileExtension
             case .espansoDirectory: return ""
             case .csv: return SnippetExporter.Format.csv.fileExtension
+            case .macOSTextReplacement: return SnippetExporter.Format.macOSTextReplacement.fileExtension
             }
         }
 
@@ -75,6 +79,7 @@ enum LibraryExporter {
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.suggestedFileName
             case .espansoDirectory: return LocalizationManager.shared.s("export.espansoDirectory.file")
             case .csv: return SnippetExporter.Format.csv.suggestedFileName
+            case .macOSTextReplacement: return SnippetExporter.Format.macOSTextReplacement.suggestedFileName
             }
         }
 
@@ -89,6 +94,7 @@ enum LibraryExporter {
             case .espansoYAML: return UTType(filenameExtension: "yml") ?? .plainText
             case .espansoDirectory: return .folder
             case .csv: return .commaSeparatedText
+            case .macOSTextReplacement: return .propertyList
             }
         }
     }
@@ -493,6 +499,9 @@ enum LibraryExporter {
             try SnippetExporter.data(from: groups, format: .espansoYAML, options: options).write(to: url, options: .atomic)
         case .csv:
             try SnippetExporter.data(from: groups, format: .csv, options: options).write(to: url, options: .atomic)
+        case .macOSTextReplacement:
+            try SnippetExporter.data(from: groups, format: .macOSTextReplacement, options: options)
+                .write(to: url, options: .atomic)
         case .espansoDirectory:
             try writeEspansoDirectory(groups: groups, to: url, options: options)
         }
@@ -534,6 +543,9 @@ enum LibraryExporter {
         let hasCSVOnlyOmissions = snippets.contains(where: {
             $0.propagateCase || $0.isMarkdownFormatted || !$0.triggerAliases.isEmpty
         })
+        let hasMacOSTextReplacementOmissions = snippets.contains(where: {
+            $0.propagateCase || $0.isMarkdownFormatted || $0.isRTFDFormatted
+        })
 
         switch choice {
         case .devTypePackage, .devTypePackageZip, .devTypeArchive:
@@ -546,6 +558,10 @@ enum LibraryExporter {
             return hasDevTypeOnlyFields ? loc.s("export.notice.espansoDirectory") : nil
         case .csv:
             return (hasImages || hasDevTypeOnlyFields || hasCSVOnlyOmissions) ? loc.s("export.notice.csv") : nil
+        case .macOSTextReplacement:
+            return (hasImages || hasDevTypeOnlyFields || hasMacOSTextReplacementOmissions)
+                ? loc.s("export.notice.macOSTextReplacement")
+                : nil
         }
     }
 
