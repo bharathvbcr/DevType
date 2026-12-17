@@ -1,0 +1,329 @@
+import Foundation
+import XCTest
+@testable import ExpanderEngine
+
+final class AppRuleStoreTests: XCTestCase {
+
+    private func makeTempDir(prefix: String = "DevTypeAppRuleStore") throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    // MARK: - Persistence & Normalization
+
+    func testFreshInstallPersistenceAndCanonicalBundleIDNormalization() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent(LibraryPackage.appRulesFileName)
+        let store = AppRuleStore(fileURL: fileURL)
+
+        XCTAssertEqual(store.filterMode(), .allExcept)
+        XCTAssertEqual(store.globalInjectionPolicy(), .default)
+        XCTAssertTrue(store.allRules().isEmpty)
+
+        store.setFilterMode(.onlyListed)
+        store.setGlobalInjectionPolicy(AppInjectionPolicy(
+            backend: .clipboard,
+            postPasteActions: .cursorOnly,
+            forcePlainText: true
+        ))
+        let expansionOverride = ExpansionPolicy(
+            delimiterMode: .keepDelimiter,
+            delimiterSet: .whitespaceOnly
+        )
+        let deliveryOverride = AppInjectionPolicy(
+            backend: .unicode,
+            pasteShortcut: PasteShortcut(keyCode: 9, modifiers: [.control, .shift]),
+            postPasteActions: .cursorAndTrailingKeys,
+            forcePlainText: false
+        )
+        store.setRule(
+            AppRule(
+                enabled: true,
+                expansionPolicy: expansionOverride,
+                injectionPolicy: deliveryOverride
+            ),
+            for: "  COM.MICROSOFT.VSCODE  "
+        )
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+        XCTAssertEqual(store.allRules().map(\.bundleID), ["com.microsoft.vscode"])
+
+        let reloaded = AppRuleStore(fileURL: fileURL)
+        XCTAssertEqual(reloaded.filterMode(), .onlyListed)
+        XCTAssertEqual(reloaded.globalInjectionPolicy().backend, .clipboard)
+        XCTAssertEqual(reloaded.globalInjectionPolicy().postPasteActions, .cursorOnly)
+        XCTAssertEqual(reloaded.globalInjectionPolicy().forcePlainText, true)
+
+        let rule = try XCTUnwrap(reloaded.rule(for: "com.microsoft.VSCode"))
+        XCTAssertTrue(rule.enabled)
+        XCTAssertEqual(rule.expansionPolicy, expansionOverride)
+        XCTAssertEqual(rule.injectionPolicy, deliveryOverride)
+        XCTAssertEqual(reloaded.expansionPolicy(for: "com.microsoft.VSCode"), expansionOverride)
+        XCTAssertEqual(reloaded.resolvedInjectionPolicy(for: "com.microsoft.VSCode").backend, .unicode)
+        XCTAssertFalse(reloaded.resolvedInjectionPolicy(for: "com.microsoft.VSCode").forcePlainText)
+    }
+
+    // MARK: - One-Time Idempotent Legacy Migration
+
+    func testOneTimeLegacyMigrationImportsMutedAppsAndInjectionPoliciesWithoutDeletingLegacyFiles() throws {
+        let dir = try makeTempDir(prefix: "DevTypeLegacyMigration")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let legacyMutedURL = dir.appendingPathComponent(LibraryPackage.mutedAppsFileName)
+        let legacyPoliciesURL = dir.appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+        let appRulesURL = dir.appendingPathComponent(LibraryPackage.appRulesFileName)
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(["com.1password.1password", "com.apple.Terminal"]).write(to: legacyMutedURL)
+
+        let legacyPolicySnapshot = AppInjectionPolicySnapshot(
+            global: AppInjectionPolicy(backend: .clipboard, postPasteActions: .cursorOnly),
+            apps: [
+                "com.apple.terminal": AppInjectionPolicy(backend: .unicode),
+                "com.utmapp.utm": AppInjectionPolicy(
+                    backend: .clipboard,
+                    pasteShortcut: PasteShortcut(keyCode: 9, modifiers: [.control, .shift])
+                )
+            ]
+        )
+        try AppInjectionPolicyStore.encodeSnapshot(legacyPolicySnapshot).write(to: legacyPoliciesURL)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: appRulesURL.path))
+
+        let migrated = AppRuleStore(localDirectory: dir)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: appRulesURL.path))
+        // Legacy files MUST remain untouched on disk for downgrade safety.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacyMutedURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacyPoliciesURL.path))
+
+        XCTAssertEqual(migrated.filterMode(), .allExcept)
+        XCTAssertEqual(migrated.globalInjectionPolicy().backend, .clipboard)
+        XCTAssertEqual(migrated.globalInjectionPolicy().postPasteActions, .cursorOnly)
+
+        // Muted-only app is disabled with no delivery override.
+        XCTAssertTrue(migrated.isBlocked("com.1password.1password"))
+        XCTAssertNil(migrated.injectionPolicy(for: "com.1password.1password"))
+
+        // Overlapping app preserves both disabled state and delivery override.
+        XCTAssertTrue(migrated.isBlocked("com.apple.Terminal"))
+        XCTAssertEqual(migrated.injectionPolicy(for: "com.apple.Terminal")?.backend, .unicode)
+
+        // Delivery-only app remains enabled with its delivery override.
+        XCTAssertFalse(migrated.isBlocked("com.utmapp.UTM"))
+        XCTAssertEqual(migrated.injectionPolicy(for: "com.utmapp.UTM")?.backend, .clipboard)
+
+        // Mutating legacy files after app-rules.json exists must NOT re-trigger migration.
+        try encoder.encode(["com.example.newlyadded"]).write(to: legacyMutedURL)
+        let secondLoad = AppRuleStore(localDirectory: dir)
+        XCTAssertFalse(secondLoad.isBlocked("com.example.newlyadded"))
+        XCTAssertTrue(secondLoad.isBlocked("com.1password.1password"))
+    }
+
+    // MARK: - Self-Exclusion & Filter Modes
+
+    func testSelfExclusionAndFilterModesAcrossStoreAndFacades() throws {
+        let dir = try makeTempDir(prefix: "DevTypeFilterModes")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let selfBundleID = "com.devtype.DevType"
+        let ruleStore = AppRuleStore(
+            fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName),
+            selfBundleIdentifierProvider: { selfBundleID }
+        )
+        let muteFacade = AppMuteStore(ruleStore: ruleStore)
+        let injectionFacade = AppInjectionPolicyStore(ruleStore: ruleStore)
+
+        // Self bundle ID is always ignored on writes and never blocked/overridden.
+        ruleStore.setRule(
+            AppRule(
+                enabled: false,
+                expansionPolicy: ExpansionPolicy(delimiterMode: .immediate),
+                injectionPolicy: AppInjectionPolicy(backend: .unicode)
+            ),
+            for: selfBundleID
+        )
+        muteFacade.mute(selfBundleID)
+        injectionFacade.setPolicy(AppInjectionPolicy(backend: .unicode), for: selfBundleID)
+        XCTAssertNil(ruleStore.rule(for: selfBundleID))
+        XCTAssertFalse(ruleStore.isBlocked(selfBundleID))
+        XCTAssertFalse(muteFacade.isMuted(selfBundleID))
+        XCTAssertNil(ruleStore.expansionPolicy(for: selfBundleID))
+        XCTAssertNil(injectionFacade.policy(for: selfBundleID))
+
+        // In allExcept mode, unlisted apps are allowed; disabled apps are blocked.
+        ruleStore.setFilterMode(.allExcept)
+        muteFacade.mute("com.apple.Safari")
+        XCTAssertTrue(ruleStore.isBlocked("com.apple.Safari"))
+        XCTAssertTrue(muteFacade.isMuted("com.apple.Safari"))
+        XCTAssertFalse(ruleStore.isBlocked("com.apple.Notes"))
+        XCTAssertFalse(muteFacade.isMuted("com.apple.Notes"))
+
+        // In onlyListed mode, unlisted apps are blocked; explicitly enabled apps are allowed.
+        ruleStore.setFilterMode(.onlyListed)
+        XCTAssertTrue(ruleStore.isBlocked("com.apple.Notes"))
+        XCTAssertTrue(muteFacade.isMuted("com.apple.Notes"))
+        XCTAssertTrue(ruleStore.isBlocked("com.apple.Safari"))
+
+        ruleStore.setEnabled(true, for: "com.apple.Notes")
+        XCTAssertFalse(ruleStore.isBlocked("com.apple.Notes"))
+        XCTAssertFalse(muteFacade.isMuted("com.apple.Notes"))
+        XCTAssertTrue(ruleStore.isExpansionAllowed(for: "com.apple.Notes"))
+
+        // Unmuting via legacy facade in onlyListed mode enables the app.
+        muteFacade.unmute("com.apple.Safari")
+        XCTAssertFalse(ruleStore.isBlocked("com.apple.Safari"))
+
+        // FrontmostContext mirrors enablement and expansion policy override cleanly.
+        let policy = ExpansionPolicy(delimiterMode: .keepDelimiter, delimiterSet: .whitespaceOnly)
+        ruleStore.setRule(AppRule(enabled: true, expansionPolicy: policy), for: "com.apple.Notes")
+        let context = EventTapEngine.FrontmostContext(
+            bundleID: "com.apple.Notes",
+            isMuted: ruleStore.isBlocked("com.apple.Notes"),
+            expansionPolicyOverride: ruleStore.expansionPolicy(for: "com.apple.Notes")
+        )
+        XCTAssertTrue(context.isExpansionAllowed)
+        XCTAssertEqual(context.expansionPolicyOverride, policy)
+    }
+
+    // MARK: - Per-App ExpansionPolicy Overrides in AbbreviationMatcher
+
+    func testAbbreviationMatcherAppliesPerAppExpansionPolicyOverrides() {
+        let immediateSnippet = SnippetModel(
+            title: "Greeting",
+            triggerKeyword: ";hi",
+            replacementText: "Hello",
+            triggerMode: .immediate
+        )
+        let delimiterSnippet = SnippetModel(
+            title: "Signature",
+            triggerKeyword: ";sig",
+            replacementText: "Best regards",
+            triggerMode: .afterDelimiter
+        )
+        let paramSnippet = SnippetModel(
+            title: "Ticket",
+            triggerKeyword: "jira {id}",
+            replacementText: "https://jira.example/browse/{id}",
+            triggerMode: .afterDelimiter
+        )
+        let regexSnippet = SnippetModel(
+            title: "Issue",
+            triggerKeyword: "#([0-9]+)",
+            replacementText: "ISSUE-$1",
+            triggerMode: .immediate,
+            isRegex: true
+        )
+        let group = SnippetGroup(
+            name: "General",
+            snippets: [immediateSnippet, delimiterSnippet, paramSnippet, regexSnippet]
+        )
+        let matcher = AbbreviationMatcher(groups: [group])
+
+        // 1. Immediate snippet overridden to keepDelimiter + whitespaceOnly:
+        //    Does NOT fire immediately or on '.', DOES fire on ' '.
+        let whitespacePolicy = ExpansionPolicy(delimiterMode: .keepDelimiter, delimiterSet: .whitespaceOnly)
+        let whitespaceContext = ScopeMatchContext(
+            bundleID: "com.microsoft.VSCode",
+            expansionPolicyOverride: whitespacePolicy
+        )
+        XCTAssertNil(matcher.match(characters: Array(";hi"), scopeContext: whitespaceContext))
+        XCTAssertNil(matcher.match(characters: Array(";hi."), scopeContext: whitespaceContext))
+        let spaceMatch = matcher.match(characters: Array(";hi "), scopeContext: whitespaceContext)
+        XCTAssertEqual(spaceMatch?.snippet.triggerKeyword, ";hi")
+        XCTAssertEqual(spaceMatch?.terminator, " ")
+
+        // 2. Delimiter snippet overridden to immediate fires without a trailing delimiter.
+        let immediateContext = ScopeMatchContext(
+            bundleID: "com.apple.Notes",
+            expansionPolicyOverride: ExpansionPolicy(delimiterMode: .immediate)
+        )
+        let immediateMatch = matcher.match(characters: Array(";sig"), scopeContext: immediateContext)
+        XCTAssertEqual(immediateMatch?.snippet.triggerKeyword, ";sig")
+        XCTAssertEqual(immediateMatch?.terminator, "")
+
+        // 3. Custom delimiter set override (e.g. only ';' acts as delimiter).
+        let customContext = ScopeMatchContext(
+            bundleID: "com.apple.Terminal",
+            expansionPolicyOverride: ExpansionPolicy(delimiterMode: .abandonDelimiter, delimiterSet: .custom(";"))
+        )
+        XCTAssertNil(matcher.match(characters: Array(";sig "), scopeContext: customContext))
+        let customMatch = matcher.match(characters: Array(";sig;"), scopeContext: customContext)
+        XCTAssertEqual(customMatch?.snippet.triggerKeyword, ";sig")
+        XCTAssertEqual(customMatch?.terminator, ";")
+
+        // 4. Parameterized trigger respects per-app custom delimiter override.
+        XCTAssertNil(matcher.match(characters: Array("jira 42 "), scopeContext: customContext))
+        let paramMatch = matcher.match(characters: Array("jira 42;"), scopeContext: customContext)
+        XCTAssertEqual(paramMatch?.snippet.triggerKeyword, "jira {id}")
+        XCTAssertEqual(paramMatch?.terminator, ";")
+
+        // 5. Regex trigger overridden to require whitespace delimiter waits for space.
+        XCTAssertNil(matcher.match(characters: Array("#123"), scopeContext: whitespaceContext))
+        let regexMatch = matcher.match(characters: Array("#123 "), scopeContext: whitespaceContext)
+        XCTAssertEqual(regexMatch?.snippet.triggerKeyword, "#([0-9]+)")
+        XCTAssertEqual(regexMatch?.terminator, " ")
+    }
+
+    // MARK: - Package Export & Import Round-Trip
+
+    func testDevTypePackageAndZipRoundTripAppRulesAndLegacyFallback() throws {
+        let dir = try makeTempDir(prefix: "DevTypeAppRulesPackage")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let group = SnippetGroup(
+            name: "Work",
+            snippets: [SnippetModel(title: "Mail", triggerKeyword: ";m", replacementText: "a@b.com")]
+        )
+        let snapshot = AppRuleSnapshot(
+            filterMode: .onlyListed,
+            globalInjectionPolicy: AppInjectionPolicy(backend: .clipboard, forcePlainText: true),
+            rules: [
+                "com.apple.notes": AppRule(
+                    enabled: true,
+                    expansionPolicy: ExpansionPolicy(delimiterMode: .keepDelimiter, delimiterSet: .whitespaceOnly),
+                    injectionPolicy: AppInjectionPolicy(backend: .unicode)
+                ),
+                "com.1password.1password": AppRule(enabled: false)
+            ]
+        )
+
+        // .devtype package directory round-trip
+        let packageURL = dir.appendingPathComponent("Export.devtype", isDirectory: true)
+        try SnippetExporter.writeDevTypePackage(
+            from: [group],
+            to: packageURL,
+            appRules: snapshot
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: LibraryPackage.appRulesFileURL(in: packageURL).path))
+
+        let dirPlan = try SnippetImporter.prepareImport(from: packageURL)
+        XCTAssertTrue(dirPlan.hasAppRulesSidecar)
+        XCTAssertEqual(dirPlan.appRules, snapshot)
+        XCTAssertFalse(dirPlan.restoreAppRules)
+
+        // .devtype.zip round-trip
+        let zipURL = dir.appendingPathComponent("Export.devtype.zip")
+        let zipData = try SnippetExporter.devTypePackageZipData(
+            from: [group],
+            appRules: snapshot
+        )
+        try zipData.write(to: zipURL)
+
+        let zipPlan = try SnippetImporter.prepareImport(from: zipURL)
+        XCTAssertTrue(zipPlan.hasAppRulesSidecar)
+        XCTAssertEqual(zipPlan.appRules, snapshot)
+
+        // Unreadable app-rules.json emits .appRulesUnreadable note rather than silently ignoring it.
+        let corruptPackageURL = dir.appendingPathComponent("Corrupt.devtype", isDirectory: true)
+        try SnippetExporter.writeDevTypePackage(from: [group], to: corruptPackageURL)
+        try Data("{not valid json".utf8).write(to: LibraryPackage.appRulesFileURL(in: corruptPackageURL))
+        let corruptPlan = try SnippetImporter.prepareImport(from: corruptPackageURL)
+        XCTAssertFalse(corruptPlan.hasAppRulesSidecar)
+        XCTAssertTrue(corruptPlan.notes.contains(.appRulesUnreadable))
+    }
+}

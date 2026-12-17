@@ -1,0 +1,247 @@
+import AppKit
+import Carbon.HIToolbox
+import XCTest
+@testable import DevTypeAppCore
+@testable import ExpanderEngine
+
+final class AppRulesPreferencesTests: XCTestCase {
+
+    private func makeTempDir(prefix: String = "DevTypeAppRulesPrefs") throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func testFilterModeSwitchingAndUnifiedPerAppRuleCRUD() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(
+            fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName),
+            selfBundleIdentifierProvider: { "com.devtype.DevType" }
+        )
+        let timingStore = InjectTimingStore(fileURL: dir.appendingPathComponent("inject-timing.json"))
+        let editor = AppRulesEditorView(
+            ruleStore: ruleStore,
+            timingStore: timingStore,
+            excludedSelfBundleID: { "com.devtype.DevType" },
+            announcement: { _ in },
+            feedbackSound: {}
+        )
+
+        // Switch global filter mode from .allExcept to .onlyListed.
+        XCTAssertEqual(
+            editor.filterModePopup.selectedItem?.representedObject as? String,
+            AppFilterMode.allExcept.rawValue
+        )
+        editor.filterModePopup.selectItem(at: 1)
+        editor.filterModeChanged()
+        XCTAssertEqual(ruleStore.filterMode(), .onlyListed)
+
+        // Empty bundle ID is rejected.
+        editor.bundleIDField.stringValue = "   "
+        editor.saveRuleTapped()
+        XCTAssertNotNil(editor.validationFeedback)
+        XCTAssertTrue(ruleStore.allRules().isEmpty)
+
+        // Self bundle ID is rejected.
+        editor.bundleIDField.stringValue = "COM.DEVTYPE.DEVTYPE"
+        editor.saveRuleTapped()
+        XCTAssertEqual(editor.validationFeedback, LocalizationManager.shared.s("applist.error.selfExcluded"))
+        XCTAssertTrue(ruleStore.allRules().isEmpty)
+
+        // Empty custom delimiter string is rejected when Custom delimiter set is chosen.
+        editor.bundleIDField.stringValue = "com.microsoft.VSCode"
+        editor.appTriggerModePopup.selectItem(at: 2) // .keepDelimiter
+        editor.appTriggerModeChanged()
+        editor.appDelimiterSetPopup.selectItem(at: 2) // .custom
+        editor.appDelimiterSetChanged()
+        editor.appCustomDelimitersField.stringValue = ""
+        editor.saveRuleTapped()
+        XCTAssertEqual(
+            editor.validationFeedback,
+            LocalizationManager.shared.s("prefs.general.appRules.error.emptyCustomDelimiters")
+        )
+        XCTAssertTrue(ruleStore.allRules().isEmpty)
+
+        // Save a complete unified rule (disabled + custom delimiter + unicode + shortcut + settle delay).
+        let ctrlShiftV = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_V),
+            carbonModifiers: UInt32(controlKey | shiftKey)
+        )
+        editor.appStatusPopup.selectItem(at: 1) // Disable
+        editor.appCustomDelimitersField.stringValue = ";:"
+        editor.appBackendPopup.selectItem(at: 1) // .unicode
+        editor.appShortcutRecorder.setShortcut(ctrlShiftV)
+        editor.appPostPasteActionsPopup.selectItem(at: 2) // .cursorOnly
+        editor.appForcePlainTextPopup.selectItem(at: 2) // true
+        editor.appSettleDelayField.stringValue = "180"
+        editor.saveRuleTapped()
+
+        XCTAssertNil(editor.validationFeedback)
+        XCTAssertEqual(editor.rulesTableView.numberOfRows, 1)
+
+        let saved = try XCTUnwrap(ruleStore.rule(for: "com.microsoft.VSCode"))
+        XCTAssertFalse(saved.enabled)
+        XCTAssertEqual(
+            saved.expansionPolicy,
+            ExpansionPolicy(delimiterMode: .keepDelimiter, delimiterSet: .custom(";:"))
+        )
+        XCTAssertEqual(saved.injectionPolicy?.backend, .unicode)
+        XCTAssertEqual(saved.injectionPolicy?.pasteShortcut, PasteShortcut(shortcut: ctrlShiftV))
+        XCTAssertEqual(saved.injectionPolicy?.postPasteActions, .cursorOnly)
+        XCTAssertEqual(saved.injectionPolicy?.forcePlainText, true)
+        XCTAssertEqual(
+            timingStore.persistedPostPasteSettleProfile(forBundleID: "com.microsoft.vscode") ?? 0,
+            0.18,
+            accuracy: 1e-9
+        )
+
+        // Selecting the saved row repopulates all controls.
+        editor.rulesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        editor.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification))
+        XCTAssertEqual(editor.bundleIDField.stringValue, "com.microsoft.vscode")
+        XCTAssertEqual(editor.appStatusPopup.selectedItem?.representedObject as? Bool, false)
+        XCTAssertEqual(
+            editor.appTriggerModePopup.selectedItem?.representedObject as? String,
+            ExpansionDelimiterMode.keepDelimiter.rawValue
+        )
+        XCTAssertEqual(editor.appCustomDelimitersField.stringValue, ";:")
+        XCTAssertEqual(editor.appSettleDelayField.stringValue, "180")
+        XCTAssertTrue(editor.removeRuleButton.isEnabled)
+
+        // Removing the selected row clears both ruleStore and timingStore.
+        editor.removeSelectedRuleTapped()
+        XCTAssertTrue(ruleStore.allRules().isEmpty)
+        XCTAssertNil(timingStore.persistedPostPasteSettleProfile(forBundleID: "com.microsoft.vscode"))
+    }
+
+    func testGeneralPreferencesUsesUnifiedAppRulesEditor() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "DevTypeGeneralAppRules")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        ruleStore.setFilterMode(.onlyListed)
+        ruleStore.setGlobalInjectionPolicy(AppInjectionPolicy(backend: .clipboard))
+
+        let controller = GeneralPreferencesViewController(ruleStore: ruleStore)
+        _ = controller.view
+        controller.reload()
+
+        XCTAssertEqual(
+            controller.appRulesEditor.filterModePopup.selectedItem?.representedObject as? String,
+            AppFilterMode.onlyListed.rawValue
+        )
+        XCTAssertEqual(
+            controller.appRulesEditor.globalBackendPopup.selectedItem?.representedObject as? String,
+            InjectionBackendMode.clipboard.rawValue
+        )
+        XCTAssertTrue(controller.mutedAppsField === controller.appRulesEditor.bundleIDField)
+    }
+
+    func testImportFlowRestoresAppRulesSidecarWhenOptedInAndSkipsByDefault() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "DevTypeImportAppRules")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let packageURL = dir.appendingPathComponent("Rules.devtype", isDirectory: true)
+        let incomingRules = AppRuleSnapshot(
+            filterMode: .onlyListed,
+            globalInjectionPolicy: AppInjectionPolicy(backend: .unicode),
+            rules: ["com.apple.notes": AppRule(enabled: true)]
+        )
+        let group = SnippetGroup(
+            name: "Imported",
+            snippets: [SnippetModel(title: "Test", triggerKeyword: ";t", replacementText: "Test")]
+        )
+        try SnippetExporter.writeDevTypePackage(
+            from: [group],
+            to: packageURL,
+            appRules: incomingRules
+        )
+
+        let store = SnippetStore(storageURL: dir.appendingPathComponent("snippets.json"))
+        let targetRuleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        let basePlan = try SnippetImporter.prepareImport(from: packageURL)
+        let previewSet = store.previewImportAllModes(basePlan)
+
+        let sheet = SnippetImportPreviewSheet(
+            previewSet: previewSet,
+            onConfirmPlan: { _, _ in },
+            onCancel: nil
+        )
+        _ = sheet.view
+        let checkbox = try XCTUnwrap(sheet.restoreAppRulesCheckbox)
+        XCTAssertEqual(checkbox.state, .off)
+
+        // Default commit skips replacing app rules.
+        let skippedCommit = SnippetImportFlow.commitPlan(
+            sheet.currentPlan,
+            mode: .merge,
+            store: store,
+            appRuleStore: targetRuleStore
+        )
+        XCTAssertTrue(skippedCommit.result.notes.contains(.sidecarsSkipped))
+        XCTAssertEqual(targetRuleStore.filterMode(), .allExcept)
+
+        // Opting in replaces targetRuleStore with incomingRules.
+        sheet.setRestoreAppRules(true)
+        XCTAssertEqual(checkbox.state, .on)
+        let restoredCommit = SnippetImportFlow.commitPlan(
+            sheet.currentPlan,
+            mode: .merge,
+            store: store,
+            appRuleStore: targetRuleStore
+        )
+        XCTAssertTrue(restoredCommit.result.notes.contains(.appRulesRestored))
+        XCTAssertEqual(targetRuleStore.currentSnapshot(), incomingRules)
+    }
+
+    func testAppRulesLocalizationKeysResolveInAllLanguages() {
+        let keys = [
+            "alert.import.note.appRulesRestored",
+            "alert.import.note.appRulesUnreadable",
+            "import.preview.sidecars.appRules",
+            "prefs.general.appRules",
+            "prefs.general.appRules.hint",
+            "prefs.general.appRules.filterMode",
+            "prefs.general.appRules.filterMode.allExcept",
+            "prefs.general.appRules.filterMode.onlyListed",
+            "prefs.general.appRules.filterMode.hint.allExcept",
+            "prefs.general.appRules.filterMode.hint.onlyListed",
+            "prefs.general.appRules.perAppSection",
+            "prefs.general.appRules.empty",
+            "prefs.general.appRules.status",
+            "prefs.general.appRules.status.allow",
+            "prefs.general.appRules.status.disable",
+            "prefs.general.appRules.triggerMode",
+            "prefs.general.appRules.triggerMode.inherit",
+            "prefs.general.appRules.triggerMode.immediate",
+            "prefs.general.appRules.triggerMode.keepDelimiter",
+            "prefs.general.appRules.triggerMode.abandonDelimiter",
+            "prefs.general.appRules.delimiterSet",
+            "prefs.general.appRules.delimiterSet.allNonWord",
+            "prefs.general.appRules.delimiterSet.whitespaceOnly",
+            "prefs.general.appRules.delimiterSet.custom",
+            "prefs.general.appRules.customDelimiters",
+            "prefs.general.appRules.customDelimiters.placeholder",
+            "prefs.general.appRules.error.emptyCustomDelimiters",
+            "prefs.general.appRules.saveRule"
+        ]
+        let loc = LocalizationManager.shared
+        let previous = loc.language
+        defer { loc.language = previous }
+
+        for language in AppLanguage.allCases {
+            loc.language = language
+            for key in keys {
+                let value = loc.s(key)
+                XCTAssertNotEqual(value, key, "Missing localization for \(key) in \(language.rawValue)")
+                XCTAssertFalse(value.isEmpty, "Empty localization for \(key) in \(language.rawValue)")
+            }
+        }
+    }
+}

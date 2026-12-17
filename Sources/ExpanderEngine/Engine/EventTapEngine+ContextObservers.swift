@@ -30,9 +30,9 @@ extension EventTapEngine {
         processID: pid_t?,
         executablePath: String? = nil
     ) {
-        // Both of these are pure lookups (a `Set` membership test and a dictionary read behind
-        // `AppMuteStore`'s own lock) — no AppKit, so the tap thread never has to repeat them.
-        let muted = bundleID.map { AppMuteStore.shared.isMuted($0) } ?? false
+        // Pure lookups behind `AppRuleStore`'s lock — no AppKit, so the tap thread never repeats them.
+        let muted = bundleID.map { AppRuleStore.shared.isBlocked($0) } ?? false
+        let expansionPolicyOverride = AppRuleStore.shared.expansionPolicy(for: bundleID)
         let terminal = bundleID.map { AXContextChecker.shared.isTerminalBundleID($0) } ?? false
         let canonical = bundleID.map { AXWriteCapabilityStore.canonicalBundleID($0) }
         contextLock.lock()
@@ -49,7 +49,8 @@ extension EventTapEngine {
             windowTitle: retainedTitle,
             browserURL: retainedURL,
             isMuted: muted,
-            isTerminal: terminal
+            isTerminal: terminal,
+            expansionPolicyOverride: expansionPolicyOverride
         )
         _frontmostContext = updated
         contextLock.unlock()
@@ -316,22 +317,30 @@ extension EventTapEngine {
     func installMuteListObserver() {
         guard !muteObserverInstalled else { return }
         muteObserverInstalled = true
-        AppMuteStore.shared.addListener { [weak self] in
-            self?.refreshMuteFlag()
+        AppRuleStore.shared.addListener { [weak self] in
+            self?.refreshAppRuleContext()
         }
     }
 
     func refreshMuteFlag() {
+        refreshAppRuleContext()
+    }
+
+    /// Re-evaluates cached `isMuted` and `expansionPolicyOverride` from `AppRuleStore`
+    /// for the current frontmost bundle ID without touching AppKit.
+    public func refreshAppRuleContext(from ruleStore: AppRuleStore = .shared) {
         contextLock.lock()
         let bundleID = _frontmostContext.bundleID
         contextLock.unlock()
-        let muted = bundleID.map { AppMuteStore.shared.isMuted($0) } ?? false
+        let muted = bundleID.map { ruleStore.isBlocked($0) } ?? false
+        let policyOverride = ruleStore.expansionPolicy(for: bundleID)
         var changed = false
         contextLock.lock()
         // An app switch may have landed between the two sections — only apply if still current.
         if _frontmostContext.bundleID == bundleID {
             let previousMuted = _frontmostContext.isMuted
             _frontmostContext.isMuted = muted
+            _frontmostContext.expansionPolicyOverride = policyOverride
             changed = muted != previousMuted
         }
         contextLock.unlock()

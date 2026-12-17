@@ -412,7 +412,8 @@ extension EventTapEngine {
             windowTitle: context.windowTitle,
             browserURL: context.browserURL,
             executablePath: context.executablePath,
-            allowPendingURLVerification: canVerifyPendingURL
+            allowPendingURLVerification: canVerifyPendingURL,
+            expansionPolicyOverride: context.expansionPolicyOverride
         )
         let matchResult = findMatch(
             characters: bufferCharacters,
@@ -579,6 +580,7 @@ extension EventTapEngine {
         let matchedSnippet = match.snippet
         let matchedCaptures = match.captures
         let pendingURLContext: FrontmostContext? = match.needsURLVerification ? context : nil
+        let expansionPolicyOverride = context.expansionPolicyOverride
         let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
@@ -593,6 +595,7 @@ extension EventTapEngine {
                 caseShape: match.caseShape,
                 captures: matchedCaptures,
                 pendingURLContext: pendingURLContext,
+                expansionPolicyOverride: expansionPolicyOverride,
                 tapMatchedAt: tapMatchedAt
             )
         }
