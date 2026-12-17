@@ -282,6 +282,8 @@ final class InjectionHarness {
     let board = NSPasteboard.withUniqueName()
     let imageStoreDirectory: URL
     let imageStore: ImageAttachmentStore
+    let richTextStoreDirectory: URL
+    let richTextStore: RichTextDocumentStore
     let broker: PasteboardBroker
     let poster: HIDKeyPoster
     let eraser: EraseExecutor
@@ -316,6 +318,10 @@ final class InjectionHarness {
             .appendingPathComponent("InjectionHarness-images-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: imageStoreDirectory, withIntermediateDirectories: true)
         imageStore = ImageAttachmentStore(directory: imageStoreDirectory)
+        richTextStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("InjectionHarness-rtfd-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: richTextStoreDirectory, withIntermediateDirectories: true)
+        richTextStore = RichTextDocumentStore(directory: richTextStoreDirectory)
         let box = Box()
 
         for element in [field, replacementNode, elsewhere] {
@@ -433,7 +439,8 @@ final class InjectionHarness {
             eraser: eraser,
             telemetry: telemetry,
             policyStore: policyStore,
-            imageStore: imageStore
+            imageStore: imageStore,
+            richTextStore: richTextStore
         )
         keeper = { [weak self] text in
             guard let self else { return false }
@@ -465,6 +472,7 @@ final class InjectionHarness {
         board.releaseGlobally()
         defaults.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: imageStoreDirectory)
+        try? FileManager.default.removeItem(at: richTextStoreDirectory)
     }
 
     // MARK: - The host
