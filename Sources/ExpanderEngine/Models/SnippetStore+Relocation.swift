@@ -618,6 +618,11 @@ extension SnippetStore {
         case failure(String)
     }
 
+    private enum SecretSyncVaultStageOutcome {
+        case staged(migrated: Bool, removedStale: Bool, rollback: () -> Void)
+        case failed(message: String, failureKind: RelocationFailureKind)
+    }
+
     private func reportProgress(
         _ stage: RelocationStage,
         to handler: ((RelocationStage) -> Void)?
@@ -775,6 +780,15 @@ extension SnippetStore {
         let targetImagesDir = targetLocation.imagesDirectory
         let sourceRichTextDir = snapshot.sourceLocation.richTextDirectory
         let targetRichTextDir = targetLocation.richTextDirectory
+        let sourcePackageURL = snapshot.sourceLocation.packageURL
+        let targetPackageURL = targetLocation.packageURL
+        let shouldStageSecretSyncVault: Bool
+        if let targetPackageURL {
+            shouldStageSecretSyncVault =
+                sourcePackageURL?.standardizedFileURL != targetPackageURL.standardizedFileURL
+        } else {
+            shouldStageSecretSyncVault = false
+        }
 
         var evictedItems: [URL] = []
         if snapshot.sourceWasEvicted {
@@ -782,6 +796,11 @@ extension SnippetStore {
         }
         evictedItems.append(contentsOf: imageStore.evictedImageURLs(in: sourceImagesDir))
         evictedItems.append(contentsOf: richTextStore.evictedPackageURLs(in: sourceRichTextDir))
+        if shouldStageSecretSyncVault,
+           let sourcePackageURL,
+           SecretSyncVault.hasEvictedPlaceholder(in: sourcePackageURL) {
+            evictedItems.append(SecretSyncVault.vaultURL(in: sourcePackageURL))
+        }
 
         switch materializeURLs(
             evictedItems,
@@ -957,7 +976,34 @@ extension SnippetStore {
                 imageMigration: imageResult
             )
         }
+        var rollbackVault: () -> Void = {}
+        var migratedSecretSyncVault = false
+        var removedStaleSecretSyncVault = false
+        if shouldStageSecretSyncVault, let targetPackageURL {
+            switch stageSecretSyncVaultMigrationWithRollback(
+                from: sourcePackageURL,
+                to: targetPackageURL,
+                backupKind: backupKind
+            ) {
+            case .staged(let migrated, let removedStale, let rollback):
+                migratedSecretSyncVault = migrated
+                removedStaleSecretSyncVault = removedStale
+                rollbackVault = rollback
+            case .failed(let message, let failureKind):
+                rollbackRTFD()
+                rollbackImages()
+                return RelocationResult(
+                    success: false,
+                    backupURL: nil,
+                    message: message,
+                    activeLocation: sourceFileURL,
+                    failureKind: failureKind,
+                    imageMigration: imageResult
+                )
+            }
+        }
         let rollbackStagedAssets: () -> Void = {
+            rollbackVault()
             rollbackRTFD()
             rollbackImages()
         }
@@ -1082,10 +1128,121 @@ extension SnippetStore {
                     imageStore: imageStore,
                     richTextStore: richTextStore,
                     imageMigration: imageResult,
-                    migratePackageSidecars: true
+                    migratePackageSidecars: true,
+                    migratedSecretSyncVault: migratedSecretSyncVault,
+                    removedStaleSecretSyncVault: removedStaleSecretSyncVault
                 )
             }
         }
+    }
+
+    private func stageSecretSyncVaultMigrationWithRollback(
+        from sourcePackageURL: URL?,
+        to targetPackageURL: URL,
+        backupKind: LibraryBackupStore.Kind
+    ) -> SecretSyncVaultStageOutcome {
+        let sourceVaultBytes: Data?
+        if let sourcePackageURL {
+            if SecretSyncVault.hasSyncVault(in: sourcePackageURL) {
+                do {
+                    sourceVaultBytes = try SecretSyncVault.readEncryptedVault(in: sourcePackageURL)
+                } catch {
+                    DevTypeLog.store.error(
+                        "[Store] Could not read source secret sync vault for relocation \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                    )
+                    return .failed(
+                        message: "Could not read encrypted secret sync vault from the current library.",
+                        failureKind: .writeFailed
+                    )
+                }
+            } else if SecretSyncVault.hasEvictedPlaceholder(in: sourcePackageURL) {
+                return .failed(
+                    message: "The encrypted secret sync vault is still in iCloud and could not be downloaded.",
+                    failureKind: .materializationTimedOut(pendingFiles: [SecretSyncVault.fileName])
+                )
+            } else {
+                sourceVaultBytes = nil
+            }
+        } else {
+            sourceVaultBytes = nil
+        }
+
+        let targetHadVault = SecretSyncVault.hasSyncVault(in: targetPackageURL)
+        if sourceVaultBytes == nil && !targetHadVault {
+            return .staged(migrated: false, removedStale: false, rollback: {})
+        }
+
+        let targetVaultURL = SecretSyncVault.vaultURL(in: targetPackageURL)
+        var existingTargetBytes: Data?
+        var vaultBackupURL: URL?
+        if targetHadVault {
+            existingTargetBytes = try? SecretSyncVault.readEncryptedVault(in: targetPackageURL)
+            do {
+                vaultBackupURL = try backups.backUpSecretSyncVault(
+                    at: targetVaultURL,
+                    bytes: existingTargetBytes,
+                    kind: backupKind
+                )
+            } catch {
+                return .failed(
+                    message: "The existing secret sync vault was not replaced because a backup of it could not be saved: \(error.localizedDescription)",
+                    failureKind: .writeFailed
+                )
+            }
+        }
+
+        let restoreTargetVault: () -> Void = {
+            if targetHadVault {
+                if let existingTargetBytes {
+                    try? SecretSyncVault.writeEncryptedVault(existingTargetBytes, in: targetPackageURL)
+                } else if let vaultBackupURL {
+                    let fm = FileManager.default
+                    if fm.fileExists(atPath: targetVaultURL.path) {
+                        try? fm.removeItem(at: targetVaultURL)
+                    }
+                    try? fm.copyItem(at: vaultBackupURL, to: targetVaultURL)
+                }
+            } else {
+                try? SecretSyncVault.removeVaultFile(in: targetPackageURL)
+            }
+            if let vaultBackupURL {
+                try? FileManager.default.removeItem(at: vaultBackupURL)
+            }
+        }
+
+        if let sourceVaultBytes {
+            do {
+                try SecretSyncVault.writeEncryptedVault(sourceVaultBytes, in: targetPackageURL)
+            } catch {
+                if let vaultBackupURL {
+                    try? FileManager.default.removeItem(at: vaultBackupURL)
+                }
+                DevTypeLog.store.error(
+                    "[Store] Could not stage secret sync vault at destination \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
+                return .failed(
+                    message: "Could not copy encrypted secret sync vault to the new location.",
+                    failureKind: .writeFailed
+                )
+            }
+            return .staged(migrated: true, removedStale: false, rollback: restoreTargetVault)
+        }
+
+        do {
+            try SecretSyncVault.removeVaultFile(in: targetPackageURL)
+        } catch {
+            if let vaultBackupURL {
+                try? FileManager.default.removeItem(at: vaultBackupURL)
+            }
+            DevTypeLog.store.error(
+                "[Store] Could not remove stale destination secret sync vault \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return .failed(
+                message: "Could not remove the previous secret sync vault at the destination.",
+                failureKind: .writeFailed
+            )
+        }
+        return .staged(migrated: false, removedStale: true, rollback: restoreTargetVault)
     }
 
     private func performStagedLinkRelocation(
@@ -1424,7 +1581,9 @@ extension SnippetStore {
         imageStore: ImageAttachmentStore,
         richTextStore: RichTextDocumentStore = .shared,
         imageMigration: ImageAttachmentStore.ImageMigrationResult?,
-        migratePackageSidecars: Bool
+        migratePackageSidecars: Bool,
+        migratedSecretSyncVault: Bool = false,
+        removedStaleSecretSyncVault: Bool = false
     ) -> (RelocationResult, (() -> Void)?) {
         watcher?.stop()
         let previousFile = fileURL
@@ -1471,6 +1630,21 @@ extension SnippetStore {
             muteStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
             preferencesStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
             injectionPolicyStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
+            if migratePackageSidecars {
+                if migratedSecretSyncVault {
+                    SecretSyncVault.lock(packageURL: packageURL)
+                    if let previousPackageURL,
+                       previousPackageURL.standardizedFileURL != packageURL.standardizedFileURL {
+                        SecretSyncVault.migrateTombstones(
+                            from: previousPackageURL,
+                            to: packageURL,
+                            secretStore: secretStore
+                        )
+                    }
+                } else if removedStaleSecretSyncVault {
+                    SecretSyncVault.clearPendingTombstones(for: packageURL, secretStore: secretStore)
+                }
+            }
         } else {
             muteStore.releaseLibraryPackage()
             preferencesStore.releaseLibraryPackage()
@@ -1504,7 +1678,8 @@ extension SnippetStore {
             activeLocation: fileURL,
             failureKind: nil,
             imageMigration: imageMigration,
-            hasLockedSecretSyncVault: hasLockedSecretSyncVault
+            hasLockedSecretSyncVault: hasLockedSecretSyncVault,
+            secretSyncVaultMigrated: migratedSecretSyncVault && hasLockedSecretSyncVault
         )
         return (result, notify)
     }

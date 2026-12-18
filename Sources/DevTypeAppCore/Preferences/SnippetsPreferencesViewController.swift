@@ -877,7 +877,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             if result.hasLockedSecretSyncVault,
                let packageURL = LibraryPackage.packageURL(forLibraryFile: result.activeLocation)
                 ?? store.activePackageURL {
-                message += "\n\n" + loc.s("prefs.snippets.library.done.secretSyncVaultLocked")
+                let vaultNoteKey = result.secretSyncVaultMigrated
+                    ? "prefs.snippets.library.done.secretSyncVaultMigrated"
+                    : "prefs.snippets.library.done.secretSyncVaultLocked"
+                message += "\n\n" + loc.s(vaultNoteKey)
                 DevTypeAlert.present(
                     title: loc.s("prefs.snippets.library.done.title"),
                     message: message,
