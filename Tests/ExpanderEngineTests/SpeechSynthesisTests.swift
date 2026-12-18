@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreAudio
 import XCTest
 @testable import ExpanderEngine
@@ -669,26 +670,85 @@ final class SpeechSynthesisTests: XCTestCase {
         )
     }
 
-    func testLiveSpeechAdmissionGatePolicyBlocksSecureContextSecretsUntrustedAndNilFocus() {
+    func testSelectionSecureContextPolicyOnlyChecksFocusedElementForLiveSelections() {
+        var focusedChecks = 0
+
+        // OS Secure Event Input short-circuits every selection source without querying AX focus.
+        for source in [SelectionReader.Source.live, .clipboard, .cached] {
+            XCTAssertTrue(
+                SpeechSynthesisAdmissionGate.isSelectionSecureContext(
+                    source: source,
+                    secureEventInputEnabled: { true },
+                    focusedElementSecure: {
+                        focusedChecks += 1
+                        return false
+                    }
+                ),
+                "Active Secure Event Input must block \(source.rawValue) selections"
+            )
+        }
+        XCTAssertEqual(focusedChecks, 0)
+
+        // Clipboard fallback and cached selections bypass the AX focused-element check.
+        for source in [SelectionReader.Source.clipboard, .cached] {
+            XCTAssertFalse(
+                SpeechSynthesisAdmissionGate.isSelectionSecureContext(
+                    source: source,
+                    secureEventInputEnabled: { false },
+                    focusedElementSecure: {
+                        focusedChecks += 1
+                        return true
+                    }
+                ),
+                "\(source.rawValue) selections must not require live AX focus when Secure Event Input is off"
+            )
+        }
+        XCTAssertEqual(focusedChecks, 0)
+
+        // Live selections consult focusedElementSecure and fail closed when it reports true.
+        XCTAssertTrue(
+            SpeechSynthesisAdmissionGate.isSelectionSecureContext(
+                source: .live,
+                secureEventInputEnabled: { false },
+                focusedElementSecure: {
+                    focusedChecks += 1
+                    return true
+                }
+            )
+        )
+        XCTAssertEqual(focusedChecks, 1)
+
+        XCTAssertFalse(
+            SpeechSynthesisAdmissionGate.isSelectionSecureContext(
+                source: .live,
+                secureEventInputEnabled: { false },
+                focusedElementSecure: {
+                    focusedChecks += 1
+                    return false
+                }
+            )
+        )
+        XCTAssertEqual(focusedChecks, 2)
+    }
+
+    func testLiveSpeechAdmissionGatePolicyIsSourceAwareAcrossLocalClipboardCachedAndLiveInputs() {
         func makePolicyGate(
             secureEventInput: Bool,
             axTrusted: Bool,
             focusedElementAvailable: Bool,
             role: String? = nil,
-            subrole: String? = nil
+            subrole: String? = nil,
+            onFocusedCheck: (@Sendable () -> Void)? = nil
         ) -> SpeechSynthesisAdmissionGate {
             SpeechSynthesisAdmissionGate(
-                isSecureContext: {
-                    SpeechSynthesisAdmissionGate.isLiveSecureContext(
-                        secureEventInputEnabled: { secureEventInput },
-                        focusedElementSecure: {
-                            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
-                                axTrusted: axTrusted,
-                                focusedElementAvailable: focusedElementAvailable,
-                                role: role,
-                                subrole: subrole
-                            )
-                        }
+                isSecureEventInputEnabled: { secureEventInput },
+                isFocusedElementSecure: { _ in
+                    onFocusedCheck?()
+                    return AXContextChecker.isFocusedElementSecureForSpeechPolicy(
+                        axTrusted: axTrusted,
+                        focusedElementAvailable: focusedElementAvailable,
+                        role: role,
+                        subrole: subrole
                     )
                 }
             )
@@ -706,6 +766,13 @@ final class SpeechSynthesisTests: XCTestCase {
             isSecret: true
         )
         let secretModel = SecretModel(title: "Prod Password")
+        let liveSelection = SelectionReader.Result(
+            text: "Live AX selection",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live,
+            via: .selectedText
+        )
         let clipboardFallback = SelectionReader.Result(
             text: "Clipboard fallback utterance",
             bundleID: "com.example.custom",
@@ -713,6 +780,13 @@ final class SpeechSynthesisTests: XCTestCase {
             source: .clipboard,
             via: .clipboardCopy,
             clipboardPrivacyMarkers: [.transient]
+        )
+        let cachedSelection = SelectionReader.Result(
+            text: "Cached selection utterance",
+            bundleID: "com.example.editor",
+            isWeakAX: false,
+            source: .cached,
+            via: .selectedText
         )
         let concealedSelection = SelectionReader.Result(
             text: "concealed-secret",
@@ -723,17 +797,27 @@ final class SpeechSynthesisTests: XCTestCase {
             clipboardPrivacyMarkers: [.concealed]
         )
 
-        // 1. OS Secure Event Input blocks all speech.
+        // 1. OS Secure Event Input blocks every speech entry point without touching AX focus.
+        let secureInputFocusCounter = UnfairLock()
+        var secureInputFocusChecks = 0
         let secureInputGate = makePolicyGate(
             secureEventInput: true,
             axTrusted: false,
-            focusedElementAvailable: false
+            focusedElementAvailable: false,
+            onFocusedCheck: {
+                secureInputFocusCounter.withLock { secureInputFocusChecks += 1 }
+            }
         )
         XCTAssertEqual(secureInputGate.validate(text: "Hello"), .failure(.secureInputActive))
         XCTAssertEqual(secureInputGate.validate(snippet: normalSnippet), .failure(.secureInputActive))
+        XCTAssertEqual(secureInputGate.validate(selection: liveSelection), .failure(.secureInputActive))
         XCTAssertEqual(secureInputGate.validate(selection: clipboardFallback), .failure(.secureInputActive))
+        XCTAssertEqual(secureInputGate.validate(selection: cachedSelection), .failure(.secureInputActive))
+        XCTAssertEqual(secureInputGate.validate(selection: concealedSelection), .failure(.secretRefused))
+        XCTAssertEqual(secureInputFocusCounter.withLock { secureInputFocusChecks }, 0)
 
-        // 2. Focused AXSecureTextField and AXSecureTextArea block speech even when Secure Event Input is off.
+        // 2. Focused AXSecureTextField and AXSecureTextArea block live selections even when
+        //    Secure Event Input is off, while local playback and non-AX sources remain allowed.
         let secureFieldGates = [
             makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: true, role: "AXSecureTextField"),
             makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: true, role: "AXSecureTextArea"),
@@ -741,26 +825,58 @@ final class SpeechSynthesisTests: XCTestCase {
             makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: true, role: "AXTextArea", subrole: "AXSecureTextArea")
         ]
         for gate in secureFieldGates {
-            XCTAssertEqual(gate.validate(text: "Hello"), .failure(.secureInputActive))
-            XCTAssertEqual(gate.validate(snippet: normalSnippet), .failure(.secureInputActive))
-            XCTAssertEqual(gate.validate(selection: clipboardFallback), .failure(.secureInputActive))
+            XCTAssertEqual(gate.validate(selection: liveSelection), .failure(.secureInputActive))
+            XCTAssertEqual(gate.validate(text: "Voice preview sample"), .success("Voice preview sample"))
+            XCTAssertEqual(gate.validate(snippet: normalSnippet), .success("Hello team"))
+            XCTAssertEqual(gate.validate(selection: clipboardFallback), .success("Clipboard fallback utterance"))
+            XCTAssertEqual(gate.validate(selection: cachedSelection), .success("Cached selection utterance"))
         }
 
-        // 3. Untrusted Accessibility and nil focus fail closed (owner policy, matching main's
-        //    isFocusedElementSecure): text, snippets and clipboard fallback captures are refused.
+        // 3. Untrusted Accessibility and nil focus fail closed for `.live` selections, while
+        //    admitting local previews, snippets, `.clipboard` fallback, and `.cached` captures.
+        let nonLiveFocusCounter = UnfairLock()
+        var nonLiveFocusChecks = 0
         let unknownContextGates = [
-            makePolicyGate(secureEventInput: false, axTrusted: false, focusedElementAvailable: false),
-            makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: false),
-            makePolicyGate(secureEventInput: false, axTrusted: false, focusedElementAvailable: true, role: "AXTextArea")
+            makePolicyGate(
+                secureEventInput: false,
+                axTrusted: false,
+                focusedElementAvailable: false,
+                onFocusedCheck: { nonLiveFocusCounter.withLock { nonLiveFocusChecks += 1 } }
+            ),
+            makePolicyGate(
+                secureEventInput: false,
+                axTrusted: true,
+                focusedElementAvailable: false,
+                onFocusedCheck: { nonLiveFocusCounter.withLock { nonLiveFocusChecks += 1 } }
+            ),
+            makePolicyGate(
+                secureEventInput: false,
+                axTrusted: false,
+                focusedElementAvailable: true,
+                role: "AXTextArea",
+                onFocusedCheck: { nonLiveFocusCounter.withLock { nonLiveFocusChecks += 1 } }
+            )
         ]
         for gate in unknownContextGates {
-            XCTAssertEqual(gate.validate(text: "Voice preview sample"), .failure(.secureInputActive))
-            XCTAssertEqual(gate.validate(snippet: normalSnippet), .failure(.secureInputActive))
-            XCTAssertEqual(gate.validate(selection: clipboardFallback), .failure(.secureInputActive))
+            XCTAssertEqual(gate.validate(text: "Voice preview sample"), .success("Voice preview sample"))
+            XCTAssertEqual(gate.validate(snippet: normalSnippet), .success("Hello team"))
+            XCTAssertEqual(gate.validate(selection: clipboardFallback), .success("Clipboard fallback utterance"))
+            XCTAssertEqual(gate.validate(selection: cachedSelection), .success("Cached selection utterance"))
+            XCTAssertEqual(gate.validate(selection: concealedSelection), .failure(.secretRefused))
+            XCTAssertEqual(gate.validate(snippet: secretSnippet), .failure(.secretRefused))
         }
+        XCTAssertEqual(
+            nonLiveFocusCounter.withLock { nonLiveFocusChecks },
+            0,
+            "Local playback, clipboard fallback, and cached selections must not query AX focus"
+        )
+        for gate in unknownContextGates {
+            XCTAssertEqual(gate.validate(selection: liveSelection), .failure(.secureInputActive))
+        }
+        XCTAssertEqual(nonLiveFocusCounter.withLock { nonLiveFocusChecks }, unknownContextGates.count)
 
-        // 4. A trusted, focused, non-secure field allows voice previews and clipboard fallback
-        //    captures, while still refusing SecretModel, secret snippets, and concealed clipboard markers.
+        // 4. A trusted, focused, non-secure field admits all non-secret sources, while still
+        //    refusing SecretModel, secret snippets, and concealed clipboard markers.
         let permissiveContextGates = [
             makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: true, role: "AXTextArea"),
             makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: true, role: "AXTextField", subrole: "AXSearchField")
@@ -768,7 +884,9 @@ final class SpeechSynthesisTests: XCTestCase {
         for gate in permissiveContextGates {
             XCTAssertEqual(gate.validate(text: "Voice preview sample"), .success("Voice preview sample"))
             XCTAssertEqual(gate.validate(snippet: normalSnippet), .success("Hello team"))
+            XCTAssertEqual(gate.validate(selection: liveSelection), .success("Live AX selection"))
             XCTAssertEqual(gate.validate(selection: clipboardFallback), .success("Clipboard fallback utterance"))
+            XCTAssertEqual(gate.validate(selection: cachedSelection), .success("Cached selection utterance"))
 
             if case .failure(.secretRefused) = gate.validate(secret: secretModel) {
                 // Expected fail-closed secret refusal.
@@ -778,6 +896,140 @@ final class SpeechSynthesisTests: XCTestCase {
             XCTAssertEqual(gate.validate(snippet: secretSnippet), .failure(.secretRefused))
             XCTAssertEqual(gate.validate(selection: concealedSelection), .failure(.secretRefused))
         }
+    }
+
+    func testAdmissionGateForwardsCapturedElementOnlyForLiveSelections() {
+        let lock = UnfairLock()
+        var observedElements: [AXUIElement?] = []
+        let gate = SpeechSynthesisAdmissionGate(
+            isSecureEventInputEnabled: { false },
+            isFocusedElementSecure: { element in
+                lock.withLock { observedElements.append(element) }
+                return false
+            }
+        )
+
+        let capturedElement = AXUIElementCreateSystemWide()
+        let liveWithElement = SelectionReader.Result(
+            text: "Live with element",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live,
+            via: .selectedText,
+            element: capturedElement
+        )
+        let liveWithoutElement = SelectionReader.Result(
+            text: "Live without element",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live,
+            via: .selectedText,
+            element: nil
+        )
+        let clipboardResult = SelectionReader.Result(
+            text: "Clipboard result",
+            bundleID: "com.example.java",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            element: capturedElement
+        )
+        let cachedResult = SelectionReader.Result(
+            text: "Cached result",
+            bundleID: "com.example.editor",
+            isWeakAX: false,
+            source: .cached,
+            via: .selectedText,
+            element: capturedElement
+        )
+
+        XCTAssertEqual(gate.validate(selection: clipboardResult), .success("Clipboard result"))
+        XCTAssertEqual(gate.validate(selection: cachedResult), .success("Cached result"))
+        XCTAssertTrue(lock.withLock { observedElements.isEmpty })
+
+        XCTAssertEqual(gate.validate(selection: liveWithElement), .success("Live with element"))
+        XCTAssertEqual(gate.validate(selection: liveWithoutElement), .success("Live without element"))
+
+        let recorded = lock.withLock { observedElements }
+        XCTAssertEqual(recorded.count, 2)
+        XCTAssertTrue(recorded[0].map { CFEqual($0, capturedElement) } ?? false)
+        XCTAssertNil(recorded[1])
+    }
+
+    func testCoordinatorAllowsLocalAndClipboardFallbackPlaybackWithoutAccessibilityTrust() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let gate = SpeechSynthesisAdmissionGate(
+            isSecureEventInputEnabled: { false },
+            isFocusedElementSecure: { _ in
+                AXContextChecker.isFocusedElementSecureForSpeechPolicy(
+                    axTrusted: false,
+                    focusedElementAvailable: false,
+                    role: nil,
+                    subrole: nil
+                )
+            }
+        )
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: gate,
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        let snippet = SnippetModel(
+            title: "Greeting",
+            triggerKeyword: ";hi",
+            replacementText: "Hello without AX trust"
+        )
+        let clipboardFallback = SelectionReader.Result(
+            text: "Rescued clipboard text",
+            bundleID: "com.example.custom",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.transient]
+        )
+        let cachedSelection = SelectionReader.Result(
+            text: "Cached selection text",
+            bundleID: "com.example.custom",
+            isWeakAX: false,
+            source: .cached,
+            via: .selectedText
+        )
+        let liveSelection = SelectionReader.Result(
+            text: "Live selection text",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live,
+            via: .selectedText
+        )
+
+        _ = try await coordinator.speak("Voice preview without AX")
+        _ = try await coordinator.speak(snippet: snippet)
+        _ = try await coordinator.speak(selection: clipboardFallback)
+        _ = try await coordinator.speak(selection: cachedSelection)
+
+        XCTAssertEqual(
+            backend.spokenCalls.map(\.text),
+            [
+                "Voice preview without AX",
+                "Hello without AX trust",
+                "Rescued clipboard text",
+                "Cached selection text"
+            ]
+        )
+
+        do {
+            _ = try await coordinator.speak(selection: liveSelection)
+            XCTFail("Expected live selection without AX trust to fail closed")
+        } catch let error as SpeechSynthesisFailure {
+            XCTAssertEqual(error, .secureInputActive)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        XCTAssertEqual(backend.spokenCalls.count, 4)
     }
 
     func testCoordinatorSpeakSelectionRefusesConcealedSelectionAndRecordsDiagnostic() async throws {
