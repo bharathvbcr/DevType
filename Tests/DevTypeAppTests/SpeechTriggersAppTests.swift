@@ -944,6 +944,81 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertTrue(shownToasts.isEmpty)
     }
 
+    func testToggleSpeakSelectionSpeaksClipboardFallbackWhenAccessibilityUntrusted() {
+        let speech = MockSpeechPlaybackController()
+        var shownToasts: [(message: String, symbol: String)] = []
+        let spoken = expectation(description: "Clipboard fallback selection spoken without AX trust")
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(
+            isSecureEventInputEnabled: { false },
+            externalAXFocusStatus: { _ in .accessibilityUntrusted }
+        )
+        delegate.speakSelectionToastPresenter = { message, symbol in
+            shownToasts.append((message: message, symbol: symbol))
+        }
+        speech.onSpeakSelection = { _ in
+            spoken.fulfill()
+        }
+
+        let clipboardSelection = SelectionReader.Result(
+            text: "Rescued non-AX selection",
+            bundleID: "com.example.nonax",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.transient]
+        )
+        delegate.speakSelectionReader = { completion in
+            completion(.selection(clipboardSelection))
+        }
+
+        delegate.toggleSpeakSelection(nil)
+        wait(for: [spoken], timeout: 2.0)
+
+        XCTAssertEqual(speech.spokenSelections, [clipboardSelection])
+        XCTAssertTrue(shownToasts.isEmpty, "Clipboard fallback must not trigger a secure-input toast")
+    }
+
+    func testToggleSpeakSelectionLiveAXUntrustedShowsAccessibilityToastInsteadOfSecureInput() {
+        let speech = MockSpeechPlaybackController()
+        var shownToasts: [(message: String, symbol: String)] = []
+        let toastShown = expectation(description: "Accessibility untrusted toast shown")
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(
+            isSecureEventInputEnabled: { false },
+            externalAXFocusStatus: { _ in .accessibilityUntrusted }
+        )
+        delegate.speakSelectionToastPresenter = { message, symbol in
+            shownToasts.append((message: message, symbol: symbol))
+            toastShown.fulfill()
+        }
+
+        let liveSelection = SelectionReader.Result(
+            text: "Live AX selection",
+            bundleID: "com.example.editor",
+            isWeakAX: false,
+            source: .live,
+            via: .selectedText
+        )
+        delegate.speakSelectionReader = { completion in
+            completion(.selection(liveSelection))
+        }
+
+        delegate.toggleSpeakSelection(nil)
+        wait(for: [toastShown], timeout: 2.0)
+
+        XCTAssertTrue(speech.spokenSelections.isEmpty)
+        XCTAssertEqual(shownToasts.count, 1)
+        let loc = LocalizationManager.shared
+        XCTAssertEqual(shownToasts.first?.message, loc.s("ai.selection.fail.axUntrusted"))
+        XCTAssertNotEqual(shownToasts.first?.message, loc.s("voice.error.synthesisSecureInput"))
+        XCTAssertEqual(shownToasts.first?.symbol, "exclamationmark.triangle.fill")
+    }
+
     // MARK: - Pause / Resume Speech Hotkey, Menu, Catalog, and Preferences
 
     func testPauseResumeSpeechHotkeyUnboundByDefaultPersistsAndClears() {

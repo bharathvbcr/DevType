@@ -1575,6 +1575,49 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertFalse(hud.isVisible, "HUD must remain suppressed when preview fails")
     }
 
+    func testLocalVoicePreviewAndSnippetPlaybackSucceedWhenAccessibilityUntrusted() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(
+                isSecureEventInputEnabled: { false },
+                externalAXFocusStatus: { _ in .accessibilityUntrusted }
+            ),
+            audioArbitrator: makeArbitrator(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer {
+            hud.hide()
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController")
+        }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let preview = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        XCTAssertTrue(preview.speak("Preview without Accessibility", configuration: .defaults))
+        await yieldMainActor(for: 0.08)
+        XCTAssertEqual(backend.speakCount, 1)
+
+        let snippet = SnippetModel(
+            title: "Status Update",
+            triggerKeyword: ";status",
+            replacementText: "Snippet playback without Accessibility"
+        )
+        let snippetHandle = speechController.startPlayback(snippet: snippet)
+        await snippetHandle.startupTask.value
+        await yieldMainActor(for: 0.08)
+        XCTAssertEqual(backend.speakCount, 2)
+        XCTAssertEqual(snippetHandle.state, .speaking)
+    }
+
     func testValidationFailureWhileActiveIsolatesFailedHandleAndPreservesActivePlaybackAndHUD() async {
         _ = NSApplication.shared
         let backend = AppTestSpeechBackend()
