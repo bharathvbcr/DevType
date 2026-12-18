@@ -269,19 +269,32 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
     // MARK: - Global Carbon Cancel Shortcut & Escape Precedence
 
     func testCancelActiveTaskHotkeyPersistsRespectsDisabledAndCancelsWithoutEventTap() throws {
-        XCTAssertNil(BuiltInHotkey.cancelActiveTask.fallback)
-        XCTAssertNil(HotkeyPreferences.cancelActiveTaskShortcut)
+        XCTAssertEqual(BuiltInHotkey.cancelActiveTask.fallback, .cancelActiveTaskDefault)
+        XCTAssertEqual(HotkeyPreferences.cancelActiveTaskShortcut, .cancelActiveTaskDefault)
+        XCTAssertEqual(
+            DevTypeShortcut.cancelActiveTaskDefault.carbonModifiers,
+            UInt32(controlKey | optionKey | cmdKey)
+        )
+        XCTAssertFalse([
+            DevTypeShortcut.inlineSearchDefault,
+            DevTypeShortcut.aiPaletteDefault,
+            DevTypeShortcut.voiceDefault,
+            DevTypeShortcut.speakSelectionDefault
+        ].contains(DevTypeShortcut.cancelActiveTaskDefault))
 
         let shortcut = DevTypeShortcut(
-            keyCode: UInt32(kVK_ANSI_X),
+            keyCode: UInt32(kVK_ANSI_K),
             carbonModifiers: UInt32(cmdKey | optionKey)
         )
         HotkeyPreferences.cancelActiveTaskShortcut = shortcut
         XCTAssertEqual(HotkeyPreferences.cancelActiveTaskShortcut, shortcut)
 
+        // Explicitly clearing stores the unbound sentinel and keeps the shortcut nil across reads.
         let manager = HotkeyManager()
         XCTAssertEqual(manager.apply(nil, to: .cancelActiveTask), noErr)
         XCTAssertNil(manager.cancelActiveTaskShortcut)
+        XCTAssertNotNil(UserDefaults.standard.data(forKey: BuiltInHotkey.cancelActiveTask.defaultsKey))
+        XCTAssertNil(HotkeyPreferences.cancelActiveTaskShortcut)
         XCTAssertFalse(manager.isBuiltInRegistered(.cancelActiveTask))
 
         // Respects HotkeyPreferences.shortcutsDisabled.
@@ -291,7 +304,7 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
         HotkeyPreferences.shortcutsDisabled = false
 
         HotkeyPreferences.resetCancelActiveTaskShortcut()
-        XCTAssertNil(HotkeyPreferences.cancelActiveTaskShortcut)
+        XCTAssertEqual(HotkeyPreferences.cancelActiveTaskShortcut, .cancelActiveTaskDefault)
 
         // Cancelling topmost active HUD task works without starting EventTapEngine.
         let center = AsyncOperationCenter()
@@ -480,6 +493,137 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
         XCTAssertTrue(panel.isVisible, "the HUD still shows the remaining operation")
     }
 
+    func testFocusActivityHUDMenuItemVisibilityAndAction() throws {
+        var focusable = false
+        var focusRequests = 0
+        let delegate = AppDelegate()
+        delegate.activityHUDIsFocusable = { focusable }
+        delegate.activityHUDKeyboardFocuser = {
+            focusRequests += 1
+            return true
+        }
+        delegate.rebuildMenuForTesting()
+
+        let item = try XCTUnwrap(delegate.focusActivityHUDMenuItemForTesting)
+        XCTAssertEqual(item.title, LocalizationManager.shared.s("menu.focusActivityHUD"))
+        XCTAssertTrue(item.isHidden, "Hidden when no cancellable Activity HUD task is visible")
+        XCTAssertEqual(item.action, #selector(AppDelegate.focusActivityHUD(_:)))
+        XCTAssertTrue(item.target === delegate)
+
+        focusable = true
+        delegate.refreshStatusItemUIForTesting()
+        XCTAssertFalse(item.isHidden, "Visible when Activity HUD has a cancellable task")
+
+        let action = try XCTUnwrap(item.action)
+        XCTAssertTrue(NSApplication.shared.sendAction(action, to: item.target, from: item))
+        XCTAssertEqual(focusRequests, 1)
+
+        focusable = false
+        delegate.refreshStatusItemUIForTesting()
+        XCTAssertTrue(item.isHidden)
+    }
+
+    func testActivityStatusHUDPanelCanFocusRequiresVisibleCancellableOperation() throws {
+        let center = AsyncOperationCenter()
+        let coordinator = ExpansionFeedbackCoordinator()
+        let panel = ActivityStatusHUDPanel(
+            operationCenter: center,
+            feedbackCoordinator: coordinator
+        )
+        defer { panel.orderOut(nil) }
+
+        XCTAssertFalse(panel.canFocusForKeyboardInteraction)
+
+        let nonCancellableID = try XCTUnwrap(
+            center.begin(
+                kind: .updateCheck,
+                title: "Checking for Updates…",
+                showsInFloatingHUD: true
+            )
+        )
+        defer { center.finish(id: nonCancellableID) }
+        XCTAssertFalse(panel.canFocusForKeyboardInteraction)
+
+        let cancellableID = try XCTUnwrap(
+            center.begin(
+                kind: .aiTransform,
+                title: "Running Proofread…",
+                showsInFloatingHUD: true,
+                onCancel: {}
+            )
+        )
+        XCTAssertTrue(panel.canFocusForKeyboardInteraction)
+
+        center.finish(id: cancellableID)
+        XCTAssertFalse(panel.canFocusForKeyboardInteraction)
+    }
+
+    func testAnnounceHUDTaskStartedAppendsCancelShortcutOrMenuBarFallback() throws {
+        let loc = LocalizationManager.shared
+        var spoken: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        let coordinator = ExpansionFeedbackCoordinator(
+            speechPoster: { message, priority in
+                spoken.append((message, priority))
+            }
+        )
+
+        // Default bound shortcut is spoken on task start.
+        coordinator.announceHUDTaskStarted("Running Proofread…")
+        XCTAssertEqual(spoken.count, 1)
+        XCTAssertEqual(
+            spoken[0].message,
+            "Running Proofread…. \(loc.s("ax.activity.hud.cancelHint.shortcut", DevTypeShortcut.cancelActiveTaskDefault.displayString))"
+        )
+        XCTAssertEqual(spoken[0].priority, .medium)
+
+        // Explicit unbind falls back to menu-bar guidance.
+        HotkeyPreferences.cancelActiveTaskShortcut = nil
+        coordinator.announceHUDTaskStarted("Running Proofread…")
+        XCTAssertEqual(spoken.count, 2)
+        XCTAssertEqual(
+            spoken[1].message,
+            "Running Proofread…. \(loc.s("ax.activity.hud.cancelHint.menuBar"))"
+        )
+
+        // Global shortcuts disabled also falls back to menu-bar guidance even when bound.
+        HotkeyPreferences.resetCancelActiveTaskShortcut()
+        HotkeyPreferences.shortcutsDisabled = true
+        coordinator.announceHUDTaskStarted("Running Proofread…")
+        XCTAssertEqual(spoken.count, 3)
+        XCTAssertEqual(
+            spoken[2].message,
+            "Running Proofread…. \(loc.s("ax.activity.hud.cancelHint.menuBar"))"
+        )
+        HotkeyPreferences.shortcutsDisabled = false
+
+        // Non-cancellable tasks omit the cancel hint.
+        coordinator.announceHUDTaskStarted("Checking for Updates…", isCancellable: false)
+        XCTAssertEqual(spoken.count, 4)
+        XCTAssertEqual(spoken[3].message, "Checking for Updates…")
+
+        // End-to-end through ActivityStatusHUDPanel.apply(operations:).
+        spoken.removeAll()
+        let center = AsyncOperationCenter()
+        let panel = ActivityStatusHUDPanel(
+            operationCenter: center,
+            loc: loc,
+            feedbackCoordinator: coordinator
+        )
+        defer { panel.orderOut(nil) }
+
+        let opID = try XCTUnwrap(
+            center.begin(
+                kind: .aiTransform,
+                title: "Running Proofread…",
+                showsInFloatingHUD: true,
+                onCancel: {}
+            )
+        )
+        defer { center.finish(id: opID) }
+        XCTAssertEqual(spoken.count, 1)
+        XCTAssertTrue(spoken[0].message.contains(DevTypeShortcut.cancelActiveTaskDefault.displayString))
+    }
+
     // MARK: - Preferences UI & Localization Parity
 
     func testHotkeysPreferencesViewControllerExposesCancelActiveTaskControl() {
@@ -488,12 +632,16 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
 
         XCTAssertNotNil(controller.cancelActiveTaskRecorder)
         XCTAssertNotNil(controller.clearCancelActiveTaskButton)
-        XCTAssertNil(controller.cancelActiveTaskRecorder?.shortcut)
+        XCTAssertEqual(controller.cancelActiveTaskRecorder?.shortcut, .cancelActiveTaskDefault)
+        XCTAssertEqual(controller.clearCancelActiveTaskButton?.isEnabled, true)
     }
 
     func testAllCoordinatorLocalizationKeysExistAcrossAllLanguages() {
         let keys = [
             "home.hotkeys.cancelActiveTask",
+            "menu.focusActivityHUD",
+            "ax.activity.hud.cancelHint.shortcut",
+            "ax.activity.hud.cancelHint.menuBar",
             "ax.toast.panel.title",
             "ax.announce.expansion.postedUnverified",
             "ax.announce.expansion.postedUnverifiedWithTitle",

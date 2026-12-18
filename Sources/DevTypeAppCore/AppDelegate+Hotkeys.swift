@@ -268,6 +268,12 @@ extension AppDelegate {
         _ = voiceHUDKeyboardFocuser()
     }
 
+    /// Status-menu action: moves keyboard focus into the visible Activity HUD so its Cancel
+    /// buttons are reachable without the mouse. A no-op when no cancellable task is visible.
+    @objc func focusActivityHUD(_ sender: Any?) {
+        _ = activityHUDKeyboardFocuser()
+    }
+
     /// Global hotkey: captures the active selection off the main thread and opens the
     /// snippet editor prefilled with that text, or shows a non-blocking failure toast when
     /// the selection is empty, blank, concealed, or unreadable.
