@@ -290,13 +290,25 @@ public final class SnippetStore {
         }
     }
 
+    /// Identifies which trigger slot of a snippet participates in a conflict or is being edited.
+    public enum TriggerSlot: Equatable, Hashable {
+        case primary
+        case alias(raw: String)
+    }
+
     /// A conflict-row action, expressed as an idempotent domain mutation rather than a UI
     /// toggle. The resolver can be stale by the time the user clicks; `disable` still converges
     /// on the requested state if another surface already disabled the snippet.
     public enum TriggerConflictResolutionAction: Equatable {
         case disable
         case delete
-        case renameTrigger(String)
+        case rename(slot: TriggerSlot, to: String)
+        case removeAlias(String)
+
+        /// Compatibility wrapper that forwards primary-trigger renames to `.rename(slot: .primary, to:)`.
+        public static func renameTrigger(_ newTrigger: String) -> TriggerConflictResolutionAction {
+            .rename(slot: .primary, to: newTrigger)
+        }
     }
 
     /// Stable identity for one rendered occurrence in a malformed library that may contain
@@ -428,19 +440,24 @@ public final class SnippetStore {
         /// `prefixShadow` only: the triggers `trigger` makes unreachable. Naming them is what
         /// makes the warning actionable — a group name does not tell you which trigger is dead.
         public let blockedTriggers: [String]
+        /// Parallel to `snippetIDs`: the trigger slot (`.primary` or `.alias(raw:)`) through which
+        /// each participant enters this conflict.
+        public let triggerSlots: [TriggerSlot]
 
         public init(
             kind: Kind,
             trigger: String,
             snippetIDs: [UUID],
             groupNames: [String],
-            blockedTriggers: [String] = []
+            blockedTriggers: [String] = [],
+            triggerSlots: [TriggerSlot]? = nil
         ) {
             self.kind = kind
             self.trigger = trigger
             self.snippetIDs = snippetIDs
             self.groupNames = groupNames
             self.blockedTriggers = blockedTriggers
+            self.triggerSlots = triggerSlots ?? Array(repeating: .primary, count: snippetIDs.count)
         }
 
         /// Comma-joined `blockedTriggers`, or `nil` when there are none.
