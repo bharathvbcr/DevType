@@ -3053,6 +3053,168 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertFalse(cyclic.isEmpty)
     }
 
+    func testSnippetSpeechRendererLookupExcludesDisabledRegexSecretAndImageSnippets() {
+        var secret = SnippetModel(
+            title: "Secret",
+            triggerKeyword: ";sec",
+            replacementText: "ignored-by-init",
+            isSecret: true
+        )
+        // Populate after init so a regression omitting `!isSecret` would leak a non-empty value.
+        secret.replacementText = "top-secret-token"
+
+        let disabled = SnippetModel(
+            title: "Disabled",
+            triggerKeyword: ";dis",
+            replacementText: "disabled body",
+            enabled: false
+        )
+        let regex = SnippetModel(
+            title: "Regex",
+            triggerKeyword: ";rx\\d+",
+            replacementText: "regex body",
+            isRegexTrigger: true
+        )
+        let image = SnippetModel(
+            title: "Image",
+            triggerKeyword: ";img",
+            replacementText: "image caption",
+            imagePath: "diagram.png"
+        )
+
+        let snippets = [disabled, regex, secret, image]
+
+        XCTAssertNil(SnippetSpeechRenderer.lookupSnippet(abbreviation: ";dis", in: snippets))
+        XCTAssertNil(SnippetSpeechRenderer.lookupSnippet(abbreviation: ";DIS", in: snippets))
+        XCTAssertNil(SnippetSpeechRenderer.lookupSnippet(abbreviation: ";rx\\d+", in: snippets))
+        XCTAssertNil(SnippetSpeechRenderer.lookupSnippet(abbreviation: ";sec", in: snippets))
+        XCTAssertNil(SnippetSpeechRenderer.lookupSnippet(abbreviation: ";img", in: snippets))
+    }
+
+    func testSnippetSpeechRendererLookupIneligibleSnippetsDoNotShadowLaterEligibleMatches() {
+        var secret = SnippetModel(
+            title: "Secret",
+            triggerKeyword: ";sig",
+            replacementText: "",
+            isSecret: true
+        )
+        secret.replacementText = "secret-sig"
+
+        let snippets = [
+            SnippetModel(
+                title: "Disabled",
+                triggerKeyword: ";sig",
+                replacementText: "disabled-sig",
+                enabled: false
+            ),
+            SnippetModel(
+                title: "Regex",
+                triggerKeyword: ";sig",
+                replacementText: "regex-sig",
+                isRegexTrigger: true
+            ),
+            secret,
+            SnippetModel(
+                title: "Image",
+                triggerKeyword: ";sig",
+                replacementText: "image-sig",
+                imagePath: "sig.png"
+            ),
+            SnippetModel(
+                title: "Enabled",
+                triggerKeyword: ";sig",
+                replacementText: "Best regards, Team"
+            )
+        ]
+
+        XCTAssertEqual(
+            SnippetSpeechRenderer.lookupSnippet(abbreviation: ";sig", in: snippets),
+            "Best regards, Team"
+        )
+        XCTAssertEqual(
+            SnippetSpeechRenderer.lookupSnippet(abbreviation: ";SIG", in: snippets),
+            "Best regards, Team"
+        )
+    }
+
+    func testSnippetSpeechRendererLookupCaseFoldingAndExactPrecedence() {
+        let snippets = [
+            SnippetModel(
+                title: "Case-sensitive",
+                triggerKeyword: ";CaseOnly",
+                replacementText: "strict match",
+                isCaseSensitive: true
+            ),
+            SnippetModel(
+                title: "Folded first",
+                triggerKeyword: ";sig",
+                replacementText: "folded first"
+            ),
+            SnippetModel(
+                title: "Folded second",
+                triggerKeyword: ";sIg",
+                replacementText: "folded second"
+            ),
+            SnippetModel(
+                title: "Exact uppercase",
+                triggerKeyword: ";SIG",
+                replacementText: "exact uppercase"
+            )
+        ]
+
+        // Case-sensitive snippets require exact casing, reject mismatched casing, and do not shadow
+        // a later eligible case-insensitive match.
+        XCTAssertEqual(
+            SnippetSpeechRenderer.lookupSnippet(abbreviation: ";CaseOnly", in: snippets),
+            "strict match"
+        )
+        XCTAssertNil(
+            SnippetSpeechRenderer.lookupSnippet(abbreviation: ";caseonly", in: snippets)
+        )
+        let mixedCaseShadowing = [
+            SnippetModel(
+                title: "Case-sensitive",
+                triggerKeyword: ";Mix",
+                replacementText: "strict mix",
+                isCaseSensitive: true
+            ),
+            SnippetModel(
+                title: "Case-insensitive",
+                triggerKeyword: ";mix",
+                replacementText: "folded mix"
+            )
+        ]
+        XCTAssertEqual(
+            SnippetSpeechRenderer.lookupSnippet(abbreviation: ";Mix", in: mixedCaseShadowing),
+            "strict mix"
+        )
+        XCTAssertEqual(
+            SnippetSpeechRenderer.lookupSnippet(abbreviation: ";MIX", in: mixedCaseShadowing),
+            "folded mix"
+        )
+
+        // Exact match wins deterministically over an earlier case-insensitive folded fallback.
+        XCTAssertEqual(
+            SnippetSpeechRenderer.lookupSnippet(abbreviation: ";SIG", in: snippets),
+            "exact uppercase"
+        )
+
+        // When no exact match exists, the first eligible case-insensitive snippet in library order wins.
+        XCTAssertEqual(
+            SnippetSpeechRenderer.lookupSnippet(abbreviation: ";Sig", in: snippets),
+            "folded first"
+        )
+
+        // End-to-end rendering resolves case-folded nested references instead of speaking raw triggers.
+        let renderer = SnippetSpeechRenderer()
+        let spoken = renderer.render(
+            content: "Regards, %snippet:;Sig% and {{snippet:;SIG}}",
+            isMarkdownFormatted: false,
+            snippetLookup: { SnippetSpeechRenderer.lookupSnippet(abbreviation: $0, in: snippets) }
+        )
+        XCTAssertEqual(spoken, "Regards, folded first and exact uppercase")
+    }
+
     func testMustacheTagParserClassifiesAllSupportedTags() {
         XCTAssertEqual(MustacheTagParser.parse(body: "cursor"), .cursor)
         XCTAssertEqual(MustacheTagParser.parse(body: "cursor", captureNames: ["cursor"]), .cursor)
