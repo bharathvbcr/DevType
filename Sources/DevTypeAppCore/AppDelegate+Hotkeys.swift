@@ -429,15 +429,21 @@ extension AppDelegate {
     func speakAdmittedSelection(_ resolved: SelectionReader.Result) {
         let generation = speechSelectionGeneration
         let gate = speechAdmissionGate
+        let context = SpeechSynthesisAdmissionGate.AdmissionContext.externalSelection(resolved.source)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let validation = gate.validate(selection: resolved)
+            let validation = gate.validateExternal(selection: resolved)
+            let diagnosticNote = SpeechSynthesisAdmissionGate.diagnosticNote(
+                context: context,
+                outcome: validation
+            )
+            DevTypeLog.voice.info("[SpeakSelection] admission \(diagnosticNote, privacy: .public)")
             DispatchQueue.main.async {
                 guard let self, self.speechSelectionGeneration == generation else { return }
                 switch validation {
                 case .success(let validatedText):
                     guard !SelectionReader.isBlankSelection(validatedText) else { return }
                     // This check only decides the toast. The coordinator's speak(selection:) re-validates
-                    // the same result and is what actually refuses a concealed or secure-input selection.
+                    // the same result through the external admission boundary before any audio plays.
                     self.speechController.speak(selection: resolved)
                 case .failure(.emptyText):
                     return
