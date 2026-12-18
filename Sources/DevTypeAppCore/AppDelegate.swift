@@ -36,6 +36,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var stopSpeakingMenuItem: NSMenuItem?
     /// Status-menu entry that gives the Voice HUD explicit keyboard focus; shown only while the HUD is visible.
     var focusVoiceHUDMenuItem: NSMenuItem?
+    /// Status-menu entry that gives the Activity HUD explicit keyboard focus; shown only while the HUD is visible with a cancellable operation.
+    var focusActivityHUDMenuItem: NSMenuItem?
     /// Current speech playback state mirrored from `speechController`. Main-thread only.
     var speechPlaybackState: SpeechPlaybackState = .idle
     /// True while DevType has active speech playback (speaking or paused). Main-thread only.
@@ -111,6 +113,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var voiceHUDKeyboardFocuser: () -> Bool = {
         MainActor.assumeIsolated { VoiceHUDPanel.shared.focusForKeyboardInteraction() }
     }
+    /// Whether the Activity HUD is visible with at least one cancellable operation (injectable for tests);
+    /// gates the Focus Activity HUD menu item.
+    var activityHUDCanFocus: () -> Bool = {
+        MainActor.assumeIsolated { ActivityStatusHUDPanel.shared.hasFocusableCancellableOperation }
+    }
+    /// Optional override that gives the Activity HUD explicit keyboard focus (injectable for tests).
+    /// When `nil`, `focusActivityHUD(_:)` delegates to `feedbackCoordinator.focusActivityHUDForKeyboardInteraction()`.
+    var activityHUDKeyboardFocuser: (() -> Bool)?
     /// Error toast presenter used by Speak Selection triggers (injectable for tests).
     var speakSelectionToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
         ToastPanel.show(message, symbol: symbol)
@@ -554,6 +564,7 @@ extension AppDelegate {
     var muteFrontmostMenuItemForTesting: NSMenuItem? { muteFrontmostMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
     var focusVoiceHUDMenuItemForTesting: NSMenuItem? { focusVoiceHUDMenuItem }
+    var focusActivityHUDMenuItemForTesting: NSMenuItem? { focusActivityHUDMenuItem }
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
     var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }
     var undoAIMenuItemForTesting: NSMenuItem? { undoAIMenuItem }

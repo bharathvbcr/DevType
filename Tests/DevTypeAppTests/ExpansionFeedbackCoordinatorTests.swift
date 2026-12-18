@@ -8,6 +8,7 @@ import XCTest
 @MainActor
 final class ExpansionFeedbackCoordinatorTests: XCTestCase {
     private var savedCancelShortcut: Any?
+    private var savedFocusHUDShortcut: Any?
     private var savedShortcutsDisabled: Any?
     private var savedLanguage: AppLanguage?
     private var previousAnnouncementObserver: ((String, NSAccessibilityPriorityLevel) -> Void)?
@@ -17,8 +18,10 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
         _ = NSApplication.shared
         let defaults = UserDefaults.standard
         savedCancelShortcut = defaults.object(forKey: BuiltInHotkey.cancelActiveTask.defaultsKey)
+        savedFocusHUDShortcut = defaults.object(forKey: BuiltInHotkey.focusActivityHUD.defaultsKey)
         savedShortcutsDisabled = defaults.object(forKey: HotkeyPreferences.shortcutsDisabledKey)
         defaults.removeObject(forKey: BuiltInHotkey.cancelActiveTask.defaultsKey)
+        defaults.removeObject(forKey: BuiltInHotkey.focusActivityHUD.defaultsKey)
         defaults.removeObject(forKey: HotkeyPreferences.shortcutsDisabledKey)
         savedLanguage = LocalizationManager.shared.language
         LocalizationManager.shared.language = .en
@@ -36,6 +39,11 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
             defaults.set(savedCancelShortcut, forKey: BuiltInHotkey.cancelActiveTask.defaultsKey)
         } else {
             defaults.removeObject(forKey: BuiltInHotkey.cancelActiveTask.defaultsKey)
+        }
+        if let savedFocusHUDShortcut {
+            defaults.set(savedFocusHUDShortcut, forKey: BuiltInHotkey.focusActivityHUD.defaultsKey)
+        } else {
+            defaults.removeObject(forKey: BuiltInHotkey.focusActivityHUD.defaultsKey)
         }
         if let savedShortcutsDisabled {
             defaults.set(savedShortcutsDisabled, forKey: HotkeyPreferences.shortcutsDisabledKey)
@@ -480,6 +488,223 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
         XCTAssertTrue(panel.isVisible, "the HUD still shows the remaining operation")
     }
 
+    // MARK: - Focus Activity HUD Hotkey, Status Menu & VoiceOver Start Hints
+
+    func testFocusActivityHUDHotkeyPersistsRespectsDisabledAndUpdatesCatalog() {
+        XCTAssertNil(BuiltInHotkey.focusActivityHUD.fallback)
+        XCTAssertNil(HotkeyPreferences.focusActivityHUDShortcut)
+
+        let shortcut = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_F),
+            carbonModifiers: UInt32(controlKey | optionKey)
+        )
+        HotkeyPreferences.focusActivityHUDShortcut = shortcut
+        XCTAssertEqual(HotkeyPreferences.focusActivityHUDShortcut, shortcut)
+
+        let boundCatalog = ShortcutReferenceCatalog.make(
+            loc: .shared,
+            inlineSearch: nil,
+            aiPalette: nil,
+            voice: nil,
+            focusActivityHUD: shortcut
+        )
+        let boundEntry = boundCatalog.first {
+            $0.title == LocalizationManager.shared.s("home.hotkeys.focusActivityHUD")
+        }
+        XCTAssertEqual(boundEntry?.keyCaps, shortcut.keyCaps)
+
+        let manager = HotkeyManager()
+        XCTAssertEqual(manager.apply(nil, to: .focusActivityHUD), noErr)
+        XCTAssertNil(manager.focusActivityHUDShortcut)
+        XCTAssertNil(HotkeyPreferences.focusActivityHUDShortcut)
+        XCTAssertFalse(manager.isBuiltInRegistered(.focusActivityHUD))
+
+        HotkeyPreferences.shortcutsDisabled = true
+        XCTAssertEqual(manager.apply(shortcut, to: .focusActivityHUD), noErr)
+        XCTAssertFalse(manager.isBuiltInRegistered(.focusActivityHUD))
+        HotkeyPreferences.shortcutsDisabled = false
+
+        HotkeyPreferences.resetFocusActivityHUDShortcut()
+        XCTAssertNil(HotkeyPreferences.focusActivityHUDShortcut)
+
+        let unboundCatalog = ShortcutReferenceCatalog.make(
+            loc: .shared,
+            inlineSearch: nil,
+            aiPalette: nil,
+            voice: nil,
+            focusActivityHUD: nil
+        )
+        let unboundEntry = unboundCatalog.first {
+            $0.title == LocalizationManager.shared.s("home.hotkeys.focusActivityHUD")
+        }
+        XCTAssertEqual(unboundEntry?.keyCaps, [LocalizationManager.shared.s("shortcut.none")])
+    }
+
+    func testFocusActivityHUDMenuItemVisibilityDelegationAndKeyEquivalentSync() throws {
+        var canFocus = false
+        var focusRequests = 0
+        let delegate = AppDelegate()
+        delegate.activityHUDCanFocus = { canFocus }
+        delegate.activityHUDKeyboardFocuser = {
+            focusRequests += 1
+            return true
+        }
+        delegate.rebuildMenuForTesting()
+
+        let item = try XCTUnwrap(delegate.focusActivityHUDMenuItemForTesting)
+        XCTAssertEqual(item.title, LocalizationManager.shared.s("menu.focusActivityHUD"))
+        XCTAssertTrue(item.isHidden, "Hidden when no cancellable Activity HUD task is visible")
+        XCTAssertEqual(item.action, #selector(AppDelegate.focusActivityHUD(_:)))
+        XCTAssertTrue(item.target === delegate)
+        XCTAssertEqual(item.keyEquivalent, "")
+
+        canFocus = true
+        delegate.refreshActiveOperationsMenuForTesting()
+        XCTAssertFalse(item.isHidden, "Visible when a cancellable Activity HUD task is on screen")
+
+        let shortcut = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_F),
+            carbonModifiers: UInt32(controlKey | optionKey)
+        )
+        delegate.hotkeyManager.focusActivityHUDShortcut = shortcut
+        delegate.updateDynamicMenuItemsForTesting()
+        XCTAssertEqual(item.keyEquivalent, "f")
+        XCTAssertEqual(item.keyEquivalentModifierMask, [.control, .option])
+
+        let action = try XCTUnwrap(item.action)
+        XCTAssertTrue(NSApplication.shared.sendAction(action, to: item.target, from: item))
+        XCTAssertEqual(focusRequests, 1)
+
+        HotkeyPreferences.shortcutsDisabled = true
+        delegate.updateDynamicMenuItemsForTesting()
+        XCTAssertEqual(item.keyEquivalent, "")
+        HotkeyPreferences.shortcutsDisabled = false
+
+        canFocus = false
+        delegate.refreshStatusItemUIForTesting()
+        XCTAssertTrue(item.isHidden)
+    }
+
+    func testAnnounceHUDTaskStartedAppendsLocalizedGuidanceForShortcutStates() throws {
+        var spoken: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        let coordinator = ExpansionFeedbackCoordinator(
+            speechPoster: { message, priority in
+                spoken.append((message, priority))
+            }
+        )
+        let loc = LocalizationManager.shared
+        let focusShortcut = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_F),
+            carbonModifiers: UInt32(controlKey | optionKey)
+        )
+        let cancelShortcut = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_X),
+            carbonModifiers: UInt32(controlKey | optionKey)
+        )
+
+        coordinator.announceHUDTaskStarted(
+            "Running Proofread…",
+            focusShortcut: nil,
+            cancelShortcut: nil,
+            shortcutsDisabled: false,
+            loc: loc
+        )
+        XCTAssertEqual(
+            spoken.last?.message,
+            "Running Proofread…. \(loc.s("ax.activity.hud.startHint.menu"))"
+        )
+        XCTAssertEqual(spoken.last?.priority, .medium)
+
+        coordinator.announceHUDTaskStarted(
+            "Running Proofread…",
+            focusShortcut: focusShortcut,
+            cancelShortcut: nil,
+            shortcutsDisabled: false,
+            loc: loc
+        )
+        XCTAssertEqual(
+            spoken.last?.message,
+            "Running Proofread…. \(loc.s("ax.activity.hud.startHint.focus", focusShortcut.displayString))"
+        )
+
+        coordinator.announceHUDTaskStarted(
+            "Running Proofread…",
+            focusShortcut: nil,
+            cancelShortcut: cancelShortcut,
+            shortcutsDisabled: false,
+            loc: loc
+        )
+        XCTAssertEqual(
+            spoken.last?.message,
+            "Running Proofread…. \(loc.s("ax.activity.hud.startHint.cancel", cancelShortcut.displayString))"
+        )
+
+        coordinator.announceHUDTaskStarted(
+            "Running Proofread…",
+            focusShortcut: focusShortcut,
+            cancelShortcut: cancelShortcut,
+            shortcutsDisabled: false,
+            loc: loc
+        )
+        XCTAssertEqual(
+            spoken.last?.message,
+            "Running Proofread…. \(loc.s("ax.activity.hud.startHint.focusAndCancel", focusShortcut.displayString, cancelShortcut.displayString))"
+        )
+
+        // When shortcuts are globally disabled, fall back to the menu bar hint.
+        coordinator.announceHUDTaskStarted(
+            "Running Proofread…",
+            focusShortcut: focusShortcut,
+            cancelShortcut: cancelShortcut,
+            shortcutsDisabled: true,
+            loc: loc
+        )
+        XCTAssertEqual(
+            spoken.last?.message,
+            "Running Proofread…. \(loc.s("ax.activity.hud.startHint.menu"))"
+        )
+
+        // Non-cancellable tasks announce title/detail without cancel or focus guidance.
+        coordinator.announceHUDTaskStarted(
+            "Checking for Updates…. Connecting to release server",
+            isCancellable: false,
+            focusShortcut: focusShortcut,
+            cancelShortcut: cancelShortcut,
+            shortcutsDisabled: false,
+            loc: loc
+        )
+        XCTAssertEqual(spoken.last?.message, "Checking for Updates…. Connecting to release server")
+
+        // End-to-end through ActivityStatusHUDPanel: cancellable foreground task speaks hint.
+        spoken.removeAll()
+        HotkeyPreferences.focusActivityHUDShortcut = focusShortcut
+        let center = AsyncOperationCenter()
+        let panel = ActivityStatusHUDPanel(
+            operationCenter: center,
+            loc: loc,
+            feedbackCoordinator: coordinator
+        )
+        defer { panel.orderOut(nil) }
+
+        let opID = try XCTUnwrap(
+            center.begin(
+                kind: .aiTransform,
+                title: "Running Summarize…",
+                detail: "32 words",
+                showsInFloatingHUD: true,
+                onCancel: {}
+            )
+        )
+        defer { center.finish(id: opID) }
+
+        XCTAssertEqual(spoken.count, 1)
+        XCTAssertEqual(
+            spoken[0].message,
+            "Running Summarize…. 32 words. \(loc.s("ax.activity.hud.startHint.focus", focusShortcut.displayString))"
+        )
+        XCTAssertTrue(panel.hasFocusableCancellableOperation)
+    }
+
     // MARK: - Preferences UI & Localization Parity
 
     func testHotkeysPreferencesViewControllerExposesCancelActiveTaskControl() {
@@ -489,23 +714,41 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
         XCTAssertNotNil(controller.cancelActiveTaskRecorder)
         XCTAssertNotNil(controller.clearCancelActiveTaskButton)
         XCTAssertNil(controller.cancelActiveTaskRecorder?.shortcut)
+
+        XCTAssertNotNil(controller.focusActivityHUDRecorder)
+        XCTAssertNotNil(controller.clearFocusActivityHUDButton)
+        XCTAssertNil(controller.focusActivityHUDRecorder?.shortcut)
+        XCTAssertEqual(controller.clearFocusActivityHUDButton?.isEnabled, false)
     }
 
     func testAllCoordinatorLocalizationKeysExistAcrossAllLanguages() {
         let keys = [
             "home.hotkeys.cancelActiveTask",
+            "home.hotkeys.focusActivityHUD",
+            "menu.focusActivityHUD",
+            "ax.activity.hud.startHint.focusAndCancel",
+            "ax.activity.hud.startHint.focus",
+            "ax.activity.hud.startHint.cancel",
+            "ax.activity.hud.startHint.menu",
             "ax.toast.panel.title",
             "ax.announce.expansion.postedUnverified",
             "ax.announce.expansion.postedUnverifiedWithTitle",
             "ax.announce.expansion.secretPostedUnverified",
             "prefs.hotkeys.cancelActiveTask",
-            "prefs.hotkeys.cancelActiveTask.hint"
+            "prefs.hotkeys.cancelActiveTask.hint",
+            "prefs.hotkeys.focusActivityHUD",
+            "prefs.hotkeys.focusActivityHUD.hint"
         ]
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)
             for key in keys {
                 XCTAssertFalse(table[key]?.isEmpty ?? true, "Missing \(key) in \(language)")
             }
+            let cancelHint = table["prefs.hotkeys.cancelActiveTask.hint"] ?? ""
+            XCTAssertTrue(
+                cancelHint.contains("Escape") && cancelHint.contains("DevType"),
+                "prefs.hotkeys.cancelActiveTask.hint in \(language) should clarify Escape scope"
+            )
         }
     }
 

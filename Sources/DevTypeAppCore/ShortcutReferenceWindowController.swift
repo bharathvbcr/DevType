@@ -79,7 +79,8 @@ enum ShortcutReferenceCatalog {
         newSnippetFromSelection: DevTypeShortcut? = HotkeyPreferences.newSnippetFromSelectionShortcut,
         newSnippetFromClipboard: DevTypeShortcut? = HotkeyPreferences.newSnippetFromClipboardShortcut,
         editLastExpandedSnippet: DevTypeShortcut? = HotkeyPreferences.editLastExpandedSnippetShortcut,
-        cancelActiveTask: DevTypeShortcut? = HotkeyPreferences.cancelActiveTaskShortcut
+        cancelActiveTask: DevTypeShortcut? = HotkeyPreferences.cancelActiveTaskShortcut,
+        focusActivityHUD: DevTypeShortcut? = HotkeyPreferences.focusActivityHUDShortcut
     ) -> [ShortcutReferenceEntry] {
         let noneCap = [loc.s("shortcut.none")]
         return [
@@ -94,6 +95,7 @@ enum ShortcutReferenceCatalog {
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.newSnippetFromClipboard"), keyCaps: newSnippetFromClipboard?.keyCaps ?? noneCap, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.editLastExpandedSnippet"), keyCaps: editLastExpandedSnippet?.keyCaps ?? noneCap, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.cancelActiveTask"), keyCaps: cancelActiveTask?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.focusActivityHUD"), keyCaps: focusActivityHUD?.keyCaps ?? noneCap, note: nil),
 
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("common.edit"), keyCaps: ["↩"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.context.duplicate"), keyCaps: ["⌘", "D"], note: nil),
@@ -370,7 +372,8 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
             newSnippetFromSelection: HotkeyPreferences.newSnippetFromSelectionShortcut,
             newSnippetFromClipboard: HotkeyPreferences.newSnippetFromClipboardShortcut,
             editLastExpandedSnippet: HotkeyPreferences.editLastExpandedSnippetShortcut,
-            cancelActiveTask: HotkeyPreferences.cancelActiveTaskShortcut
+            cancelActiveTask: HotkeyPreferences.cancelActiveTaskShortcut,
+            focusActivityHUD: HotkeyPreferences.focusActivityHUDShortcut
         )
     }
 
