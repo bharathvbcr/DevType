@@ -63,6 +63,11 @@
 "prefs.snippets.library.note" = "iCloud 또는 Dropbox 폴더에 라이브러리를 두면 여러 Mac에서 공유할 수 있습니다. 이동 전 항상 복사본이 저장됩니다.";
 "prefs.snippets.library.move" = "라이브러리 이동…";
 "prefs.snippets.library.move.message" = "스니펫 라이브러리를 보관할 폴더를 선택하세요. 해당 위치로 복사되어 이후 그 위치를 사용합니다.";
+"prefs.snippets.library.move.overwriteVault.title" = "대상에 암호화된 비밀 동기화 보관함이 있습니다";
+"prefs.snippets.library.move.overwriteVault.replaceMessage" = "대상 .devtype 패키지에 이미 암호화된 비밀 동기화 보관함(secrets.syncvault)이 포함되어 있습니다. 여기로 이동하면 현재 라이브러리의 보관함으로 대체됩니다. 기존 보관함의 로컬 백업이 먼저 저장됩니다.";
+"prefs.snippets.library.move.overwriteVault.removeMessage" = "대상 .devtype 패키지에 이미 암호화된 비밀 동기화 보관함(secrets.syncvault)이 포함되어 있습니다. 현재 라이브러리에는 암호화된 비밀 동기화가 켜져 있지 않으므로 여기로 이동하면 대상 보관함이 제거됩니다. 먼저 로컬 백업이 저장됩니다.";
+"prefs.snippets.library.move.overwriteVault.replaceConfirm" = "보관함 대체 후 이동";
+"prefs.snippets.library.move.overwriteVault.removeConfirm" = "보관함 제거 후 이동";
 "prefs.snippets.library.link" = "기존 항목 연결…";
 "prefs.snippets.library.link.message" = "사용할 라이브러리 파일을 선택하세요. 이 Mac의 스니펫을 대체하며, 먼저 백업됩니다.";
 "prefs.snippets.library.stop" = "동기화 중지";
@@ -107,6 +112,7 @@
 "prefs.snippets.library.done.backup" = "백업 저장 위치:\n%@";
 "prefs.snippets.library.done.images" = "이미지 첨부 파일 %d개를 새 위치로 복사했습니다.";
 "prefs.snippets.library.done.secretSyncVaultLocked" = "이 패키지에는 암호화된 비밀 동기화 보관함이 포함되어 있습니다. Touch ID와 동기화 암호구문으로 잠금을 해제해 이 Mac에 비밀을 동기화할 수 있습니다.";
+"prefs.snippets.library.done.secretSyncVaultUnlocked" = "암호화된 비밀 동기화가 새 위치로 이동되었으며 이 세션 동안 잠금 해제 상태가 유지됩니다.";
 "prefs.snippets.library.failed.title" = "라이브러리 위치를 변경할 수 없음";
 "prefs.snippets.library.progress.title" = "라이브러리 위치 업데이트 중";
 "prefs.snippets.library.progress.preflight" = "라이브러리 상태를 확인하는 중…";

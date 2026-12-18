@@ -65,6 +65,11 @@
 "prefs.snippets.library.note" = "Keep the library in an iCloud or Dropbox folder to share it between Macs. A copy is saved before every move.";
 "prefs.snippets.library.move" = "Move Library…";
 "prefs.snippets.library.move.message" = "Choose a folder to keep the snippet library in. It will be copied there and used from then on.";
+"prefs.snippets.library.move.overwriteVault.title" = "Destination Contains an Encrypted Secret Sync Vault";
+"prefs.snippets.library.move.overwriteVault.replaceMessage" = "The target .devtype package already contains an encrypted secret sync vault (secrets.syncvault). Moving your library here will replace it with your current library's vault. A local backup of the existing vault will be saved first.";
+"prefs.snippets.library.move.overwriteVault.removeMessage" = "The target .devtype package already contains an encrypted secret sync vault (secrets.syncvault). Because your current library does not have encrypted secret sync enabled, moving here will remove the destination vault. A local backup of it will be saved first.";
+"prefs.snippets.library.move.overwriteVault.replaceConfirm" = "Replace Vault & Move";
+"prefs.snippets.library.move.overwriteVault.removeConfirm" = "Remove Vault & Move";
 "prefs.snippets.library.link" = "Link to Existing…";
 "prefs.snippets.library.link.message" = "Choose a library file to use. It replaces the snippets on this Mac, which are backed up first.";
 "prefs.snippets.library.stop" = "Stop Syncing";
@@ -109,6 +114,7 @@
 "prefs.snippets.library.done.backup" = "A backup was saved to:\n%@";
 "prefs.snippets.library.done.images" = "Copied %d image attachment(s) to the new location.";
 "prefs.snippets.library.done.secretSyncVaultLocked" = "This package contains an encrypted secret sync vault. Unlock it with Touch ID and your sync passphrase to reconcile secrets onto this Mac.";
+"prefs.snippets.library.done.secretSyncVaultUnlocked" = "Encrypted secret sync was moved to the new location and remains unlocked for this session.";
 "prefs.snippets.library.failed.title" = "Could Not Change Library Location";
 "prefs.snippets.library.progress.title" = "Updating Library Location";
 "prefs.snippets.library.progress.preflight" = "Checking library health…";
