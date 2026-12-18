@@ -2,6 +2,16 @@ import AppKit
 import Carbon.HIToolbox
 import ExpanderEngine
 
+private final class GroupReparentMenuTarget: NSObject {
+    let groupID: UUID
+    let parentID: UUID?
+
+    init(groupID: UUID, parentID: UUID?) {
+        self.groupID = groupID
+        self.parentID = parentID
+    }
+}
+
 extension SnippetManagerViewController {
     // MARK: - Group actions
 
@@ -32,12 +42,62 @@ extension SnippetManagerViewController {
         return true
     }
 
+    func groupParentOptions(for existingGroup: SnippetGroup?) -> [GroupParentOption] {
+        var options: [GroupParentOption] = []
+        if let existingGroup {
+            if groupTree.canReparent(groupID: existingGroup.id, toParent: nil) {
+                options.append(
+                    GroupParentOption(
+                        id: nil,
+                        title: loc.s("manager.group.topLevel"),
+                        inheritedAffixes: ("", "")
+                    )
+                )
+            }
+            for entry in groupTree.flattenedGroupsWithDepth() {
+                guard groupTree.canReparent(groupID: existingGroup.id, toParent: entry.group.id) else {
+                    continue
+                }
+                let prefix = entry.depth > 1 ? String(repeating: "  ", count: entry.depth - 1) + "↳ " : ""
+                options.append(
+                    GroupParentOption(
+                        id: entry.group.id,
+                        title: prefix + entry.group.name,
+                        inheritedAffixes: groupTree.resolvedAffixes(for: entry.group.id)
+                    )
+                )
+            }
+        } else {
+            options.append(
+                GroupParentOption(
+                    id: nil,
+                    title: loc.s("manager.group.topLevel"),
+                    inheritedAffixes: ("", "")
+                )
+            )
+            for entry in groupTree.flattenedGroupsWithDepth() {
+                guard groupTree.canAddChild(to: entry.group.id) else { continue }
+                let prefix = entry.depth > 1 ? String(repeating: "  ", count: entry.depth - 1) + "↳ " : ""
+                options.append(
+                    GroupParentOption(
+                        id: entry.group.id,
+                        title: prefix + entry.group.name,
+                        inheritedAffixes: groupTree.resolvedAffixes(for: entry.group.id)
+                    )
+                )
+            }
+        }
+        return options
+    }
+
     private func presentAddGroup(parentID: UUID?) {
         let inherited = parentID.map { groupTree.resolvedAffixes(for: $0) } ?? ("", "")
         GroupEditorSheet.present(
             from: view.window,
             existing: nil,
             inheritedAffixes: inherited,
+            parentOptions: groupParentOptions(for: nil),
+            initialParentID: parentID,
             validate: { [weak self] name in
                 guard let self else { return nil }
                 let clash = self.groups.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
@@ -45,6 +105,7 @@ extension SnippetManagerViewController {
             },
             completion: { [weak self] draft in
                 guard let self, let draft else { return }
+                let targetParentID = draft.parentID
                 let group = SnippetGroup(
                     name: draft.name,
                     enabled: draft.enabled,
@@ -58,7 +119,7 @@ extension SnippetManagerViewController {
                     excludeURLs: draft.scope.excludeURLs,
                     expansionPolicy: draft.expansionPolicy,
                     snippets: [],
-                    parentID: parentID,
+                    parentID: targetParentID,
                     includeInQuickSearch: draft.includeInQuickSearch,
                     triggerPrefix: draft.triggerPrefix,
                     triggerSuffix: draft.triggerSuffix
@@ -67,9 +128,9 @@ extension SnippetManagerViewController {
                     self.loc.s("manager.undo.addGroup"),
                     onCommit: { self.sidebarSelection = .group(group.id) }
                 ) { groups in
-                    if let parentID {
+                    if let targetParentID {
                         let tree = SnippetGroupTree(groups: groups)
-                        guard tree.canAddChild(to: parentID) else { return false }
+                        guard tree.canAddChild(to: targetParentID) else { return false }
                     }
                     guard !groups.contains(where: {
                         $0.name.caseInsensitiveCompare(group.name) == .orderedSame
@@ -88,6 +149,8 @@ extension SnippetManagerViewController {
             from: view.window,
             existing: group,
             inheritedAffixes: inherited,
+            parentOptions: groupParentOptions(for: group),
+            initialParentID: group.parentID,
             validate: { [weak self] name in
                 guard let self else { return nil }
                 let clash = self.groups.contains {
@@ -101,6 +164,13 @@ extension SnippetManagerViewController {
                 guard let index = simulated.firstIndex(where: { $0.id == group.id }) else { return nil }
                 simulated[index].triggerPrefix = draft.triggerPrefix
                 simulated[index].triggerSuffix = draft.triggerSuffix
+                if simulated[index].parentID != draft.parentID {
+                    let preTree = SnippetGroupTree(groups: simulated)
+                    guard preTree.canReparent(groupID: group.id, toParent: draft.parentID) else {
+                        return self.loc.s("groupeditor.error.invalidParent")
+                    }
+                    simulated[index].parentID = draft.parentID
+                }
                 let simulatedTree = SnippetGroupTree(groups: simulated)
                 if let first = simulatedTree.triggersExceedingMatchableLimit(inSubtreeOf: group.id).first {
                     return self.loc.s(
@@ -113,13 +183,23 @@ extension SnippetManagerViewController {
             },
             completion: { [weak self] draft in
                 guard let self, let draft else { return }
-                self.mutateValidated(self.loc.s("manager.undo.editGroup")) { groups in
+                self.mutateValidated(
+                    self.loc.s("manager.undo.editGroup"),
+                    onCommit: { self.sidebarSelection = .group(group.id) }
+                ) { groups in
                     guard let index = groups.firstIndex(where: { $0.id == group.id }),
                           groups[index] == group else { return false }
                     guard !groups.contains(where: {
                         $0.id != group.id
                             && $0.name.caseInsensitiveCompare(draft.name) == .orderedSame
                     }) else { return false }
+                    if groups[index].parentID != draft.parentID {
+                        let tree = SnippetGroupTree(groups: groups)
+                        guard tree.canReparent(groupID: group.id, toParent: draft.parentID) else {
+                            return false
+                        }
+                        groups[index].parentID = draft.parentID
+                    }
                     groups[index].name = draft.name
                     groups[index].symbol = draft.symbol
                     groups[index].colorHex = draft.colorHex
@@ -371,6 +451,45 @@ extension SnippetManagerViewController {
             items.append(addSub)
         }
 
+        let upKey = UnicodeScalar(NSUpArrowFunctionKey).map(String.init) ?? ""
+        let downKey = UnicodeScalar(NSDownArrowFunctionKey).map(String.init) ?? ""
+
+        let moveUp = NSMenuItem(
+            title: loc.s("manager.moveUp"),
+            action: #selector(moveSelectedGroupUp),
+            keyEquivalent: upKey
+        )
+        moveUp.keyEquivalentModifierMask = [.option, .command]
+        moveUp.target = self
+        moveUp.image = DevTypeTheme.menuIcon("arrow.up")
+        moveUp.isEnabled = canMoveGroup(group.id, direction: .up)
+
+        let moveDown = NSMenuItem(
+            title: loc.s("manager.moveDown"),
+            action: #selector(moveSelectedGroupDown),
+            keyEquivalent: downKey
+        )
+        moveDown.keyEquivalentModifierMask = [.option, .command]
+        moveDown.target = self
+        moveDown.image = DevTypeTheme.menuIcon("arrow.down")
+        moveDown.isEnabled = canMoveGroup(group.id, direction: .down)
+
+        items.append(.separator())
+        items.append(moveUp)
+        items.append(moveDown)
+
+        if let parentSubmenu = buildMoveGroupToParentMenu(for: group.id) {
+            let moveToParent = NSMenuItem(
+                title: loc.s("manager.group.moveToParent"),
+                action: nil,
+                keyEquivalent: "m"
+            )
+            moveToParent.keyEquivalentModifierMask = [.control, .command]
+            moveToParent.image = DevTypeTheme.menuIcon("folder")
+            moveToParent.submenu = parentSubmenu
+            items.append(moveToParent)
+        }
+
         let delete = NSMenuItem(
             title: loc.s("manager.group.delete"),
             action: #selector(deleteSelectedGroup),
@@ -385,9 +504,88 @@ extension SnippetManagerViewController {
         menu.items = items
     }
 
+    func buildMoveGroupToParentMenu(for groupID: UUID) -> NSMenu? {
+        guard groupTree.group(for: groupID) != nil else { return nil }
+        let currentParentID = groupTree.effectiveParentID(for: groupID)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let canPromote = currentParentID != nil && groupTree.canReparent(groupID: groupID, toParent: nil)
+        let candidateTargets = groupTree.flattenedGroupsWithDepth().filter { entry in
+            entry.group.id != currentParentID
+                && groupTree.canReparent(groupID: groupID, toParent: entry.group.id)
+        }
+
+        if canPromote {
+            let topLevel = NSMenuItem(
+                title: loc.s("manager.group.topLevel"),
+                action: #selector(moveSelectedGroupToParent(_:)),
+                keyEquivalent: ""
+            )
+            topLevel.target = self
+            topLevel.representedObject = GroupReparentMenuTarget(groupID: groupID, parentID: nil)
+            topLevel.image = DevTypeTheme.menuIcon("arrow.up.to.line")
+            menu.addItem(topLevel)
+            if !candidateTargets.isEmpty {
+                menu.addItem(.separator())
+            }
+        }
+
+        for entry in candidateTargets {
+            let prefix = entry.depth > 1 ? String(repeating: "  ", count: entry.depth - 1) + "↳ " : ""
+            let item = NSMenuItem(
+                title: prefix + entry.group.name,
+                action: #selector(moveSelectedGroupToParent(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = GroupReparentMenuTarget(groupID: groupID, parentID: entry.group.id)
+            item.image = DevTypeTheme.menuIcon(entry.group.symbol)
+            menu.addItem(item)
+        }
+
+        return menu.items.isEmpty ? nil : menu
+    }
+
+    @discardableResult
+    func presentMoveGroupToParentMenuForSelection() -> Bool {
+        let row = groupOutline.selectedRow
+        guard let group = group(atOutlineRow: row),
+              let menu = buildMoveGroupToParentMenu(for: group.id) else { return false }
+        let rowRect = groupOutline.rect(ofRow: row)
+        let anchorPoint = NSPoint(x: max(12, rowRect.minX + 12), y: rowRect.maxY)
+        if let override = presentMoveGroupToParentMenuOverrideForTesting {
+            override(menu, anchorPoint, groupOutline)
+            return true
+        }
+        menu.popUp(positioning: nil, at: anchorPoint, in: groupOutline)
+        return true
+    }
+
+    @objc private func moveSelectedGroupUp() {
+        _ = moveSelectedGroup(direction: .up)
+    }
+
+    @objc private func moveSelectedGroupDown() {
+        _ = moveSelectedGroup(direction: .down)
+    }
+
+    @objc private func moveSelectedGroupToParent(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? GroupReparentMenuTarget else { return }
+        _ = moveGroup(target.groupID, toParent: target.parentID, preserveOutlineFocus: true)
+    }
+
+    @objc private func moveSelectedSnippetsUp() {
+        _ = moveSelectedSnippets(direction: .up)
+    }
+
+    @objc private func moveSelectedSnippetsDown() {
+        _ = moveSelectedSnippets(direction: .down)
+    }
+
     // MARK: - §5.4 Keyboard handling
 
-    /// Delete removes, Return edits, ⌘D duplicates, ⌃⌘M moves to group, Space toggles enabled.
+    /// Delete removes, Return edits, ⌘D duplicates, ⌃⌘M moves to group, ⌥⌘↑/↓ reorders, Space toggles enabled.
     /// Returns true when the event was consumed.
     func handleSnippetKeyDown(_ event: NSEvent) -> Bool {
         let hasSelection = tableView.selectedRow >= 0 && tableView.selectedRow < snippets.count
@@ -398,6 +596,12 @@ extension SnippetManagerViewController {
         }
         if KeyboardNavigation.isMoveToGroupShortcut(event) {
             return presentMoveToGroupMenuForSelection()
+        }
+        if KeyboardNavigation.isMoveUpShortcut(event) {
+            return moveSelectedSnippets(direction: .up)
+        }
+        if KeyboardNavigation.isMoveDownShortcut(event) {
+            return moveSelectedSnippets(direction: .down)
         }
         if KeyboardNavigation.isDuplicateShortcut(event) {
             guard hasSelection else { return true }
@@ -435,10 +639,19 @@ extension SnippetManagerViewController {
         return false
     }
 
-    /// ⇧⌘N adds a subgroup, Return edits the group, Delete removes it, Space toggles it.
+    /// ⇧⌘N adds a subgroup, ⌃⌘M moves to parent, ⌥⌘↑/↓ reorders siblings, Return edits, Delete removes, Space toggles.
     func handleGroupKeyDown(_ event: NSEvent) -> Bool {
         if KeyboardNavigation.isAddSubgroupShortcut(event) {
             return performAddSubgroupCommand()
+        }
+        if KeyboardNavigation.isMoveToGroupShortcut(event) {
+            return presentMoveGroupToParentMenuForSelection()
+        }
+        if KeyboardNavigation.isMoveUpShortcut(event) {
+            return moveSelectedGroup(direction: .up)
+        }
+        if KeyboardNavigation.isMoveDownShortcut(event) {
+            return moveSelectedGroup(direction: .down)
         }
         guard KeyboardNavigation.hasNoChordModifiers(event) else { return false }
         guard group(atOutlineRow: groupOutline.selectedRow) != nil else { return false }
@@ -615,6 +828,36 @@ extension SnippetManagerViewController {
             move.image = DevTypeTheme.menuIcon("folder")
             move.submenu = submenu
             items.append(move)
+        }
+
+        if canReorderSnippets {
+            let selectedRows = tableView.selectedRowIndexes
+            let upKey = UnicodeScalar(NSUpArrowFunctionKey).map(String.init) ?? ""
+            let downKey = UnicodeScalar(NSDownArrowFunctionKey).map(String.init) ?? ""
+
+            let moveUp = NSMenuItem(
+                title: loc.s("manager.moveUp"),
+                action: #selector(moveSelectedSnippetsUp),
+                keyEquivalent: upKey
+            )
+            moveUp.keyEquivalentModifierMask = [.option, .command]
+            moveUp.target = self
+            moveUp.image = DevTypeTheme.menuIcon("arrow.up")
+            moveUp.isEnabled = canMoveSnippets(at: selectedRows, direction: .up)
+
+            let moveDown = NSMenuItem(
+                title: loc.s("manager.moveDown"),
+                action: #selector(moveSelectedSnippetsDown),
+                keyEquivalent: downKey
+            )
+            moveDown.keyEquivalentModifierMask = [.option, .command]
+            moveDown.target = self
+            moveDown.image = DevTypeTheme.menuIcon("arrow.down")
+            moveDown.isEnabled = canMoveSnippets(at: selectedRows, direction: .down)
+
+            items.append(.separator())
+            items.append(moveUp)
+            items.append(moveDown)
         }
 
         items.append(.separator())

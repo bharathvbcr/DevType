@@ -22,6 +22,22 @@ struct GroupDraft: Equatable {
     var triggerPrefix: String = ""
     /// Dynamic trigger suffix inherited by snippets in this group and its descendant subgroups.
     var triggerSuffix: String = ""
+    /// Parent group ID (`nil` means Top Level).
+    var parentID: UUID?
+}
+
+/// Selectable parent choice shown in `GroupEditorSheet`'s parent-group picker.
+struct GroupParentOption: Equatable {
+    let id: UUID?
+    let title: String
+    let inheritedAffixes: (prefix: String, suffix: String)
+
+    static func == (lhs: GroupParentOption, rhs: GroupParentOption) -> Bool {
+        lhs.id == rhs.id
+            && lhs.title == rhs.title
+            && lhs.inheritedAffixes.prefix == rhs.inheritedAffixes.prefix
+            && lhs.inheritedAffixes.suffix == rhs.inheritedAffixes.suffix
+    }
 }
 
 /// Glass sheet for creating / editing a snippet group: name, SF-symbol icon,
@@ -38,6 +54,8 @@ enum GroupEditorSheet {
         from hostWindow: NSWindow?,
         existing: SnippetGroup?,
         inheritedAffixes: (prefix: String, suffix: String) = ("", ""),
+        parentOptions: [GroupParentOption] = [],
+        initialParentID: UUID? = nil,
         loc: LocalizationManager = .shared,
         validate: @escaping (_ name: String) -> String?,
         validateDraft: ((_ draft: GroupDraft) -> String?)? = nil,
@@ -61,6 +79,8 @@ enum GroupEditorSheet {
         let controller = GroupEditorController(
             existing: existing,
             inheritedAffixes: inheritedAffixes,
+            parentOptions: parentOptions,
+            initialParentID: initialParentID,
             loc: loc,
             validate: validate,
             validateDraft: validateDraft,
@@ -433,6 +453,8 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
 
     private let existing: SnippetGroup?
     private let inheritedAffixes: (prefix: String, suffix: String)
+    private let parentOptions: [GroupParentOption]
+    private var selectedParentID: UUID?
     private let loc: LocalizationManager
     private let validate: (String) -> String?
     private let validateDraft: ((GroupDraft) -> String?)?
@@ -440,6 +462,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
     let announcementCoordinator: VoiceOverAnnouncementCoordinator
 
     private let nameField = GlassTextField()
+    private let parentPopup = DevTypeTheme.makePopUpButton(style: .body, weight: .regular)
     private let prefixField = GlassTextField()
     private let suffixField = GlassTextField()
     private let inheritedAffixesLabel = DevTypeTheme.makeLabel(
@@ -484,6 +507,8 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
     init(
         existing: SnippetGroup?,
         inheritedAffixes: (prefix: String, suffix: String) = ("", ""),
+        parentOptions: [GroupParentOption] = [],
+        initialParentID: UUID? = nil,
         loc: LocalizationManager,
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         validate: @escaping (String) -> String?,
@@ -492,6 +517,8 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
     ) {
         self.existing = existing
         self.inheritedAffixes = inheritedAffixes
+        self.parentOptions = parentOptions
+        self.selectedParentID = initialParentID ?? existing?.parentID
         self.loc = loc
         self.announcementCoordinator = announcementCoordinator
         self.validate = validate
@@ -538,15 +565,51 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         body.addSubview(badge)
         body.addSubview(headerLabel)
 
-        // Name
+        // Name & Parent Group
         let nameCaption = caption(loc.s("groupeditor.name"))
         nameField.setThemedPlaceholder(SnippetDocument.defaultGroupName, style: .body)
         nameField.stringValue = existing?.name ?? ""
         // §4: the caption is a separate label, so VoiceOver cannot infer it.
         nameField.setAccessibilityLabel(loc.s("ax.groupeditor.name"))
         nameField.identifier = NSUserInterfaceItemIdentifier("groupeditor.nameField")
-        body.addSubview(nameCaption)
-        body.addSubview(nameField)
+
+        let nameSectionStack = NSStackView(views: [nameCaption, nameField])
+        nameSectionStack.orientation = .vertical
+        nameSectionStack.alignment = .leading
+        nameSectionStack.spacing = 4
+        nameSectionStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let parentCaption = caption(loc.s("groupeditor.parent"))
+        parentPopup.translatesAutoresizingMaskIntoConstraints = false
+        parentPopup.controlSize = .regular
+        parentPopup.identifier = NSUserInterfaceItemIdentifier("groupeditor.parentPopup")
+        parentPopup.setAccessibilityLabel(loc.s("ax.groupeditor.parent"))
+        parentPopup.target = self
+        parentPopup.action = #selector(parentChanged(_:))
+        parentPopup.removeAllItems()
+        for option in parentOptions {
+            parentPopup.addItem(withTitle: option.title)
+        }
+        if let selectedIndex = parentOptions.firstIndex(where: { $0.id == selectedParentID }) {
+            parentPopup.selectItem(at: selectedIndex)
+        } else if !parentOptions.isEmpty {
+            parentPopup.selectItem(at: 0)
+            selectedParentID = parentOptions[0].id
+        }
+
+        let parentSectionStack = NSStackView(views: [parentCaption, parentPopup])
+        parentSectionStack.orientation = .vertical
+        parentSectionStack.alignment = .leading
+        parentSectionStack.spacing = 4
+        parentSectionStack.translatesAutoresizingMaskIntoConstraints = false
+        parentSectionStack.isHidden = parentOptions.isEmpty
+
+        let identityStack = NSStackView(views: [nameSectionStack, parentSectionStack])
+        identityStack.orientation = .vertical
+        identityStack.alignment = .leading
+        identityStack.spacing = 12
+        identityStack.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(identityStack)
 
         // Icon grid (two rows of seven)
         let iconCaption = caption(loc.s("groupeditor.icon"))
@@ -849,13 +912,15 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             headerLabel.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
             headerLabel.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
 
-            nameCaption.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14),
-            nameCaption.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 22),
-            nameField.topAnchor.constraint(equalTo: nameCaption.bottomAnchor, constant: 4),
-            nameField.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
-            nameField.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
+            identityStack.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14),
+            identityStack.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
+            identityStack.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
+            nameSectionStack.widthAnchor.constraint(equalTo: identityStack.widthAnchor),
+            nameField.widthAnchor.constraint(equalTo: nameSectionStack.widthAnchor),
+            parentSectionStack.widthAnchor.constraint(equalTo: identityStack.widthAnchor),
+            parentPopup.widthAnchor.constraint(equalTo: parentSectionStack.widthAnchor),
 
-            iconCaption.topAnchor.constraint(equalTo: nameField.bottomAnchor, constant: 12),
+            iconCaption.topAnchor.constraint(equalTo: identityStack.bottomAnchor, constant: 12),
             iconCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
             iconGrid.topAnchor.constraint(equalTo: iconCaption.bottomAnchor, constant: 6),
             iconGrid.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
@@ -947,7 +1012,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
         return keyViewLoopCoordinator.update(
             sections: [
-                [nameField],
+                [nameField, parentPopup],
                 iconSection,
                 colorSection,
                 toggleSection,
@@ -1029,6 +1094,20 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         refreshPickers()
     }
 
+    @objc private func parentChanged(_ sender: NSPopUpButton) {
+        let index = sender.indexOfSelectedItem
+        guard parentOptions.indices.contains(index) else { return }
+        selectedParentID = parentOptions[index].id
+        refreshAffixPreview()
+    }
+
+    private var currentInheritedAffixes: (prefix: String, suffix: String) {
+        if let option = parentOptions.first(where: { $0.id == selectedParentID }) {
+            return option.inheritedAffixes
+        }
+        return inheritedAffixes
+    }
+
     @objc private func expansionPolicyChanged() {
         refreshExpansionPolicyControls()
     }
@@ -1081,13 +1160,14 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
     private func refreshAffixPreview() {
         let ownPrefix = prefixField.stringValue
         let ownSuffix = suffixField.stringValue
-        let hasInherited = !inheritedAffixes.prefix.isEmpty || !inheritedAffixes.suffix.isEmpty
-        let composedPrefix = inheritedAffixes.prefix + ownPrefix
-        let composedSuffix = ownSuffix + inheritedAffixes.suffix
+        let activeInherited = currentInheritedAffixes
+        let hasInherited = !activeInherited.prefix.isEmpty || !activeInherited.suffix.isEmpty
+        let composedPrefix = activeInherited.prefix + ownPrefix
+        let composedSuffix = ownSuffix + activeInherited.suffix
         let sample = "\(composedPrefix)<trigger>\(composedSuffix)"
 
         if hasInherited {
-            let inheritedDisplay = "\(inheritedAffixes.prefix)…\(inheritedAffixes.suffix)"
+            let inheritedDisplay = "\(activeInherited.prefix)…\(activeInherited.suffix)"
             inheritedAffixesLabel.stringValue = loc.s(
                 "groupeditor.affixes.inheritedPreview",
                 inheritedDisplay,
@@ -1122,7 +1202,8 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             scope: groupScope,
             expansionPolicy: policy,
             triggerPrefix: prefixField.stringValue,
-            triggerSuffix: suffixField.stringValue
+            triggerSuffix: suffixField.stringValue,
+            parentID: selectedParentID
         )
     }
 
@@ -1164,7 +1245,8 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             scope: groupScope,
             expansionPolicy: policy,
             triggerPrefix: prefixField.stringValue,
-            triggerSuffix: suffixField.stringValue
+            triggerSuffix: suffixField.stringValue,
+            parentID: selectedParentID
         )
         if let error = validateDraft?(draft) {
             showError(error)

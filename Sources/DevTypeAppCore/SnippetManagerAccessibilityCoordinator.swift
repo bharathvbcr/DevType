@@ -15,6 +15,7 @@ final class SnippetManagerAccessibilityCoordinator {
         case committed(actionName: String)
         case undone(actionName: String)
         case redone(actionName: String)
+        case custom(message: String)
     }
 
     enum SidebarRowKind: Equatable {
@@ -127,6 +128,10 @@ final class SnippetManagerAccessibilityCoordinator {
             let trimmed = actionName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
             message = localization.s("ax.announce.manager.redone", trimmed)
+        case .custom(let rawMessage):
+            let trimmed = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            message = trimmed
         }
         announcementCoordinator.announceImmediate(
             message,

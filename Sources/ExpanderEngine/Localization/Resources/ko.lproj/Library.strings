@@ -909,3 +909,22 @@
 "ax.editor.aliases" = "트리거 별칭";
 "ax.announce.editor.aliasRejected" = "비어 있지 않은 트리거 별칭을 입력하세요.";
 "ax.announce.editor.aliasRemoved" = "트리거 별칭 “%@”을(를) 제거했습니다.";
+
+/* Accessible Reorder & Reparent Controls */
+"manager.moveUp" = "위로 이동";
+"manager.moveDown" = "아래로 이동";
+"manager.group.moveToParent" = "상위 그룹으로 이동";
+"manager.group.topLevel" = "최상위";
+"manager.group.reparent.invalidDepth.title" = "그룹을 이동할 수 없음";
+"manager.group.reparent.invalidDepth.message" = "그룹을 자기 자신 안에 넣거나 %d단계를 초과하여 중첩할 수 없습니다.";
+"groupeditor.parent" = "상위 그룹";
+"ax.groupeditor.parent" = "상위 그룹";
+"groupeditor.error.invalidParent" = "이 그룹은 선택한 상위 그룹 아래에 배치할 수 없습니다.";
+"ax.action.moveUp" = "위로 이동";
+"ax.action.moveDown" = "아래로 이동";
+"ax.action.promoteToTopLevel" = "최상위로 올리기";
+"ax.announce.manager.snippetMoved" = "“%1$@”을(를) %3$d개 중 %2$d번째 위치로 이동했습니다.";
+"ax.announce.manager.snippetsMoved" = "스니펫 %1$d개를 %3$d개 중 %2$d번째 위치로 이동했습니다.";
+"ax.announce.manager.groupMovedPosition" = "그룹 “%1$@”을(를) %3$d개 중 %2$d번째 위치로 이동했습니다.";
+"ax.announce.manager.groupMovedToParent" = "그룹 “%1$@”을(를) “%2$@” 아래로 이동했습니다.";
+"ax.announce.manager.groupPromotedToTopLevel" = "그룹 “%@”을(를) 최상위로 이동했습니다.";
