@@ -909,3 +909,22 @@
 "ax.editor.aliases" = "トリガーエイリアス";
 "ax.announce.editor.aliasRejected" = "空でないトリガーエイリアスを入力してください。";
 "ax.announce.editor.aliasRemoved" = "トリガーエイリアス「%@」を削除しました。";
+
+/* Accessible Reorder & Reparent Controls */
+"manager.moveUp" = "上に移動";
+"manager.moveDown" = "下に移動";
+"manager.group.moveToParent" = "親グループへ移動";
+"manager.group.topLevel" = "トップレベル";
+"manager.group.reparent.invalidDepth.title" = "グループを移動できません";
+"manager.group.reparent.invalidDepth.message" = "グループを自分自身の中に入れたり、%d 階層より深くネストしたりすることはできません。";
+"groupeditor.parent" = "親グループ";
+"ax.groupeditor.parent" = "親グループ";
+"groupeditor.error.invalidParent" = "このグループは選択した親グループの下に配置できません。";
+"ax.action.moveUp" = "上に移動";
+"ax.action.moveDown" = "下に移動";
+"ax.action.promoteToTopLevel" = "トップレベルへ昇格";
+"ax.announce.manager.snippetMoved" = "「%1$@」を %3$d 件中 %2$d 番目に移動しました。";
+"ax.announce.manager.snippetsMoved" = "%1$d 件のスニペットを %3$d 件中 %2$d 番目に移動しました。";
+"ax.announce.manager.groupMovedPosition" = "グループ「%1$@」を %3$d 件中 %2$d 番目に移動しました。";
+"ax.announce.manager.groupMovedToParent" = "グループ「%1$@」を「%2$@」の中に移動しました。";
+"ax.announce.manager.groupPromotedToTopLevel" = "グループ「%@」をトップレベルに移動しました。";

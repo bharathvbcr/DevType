@@ -76,6 +76,8 @@ final class SnippetManagerViewController:
     var presentAddSubgroupOverrideForTesting: ((UUID) -> Void)?
     /// Test seam for intercepting `Move to Group` (`⌃⌘M`) menu pop-up without blocking the run loop.
     var presentMoveToGroupMenuOverrideForTesting: ((NSMenu, NSPoint, NSView) -> Void)?
+    /// Test seam for intercepting `Move to Parent` (`⌃⌘M` in sidebar) menu pop-up without blocking the run loop.
+    var presentMoveGroupToParentMenuOverrideForTesting: ((NSMenu, NSPoint, NSView) -> Void)?
 
     var groupOutline = KeyCommandOutlineView()
     var groupScroll = NSScrollView()
@@ -265,12 +267,14 @@ final class SnippetManagerViewController:
 
     lazy var groupContextMenu: NSMenu = {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         menu.delegate = self
         return menu
     }()
 
     lazy var snippetContextMenu: NSMenu = {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         menu.delegate = self
         return menu
     }()
@@ -290,7 +294,26 @@ final class SnippetManagerViewController:
                 return self.performAddSubgroupCommand()
             }
             if KeyboardNavigation.isMoveToGroupShortcut(event) {
+                if self.isOutlineViewFocused {
+                    return self.presentMoveGroupToParentMenuForSelection()
+                }
                 return self.presentMoveToGroupMenuForSelection()
+            }
+            if KeyboardNavigation.isMoveUpShortcut(event) {
+                if self.isOutlineViewFocused {
+                    return self.moveSelectedGroup(direction: .up)
+                }
+                if self.isSnippetTableFocused {
+                    return self.moveSelectedSnippets(direction: .up)
+                }
+            }
+            if KeyboardNavigation.isMoveDownShortcut(event) {
+                if self.isOutlineViewFocused {
+                    return self.moveSelectedGroup(direction: .down)
+                }
+                if self.isSnippetTableFocused {
+                    return self.moveSelectedSnippets(direction: .down)
+                }
             }
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if flags == [.option, .command],
