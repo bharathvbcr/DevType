@@ -409,6 +409,8 @@
 "prefs.general.updates.checking" = "Checking…";
 "ax.activity.hud.title" = "Active Tasks";
 "ax.activity.cancel" = "Cancel %@";
+"ax.activity.hud.cancelHint.shortcut" = "Press %@ to cancel";
+"ax.activity.hud.cancelHint.menuBar" = "Use the DevType menu bar to cancel";
 "ax.toast.panel.title" = "Notification";
 "menu.transcriptionStudio" = "Transcription Studio…";
 
@@ -455,3 +457,4 @@
 "diagnostics.crashes.export" = "Export Bundle…";
 "diagnostics.crashes.inspect" = "Inspect & Report…";
 "menu.focusVoiceHUD" = "Focus Voice HUD";
+"menu.focusActivityHUD" = "Focus Activity HUD";

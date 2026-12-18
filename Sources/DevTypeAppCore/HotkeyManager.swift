@@ -79,7 +79,7 @@ final class HotkeyManager {
 
     /// Persisted in `devtype.hotkey.editLastExpandedSnippet`. Unbound (`nil`) by default.
     var editLastExpandedSnippetShortcut: DevTypeShortcut? = HotkeyPreferences.editLastExpandedSnippetShortcut
-    /// Persisted in `devtype.hotkey.cancelActiveTask`. Unbound (`nil`) by default.
+    /// Persisted in `devtype.hotkey.cancelActiveTask`. Defaults to ⌃⌥⌘X. `nil` means explicitly unbound.
     var cancelActiveTaskShortcut: DevTypeShortcut? = HotkeyPreferences.cancelActiveTaskShortcut
 
     func registerAll() {

@@ -400,6 +400,8 @@
 "prefs.general.updates.checking" = "確認中…";
 "ax.activity.hud.title" = "実行中のタスク";
 "ax.activity.cancel" = "%@をキャンセル";
+"ax.activity.hud.cancelHint.shortcut" = "%@ でキャンセルできます";
+"ax.activity.hud.cancelHint.menuBar" = "キャンセルするには DevType のメニューバーを使用してください";
 "ax.toast.panel.title" = "通知";
 "menu.transcriptionStudio" = "文字起こしスタジオ…";
 
@@ -446,3 +448,4 @@
 "diagnostics.crashes.export" = "バンドルを書き出す…";
 "diagnostics.crashes.inspect" = "詳細確認と報告…";
 "menu.focusVoiceHUD" = "音声HUDにフォーカス";
+"menu.focusActivityHUD" = "アクティビティHUDにフォーカス";
