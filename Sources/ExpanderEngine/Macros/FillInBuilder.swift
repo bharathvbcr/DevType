@@ -123,9 +123,10 @@ public enum FillInBuilder {
         token.filter { $0 != ":" && $0 != "%" }
     }
 
-    /// Default values cannot carry `%` for the same reason. Also stripped, not rejected.
+    /// Escapes `%` as `%%` so literal percent signs survive `MacroParser.scanBody` while
+    /// preserving `{{...}}` Mustache tags verbatim.
     private static func sanitizeDefault(_ value: String) -> String {
-        value.filter { $0 != "%" }
+        value.replacingOccurrences(of: "%", with: "%%")
     }
 
     /// True when `content` can be spliced verbatim into a `%fillpart` section

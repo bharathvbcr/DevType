@@ -63,6 +63,35 @@ final class FillInPanelEnhancementTests: XCTestCase {
         XCTAssertNil(store.restore(for: keyDifferentOptions))
     }
 
+    func testDraftStoreRestoresDraftAcrossDynamicDefaultValueChangesWithinTTL() {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        let store = FillInDraftStore(ttl: 300, now: { now })
+        let template = "Due: %filltext:name=Due:default={{date:iso:+7d}}% Client: %filltext:name=Client:default={{clipboard}}%"
+
+        let first = MacroRenderer.expand(
+            content: template,
+            clipboardText: "Acme Corp",
+            now: now,
+            environment: MacroEnvironment(locale: Locale(identifier: "en_US_POSIX"), timeZone: TimeZone(secondsFromGMT: 0) ?? .current)
+        )
+        let firstKey = FillInDraftStore.Key(title: "Follow-up", fields: first.fillFields)
+        store.save([0: "2023-11-25", 1: "Custom Client"], for: firstKey)
+
+        // Advance clock within TTL and change clipboard so evaluated defaultValue changes while rawDefaultValue stays identical.
+        now = now.addingTimeInterval(120)
+        let second = MacroRenderer.expand(
+            content: template,
+            clipboardText: "Globex Inc",
+            now: now.addingTimeInterval(86_400),
+            environment: MacroEnvironment(locale: Locale(identifier: "en_US_POSIX"), timeZone: TimeZone(secondsFromGMT: 0) ?? .current)
+        )
+        XCTAssertNotEqual(first.fillFields.map(\.defaultValue), second.fillFields.map(\.defaultValue))
+        XCTAssertEqual(first.fillFields.map(\.rawDefaultValue), second.fillFields.map(\.rawDefaultValue))
+
+        let secondKey = FillInDraftStore.Key(title: "Follow-up", fields: second.fillFields)
+        XCTAssertEqual(store.restore(for: secondKey), [0: "2023-11-25", 1: "Custom Client"])
+    }
+
     // MARK: - Unpinned draft save, restore, banner, clear, and submit
 
     func testUnpinnedDirtyDismissSavesDraftReleasesSuspensionAndReopenRestoresAndClears() throws {

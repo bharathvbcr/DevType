@@ -9,7 +9,7 @@ final class FillInBuilderTests: XCTestCase {
 
     func testFillTextWithDefaultValueAndSanitization() {
         let result = FillInBuilder.fillText(name: "user:name%", defaultValue: "Alice%Smith")
-        XCTAssertEqual(result, "%filltext:name=username:default=AliceSmith%")
+        XCTAssertEqual(result, "%filltext:name=username:default=Alice%%Smith%")
     }
 
     func testFillAreaWithEmptyDefault() {
@@ -218,5 +218,29 @@ final class FillInBuilderTests: XCTestCase {
             MacroParser.parse(token).first,
             .fillCondStart(name: "Mode", options: ["ab", "c"], defaultValue: "ab")
         )
+    }
+
+    func testFillTextAndFillAreaRoundTripDynamicMustacheAndPercentDefaults() throws {
+        let textToken = FillInBuilder.fillText(name: "Due", defaultValue: "{{date:iso:+7d}} (50% off)")
+        XCTAssertEqual(textToken, "%filltext:name=Due:default={{date:iso:+7d}} (50%% off)%")
+        XCTAssertEqual(
+            MacroParser.parse(textToken),
+            [.fillText(name: "Due", defaultValue: "{{date:iso:+7d}} (50% off)")]
+        )
+        let locatedText = try XCTUnwrap(FillInBuilder.locateToken(in: "Prefix \(textToken) suffix", caretUTF16: 12))
+        XCTAssertEqual(locatedText.spec.kind, .text)
+        XCTAssertEqual(locatedText.spec.name, "Due")
+        XCTAssertEqual(locatedText.spec.defaultValue, "{{date:iso:+7d}} (50% off)")
+
+        let areaToken = FillInBuilder.fillArea(name: "Notes", defaultValue: "Rate: 100%\nDate: {{date:iso:+7d}}")
+        XCTAssertEqual(areaToken, "%fillarea:name=Notes:default=Rate: 100%%\nDate: {{date:iso:+7d}}%")
+        XCTAssertEqual(
+            MacroParser.parse(areaToken),
+            [.fillArea(name: "Notes", defaultValue: "Rate: 100%\nDate: {{date:iso:+7d}}")]
+        )
+        let locatedArea = try XCTUnwrap(FillInBuilder.locateToken(in: areaToken, caretUTF16: 5))
+        XCTAssertEqual(locatedArea.spec.kind, .area)
+        XCTAssertEqual(locatedArea.spec.name, "Notes")
+        XCTAssertEqual(locatedArea.spec.defaultValue, "Rate: 100%\nDate: {{date:iso:+7d}}")
     }
 }

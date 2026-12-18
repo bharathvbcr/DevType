@@ -195,12 +195,35 @@ public enum MacroRenderer {
         inResolvedContent resolved: String,
         captures: [String: String] = [:]
     ) -> Bool {
-        if MacroParser.parse(resolved).contains(.selection) {
+        let tokens = MacroParser.parse(resolved)
+        if tokens.contains(.selection) {
             return true
         }
-        guard resolved.contains("{{") else { return false }
         let captureNames = Set(captures.keys)
-        var doc = MacroDocument(resolved)
+        for token in tokens {
+            switch token {
+            case .fillText(_, let defaultValue), .fillArea(_, let defaultValue):
+                if !defaultValue.isEmpty,
+                   referencesSelection(inDefaultValue: defaultValue, captureNames: captureNames) {
+                    return true
+                }
+            default:
+                break
+            }
+        }
+        return containsSelectionMustacheTag(in: resolved, captureNames: captureNames)
+    }
+
+    private static func referencesSelection(inDefaultValue defaultValue: String, captureNames: Set<String>) -> Bool {
+        if defaultValue.contains("%"), MacroParser.parse(defaultValue).contains(.selection) {
+            return true
+        }
+        return containsSelectionMustacheTag(in: defaultValue, captureNames: captureNames)
+    }
+
+    private static func containsSelectionMustacheTag(in text: String, captureNames: Set<String>) -> Bool {
+        guard text.contains("{{") else { return false }
+        var doc = MacroDocument(text)
         doc.compileMustacheTags()
         guard doc.failure == nil else { return false }
         let ns = doc.text as NSString
@@ -289,7 +312,14 @@ public enum MacroRenderer {
         case .failure(let reason):
             return MacroExpansionResult(text: "", cursorOffset: nil, trailingKeys: [], fillFields: [], needsFillIn: false, failure: reason)
         }
-        let fields = MacroParser.fillFields(in: tokens)
+        let fields = evaluateFillFieldDefaults(
+            MacroParser.fillFields(in: tokens),
+            clipboard: clipboardSnapshot,
+            selectedText: selectionSnapshot,
+            now: now,
+            environment: environment,
+            templateEngine: templateEngine
+        )
         let needsFillIn = MacroParser.hasFillIns(tokens)
 
         if needsFillIn && fillValues.isEmpty {
@@ -308,7 +338,8 @@ public enum MacroRenderer {
             clipboard: clipboardSnapshot,
             selectedText: selectionSnapshot,
             now: now,
-            environment: environment
+            environment: environment,
+            templateEngine: templateEngine
         )
         let document = templateEngine.render(
             teResult.document,
@@ -404,7 +435,8 @@ public enum MacroRenderer {
             clipboard: context.clipboardText,
             selectedText: context.selectedText,
             now: context.now,
-            environment: previewEnvironment
+            environment: previewEnvironment,
+            templateEngine: templateEngine
         )
         let document = templateEngine.render(
             teResult.document,
@@ -459,6 +491,40 @@ public enum MacroRenderer {
             result = (result as NSString).replacingCharacters(in: match.range, with: replacement)
         }
         return result
+    }
+
+    private static func evaluateFillFieldDefaults(
+        _ fields: [FillField],
+        clipboard: String,
+        selectedText: String,
+        now: Date,
+        environment: MacroEnvironment,
+        templateEngine: DynamicTemplateEngine
+    ) -> [FillField] {
+        fields.map { field in
+            switch field.kind {
+            case .text, .area:
+                let evaluated = MacroParser.evaluateFillDefault(
+                    field.rawDefaultValue,
+                    fieldID: field.id,
+                    clipboard: clipboard,
+                    selectedText: selectedText,
+                    now: now,
+                    environment: environment,
+                    templateEngine: templateEngine
+                )
+                return FillField(
+                    id: field.id,
+                    name: field.name,
+                    kind: field.kind,
+                    defaultValue: evaluated,
+                    rawDefaultValue: field.rawDefaultValue,
+                    visibilityPaths: field.visibilityPaths
+                )
+            case .popup, .part, .conditional:
+                return field
+            }
+        }
     }
 
 }

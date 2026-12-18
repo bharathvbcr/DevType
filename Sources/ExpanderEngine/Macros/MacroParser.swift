@@ -85,6 +85,8 @@ public struct FillField: Identifiable, Equatable {
     public let name: String
     public let kind: Kind
     public let defaultValue: String
+    /// Raw author-defined default expression before dynamic default evaluation.
+    public let rawDefaultValue: String
     /// Disjunction of condition conjunctions under which this field is active/visible.
     /// Empty means the field is unconditionally visible (appears at top level at least once).
     public let visibilityPaths: [[FillFieldCondition]]
@@ -94,12 +96,14 @@ public struct FillField: Identifiable, Equatable {
         name: String,
         kind: Kind,
         defaultValue: String,
+        rawDefaultValue: String? = nil,
         visibilityPaths: [[FillFieldCondition]] = []
     ) {
         self.id = id
         self.name = name
         self.kind = kind
         self.defaultValue = defaultValue
+        self.rawDefaultValue = rawDefaultValue ?? defaultValue
         self.visibilityPaths = visibilityPaths
     }
 
@@ -1129,13 +1133,108 @@ public enum MacroParser {
                             hasInlineKey: prepared.hasInlineKey)
     }
 
+    /// Evaluates an author-defined `.text` or `.area` fill-in default expression in a single pass
+    /// with literal provenance on substituted values while excluding side-effecting and recursive
+    /// macros (scripts, counter increments, nested snippets, keys, cursor anchors, and nested
+    /// fill-ins).
+    static func evaluateFillDefault(
+        _ rawDefault: String,
+        fieldID: Int,
+        clipboard: String,
+        selectedText: String = "",
+        now: Date,
+        environment: MacroEnvironment,
+        templateEngine: DynamicTemplateEngine = .shared
+    ) -> String {
+        guard !rawDefault.isEmpty, rawDefault.contains("%") || rawDefault.contains("{{") else {
+            return rawDefault
+        }
+        guard rawDefault.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
+            return rawDefault
+        }
+
+        let tokens = parse(rawDefault)
+        guard tokens.count <= MacroDocument.maximumOperations else {
+            return rawDefault
+        }
+
+        var safeEnvironment = environment
+        safeEnvironment.peekCounters = true
+        safeEnvironment.scriptResolver = nil
+        safeEnvironment.rendersScriptPlaceholders = true
+        safeEnvironment.memoSalt = "\(environment.memoSalt)\u{1}filldefault\u{1}\(fieldID)"
+
+        var out = MacroDocument()
+        var volatileOccurrence = 0
+        var caseStack: [(transform: TextCaseTransform, start: Int)] = []
+
+        for token in tokens {
+            guard out.failure == nil else { break }
+            switch token {
+            case .text(let s):
+                out.append(s)
+            case .clipboard:
+                out.append(clipboard, literal: true)
+            case .selection:
+                out.append(selectedText, literal: true)
+            case .date(let format):
+                out.append(DateFormatLibrary.format(
+                    format,
+                    now: now,
+                    locale: safeEnvironment.locale,
+                    timeZone: safeEnvironment.timeZone
+                ), literal: true)
+            case .uuid(let spec):
+                out.append(safeEnvironment.uuidValue(spec: spec, syntax: "te", occurrence: volatileOccurrence), literal: true)
+                volatileOccurrence += 1
+            case .random(let spec):
+                out.append(safeEnvironment.randomValue(spec: spec, syntax: "te", occurrence: volatileOccurrence), literal: true)
+                volatileOccurrence += 1
+            case .counter(let name, let step):
+                out.append(safeEnvironment.counterValue(name: name, step: step), literal: true)
+            case .caseStart(let transform):
+                caseStack.append((transform: transform, start: out.length))
+            case .caseEnd:
+                guard let open = caseStack.popLast() else { break }
+                out.addCase(open.transform, from: open.start)
+            case .snippet(let abbrev):
+                out.append("%snippet:\(abbrev)%", literal: true)
+            case .shell(let command):
+                out.append("%shell:\(command)%", literal: true)
+            case .script(let command):
+                out.append("%script:\(command)%", literal: true)
+            case .key, .cursor:
+                break
+            case .fillText, .fillArea, .fillPopup, .fillPartStart, .fillPartEnd,
+                 .fillCondStart, .fillBranch, .fillCondEnd:
+                out.append(literal(of: token), literal: true)
+            }
+        }
+
+        while let open = caseStack.popLast() {
+            out.addCase(open.transform, from: open.start)
+        }
+        guard out.failure == nil else { return rawDefault }
+
+        let rendered = templateEngine.render(
+            out,
+            currentDate: now,
+            clipboardText: clipboard,
+            selectedText: selectedText,
+            environment: safeEnvironment
+        )
+        guard rendered.failure == nil else { return rawDefault }
+        return rendered.text
+    }
+
     static func renderDocument(
         tokens: [MacroToken],
         fillValues: [Int: String],
         clipboard: String,
         selectedText: String = "",
         now: Date,
-        environment: MacroEnvironment
+        environment: MacroEnvironment,
+        templateEngine: DynamicTemplateEngine = .shared
     ) -> (document: MacroDocument, trailingKeys: [String], hasInlineKey: Bool) {
         var out = MacroDocument()
         guard tokens.count <= MacroDocument.maximumOperations else {
@@ -1143,6 +1242,7 @@ public enum MacroParser {
             return (out, [], false)
         }
         let fieldPlan = fillFieldPlan(in: tokens)
+        var evaluatedDefaults: [Int: String] = [:]
         var sawKey = false
         var hasInlineKey = false
         var blockStack: [BlockFrame] = []
@@ -1244,7 +1344,32 @@ public enum MacroParser {
                 out.append(s)
             case .fillText, .fillArea, .fillPopup:
                 guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { break }
-                let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
+                let value: String
+                if let submitted = fillValues[canonicalID] {
+                    value = submitted
+                } else {
+                    let field = fieldPlan.fields[canonicalID]
+                    switch field.kind {
+                    case .text, .area:
+                        if let cached = evaluatedDefaults[canonicalID] {
+                            value = cached
+                        } else {
+                            let resolved = evaluateFillDefault(
+                                field.rawDefaultValue,
+                                fieldID: canonicalID,
+                                clipboard: clipboard,
+                                selectedText: selectedText,
+                                now: now,
+                                environment: environment,
+                                templateEngine: templateEngine
+                            )
+                            evaluatedDefaults[canonicalID] = resolved
+                            value = resolved
+                        }
+                    case .popup, .part, .conditional:
+                        value = canonicalDefaultValue(for: field)
+                    }
+                }
                 out.append(value, literal: true, fieldID: canonicalID)
             case .snippet(let abbrev):
                 out.append("%snippet:\(abbrev)%", literal: true)

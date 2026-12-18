@@ -359,4 +359,33 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         XCTAssertEqual(otherDialect.text, "Keep {^} and {?Name}")
         XCTAssertTrue(otherDialect.nodes.isEmpty)
     }
+
+    func testTypinatorDynamicFillInDefaultsTranslateAndPropagateConfidence() {
+        let singleBrace = DynamicPlaceholderAdapter.adapt("Due: {?Due={shortdate}}", dialect: .typinator)
+        XCTAssertEqual(singleBrace.text, "Due: %filltext:name=Due:default={{date:short}}%")
+        XCTAssertEqual(singleBrace.nodes.count, 1)
+        XCTAssertEqual(singleBrace.nodes[0].confidence, .exact)
+        XCTAssertEqual(singleBrace.nodes[0].kind, .textArgument(name: "Due", defaultValue: "{{date:short}}"))
+
+        let doubleBrace = DynamicPlaceholderAdapter.adapt("Client: {{?Client<{clip}>}}", dialect: .typinator)
+        XCTAssertEqual(doubleBrace.text, "Client: %filltext:name=Client:default={{clipboard}}%")
+        XCTAssertEqual(doubleBrace.nodes.count, 1)
+        XCTAssertEqual(doubleBrace.nodes[0].confidence, .exact)
+        XCTAssertEqual(doubleBrace.nodes[0].kind, .textArgument(name: "Client", defaultValue: "{{clipboard}}"))
+
+        let pipedModifier = DynamicPlaceholderAdapter.adapt("Client: {?Client={clip | upper}}", dialect: .typinator)
+        XCTAssertEqual(pipedModifier.text, "Client: %filltext:name=Client:default={{upper:{{clipboard}}}}%")
+        XCTAssertEqual(pipedModifier.nodes.count, 1)
+        XCTAssertEqual(pipedModifier.nodes[0].confidence, .exact)
+
+        let approximate = DynamicPlaceholderAdapter.adapt("At: {?When={longtime}}", dialect: .typinator)
+        XCTAssertEqual(approximate.text, "At: %filltext:name=When:default={{date:h:mm:ss a z}}%")
+        XCTAssertTrue(approximate.hasApproximatePlaceholder)
+        XCTAssertEqual(approximate.nodes.first?.confidence, .approximate)
+
+        let unsupported = DynamicPlaceholderAdapter.adapt("Run: {?Cmd={/MyScript}}", dialect: .typinator)
+        XCTAssertEqual(unsupported.text, "Run: %filltext:name=Cmd:default={/MyScript}%")
+        XCTAssertTrue(unsupported.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(unsupported.nodes.first?.confidence, .unsupported)
+    }
 }

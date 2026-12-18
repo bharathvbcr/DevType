@@ -186,8 +186,15 @@ public enum DynamicPlaceholderAdapter {
                     continue
                 }
 
-                if let closeIndex = scanTokenClose(in: chars, from: index + 1) {
-                    let isDoubleClose = (closeIndex + 1 < chars.count && chars[closeIndex + 1] == "}")
+                let allowNestedBraces = dialect == .typinator
+                    && startsTypinatorFillIn(in: chars, from: index + 1)
+                if let closeIndex = scanTokenClose(
+                    in: chars,
+                    from: index + 1,
+                    allowNestedBraces: allowNestedBraces
+                ) {
+                    let isDoubleClose = !allowNestedBraces
+                        && (closeIndex + 1 < chars.count && chars[closeIndex + 1] == "}")
                     if !isDoubleClose && closeIndex > index + 1 {
                         let inner = String(chars[(index + 1)..<closeIndex])
                         let rawToken = "{\(inner)}"
@@ -217,11 +224,28 @@ public enum DynamicPlaceholderAdapter {
         return Result(originalText: input, text: output, dialect: dialect, nodes: nodes)
     }
 
+    /// Returns true when the non-whitespace start of a single-brace token begins with `?`,
+    /// indicating a Typinator interactive fill-in that may contain nested `{...}` expressions.
+    private static func startsTypinatorFillIn(in chars: [Character], from start: Int) -> Bool {
+        var idx = start
+        while idx < chars.count && (chars[idx] == " " || chars[idx] == "\t") {
+            idx += 1
+        }
+        return idx < chars.count && chars[idx] == "?"
+    }
+
     /// Scans from the character immediately after `{` to the matching `}` on the same line,
     /// respecting quoted attribute values (`"..."` / `'...'`) with backslash escapes.
-    private static func scanTokenClose(in chars: [Character], from start: Int) -> Int? {
+    /// When `allowNestedBraces` is true, balanced `{...}` expressions inside the token are tracked
+    /// until the matching outer `}`.
+    private static func scanTokenClose(
+        in chars: [Character],
+        from start: Int,
+        allowNestedBraces: Bool = false
+    ) -> Int? {
         var index = start
         var activeQuote: Character?
+        var braceDepth = 0
         while index < chars.count {
             let c = chars[index]
             if c == "\n" || c == "\r" {
@@ -244,10 +268,18 @@ public enum DynamicPlaceholderAdapter {
                 continue
             }
             if c == "{" {
-                return nil
+                guard allowNestedBraces else { return nil }
+                braceDepth += 1
+                index += 1
+                continue
             }
             if c == "}" {
-                return index
+                if braceDepth == 0 {
+                    return index
+                }
+                braceDepth -= 1
+                index += 1
+                continue
             }
             index += 1
         }
@@ -501,12 +533,28 @@ public enum DynamicPlaceholderAdapter {
         utf16Offsets: [Int]
     ) -> (node: PlaceholderNode, nextIndex: Int)? {
         var close = openIndex + 3
+        var braceDepth = 0
         while close + 1 < chars.count {
-            if chars[close] == "}" && chars[close + 1] == "}" { break }
-            if chars[close] == "\n" { return nil }
+            let c = chars[close]
+            if c == "\n" || c == "\r" { return nil }
+            if c == "{" {
+                braceDepth += 1
+                close += 1
+                continue
+            }
+            if c == "}" {
+                if braceDepth == 0 && chars[close + 1] == "}" { break }
+                if braceDepth > 0 {
+                    braceDepth -= 1
+                }
+                close += 1
+                continue
+            }
             close += 1
         }
-        guard close + 1 < chars.count else { return nil }
+        guard close + 1 < chars.count, braceDepth == 0, chars[close] == "}", chars[close + 1] == "}" else {
+            return nil
+        }
         let body = String(chars[(openIndex + 3)..<close]).trimmingCharacters(in: .whitespaces)
         let rawToken = String(chars[openIndex...(close + 1)])
         let span = SourceSpan(start: utf16Offsets[openIndex], end: utf16Offsets[close + 2])
@@ -561,7 +609,7 @@ public enum DynamicPlaceholderAdapter {
         }
 
         // Named popup syntax: `{?Name|Opt1|Opt2}`, `{?Name|Opt1|*Opt2}`, `{?Name=Opt2|Opt1|Opt2}`
-        if body.contains("|") {
+        if containsTopLevelPipe(body) {
             let parts = body.components(separatedBy: "|")
             let header = (parts.first ?? "").trimmingCharacters(in: .whitespaces)
             let rawOptions = Array(parts.dropFirst())
@@ -599,14 +647,32 @@ public enum DynamicPlaceholderAdapter {
             let rawName = String(body[..<eqIndex]).trimmingCharacters(in: .whitespaces)
             let rawDefault = String(body[body.index(after: eqIndex)...]).trimmingCharacters(in: .whitespaces)
             let resolvedName = rawName.isEmpty ? "Input" : rawName
-            let defaultValue: String? = rawDefault.isEmpty ? nil : rawDefault
+            let defaultValue: String?
+            let confidence: TranslationConfidence
+            if rawDefault.isEmpty {
+                defaultValue = nil
+                confidence = .exact
+            } else if rawDefault.contains("{") {
+                let adapted = adapt(rawDefault, dialect: .typinator)
+                defaultValue = adapted.text
+                if adapted.hasUnadaptedDynamicPlaceholder {
+                    confidence = .unsupported
+                } else if adapted.hasApproximatePlaceholder {
+                    confidence = .approximate
+                } else {
+                    confidence = .exact
+                }
+            } else {
+                defaultValue = rawDefault
+                confidence = .exact
+            }
             let replacement = FillInBuilder.fillText(name: resolvedName, defaultValue: defaultValue ?? "")
             return PlaceholderNode(
                 rawToken: rawToken,
                 span: span,
                 kind: .textArgument(name: resolvedName, defaultValue: defaultValue),
                 replacement: replacement,
-                confidence: .exact
+                confidence: confidence
             )
         }
 
@@ -618,6 +684,20 @@ public enum DynamicPlaceholderAdapter {
             replacement: replacement,
             confidence: .exact
         )
+    }
+
+    private static func containsTopLevelPipe(_ text: String) -> Bool {
+        var braceDepth = 0
+        for c in text {
+            if c == "{" {
+                braceDepth += 1
+            } else if c == "}", braceDepth > 0 {
+                braceDepth -= 1
+            } else if c == "|", braceDepth == 0 {
+                return true
+            }
+        }
+        return false
     }
 
     private static func parseTypinatorPopupOptions(_ rawOptions: [String]) -> (options: [String], defaultValue: String?) {

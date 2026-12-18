@@ -34,13 +34,13 @@ final class FillInDraftStore {
         let id: Int
         let name: String
         let kind: KindSignature
-        let defaultValue: String
+        let rawDefaultValue: String
 
         init(_ field: FillField) {
             self.id = field.id
             self.name = field.name
             self.kind = KindSignature(field.kind)
-            self.defaultValue = field.defaultValue
+            self.rawDefaultValue = field.rawDefaultValue
         }
     }
 
