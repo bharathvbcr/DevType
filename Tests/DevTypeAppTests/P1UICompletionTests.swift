@@ -148,7 +148,8 @@ final class P1UICompletionTests: XCTestCase {
             newSnippetFromSelection: nil,
             newSnippetFromClipboard: nil,
             editLastExpandedSnippet: nil,
-            cancelActiveTask: nil
+            cancelActiveTask: nil,
+            focusActivityHUD: nil
         ).map { ($0.title, $0.keyCaps) }
         let expected: [(String, [String])] = [
             (loc.s("home.hotkeys.search"), search.keyCaps),
@@ -162,6 +163,7 @@ final class P1UICompletionTests: XCTestCase {
             (loc.s("home.hotkeys.newSnippetFromClipboard"), [loc.s("shortcut.none")]),
             (loc.s("home.hotkeys.editLastExpandedSnippet"), [loc.s("shortcut.none")]),
             (loc.s("home.hotkeys.cancelActiveTask"), [loc.s("shortcut.none")]),
+            (loc.s("home.hotkeys.focusActivityHUD"), [loc.s("shortcut.none")]),
 
             (loc.s("common.edit"), ["↩"]),
             (loc.s("manager.context.duplicate"), ["⌘", "D"]),

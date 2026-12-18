@@ -133,6 +133,12 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         return (frame, screen)
     }
 
+    /// True while the HUD is visible with at least one cancellable operation whose `Cancel`
+    /// button can receive opt-in keyboard focus.
+    var hasFocusableCancellableOperation: Bool {
+        isVisible && renderedOperations.contains(where: \.isCancellable)
+    }
+
     /// Returns the frame of a visibly active `ActivityStatusHUDPanel` on `screen`, or `nil`
     /// when hidden or positioned on another display.
     static func visibleFrame(on screen: NSScreen) -> NSRect? {
@@ -298,7 +304,11 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
                 .compactMap { $0 }
                 .filter { !$0.isEmpty }
                 .joined(separator: ". ")
-            feedbackCoordinator.announceHUDTaskStarted(announcement)
+            feedbackCoordinator.announceHUDTaskStarted(
+                announcement,
+                isCancellable: op.isCancellable,
+                loc: loc
+            )
         }
 
         for previousOp in previousForeground where !currentIDs.contains(previousOp.id) {

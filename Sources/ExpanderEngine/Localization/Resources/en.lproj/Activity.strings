@@ -380,6 +380,7 @@
 "toast.recentSnippet.none" = "No recently expanded snippet to edit yet.";
 "toast.clipboard.private" = "The clipboard holds a password or other private item, so DevType won't save it as a snippet.";
 "home.hotkeys.cancelActiveTask" = "Cancel Active Task";
+"home.hotkeys.focusActivityHUD" = "Focus Activity HUD";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "Active Tasks";
@@ -408,6 +409,10 @@
 "menu.checkForUpdates.available" = "Update Available (v%@)…";
 "prefs.general.updates.checking" = "Checking…";
 "ax.activity.hud.title" = "Active Tasks";
+"ax.activity.hud.startHint.focusAndCancel" = "Press %1$@ to focus or %2$@ to cancel.";
+"ax.activity.hud.startHint.focus" = "Press %@ to focus the Activity HUD.";
+"ax.activity.hud.startHint.cancel" = "Press %@ to cancel.";
+"ax.activity.hud.startHint.menu" = "Open the DevType menu bar to focus or cancel.";
 "ax.activity.cancel" = "Cancel %@";
 "ax.toast.panel.title" = "Notification";
 "menu.transcriptionStudio" = "Transcription Studio…";
@@ -455,3 +460,4 @@
 "diagnostics.crashes.export" = "Export Bundle…";
 "diagnostics.crashes.inspect" = "Inspect & Report…";
 "menu.focusVoiceHUD" = "Focus Voice HUD";
+"menu.focusActivityHUD" = "Focus Activity HUD";

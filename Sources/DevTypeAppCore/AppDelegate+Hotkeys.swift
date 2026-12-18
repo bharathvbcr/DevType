@@ -191,6 +191,9 @@ extension AppDelegate {
                 _ = coordinator.handleCancelActiveTaskHotkey()
             }
         }
+        hotkeyManager.onFocusActivityHUD = { [weak self] in
+            self?.focusActivityHUD(nil)
+        }
         hotkeyManager.onVoiceDictationReleased = {
             VoiceDictationController.shared.handleCarbonVoiceHotkeyReleased()
         }
@@ -266,6 +269,19 @@ extension AppDelegate {
     /// reachable without the mouse. A no-op when the HUD is not on screen.
     @objc func focusVoiceHUD(_ sender: Any?) {
         _ = voiceHUDKeyboardFocuser()
+    }
+
+    /// Status-menu and global hotkey action: moves keyboard focus into the visible Activity HUD
+    /// so its Cancel buttons are reachable without activating DevType. A no-op when no cancellable
+    /// HUD operation is visible.
+    @objc func focusActivityHUD(_ sender: Any?) {
+        if let customFocuser = activityHUDKeyboardFocuser {
+            _ = customFocuser()
+            return
+        }
+        MainActor.assumeIsolated {
+            _ = feedbackCoordinator.focusActivityHUDForKeyboardInteraction()
+        }
     }
 
     /// Global hotkey: captures the active selection off the main thread and opens the

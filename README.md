@@ -67,7 +67,7 @@ App availability and model readiness are separate. Preferences reports the selec
 | `⌘⌥V` | Voice dictation |
 | `⌘⌥S` | Speak Selection |
 
-These four global shortcuts are configurable in **Preferences → Hotkeys**, which also offers seven more, unbound by default: **Pause or Resume Speech**, **Pause or Resume Expansion**, **Mute or Unmute Frontmost App**, **New Snippet from Selection**, **New Snippet from Clipboard**, **Edit Last Expanded Snippet**, and **Cancel Active Task**. Menu commands also expose **Snippet Manager** (`⌘⇧M`), **Preferences** (`⌘,`), and **Permission Recovery** (`⌘⇧P`); they are not additional globally registered hotkeys.
+These four global shortcuts are configurable in **Preferences → Hotkeys**, which also offers eight more, unbound by default: **Pause or Resume Speech**, **Pause or Resume Expansion**, **Mute or Unmute Frontmost App**, **New Snippet from Selection**, **New Snippet from Clipboard**, **Edit Last Expanded Snippet**, **Cancel Active Task**, and **Focus Activity HUD**. Menu commands also expose **Snippet Manager** (`⌘⇧M`), **Preferences** (`⌘,`), and **Permission Recovery** (`⌘⇧P`); they are not additional globally registered hotkeys.
 
 ## Privacy, with the boundaries explained
 
