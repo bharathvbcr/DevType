@@ -49,27 +49,128 @@ final class ConflictResolverStateTests: XCTestCase {
 
         let snapshot = ConflictResolverSnapshot(groups: groups, detectionEnabled: true)
         let item = snapshot.rows.flatMap(\.items).first { $0.snippet.id == aliased.id }
-        XCTAssertEqual(item?.conflictingAlias, ":thanks")
+        XCTAssertEqual(item?.triggerSlot, .alias(raw: ":thanks"))
         XCTAssertEqual(item?.effectiveTrigger, ":thanks")
-        XCTAssertNil(snapshot.rows.flatMap(\.items).first { $0.snippet.id == primary.id }?.conflictingAlias)
+        XCTAssertEqual(
+            snapshot.rows.flatMap(\.items).first { $0.snippet.id == primary.id }?.triggerSlot,
+            .primary
+        )
 
-        // Renaming the plain snippet's trigger onto the other snippet's alias is still a conflict
-        // the other way round: a rename of `aliased` must count its own aliases.
+        // Renaming the primary slot must still count the snippet's own aliases.
         let other = snippet(":other", title: "Other")
-        let renameGroups = [SnippetGroup(name: "G", snippets: [other, aliased])]
-        let validation = ConflictInlineRenameValidator.validate(
+        let aliasedWithOther = SnippetModel(
+            id: aliased.id,
+            title: aliased.title,
+            triggerKeyword: aliased.triggerKeyword,
+            triggerAliases: [":other", ":alt"],
+            replacementText: aliased.replacementText
+        )
+        let renameGroups = [SnippetGroup(name: "G", snippets: [other, aliasedWithOther])]
+        let primaryValidation = ConflictInlineRenameValidator.validate(
             rawTrigger: ":fresh",
-            for: SnippetModel(
-                id: aliased.id,
-                title: aliased.title,
-                triggerKeyword: aliased.triggerKeyword,
-                triggerAliases: [":other"],
-                replacementText: aliased.replacementText
-            ),
+            slot: .primary,
+            for: aliasedWithOther,
             in: renameGroups,
             detectionEnabled: true
         )
-        XCTAssertFalse(validation.isValid, "the snippet's alias :other collides even after the rename")
+        XCTAssertFalse(primaryValidation.isValid, "the snippet's alias :other collides even after a primary rename")
+
+        // Renaming the colliding alias slot replaces that alias in the candidate model.
+        XCTAssertEqual(
+            ConflictInlineRenameValidator.validate(
+                rawTrigger: " :fresh ",
+                slot: .alias(raw: ":other"),
+                for: aliasedWithOther,
+                in: renameGroups,
+                detectionEnabled: true
+            ),
+            .valid(":fresh")
+        )
+
+        // Renaming the alias onto its own primary trigger or sibling alias is rejected.
+        if case .conflict(let selfPrimaryConflict) = ConflictInlineRenameValidator.validate(
+            rawTrigger: ":ty",
+            slot: .alias(raw: ":other"),
+            for: aliasedWithOther,
+            in: renameGroups,
+            detectionEnabled: true
+        ) {
+            XCTAssertEqual(selfPrimaryConflict.kind, .duplicateTrigger)
+        } else {
+            XCTFail("Expected alias colliding with primary trigger to fail validation")
+        }
+
+        if case .conflict(let siblingAliasConflict) = ConflictInlineRenameValidator.validate(
+            rawTrigger: ":alt",
+            slot: .alias(raw: ":other"),
+            for: aliasedWithOther,
+            in: renameGroups,
+            detectionEnabled: true
+        ) {
+            XCTAssertEqual(siblingAliasConflict.kind, .duplicateTrigger)
+        } else {
+            XCTFail("Expected alias colliding with sibling alias to fail validation")
+        }
+    }
+
+    func testSnapshotAndValidatorHandleGroupAffixedAndMultiAliasConflicts() throws {
+        let affixedPeer = snippet("dev.ship!", title: "Peer")
+        let multiAlias = SnippetModel(
+            title: "Deploy",
+            triggerKeyword: "deploy",
+            triggerAliases: ["release", "ship", "push"],
+            replacementText: "Deploy"
+        )
+        let affixedGroup = SnippetGroup(
+            name: "Dev",
+            snippets: [multiAlias],
+            triggerPrefix: "dev.",
+            triggerSuffix: "!"
+        )
+        let plainGroup = SnippetGroup(name: "Plain", snippets: [affixedPeer])
+        let groups = [plainGroup, affixedGroup]
+
+        let snapshot = ConflictResolverSnapshot(groups: groups, detectionEnabled: true)
+        let row = try XCTUnwrap(snapshot.rows.first { $0.conflict.kind == .duplicateTrigger })
+        let aliasItem = try XCTUnwrap(row.items.first { $0.snippet.id == multiAlias.id })
+        XCTAssertEqual(aliasItem.triggerSlot, .alias(raw: "ship"))
+        XCTAssertEqual(aliasItem.effectiveTrigger, "dev.ship!")
+
+        // Effective length includes composed group affixes for both primary and alias slots.
+        let affixOverhead = "dev.".count + "!".count
+        let maxRaw = String(repeating: "a", count: AbbreviationMatcher.matchableTriggerLimit - affixOverhead)
+        let overRaw = maxRaw + "b"
+
+        XCTAssertEqual(
+            ConflictInlineRenameValidator.validate(
+                rawTrigger: maxRaw,
+                slot: .alias(raw: "ship"),
+                for: multiAlias,
+                in: groups,
+                detectionEnabled: true
+            ),
+            .valid(maxRaw)
+        )
+        XCTAssertEqual(
+            ConflictInlineRenameValidator.validate(
+                rawTrigger: overRaw,
+                slot: .alias(raw: "ship"),
+                for: multiAlias,
+                in: groups,
+                detectionEnabled: true
+            ),
+            .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
+        )
+        XCTAssertEqual(
+            ConflictInlineRenameValidator.validate(
+                rawTrigger: overRaw,
+                slot: .primary,
+                for: multiAlias,
+                in: groups,
+                detectionEnabled: true
+            ),
+            .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
+        )
     }
 
     func testSnapshotDoesNotClaimConflictFreeWhenDetectionIsDisabled() {
@@ -220,18 +321,27 @@ final class ConflictResolverStateTests: XCTestCase {
             "conflict.resolver.badge.winner",
             "conflict.resolver.badge.shadowed",
             "conflict.resolver.badge.unusable",
+            "conflict.resolver.badge.alias",
             "conflict.resolver.ax.table",
             "conflict.resolver.ax.item",
+            "conflict.resolver.ax.item.alias",
             "conflict.resolver.ax.updated.other",
             "conflict.resolver.ax.resolvedAll",
             "conflict.resolver.ax.rename",
+            "conflict.resolver.ax.renameAlias",
             "conflict.resolver.ax.edit",
             "conflict.resolver.ax.renameField",
+            "conflict.resolver.ax.renameAliasField",
             "conflict.resolver.ax.saveRename",
+            "conflict.resolver.ax.saveRenameAlias",
             "conflict.resolver.ax.cancelRename",
+            "conflict.resolver.ax.cancelRenameAlias",
+            "conflict.resolver.ax.removeAlias",
             "conflict.resolver.ax.disable",
             "conflict.resolver.ax.delete",
             "conflict.action.rename",
+            "conflict.action.renameAlias",
+            "conflict.action.removeAlias",
             "conflict.action.edit",
             "conflict.action.save"
         ]
@@ -280,9 +390,12 @@ final class ConflictResolverStateTests: XCTestCase {
         XCTAssertTrue(source.contains("case .refused(let outcome):"))
         XCTAssertTrue(source.contains("case .failed(let reason):"))
         XCTAssertTrue(source.contains("conflict.action.rename"))
+        XCTAssertTrue(source.contains("conflict.action.renameAlias"))
+        XCTAssertTrue(source.contains("conflict.action.removeAlias"))
         XCTAssertTrue(source.contains("conflict.action.edit"))
         XCTAssertTrue(source.contains("SnippetEditorSheet.present("))
-        XCTAssertTrue(source.contains(".renameTrigger("))
+        XCTAssertTrue(source.contains(".rename(slot:"))
+        XCTAssertTrue(source.contains(".removeAlias("))
 
         let prefs = try SourceTree.text("Sources/DevTypeAppCore/Preferences/SnippetsPreferencesViewController.swift")
         XCTAssertTrue(prefs.contains("stats.insight.conflicts.action"))

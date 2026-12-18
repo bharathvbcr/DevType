@@ -145,20 +145,43 @@ extension SnippetStore {
                 groups[location.group].snippets[location.snippet].enabled = false
             case .delete:
                 groups[location.group].snippets.remove(at: location.snippet)
-            case .renameTrigger(let newTrigger):
+            case .rename(let slot, let newTrigger):
                 let trimmed = newTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else {
                     return (.refused(.failed(LocalizationManager.shared.s("editor.error.emptyTrigger"))), nil)
                 }
-                guard trimmed.count <= AbbreviationMatcher.matchableTriggerLimit else {
+                let groupID = groups[location.group].id
+                let tree = SnippetGroupTree(groups: groups)
+                var lengthProbe = groups[location.group].snippets[location.snippet]
+                lengthProbe.triggerKeyword = trimmed
+                let effective = tree.effectiveTrigger(for: lengthProbe, in: groupID)
+                guard effective.count <= AbbreviationMatcher.matchableTriggerLimit else {
                     return (.refused(.failed(
                         LocalizationManager.shared.s("editor.error.tooLong", AbbreviationMatcher.matchableTriggerLimit)
                     )), nil)
                 }
-                if groups[location.group].snippets[location.snippet].triggerKeyword == trimmed {
-                    return (.persisted, nil)
+                switch slot {
+                case .primary:
+                    if groups[location.group].snippets[location.snippet].triggerKeyword == trimmed {
+                        return (.persisted, nil)
+                    }
+                    groups[location.group].snippets[location.snippet].triggerKeyword = trimmed
+                case .alias(let raw):
+                    guard let aliasIndex = groups[location.group].snippets[location.snippet]
+                        .triggerAliases.firstIndex(of: raw) else {
+                        return (.targetUnavailable, nil)
+                    }
+                    if groups[location.group].snippets[location.snippet].triggerAliases[aliasIndex] == trimmed {
+                        return (.persisted, nil)
+                    }
+                    groups[location.group].snippets[location.snippet].triggerAliases[aliasIndex] = trimmed
                 }
-                groups[location.group].snippets[location.snippet].triggerKeyword = trimmed
+            case .removeAlias(let raw):
+                guard let aliasIndex = groups[location.group].snippets[location.snippet]
+                    .triggerAliases.firstIndex(of: raw) else {
+                    return (.targetUnavailable, nil)
+                }
+                groups[location.group].snippets[location.snippet].triggerAliases.remove(at: aliasIndex)
             }
 
             let commit = saveGroupsSerialized(groups)
@@ -194,6 +217,7 @@ extension SnippetStore {
             let instanceIndex: Int
             let groupName: String
             let trigger: String
+            let slot: TriggerSlot
             let caseSensitive: Bool
             /// True when `AbbreviationMatcher` fires this trigger the moment it appears at the
             /// buffer suffix, with no terminator. Mirrors match rules (1) and (2): a
@@ -232,19 +256,21 @@ extension SnippetStore {
                         instanceIndex: instanceIndex,
                         groupName: group.name,
                         trigger: primaryTrigger,
+                        slot: .primary,
                         caseSensitive: snippet.isCaseSensitive,
                         firesWithoutTerminator: resolvedMode == .immediate,
                         scope: scope
                     ))
                 } else if !snippet.isRegexTrigger {
                     let triggers = Self.conflictTriggers(for: snippet, in: group.id, tree: tree)
-                    for trigger in triggers {
+                    for (trigger, slot) in triggers {
                         let resolvedMode = snippet.resolvedDelimiterMode(forTrigger: trigger, in: group)
                         let entry = Entry(
                             id: snippet.id,
                             instanceIndex: instanceIndex,
                             groupName: group.name,
                             trigger: trigger,
+                            slot: slot,
                             caseSensitive: snippet.isCaseSensitive,
                             firesWithoutTerminator: resolvedMode == .immediate,
                             scope: scope
@@ -262,7 +288,8 @@ extension SnippetStore {
                 kind: .emptyTrigger,
                 trigger: "",
                 snippetIDs: empties.map(\.id),
-                groupNames: empties.map(\.groupName)
+                groupNames: empties.map(\.groupName),
+                triggerSlots: empties.map(\.slot)
             ))
         }
 
@@ -284,7 +311,8 @@ extension SnippetStore {
                         kind: .duplicateTrigger,
                         trigger: spelling,
                         snippetIDs: conflicting.map(\.id),
-                        groupNames: conflicting.map(\.groupName)
+                        groupNames: conflicting.map(\.groupName),
+                        triggerSlots: conflicting.map(\.slot)
                     ))
                 }
             }
@@ -301,7 +329,8 @@ extension SnippetStore {
                         kind: .duplicateTrigger,
                         trigger: folded,
                         snippetIDs: conflicting.map(\.id),
-                        groupNames: conflicting.map(\.groupName)
+                        groupNames: conflicting.map(\.groupName),
+                        triggerSlots: conflicting.map(\.slot)
                     ))
                 }
             }
@@ -321,7 +350,8 @@ extension SnippetStore {
                         kind: .caseShadow,
                         trigger: folded,
                         snippetIDs: overlapping.map(\.id),
-                        groupNames: overlapping.map(\.groupName)
+                        groupNames: overlapping.map(\.groupName),
+                        triggerSlots: overlapping.map(\.slot)
                     ))
                 }
             }
@@ -379,7 +409,8 @@ extension SnippetStore {
                 trigger: shadower.trigger,
                 snippetIDs: [shadower.id] + ordered.map(\.id),
                 groupNames: [shadower.groupName] + ordered.map(\.groupName),
-                blockedTriggers: ordered.map(\.trigger)
+                blockedTriggers: ordered.map(\.trigger),
+                triggerSlots: [shadower.slot] + ordered.map(\.slot)
             ))
         }
 
@@ -448,6 +479,7 @@ extension SnippetStore {
             let id: UUID
             let groupName: String
             let trigger: String
+            let slot: TriggerSlot
             let lower: String
             let caseSensitive: Bool
             let firesWithoutTerminator: Bool
@@ -459,16 +491,17 @@ extension SnippetStore {
         }
 
         let candidateTriggers: [CandidateRef] = {
-            let rawList: [String] = candidateGroup.map {
+            let rawList: [(trigger: String, slot: TriggerSlot)] = candidateGroup.map {
                 Self.conflictTriggers(for: candidate, in: $0.id, tree: tree)
             } ?? Self.conflictTriggersWithoutGroup(for: candidate)
-            return rawList.map { trigger in
-                let fires = candidate.resolvedDelimiterMode(forTrigger: trigger, in: candidateGroup) == .immediate
+            return rawList.map { entry in
+                let fires = candidate.resolvedDelimiterMode(forTrigger: entry.trigger, in: candidateGroup) == .immediate
                 return CandidateRef(
                     id: candidate.id,
                     groupName: candidateGroupName,
-                    trigger: trigger,
-                    lower: trigger.lowercased(),
+                    trigger: entry.trigger,
+                    slot: entry.slot,
+                    lower: entry.trigger.lowercased(),
                     caseSensitive: candidate.isCaseSensitive,
                     firesWithoutTerminator: fires,
                     scope: candidateScope
@@ -488,12 +521,13 @@ extension SnippetStore {
                       candidateScope.overlaps(existingScope) else { continue }
 
                 let triggers = Self.conflictTriggers(for: snippet, in: group.id, tree: tree)
-                for trigger in triggers where !trigger.isEmpty {
+                for (trigger, slot) in triggers where !trigger.isEmpty {
                     let fires = snippet.resolvedDelimiterMode(forTrigger: trigger, in: group) == .immediate
                     otherEntries.append(CandidateRef(
                         id: snippet.id,
                         groupName: group.name,
                         trigger: trigger,
+                        slot: slot,
                         lower: trigger.lowercased(),
                         caseSensitive: snippet.isCaseSensitive,
                         firesWithoutTerminator: fires,
@@ -508,6 +542,7 @@ extension SnippetStore {
         for (cIdx, cand) in candidateTriggers.enumerated() {
             var dupIDs: [UUID] = []
             var dupGroups: [String] = []
+            var dupSlots: [TriggerSlot] = []
             for (sIdx, sibling) in candidateTriggers.enumerated() where sIdx != cIdx {
                 let matches = cand.caseSensitive
                     ? (sibling.trigger == cand.trigger)
@@ -515,22 +550,26 @@ extension SnippetStore {
                 if matches {
                     dupIDs.append(sibling.id)
                     dupGroups.append(sibling.groupName)
+                    dupSlots.append(sibling.slot)
                 }
             }
             for other in otherEntries where other.lower == cand.lower && other.caseSensitive == cand.caseSensitive {
                 if !cand.caseSensitive || other.trigger == cand.trigger {
                     dupIDs.append(other.id)
                     dupGroups.append(other.groupName)
+                    dupSlots.append(other.slot)
                 }
             }
             if !dupIDs.isEmpty {
                 dupIDs.append(candidate.id)
                 dupGroups.append(candidateGroupName)
+                dupSlots.append(cand.slot)
                 let conflict = TriggerConflict(
                     kind: .duplicateTrigger,
                     trigger: cand.caseSensitive ? cand.trigger : cand.lower,
                     snippetIDs: dupIDs,
-                    groupNames: dupGroups
+                    groupNames: dupGroups,
+                    triggerSlots: dupSlots
                 )
                 if let current = bestDuplicate {
                     if conflict.trigger < current.trigger {
@@ -548,10 +587,12 @@ extension SnippetStore {
         for cand in candidateTriggers {
             var sameFoldedIDs: [UUID] = []
             var sameFoldedGroups: [String] = []
+            var sameFoldedSlots: [TriggerSlot] = []
             var hasOppositeCase = false
             for other in otherEntries where other.lower == cand.lower {
                 sameFoldedIDs.append(other.id)
                 sameFoldedGroups.append(other.groupName)
+                sameFoldedSlots.append(other.slot)
                 if other.caseSensitive != cand.caseSensitive {
                     hasOppositeCase = true
                 }
@@ -559,11 +600,13 @@ extension SnippetStore {
             if hasOppositeCase {
                 sameFoldedIDs.append(candidate.id)
                 sameFoldedGroups.append(candidateGroupName)
+                sameFoldedSlots.append(cand.slot)
                 let conflict = TriggerConflict(
                     kind: .caseShadow,
                     trigger: cand.lower,
                     snippetIDs: sameFoldedIDs,
-                    groupNames: sameFoldedGroups
+                    groupNames: sameFoldedGroups,
+                    triggerSlots: sameFoldedSlots
                 )
                 if let current = bestCaseShadow {
                     if conflict.trigger < current.trigger {
@@ -630,7 +673,8 @@ extension SnippetStore {
                     trigger: cand.trigger,
                     snippetIDs: [candidate.id] + ordered.map(\.id),
                     groupNames: [candidateGroupName] + ordered.map(\.groupName),
-                    blockedTriggers: ordered.map(\.trigger)
+                    blockedTriggers: ordered.map(\.trigger),
+                    triggerSlots: [cand.slot] + ordered.map(\.slot)
                 ))
             }
         }
@@ -661,7 +705,7 @@ extension SnippetStore {
         }
 
         if let shadower = bestExistingShadower {
-            var blocked: [(id: UUID, groupName: String, trigger: String)] = []
+            var blocked: [(id: UUID, groupName: String, trigger: String, slot: TriggerSlot)] = []
             for group in groups where group.enabled {
                 for snippet in group.snippets {
                     guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
@@ -669,7 +713,7 @@ extension SnippetStore {
                     guard snippet.id != candidate.id, snippet.id != shadower.id else { continue }
                     guard let existingScope = Self.effectiveScope(of: snippet, in: group),
                           shadower.scope.overlaps(existingScope) else { continue }
-                    for trigger in Self.conflictTriggers(for: snippet, in: group.id, tree: tree)
+                    for (trigger, slot) in Self.conflictTriggers(for: snippet, in: group.id, tree: tree)
                     where !trigger.isEmpty {
                         if Self.prefixShadows(
                             shadowerTrigger: shadower.trigger,
@@ -679,7 +723,7 @@ extension SnippetStore {
                             victimLower: trigger.lowercased(),
                             victimCaseSensitive: snippet.isCaseSensitive
                         ) {
-                            blocked.append((id: snippet.id, groupName: group.name, trigger: trigger))
+                            blocked.append((id: snippet.id, groupName: group.name, trigger: trigger, slot: slot))
                         }
                     }
                 }
@@ -693,7 +737,7 @@ extension SnippetStore {
                     victimLower: cand.lower,
                     victimCaseSensitive: cand.caseSensitive
                 ) {
-                    blocked.append((id: candidate.id, groupName: candidateGroupName, trigger: cand.trigger))
+                    blocked.append((id: candidate.id, groupName: candidateGroupName, trigger: cand.trigger, slot: cand.slot))
                 }
             }
             if !blocked.isEmpty {
@@ -703,7 +747,8 @@ extension SnippetStore {
                     trigger: shadower.trigger,
                     snippetIDs: [shadower.id] + ordered.map(\.id),
                     groupNames: [shadower.groupName] + ordered.map(\.groupName),
-                    blockedTriggers: ordered.map(\.trigger)
+                    blockedTriggers: ordered.map(\.trigger),
+                    triggerSlots: [shadower.slot] + ordered.map(\.slot)
                 ))
             }
         }
@@ -711,40 +756,42 @@ extension SnippetStore {
         return bestPrefixConflict
     }
 
-    /// Returns all effective triggers of `snippet` inside `groupID` for conflict detection,
-    /// preserving any duplicate aliases so intra-snippet duplicates are surfaced.
+    /// Returns all effective triggers of `snippet` inside `groupID` for conflict detection along
+    /// with their originating `TriggerSlot`, preserving duplicate aliases so intra-snippet
+    /// duplicates are surfaced.
     private static func conflictTriggers(
         for snippet: SnippetModel,
         in groupID: UUID,
         tree: SnippetGroupTree
-    ) -> [String] {
+    ) -> [(trigger: String, slot: TriggerSlot)] {
         let primary = tree.effectiveTrigger(for: snippet, in: groupID)
         guard !primary.isEmpty else { return [] }
         guard snippet.isTypedTriggerExpandable, snippet.isLiteralTrigger, !snippet.triggerAliases.isEmpty else {
-            return [primary]
+            return [(trigger: primary, slot: .primary)]
         }
         let affixes = snippet.ignoreGroupAffixes ? (prefix: "", suffix: "") : tree.resolvedAffixes(for: groupID)
         let hasAffixes = !affixes.prefix.isEmpty || !affixes.suffix.isEmpty
-        var result = [primary]
+        var result: [(trigger: String, slot: TriggerSlot)] = [(trigger: primary, slot: .primary)]
         for rawAlias in snippet.triggerAliases {
             let trimmed = rawAlias.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            result.append(hasAffixes ? (affixes.prefix + trimmed + affixes.suffix) : trimmed)
+            let effective = hasAffixes ? (affixes.prefix + trimmed + affixes.suffix) : trimmed
+            result.append((trigger: effective, slot: .alias(raw: rawAlias)))
         }
         return result
     }
 
     /// Fallback trigger list for conflict detection when no group context is available.
-    private static func conflictTriggersWithoutGroup(for snippet: SnippetModel) -> [String] {
+    private static func conflictTriggersWithoutGroup(for snippet: SnippetModel) -> [(trigger: String, slot: TriggerSlot)] {
         guard !snippet.triggerKeyword.isEmpty else { return [] }
         guard snippet.isTypedTriggerExpandable, snippet.isLiteralTrigger, !snippet.triggerAliases.isEmpty else {
-            return [snippet.triggerKeyword]
+            return [(trigger: snippet.triggerKeyword, slot: .primary)]
         }
-        var result = [snippet.triggerKeyword]
+        var result: [(trigger: String, slot: TriggerSlot)] = [(trigger: snippet.triggerKeyword, slot: .primary)]
         for rawAlias in snippet.triggerAliases {
             let trimmed = rawAlias.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                result.append(trimmed)
+                result.append((trigger: trimmed, slot: .alias(raw: rawAlias)))
             }
         }
         return result
