@@ -191,23 +191,41 @@ enum ConflictInlineRenameValidator {
         rawTrigger: String,
         for snippet: SnippetModel,
         in groups: [SnippetGroup],
-        detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled
+        detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled,
+        replacingAlias: String? = nil
     ) -> ConflictInlineRenameValidation {
         let trimmed = rawTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .empty }
         let tree = SnippetGroupTree(groups: groups)
         let groupID = tree.groupID(forSnippetID: snippet.id)
-        var candidate = snippet
-        candidate.triggerKeyword = trimmed
+        var lengthProbe = snippet
+        lengthProbe.triggerKeyword = trimmed
         let effectiveTrigger = groupID.map {
-            tree.effectiveTrigger(for: candidate, in: $0)
+            tree.effectiveTrigger(for: lengthProbe, in: $0)
         } ?? trimmed
         if effectiveTrigger.count > AbbreviationMatcher.matchableTriggerLimit {
             return .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
         }
+
+        let candidateTrigger: String
+        let candidateAliases: [String]
+        if let replacingAlias {
+            candidateTrigger = snippet.triggerKeyword
+            var updatedAliases = snippet.triggerAliases
+            if let index = updatedAliases.firstIndex(of: replacingAlias) {
+                updatedAliases[index] = trimmed
+            } else {
+                updatedAliases.append(trimmed)
+            }
+            candidateAliases = updatedAliases
+        } else {
+            candidateTrigger = trimmed
+            candidateAliases = snippet.triggerAliases
+        }
+
         if let conflict = SnippetTriggerAuthoringValidator.conflict(
-            trigger: trimmed,
-            triggerAliases: snippet.triggerAliases,
+            trigger: candidateTrigger,
+            triggerAliases: candidateAliases,
             caseSensitive: snippet.isCaseSensitive,
             requireWordBoundary: snippet.requireWordBoundary,
             isRegexTrigger: snippet.isRegexTrigger,
