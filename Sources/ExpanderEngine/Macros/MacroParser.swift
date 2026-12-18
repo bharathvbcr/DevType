@@ -85,6 +85,9 @@ public struct FillField: Identifiable, Equatable {
     public let name: String
     public let kind: Kind
     public let defaultValue: String
+    /// The authored default expression prior to dynamic macro evaluation.
+    /// Matches `defaultValue` for static defaults and non-text/area fields.
+    public let rawDefaultValue: String
     /// Disjunction of condition conjunctions under which this field is active/visible.
     /// Empty means the field is unconditionally visible (appears at top level at least once).
     public let visibilityPaths: [[FillFieldCondition]]
@@ -94,13 +97,25 @@ public struct FillField: Identifiable, Equatable {
         name: String,
         kind: Kind,
         defaultValue: String,
+        rawDefaultValue: String? = nil,
         visibilityPaths: [[FillFieldCondition]] = []
     ) {
         self.id = id
         self.name = name
         self.kind = kind
         self.defaultValue = defaultValue
+        self.rawDefaultValue = rawDefaultValue ?? defaultValue
         self.visibilityPaths = visibilityPaths
+    }
+
+    /// True when this `.text` or `.area` field's authored default contains a dynamic macro expression.
+    public var hasDynamicDefault: Bool {
+        switch kind {
+        case .text, .area:
+            return rawDefaultValue != defaultValue || MacroRenderer.containsDynamicDefault(rawDefaultValue)
+        case .popup, .part, .conditional:
+            return false
+        }
     }
 
     public func isVisible(for values: [Int: String], defaults: [Int: String] = [:]) -> Bool {
@@ -1132,6 +1147,7 @@ public enum MacroParser {
     static func renderDocument(
         tokens: [MacroToken],
         fillValues: [Int: String],
+        evaluatedDefaults: [Int: String] = [:],
         clipboard: String,
         selectedText: String = "",
         now: Date,
@@ -1242,7 +1258,13 @@ public enum MacroParser {
             switch token {
             case .text(let s):
                 out.append(s)
-            case .fillText, .fillArea, .fillPopup:
+            case .fillText, .fillArea:
+                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { break }
+                let value = fillValues[canonicalID]
+                    ?? evaluatedDefaults[canonicalID]
+                    ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
+                out.append(value, literal: true, fieldID: canonicalID)
+            case .fillPopup:
                 guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { break }
                 let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
                 out.append(value, literal: true, fieldID: canonicalID)

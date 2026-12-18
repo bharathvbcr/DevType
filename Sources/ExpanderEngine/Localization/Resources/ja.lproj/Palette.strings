@@ -7,6 +7,8 @@
 "fillin.draft.restored" = "下書きを復元しました";
 "fillin.hint.newline" = "改行";
 "fillin.preview" = "ライブプレビュー";
+"fillin.dynamicDefault.tooltip" = "動的デフォルト: %@";
+"fillin.resetField.tooltip" = "動的デフォルトにリセット（%@）";
 "fillin.builder.title" = "入力フィールドを挿入";
 "fillin.builder.editTitle" = "入力フィールドを編集";
 "fillin.builder.subtitle" = "以下の設定から入力フィールドマクロを生成します。";
@@ -20,6 +22,15 @@
 "fillin.builder.name.placeholder" = "例: 宛先名";
 "fillin.builder.default" = "デフォルト値";
 "fillin.builder.default.placeholder" = "任意のデフォルト値";
+"fillin.builder.dynamic.insert" = "動的";
+"fillin.builder.dynamic.tooltip" = "カーソル位置に動的デフォルトマクロを挿入";
+"fillin.builder.dynamic.dateIso" = "今日の日付（ISO）";
+"fillin.builder.dynamic.datePlus7d" = "日付（+7日）";
+"fillin.builder.dynamic.clipboard" = "クリップボード";
+"fillin.builder.dynamic.selection" = "選択テキスト";
+"fillin.builder.dynamic.uuid" = "UUID";
+"fillin.builder.dynamic.calc" = "計算";
+"fillin.builder.resolvedPreview" = "展開結果: %@";
 "fillin.builder.options" = "選択肢（1行に1つ）";
 "fillin.builder.includeByDefault" = "デフォルトでセクションを含める";
 "fillin.builder.partContent" = "セクションの内容";

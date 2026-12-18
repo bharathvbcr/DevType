@@ -216,6 +216,7 @@ final class FillInFormController: AccessiblePanelController,
     private var textViews: [Int: FocusObservableTextView] = [:]
     private var popups: [Int: FocusObservablePopUpButton] = [:]
     private var toggles: [Int: FocusObservableSwitch] = [:]
+    private var resetButtons: [Int: GlassIconButton] = [:]
     private var fieldContainers: [Int: NSView] = [:]
     private var controlFieldIDs: [ObjectIdentifier: Int] = [:]
     private var orderedControls: [NSView] = []
@@ -721,6 +722,7 @@ final class FillInFormController: AccessiblePanelController,
             case .part:
                 toggles[field.id]?.state = (baseline.lowercased() != "no") ? .on : .off
             }
+            updateResetButtonVisibility(for: field.id)
         }
         updateConditionalFieldVisibility(resize: true)
         if let banner = draftBanner, !banner.isHidden {
@@ -732,6 +734,48 @@ final class FillInFormController: AccessiblePanelController,
         }
         refreshPreview()
         announceImmediate(loc.s("ax.announce.fillin.draftCleared"), deduplicate: false)
+    }
+
+    @objc func resetFieldTapped(_ sender: NSButton) {
+        let fieldID = sender.tag
+        guard let field = fields.first(where: { $0.id == fieldID }),
+              let baseline = defaultValues[fieldID] else { return }
+        values[fieldID] = baseline
+        let targetControl: NSView?
+        switch field.kind {
+        case .text:
+            textFields[fieldID]?.stringValue = baseline
+            targetControl = textFields[fieldID]
+        case .area:
+            textViews[fieldID]?.string = baseline
+            targetControl = textViews[fieldID]
+        case .popup, .conditional, .part:
+            return
+        }
+        activeFieldID = fieldID
+        updateResetButtonVisibility(for: fieldID)
+        if let targetControl, isViewLoaded {
+            view.window?.makeFirstResponder(targetControl)
+        }
+        refreshPreview()
+        announceImmediate(loc.s("ax.announce.fillin.fieldReset", field.name), deduplicate: false)
+    }
+
+    private func updateResetButtonVisibility(for fieldID: Int) {
+        guard let button = resetButtons[fieldID],
+              let baseline = defaultValues[fieldID] else { return }
+        let current: String
+        if let textField = textFields[fieldID] {
+            current = textField.stringValue
+        } else if let textView = textViews[fieldID] {
+            current = textView.string
+        } else {
+            return
+        }
+        let shouldHide = current == baseline
+        guard button.isHidden != shouldHide else { return }
+        setViewVisibility(button, isHidden: shouldHide)
+        rebuildKeyViewLoop()
     }
 
     @objc private func popupChanged(_ sender: NSPopUpButton) {
@@ -812,6 +856,7 @@ final class FillInFormController: AccessiblePanelController,
     func controlTextDidChange(_ notification: Notification) {
         if let field = notification.object as? NSTextField {
             activeFieldID = field.tag
+            updateResetButtonVisibility(for: field.tag)
         }
         refreshPreview()
     }
@@ -828,6 +873,7 @@ final class FillInFormController: AccessiblePanelController,
         if let textView = notification.object as? NSTextView,
            let id = textViews.first(where: { $0.value === textView })?.key {
             activeFieldID = id
+            updateResetButtonVisibility(for: id)
         }
         refreshPreview()
     }
@@ -1009,6 +1055,8 @@ final class FillInFormController: AccessiblePanelController,
         container.alignment = .leading
         container.translatesAutoresizingMaskIntoConstraints = false
 
+        var fieldResetButton: GlassIconButton?
+
         if field.kind != .part {
             let caption = DevTypeTheme.makeLabel(
                 field.name,
@@ -1022,7 +1070,60 @@ final class FillInFormController: AccessiblePanelController,
             // scrolled document — and with it the panel — wider.
             caption.lineBreakMode = .byTruncatingTail
             caption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            container.addArrangedSubview(caption)
+
+            if field.hasDynamicDefault {
+                let headerRow = NSView()
+                headerRow.translatesAutoresizingMaskIntoConstraints = false
+
+                let indicator = NSImageView()
+                indicator.translatesAutoresizingMaskIntoConstraints = false
+                indicator.image = DevTypeTheme.tintedSymbol(
+                    "sparkles",
+                    size: 11,
+                    weight: .medium,
+                    color: DevTypeTheme.accentBright
+                )
+                indicator.toolTip = loc.s("fillin.dynamicDefault.tooltip", field.rawDefaultValue)
+                indicator.identifier = NSUserInterfaceItemIdentifier("fillin.dynamicDefaultIndicator.\(field.id)")
+                indicator.dtSetAccessibilityElement(false)
+                indicator.setContentHuggingPriority(.required, for: .horizontal)
+                indicator.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+                let reset = GlassIconButton(
+                    symbol: "arrow.counterclockwise",
+                    accessibilityLabel: loc.s("ax.fillin.resetField", field.name),
+                    diameter: 20,
+                    target: self,
+                    action: #selector(resetFieldTapped(_:))
+                )
+                reset.tag = field.id
+                reset.toolTip = loc.s("fillin.resetField.tooltip", field.rawDefaultValue)
+                reset.identifier = NSUserInterfaceItemIdentifier("fillin.resetFieldButton.\(field.id)")
+                reset.isHidden = initialValue == defaultValues[field.id]
+                resetButtons[field.id] = reset
+                controlFieldIDs[ObjectIdentifier(reset)] = field.id
+                fieldResetButton = reset
+
+                headerRow.addSubview(caption)
+                headerRow.addSubview(indicator)
+                headerRow.addSubview(reset)
+                NSLayoutConstraint.activate([
+                    headerRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
+                    caption.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
+                    caption.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+                    indicator.leadingAnchor.constraint(equalTo: caption.trailingAnchor, constant: 4),
+                    indicator.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+                    indicator.trailingAnchor.constraint(lessThanOrEqualTo: reset.leadingAnchor, constant: -6),
+                    reset.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+                    reset.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+                    reset.topAnchor.constraint(greaterThanOrEqualTo: headerRow.topAnchor),
+                    reset.bottomAnchor.constraint(lessThanOrEqualTo: headerRow.bottomAnchor)
+                ])
+                container.addArrangedSubview(headerRow)
+                headerRow.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
+            } else {
+                container.addArrangedSubview(caption)
+            }
         }
 
         switch field.kind {
@@ -1036,9 +1137,15 @@ final class FillInFormController: AccessiblePanelController,
                 self?.refreshPreview()
             }
             input.setAccessibilityLabel(field.name)
+            if field.hasDynamicDefault {
+                input.setAccessibilityHelp(loc.s("fillin.dynamicDefault.tooltip", field.rawDefaultValue))
+            }
             textFields[field.id] = input
             controlFieldIDs[ObjectIdentifier(input)] = field.id
             orderedControls.append(input)
+            if let fieldResetButton {
+                orderedControls.append(fieldResetButton)
+            }
             container.addArrangedSubview(input)
             input.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
         case .area:
@@ -1089,10 +1196,16 @@ final class FillInFormController: AccessiblePanelController,
             text.textContainer?.widthTracksTextView = true
             // §4: an unlabelled NSTextView announces only "text entry area".
             text.setAccessibilityLabel(field.name)
+            if field.hasDynamicDefault {
+                text.setAccessibilityHelp(loc.s("fillin.dynamicDefault.tooltip", field.rawDefaultValue))
+            }
             scroll.documentView = text
             textViews[field.id] = text
             controlFieldIDs[ObjectIdentifier(text)] = field.id
             orderedControls.append(text)
+            if let fieldResetButton {
+                orderedControls.append(fieldResetButton)
+            }
 
             editorContainer.addSubview(scroll)
             let areaHeight = editorContainer.heightAnchor.constraint(

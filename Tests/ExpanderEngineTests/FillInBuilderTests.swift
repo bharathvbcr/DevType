@@ -9,7 +9,31 @@ final class FillInBuilderTests: XCTestCase {
 
     func testFillTextWithDefaultValueAndSanitization() {
         let result = FillInBuilder.fillText(name: "user:name%", defaultValue: "Alice%Smith")
-        XCTAssertEqual(result, "%filltext:name=username:default=AliceSmith%")
+        XCTAssertEqual(result, "%filltext:name=username:default=Alice%%Smith%")
+        XCTAssertEqual(
+            MacroParser.parse(result),
+            [.fillText(name: "username", defaultValue: "Alice%Smith")]
+        )
+    }
+
+    func testFillTextAndAreaRoundTripDynamicAndPercentDefaults() {
+        let teDefault = FillInBuilder.fillText(name: "Due", defaultValue: "%date:iso%")
+        XCTAssertEqual(teDefault, "%filltext:name=Due:default=%%date:iso%%%")
+        XCTAssertEqual(
+            MacroParser.parse(teDefault),
+            [.fillText(name: "Due", defaultValue: "%date:iso%")]
+        )
+        let locatedText = FillInBuilder.locateToken(in: teDefault, caretUTF16: 5)
+        XCTAssertEqual(locatedText?.spec.defaultValue, "%date:iso%")
+
+        let mustacheArea = FillInBuilder.fillArea(name: "Notes", defaultValue: "50% off on {{date:iso:+7d}}")
+        XCTAssertEqual(mustacheArea, "%fillarea:name=Notes:default=50%% off on {{date:iso:+7d}}%")
+        XCTAssertEqual(
+            MacroParser.parse(mustacheArea),
+            [.fillArea(name: "Notes", defaultValue: "50% off on {{date:iso:+7d}}")]
+        )
+        let locatedArea = FillInBuilder.locateToken(in: mustacheArea, caretUTF16: 5)
+        XCTAssertEqual(locatedArea?.spec.defaultValue, "50% off on {{date:iso:+7d}}")
     }
 
     func testFillAreaWithEmptyDefault() {
