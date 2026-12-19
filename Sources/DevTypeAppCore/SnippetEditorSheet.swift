@@ -1292,6 +1292,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     func controlTextDidEndEditing(_ notification: Notification) {
         if notification.object as? NSTokenField === aliasTokenField {
             syncAliasTokensChange()
+        } else if notification.object as? NSTokenField === tagTokenField {
+            normalizeCommittedTagTokens()
         }
     }
 
@@ -1488,7 +1490,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             title: titleField.stringValue,
             trigger: triggerField.stringValue,
             triggerAliases: currentTriggerAliases,
-            pendingAliasInput: aliasTokenField.uncommittedEditorText,
+            pendingAliasInput: aliasTokenField.uncommittedEditorText.trimmingCharacters(in: .whitespacesAndNewlines),
             groupID: selectedGroupID,
             body: replacementView.string,
             enabled: enabledChip.isOn,
@@ -1505,7 +1507,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
                 kept: keptExistingTags,
                 accepted: acceptance?.tagsToApply ?? []
             ),
-            pendingTagInput: tagTokenField.uncommittedEditorText,
+            pendingTagInput: tagTokenField.uncommittedEditorText.trimmingCharacters(in: .whitespacesAndNewlines),
             appScope: appScope,
             attachedImagePath: attachedImagePath,
             pickedImageURL: pickedImageURL

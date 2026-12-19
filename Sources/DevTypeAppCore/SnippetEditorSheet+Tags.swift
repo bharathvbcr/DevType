@@ -164,6 +164,47 @@ extension SnippetEditorController {
 
     /// Validates uncommitted text in `tagTokenField` before ending field editing so invalid
     /// delimiter-bearing, overlong, or duplicate tags are rejected without silent data loss.
+    /// The one rule for a typed tag token: accepted in normalized form, an exact duplicate of a
+    /// tag already present (dropped silently, so it never blocks Save), or invalid.
+    enum TagTokenDisposition: Equatable {
+        case accept(String)
+        case duplicate
+        case invalid
+    }
+
+    static func tagTokenDisposition(_ raw: String, existing: [String]) -> TagTokenDisposition {
+        if let tag = SnippetTagSuggester.normalizedTags([raw], existing: existing).first {
+            return .accept(tag)
+        }
+        if !SnippetTagSuggester.normalizedTags([raw], existing: []).isEmpty {
+            return .duplicate
+        }
+        return .invalid
+    }
+
+    /// Normalizes tokens committed by ending the edit (blur or Save), which AppKit adds without
+    /// consulting `tokenField(_:shouldAdd:at:)`. Exact duplicates are dropped silently; invalid
+    /// tokens are kept so Save rejects them with an announcement instead of losing them.
+    func normalizeCommittedTagTokens() {
+        let raw = tagTokenField.committedTokens
+        var running: [String] = []
+        var result: [String] = []
+        for token in raw {
+            switch Self.tagTokenDisposition(token, existing: running) {
+            case .accept(let tag):
+                running.append(tag)
+                result.append(tag)
+            case .duplicate:
+                continue
+            case .invalid:
+                result.append(token)
+            }
+        }
+        if result != raw {
+            tagTokenField.objectValue = result
+        }
+    }
+
     func validateUncommittedTags(in editorString: String) -> Bool {
         let rawUncommitted = GlassTokenField.extractUncommittedText(from: editorString)
         guard !rawUncommitted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -177,13 +218,16 @@ extension SnippetEditorController {
 
         var runningExisting = tagTokenField.liveCommittedTokens
         for segment in segments {
-            let accepted = SnippetTagSuggester.normalizedTags([segment], existing: runningExisting)
-            guard let normalized = accepted.first else {
+            switch Self.tagTokenDisposition(segment, existing: runningExisting) {
+            case .accept(let normalized):
+                runningExisting.append(normalized)
+            case .duplicate:
+                continue
+            case .invalid:
                 NSSound.beep()
                 announcement(loc.s("ax.announce.editor.tagRejected"))
                 return false
             }
-            runningExisting.append(normalized)
         }
         return true
     }
@@ -202,14 +246,17 @@ extension SnippetEditorController {
         var runningExisting: [String] = []
         var normalized: [String] = []
         for raw in rawTokens {
-            let accepted = SnippetTagSuggester.normalizedTags([raw], existing: runningExisting)
-            guard let tag = accepted.first else {
+            switch Self.tagTokenDisposition(raw, existing: runningExisting) {
+            case .accept(let tag):
+                runningExisting.append(tag)
+                normalized.append(tag)
+            case .duplicate:
+                continue
+            case .invalid:
                 NSSound.beep()
                 announcement(loc.s("ax.announce.editor.tagRejected"))
                 return false
             }
-            runningExisting.append(tag)
-            normalized.append(tag)
         }
         if normalized != rawTokens {
             tagTokenField.objectValue = normalized
@@ -273,17 +320,18 @@ extension SnippetEditorController {
             for raw in rawStrings {
                 let candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !candidate.isEmpty else { continue }
-                if let normalized = SnippetTagSuggester.normalizedTags(
-                    [candidate],
-                    existing: runningExisting
-                ).first {
+                switch Self.tagTokenDisposition(candidate, existing: runningExisting) {
+                case .accept(let normalized):
                     runningExisting.append(normalized)
                     accepted.append(normalized)
-                } else {
+                case .duplicate:
+                    continue
+                case .invalid:
                     rejectedNonEmpty.append(candidate)
                 }
             }
-            if !rejectedNonEmpty.isEmpty || accepted.isEmpty {
+            // Whitespace-only input and exact duplicates are silent no-ops.
+            if !rejectedNonEmpty.isEmpty {
                 NSSound.beep()
                 announcement(loc.s("ax.announce.editor.tagRejected"))
                 if !rejectedNonEmpty.isEmpty {

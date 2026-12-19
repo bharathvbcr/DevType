@@ -10,6 +10,12 @@ extension SnippetEditorController {
         if let window = view.window,
            let editor = window.firstResponder as? NSTextView,
            editor.isFieldEditor {
+            // Ending the edit commits trailing text as a token without the token delegate, so
+            // a rejected pending tag is caught first and stays editable, with focus, for correction.
+            if (editor.delegate as? NSTokenField) === tagTokenField,
+               !validateUncommittedTags(in: editor.string) {
+                return
+            }
             guard window.makeFirstResponder(nil) else { return }
         }
         finalizeAliasTokensForSave()
