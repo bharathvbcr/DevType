@@ -499,6 +499,34 @@
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=0.8 ms, noise_floor=0.5 ms)"
     },
+    "voice_finish.deterministic_corrector_dict_100": {
+      "suite": "VoiceDictationFinishBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 100.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for cached DeterministicCorrector x20 with 100-entry dictionary pending first hosted runner measurement.",
+      "provisional": true
+    },
+    "voice_finish.flac_encode_5s_48k": {
+      "suite": "VoiceDictationFinishBenchmarkTests",
+      "baseline_ms": 40.0,
+      "ceiling_ms": 250.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for 5s 48kHz to 16kHz FLACEncoder resample+encode pending first hosted runner measurement.",
+      "provisional": true
+    },
+    "voice_finish.stop_to_insert_pipeline": {
+      "suite": "VoiceDictationFinishBenchmarkTests",
+      "baseline_ms": 25.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for headless stop-to-insert dictation pipeline pending first hosted runner measurement.",
+      "provisional": true
+    },
+    "voice_finish.transcript_diff_500_tokens": {
+      "suite": "VoiceDictationFinishBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 120.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for 500-token TranscriptDiffEngine LCS diff pending first hosted runner measurement.",
+      "provisional": true
+    },
     "trigger_conflict.single_candidate_alias_dense_2000": {
       "suite": "TriggerConflictTests",
       "baseline_ms": 2.5,

@@ -410,6 +410,7 @@ class PublicationTests(unittest.TestCase):
             "SnippetStoreAsyncMutationTests",
             "TriggerAliasScalingBenchmarkTests",
             "TriggerConflictTests",
+            "VoiceDictationFinishBenchmarkTests",
             "VoiceStreamingBenchmarkTests",
         ]
         report_payload = (

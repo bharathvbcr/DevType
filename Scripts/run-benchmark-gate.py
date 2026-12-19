@@ -41,6 +41,7 @@ SUITE_TO_TEST_FILTER: dict[str, str] = {
     "SnippetStoreAsyncMutationTests": "SnippetStoreAsyncMutationBenchmarkTests",
     "TriggerAliasScalingBenchmarkTests": "TriggerAliasScalingBenchmarkTests",
     "TriggerConflictTests": "TriggerConflictBenchmarkTests",
+    "VoiceDictationFinishBenchmarkTests": "VoiceDictationFinishBenchmarkTests",
     "VoiceStreamingBenchmarkTests": "VoiceStreamingBenchmarkTests",
 }
 

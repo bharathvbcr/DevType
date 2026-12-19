@@ -233,6 +233,18 @@ CANONICAL_RETIRED_CLAIM_PATTERNS: list[dict[str, str]] = [
 def build_measurement_coverage(metrics: dict[str, dict]) -> dict[str, dict]:
     """Declare which measurement domains have verified metrics in this contract."""
     has_microbenchmarks = bool(metrics)
+    has_dictation_finish_metrics = any(
+        metric_id.startswith("voice_finish.") for metric_id in metrics
+    )
+    dictation_notes = (
+        "Headless stop-to-insert voice finish pipeline and component benchmarks (voice_finish.*) "
+        "are recorded in benchmarks.metrics; live microphone capture and external cloud ASR "
+        "network latency remain excluded."
+        if has_dictation_finish_metrics
+        else "Headless stop-to-insert voice finish benchmarks (voice_finish.*) are not yet "
+        "recorded in this contract; live microphone capture and external cloud ASR network "
+        "latency remain excluded."
+    )
     return {
         "microbenchmarks": {
             "measured": has_microbenchmarks,
@@ -255,9 +267,9 @@ def build_measurement_coverage(metrics: dict[str, dict]) -> dict[str, dict]:
             "notes": "Live Apple Foundation Models latency and quality evaluations are not recorded in this contract.",
         },
         "dictationLatency": {
-            "measured": False,
-            "source": None,
-            "notes": "No verified end-to-end voice dictation latency measurement is recorded in this contract.",
+            "measured": has_dictation_finish_metrics,
+            "source": "Scripts/run-benchmarks.sh" if has_dictation_finish_metrics else None,
+            "notes": dictation_notes,
         },
     }
 

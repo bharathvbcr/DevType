@@ -445,6 +445,25 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
                     metrics[metric_id]["baseline_ms"],
                 )
 
+    def test_voice_finish_metrics_are_baselined(self) -> None:
+        expected = (
+            "voice_finish.deterministic_corrector_dict_100",
+            "voice_finish.transcript_diff_500_tokens",
+            "voice_finish.flac_encode_5s_48k",
+            "voice_finish.stop_to_insert_pipeline",
+        )
+        for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            metrics = baseline["metrics"]
+            for metric_id in expected:
+                self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
+                self.assertEqual(metrics[metric_id]["suite"], "VoiceDictationFinishBenchmarkTests")
+                self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
+                self.assertGreaterEqual(
+                    metrics[metric_id]["ceiling_ms"],
+                    metrics[metric_id]["baseline_ms"],
+                )
+
     def test_ci_local_enforces_strict_new_against_release_baseline(self) -> None:
         ci_local = (ROOT / "Scripts" / "ci-local.sh").read_text(encoding="utf-8")
         self.assertIn("check-benchmark-baseline.py", ci_local)
@@ -774,6 +793,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
         "SnippetStoreAsyncMutationTests",
         "TriggerAliasScalingBenchmarkTests",
         "TriggerConflictTests",
+        "VoiceDictationFinishBenchmarkTests",
         "VoiceStreamingBenchmarkTests",
     )
 
@@ -1385,9 +1405,9 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
 
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
             baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(baseline["metrics"]), 72, baseline_path.name)
+            self.assertEqual(len(baseline["metrics"]), 76, baseline_path.name)
             emitted_suites = sorted({entry["suite"] for entry in baseline["metrics"].values()})
-            self.assertEqual(len(emitted_suites), 16, baseline_path.name)
+            self.assertEqual(len(emitted_suites), 17, baseline_path.name)
             for suite in emitted_suites:
                 self.assertIn(
                     suite,
@@ -1521,9 +1541,9 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
             # 48 rows from #367's calibration, 3 provisional rows from #364, 3 Markdown
-            # preview/Mermaid rows, #427's 7 provisional hot-path rows, and #434's 11
-            # feature benchmark rows.
-            self.assertEqual(len(baseline["metrics"]), 72)
+            # preview/Mermaid rows, #427's 7 provisional hot-path rows, #434's 11
+            # feature benchmark rows, and #488's 4 voice_finish.* provisional rows.
+            self.assertEqual(len(baseline["metrics"]), 76)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)
@@ -1656,8 +1676,9 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
 
         mapping: dict[str, str] = gate_module.SUITE_TO_TEST_FILTER
         # 12 suites before #434, plus its LibraryDirectory, MultiSegmentExpansion,
-        # RTFDCompiler and TriggerAliasScaling benchmark suites.
-        self.assertEqual(len(mapping), 16)
+        # RTFDCompiler and TriggerAliasScaling benchmark suites, plus #488's
+        # VoiceDictationFinish suite.
+        self.assertEqual(len(mapping), 17)
         self.assertEqual(
             mapping["PostPasteActionCoordinatorTests"],
             "PostPasteActionCoordinatorBenchmarkTests",
