@@ -198,6 +198,17 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
     @MainActor
     func testApplyCoordinatorStatusDeduplicatesUnchangedSignature() {
         _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let axKey = ProcessIdentity.accessibilityGrantedCDHashDefaultsKey
+        let previousGrantedHash = defaults.object(forKey: axKey)
+        defaults.removeObject(forKey: axKey)
+        defer {
+            if let previousGrantedHash {
+                defaults.set(previousGrantedHash, forKey: axKey)
+            } else {
+                defaults.removeObject(forKey: axKey)
+            }
+        }
         let initialStatus = PermissionCoordinator.Status(
             snapshot: PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false),
             tapRunning: false,
@@ -219,12 +230,16 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
 
         let countAfterLoad = controller.renderCountForTesting
         XCTAssertGreaterThanOrEqual(countAfterLoad, 1)
+        let loc = LocalizationManager.shared
+        XCTAssertEqual(controller.relaunchButtonForTesting?.buttonStyle, CapsuleButton.Style.secondary)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.title, loc.s("recovery.relaunch"))
+        XCTAssertEqual(controller.guidanceTextForTesting, loc.s("recovery.guidance.finishGranting"))
 
         // Identical status delivery must stay a no-op.
         controller.applyCoordinatorStatus(initialStatus)
         XCTAssertEqual(controller.renderCountForTesting, countAfterLoad)
 
-        // Changing relaunch recommendation must trigger a re-render.
+        // Changing relaunch recommendation must trigger a re-render and promote Relaunch.
         let relaunchStatus = PermissionCoordinator.Status(
             snapshot: initialStatus.snapshot,
             tapRunning: false,
@@ -232,6 +247,8 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
         )
         controller.applyCoordinatorStatus(relaunchStatus)
         XCTAssertEqual(controller.renderCountForTesting, countAfterLoad + 1)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.buttonStyle, CapsuleButton.Style.primary)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.title, loc.s("recovery.relaunchRecommended"))
 
         // Repeating the same relaunch status must be a no-op.
         controller.applyCoordinatorStatus(relaunchStatus)
