@@ -7,12 +7,14 @@ import argparse
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 CLAIMS_REL = Path("docs/benchmarks/devtype-claims.json")
 REQUIRES_MODEL_REL = Path("Sources/ExpanderEngine/AI/AITransformKind.swift")
 CAPABILITIES_REL = Path("docs/capabilities.json")
+CASK_REL = Path("Casks/devtype.rb")
 RELEASE_BASELINE_REL = Path("docs/benchmarks/release-baseline.json")
 RUN_BENCHMARKS_REL = Path("Scripts/run-benchmarks.sh")
 
@@ -111,6 +113,11 @@ def compile_retired_patterns(entries: list[dict]) -> list[tuple[re.Pattern[str],
     return compiled
 
 
+def _semver_tuple(ver: str) -> tuple[int, int, int]:
+    major, minor, patch = ver.split(".")
+    return (int(major), int(minor), int(patch))
+
+
 def validate_claims_schema(claims: dict, release_tag: str | None = None) -> list[str]:
     emitter = load_emitter_module()
     expected_schema = emitter.SCHEMA_VERSION
@@ -120,21 +127,42 @@ def validate_claims_schema(claims: dict, release_tag: str | None = None) -> list
     if claims.get("schemaVersion") != expected_schema:
         errors.append(f"schemaVersion must be {expected_schema} (got {claims.get('schemaVersion')!r})")
 
-    version = claims.get("version")
+    published_version = claims.get("publishedVersion")
+    next_version = claims.get("nextVersion")
     tag = claims.get("tag")
-    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        errors.append(f"version must be strict SemVer MAJOR.MINOR.PATCH (got {version!r})")
+    valid_published = isinstance(published_version, str) and bool(
+        re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", published_version)
+    )
+    if not valid_published:
+        errors.append(f"publishedVersion must be strict SemVer MAJOR.MINOR.PATCH (got {published_version!r})")
+
+    valid_next = False
+    if next_version is not None:
+        if not isinstance(next_version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", next_version):
+            errors.append(f"nextVersion must be strict SemVer MAJOR.MINOR.PATCH or null (got {next_version!r})")
+        else:
+            valid_next = True
+            if valid_published and _semver_tuple(next_version) <= _semver_tuple(published_version):
+                errors.append(
+                    f"nextVersion '{next_version}' must be greater than publishedVersion '{published_version}'"
+                )
+
     if not isinstance(tag, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
         errors.append(f"tag must be strict SemVer vMAJOR.MINOR.PATCH (got {tag!r})")
-    if isinstance(version, str) and isinstance(tag, str) and tag != f"v{version}":
-        errors.append(f"tag '{tag}' does not match version '{version}'")
+    elif valid_published and tag != f"v{published_version}":
+        errors.append(f"tag '{tag}' does not match publishedVersion '{published_version}'")
 
     if release_tag is not None:
-        if tag != release_tag:
-            errors.append(f"devtype-claims.json tag '{tag}' does not match release tag '{release_tag}'")
-        expected_version = release_tag.removeprefix("v")
-        if version != expected_version:
-            errors.append(f"devtype-claims.json version '{version}' does not match release '{expected_version}'")
+        allowed_tags: list[str] = []
+        if valid_published:
+            allowed_tags.append(f"v{published_version}")
+        if valid_next:
+            allowed_tags.append(f"v{next_version}")
+        if allowed_tags and release_tag not in allowed_tags:
+            errors.append(
+                f"devtype-claims.json publishedVersion/nextVersion ({', '.join(allowed_tags)}) "
+                f"does not match release tag '{release_tag}'"
+            )
 
     commit = claims.get("commit")
     if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{7,40}", commit):
@@ -286,9 +314,9 @@ def verify_requires_model_parity(repo_root: Path, claims: dict) -> list[str]:
 
 
 def verify_capabilities_agreement(repo_root: Path, claims: dict) -> list[str]:
-    """devtype-claims.json and docs/capabilities.json both name the release version, and
-    release-preflight.sh checks each against the tag. Require them to agree on every run, so a
-    manifest bump without regenerated claims (or the reverse) fails before anyone tags."""
+    """devtype-claims.json and docs/capabilities.json both track publishedVersion and
+    nextVersion. Require them to agree on every run so a manifest bump without regenerated
+    claims (or the reverse) fails before anyone tags."""
     manifest_path = repo_root / CAPABILITIES_REL
     if not manifest_path.is_file():
         return []
@@ -296,22 +324,87 @@ def verify_capabilities_agreement(repo_root: Path, claims: dict) -> list[str]:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         return [f"invalid JSON in {CAPABILITIES_REL}: {exc}"]
-    manifest_version = manifest.get("version") if isinstance(manifest, dict) else None
+    if not isinstance(manifest, dict):
+        return [f"{CAPABILITIES_REL} top-level value must be a JSON object"]
     errors: list[str] = []
-    if claims.get("version") != manifest_version:
-        errors.append(
-            f"{CLAIMS_REL} version {claims.get('version')!r} disagrees with "
-            f"{CAPABILITIES_REL} version {manifest_version!r}; regenerate the claims with "
-            "DEVTYPE_BENCH=1 ./Scripts/ci-local.sh"
+    for field in ("publishedVersion", "nextVersion"):
+        if claims.get(field) != manifest.get(field):
+            errors.append(
+                f"{CLAIMS_REL} {field} {claims.get(field)!r} disagrees with "
+                f"{CAPABILITIES_REL} {field} {manifest.get(field)!r}; regenerate the claims with "
+                "DEVTYPE_BENCH=1 ./Scripts/ci-local.sh"
+            )
+    caps = claims.get("capabilities")
+    caps_dict = caps if isinstance(caps, dict) else {}
+    for section in ("updates", "releaseSigning"):
+        if section in manifest and caps_dict.get(section) != manifest[section]:
+            errors.append(
+                f"{CLAIMS_REL} capabilities.{section} disagrees with {CAPABILITIES_REL} {section}"
+            )
+    return errors
+
+
+def verify_published_version_parity(
+    repo_root: Path,
+    claims: dict,
+    release_tag: str | None = None,
+) -> list[str]:
+    """Fail unconditionally when Casks/devtype.rb, the latest local published git tag,
+    or publishedVersion diverge."""
+    errors: list[str] = []
+    published_version = claims.get("publishedVersion")
+    next_version = claims.get("nextVersion")
+    if not isinstance(published_version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", published_version):
+        return errors
+
+    latest_published_tag = ""
+    if (repo_root / ".git").exists():
+        result = subprocess.run(
+            ["git", "tag", "--merged", "HEAD", "--sort=-v:refname", "v[0-9]*.[0-9]*.[0-9]*"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
         )
-    if isinstance(manifest, dict):
-        caps = claims.get("capabilities")
-        caps_dict = caps if isinstance(caps, dict) else {}
-        for section in ("updates", "releaseSigning"):
-            if section in manifest and caps_dict.get(section) != manifest[section]:
+        if result.returncode == 0:
+            in_flight_tag = (
+                release_tag
+                if (release_tag is not None and isinstance(next_version, str) and release_tag == f"v{next_version}")
+                else ""
+            )
+            tags = [
+                line.strip()
+                for line in result.stdout.splitlines()
+                if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", line.strip()) and line.strip() != in_flight_tag
+            ]
+            if tags:
+                latest_published_tag = tags[0]
+
+    if latest_published_tag and published_version != latest_published_tag[1:]:
+        errors.append(
+            f"{CLAIMS_REL} publishedVersion '{published_version}' does not match "
+            f"latest reachable release tag '{latest_published_tag}'"
+        )
+
+    cask_path = repo_root / CASK_REL
+    if cask_path.is_file():
+        cask_text = cask_path.read_text(encoding="utf-8")
+        cask_match = re.search(r'^\s*version\s+"(\d+\.\d+\.\d+)"\s*$', cask_text, re.MULTILINE)
+        if not cask_match:
+            errors.append(f"{CASK_REL}: missing or invalid SemVer version stanza")
+        else:
+            cask_version = cask_match.group(1)
+            if cask_version != published_version:
                 errors.append(
-                    f"{CLAIMS_REL} capabilities.{section} disagrees with {CAPABILITIES_REL} {section}"
+                    f"{CASK_REL} version '{cask_version}' does not match "
+                    f"{CLAIMS_REL} publishedVersion '{published_version}'"
                 )
+            if latest_published_tag and cask_version != latest_published_tag[1:]:
+                errors.append(
+                    f"{CASK_REL} version '{cask_version}' does not match "
+                    f"latest reachable release tag '{latest_published_tag}'"
+                )
+
     return errors
 
 
@@ -455,16 +548,17 @@ def verify_docs(repo_root: Path, claims: dict | None = None) -> list[str]:
     if releases_dir.is_dir():
         doc_paths.extend(sorted(releases_dir.glob("*.md")))
 
-    current_release_doc = (
-        f"docs/releases/{claims['tag']}.md"
-        if isinstance(claims, dict) and isinstance(claims.get("tag"), str)
-        else None
-    )
+    current_release_docs: set[str] = set()
+    if isinstance(claims, dict):
+        if isinstance(claims.get("tag"), str):
+            current_release_docs.add(f"docs/releases/{claims['tag']}.md")
+        if isinstance(claims.get("nextVersion"), str):
+            current_release_docs.add(f"docs/releases/v{claims['nextVersion']}.md")
     patterns = resolve_doc_patterns(claims)
     for path in doc_paths:
         rel = path.relative_to(repo_root)
         rel_str = rel.as_posix()
-        is_historical_release = rel_str.startswith("docs/releases/") and rel_str != current_release_doc
+        is_historical_release = rel_str.startswith("docs/releases/") and rel_str not in current_release_docs
         text = path.read_text(encoding="utf-8")
         for lineno, line in enumerate(text.splitlines(), start=1):
             for pattern, reason, domain in patterns:
@@ -690,6 +784,7 @@ def verify_repo(repo_root: Path, release_tag: str | None = None) -> list[str]:
         return errors
 
     errors.extend(validate_claims_schema(claims, release_tag=release_tag))
+    errors.extend(verify_published_version_parity(repo_root, claims, release_tag=release_tag))
     errors.extend(verify_benchmark_parity(repo_root, claims))
     errors.extend(verify_requires_model_parity(repo_root, claims))
     errors.extend(verify_capabilities_agreement(repo_root, claims))

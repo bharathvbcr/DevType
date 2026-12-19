@@ -206,29 +206,25 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("push:", on_block)
         self.assertIn("workflow_call:", on_block)
 
-    def test_homebrew_cask_update_is_advisory_and_starts_from_main(self):
-        """The cask write runs after the release is public. A refused write to main (branch
-        protection, a concurrent edit) falls back to a chore/cask-<tag> PR without using git push,
-        must not turn a published release red, and must start from main's cask: the tag checkout's
-        copy would revert anything main changed since."""
+    def test_release_promotion_is_blocking_atomic_job(self):
+        """Post-release Homebrew Cask and publishedVersion promotion runs in a dedicated
+        blocking job (no continue-on-error: true) after publish-release.sh succeeds, using
+        RELEASE_PROMOTION_TOKEN so the opened PR automatically triggers CI."""
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
-        release_job = workflow.split("\n  release:\n", 1)[1]
-        perms = release_job.split("\n    permissions:\n", 1)[1].split("\n    if:", 1)[0]
-        self.assertIn("pull-requests: write", perms)
-        step = release_job.split("- name: Update Homebrew Cask", 1)[1].split("\n      - name:", 1)[0]
-        self.assertIn("continue-on-error: true", step)
-        self.assertIn("contents/Casks/devtype.rb?ref=main", step)
-        self.assertNotIn("dist Casks/devtype.rb", step)
-        self.assertNotIn("git push", step)
-        fetch = step.index("contents/Casks/devtype.rb?ref=main")
-        self.assertLess(fetch, step.index("./Scripts/update-homebrew-cask.sh"))
-        self.assertIn('PR_BRANCH="chore/cask-${GITHUB_REF_NAME}"', step)
-        self.assertIn('gh api --method POST "repos/${GH_REPO}/git/refs"', step)
-        self.assertIn('contents/Casks/devtype.rb?ref=${PR_BRANCH}', step)
-        self.assertIn('gh pr list --repo "${GH_REPO}"', step)
-        self.assertIn("gh pr create", step)
-        self.assertLess(release_job.index("- name: Verify draft and publish release"),
-                        release_job.index("- name: Update Homebrew Cask"))
+        release_job = workflow.split("\n  release:\n", 1)[1].split("\n  promote-release:\n", 1)[0]
+        self.assertNotIn("- name: Update Homebrew Cask", release_job)
+        self.assertNotIn("continue-on-error: true", release_job)
+        self.assertIn("dmg_sha256: ${{ steps.publish-release.outputs.dmg_sha256 }}", release_job)
+
+        promote_job = workflow.split("\n  promote-release:\n", 1)[1].split("\n  sync-portfolio-contracts:\n", 1)[0]
+        self.assertIn("needs: [release]", promote_job)
+        self.assertIn("environment: release", promote_job)
+        self.assertIn("contents: read", promote_job)
+        self.assertNotIn("continue-on-error: true", promote_job)
+        self.assertNotIn("git push", promote_job)
+        self.assertIn("RELEASE_PROMOTION_TOKEN", promote_job)
+        self.assertIn("Scripts/promote-release.py", promote_job)
+        self.assertIn("needs.release.outputs.dmg_sha256", promote_job)
 
     def test_provenance_covers_every_published_asset(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
@@ -330,7 +326,7 @@ class PublicationTests(unittest.TestCase):
             "}\n"
         )
         (self.repo / "docs/capabilities.json").write_text(
-            json.dumps({"version": TAG[1:]}, indent=2) + "\n"
+            json.dumps({"publishedVersion": TAG[1:], "nextVersion": None}, indent=2) + "\n"
         )
         claims_dir = self.repo / "docs/benchmarks"
         claims_dir.mkdir(parents=True)
@@ -338,7 +334,8 @@ class PublicationTests(unittest.TestCase):
             json.dumps(
                 {
                     "schemaVersion": 2,
-                    "version": TAG[1:],
+                    "publishedVersion": TAG[1:],
+                    "nextVersion": None,
                     "tag": TAG,
                     "commit": "0" * 40,
                     "generatedAt": "2026-10-14T00:00:00Z",

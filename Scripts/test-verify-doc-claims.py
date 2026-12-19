@@ -220,8 +220,16 @@ class DocClaimsTests(unittest.TestCase):
         errors = VERIFY.verify_repo(self.repo)
         self.assertTrue(any("docs/DEVELOPMENT.md" in e and "off by default" in e for e in errors), errors)
 
-    def write_manifest(self, version: str, extra: dict | None = None) -> None:
-        payload = {"version": version}
+    def write_manifest(
+        self,
+        published_version: str,
+        next_version: str | None = None,
+        extra: dict | None = None,
+    ) -> None:
+        payload: dict = {
+            "publishedVersion": published_version,
+            "nextVersion": next_version,
+        }
         if extra:
             payload.update(extra)
         (self.repo / "docs/capabilities.json").write_text(json.dumps(payload), encoding="utf-8")
@@ -244,19 +252,55 @@ class DocClaimsTests(unittest.TestCase):
 
     def test_claims_must_agree_with_the_capabilities_manifest(self):
         self.emit_fixture("v1.2.0")
-        self.write_manifest("1.6.1")
+        self.write_manifest("1.2.0", next_version="1.6.1")
         errors = VERIFY.verify_repo(self.repo)
         self.assertTrue(any("disagrees with docs/capabilities.json" in e for e in errors), errors)
         self.write_manifest("1.2.0")
         self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
 
-    def test_emitter_takes_the_release_version_from_the_capabilities_manifest(self):
-        # Before tagging there is no exact-match tag; the manifest already names the release.
-        self.write_manifest("1.6.1")
+    def test_emitter_takes_split_versions_from_the_capabilities_manifest(self):
+        self.write_manifest("1.2.0", next_version="1.6.1")
         doc = EMIT.build_claims_document(self.repo, commit="e" * 40, generated_at="2026-10-14T00:00:00Z")
-        self.assertEqual((doc["tag"], doc["version"]), ("v1.6.1", "1.6.1"))
+        self.assertEqual((doc["tag"], doc["publishedVersion"], doc["nextVersion"]), ("v1.2.0", "1.2.0", "1.6.1"))
+        # In-flight release tag matching nextVersion is accepted; an unrelated tag is rejected.
+        doc_next = EMIT.build_claims_document(
+            self.repo, tag="v1.6.1", commit="e" * 40, generated_at="2026-10-14T00:00:00Z"
+        )
+        self.assertEqual((doc_next["tag"], doc_next["publishedVersion"], doc_next["nextVersion"]), ("v1.2.0", "1.2.0", "1.6.1"))
         with self.assertRaises(ValueError):
             EMIT.build_claims_document(self.repo, tag="v1.6.2", commit="e" * 40)
+
+    def test_published_version_must_match_cask_and_latest_git_tag(self):
+        import subprocess
+
+        self.write_manifest("1.2.0", next_version="1.6.1")
+        self.emit_fixture("v1.2.0")
+        cask_dir = self.repo / "Casks"
+        cask_dir.mkdir(parents=True, exist_ok=True)
+        cask_path = cask_dir / "devtype.rb"
+        cask_path.write_text('cask "devtype" do\n  version "1.2.0"\nend\n', encoding="utf-8")
+
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=self.repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=self.repo, check=True)
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=self.repo, check=True)
+        subprocess.run(["git", "tag", "v1.2.0"], cwd=self.repo, check=True)
+
+        self.assertEqual(VERIFY.verify_repo(self.repo), [])
+
+        # Divergent Cask must fail unconditionally.
+        cask_path.write_text('cask "devtype" do\n  version "1.1.0"\nend\n', encoding="utf-8")
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("Casks/devtype.rb version '1.1.0'" in e for e in errors), errors)
+        cask_path.write_text('cask "devtype" do\n  version "1.2.0"\nend\n', encoding="utf-8")
+
+        # Divergent git tag must fail unconditionally unless it is the in-flight nextVersion release_tag.
+        subprocess.run(["git", "tag", "v1.6.1"], cwd=self.repo, check=True)
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("latest reachable release tag 'v1.6.1'" in e for e in errors), errors)
+        # During release-preflight for the in-flight v1.6.1 tag, parity against prior v1.2.0 passes.
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.6.1"), [])
 
     def test_schema_v2_requires_measurement_coverage_and_retired_patterns(self):
         doc = self.emit_fixture("v1.2.0")

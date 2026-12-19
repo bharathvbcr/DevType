@@ -115,7 +115,8 @@ cp "${ROOT}/docs/PERMISSIONS_GUIDE.md" "${PARITY_REPO}/docs/PERMISSIONS_GUIDE.md
 cp "${ROOT}/docs/MACRO_REFERENCE.md" "${PARITY_REPO}/docs/MACRO_REFERENCE.md"
 cp "${ROOT}/docs/index.html" "${PARITY_REPO}/docs/index.html"
 
-CAP_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["version"])' "${PARITY_REPO}/docs/capabilities.json")"
+PUBLISHED_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["publishedVersion"])' "${PARITY_REPO}/docs/capabilities.json")"
+NEXT_VERSION="$(python3 -c 'import json, sys; v = json.load(open(sys.argv[1], encoding="utf-8")).get("nextVersion"); print(v or "")' "${PARITY_REPO}/docs/capabilities.json")"
 git -C "${PARITY_REPO}" init -q
 git -C "${PARITY_REPO}" config user.email test@example.com
 git -C "${PARITY_REPO}" config user.name "DevType Cask Parity Test"
@@ -123,38 +124,42 @@ git -C "${PARITY_REPO}" add .
 git -C "${PARITY_REPO}" commit -q -m "fixture: initial commit"
 git -C "${PARITY_REPO}" tag "v${SHIPPED_VERSION}"
 
-# Default run passes when cask matches the latest reachable tag, warning if it lags capabilities.json.
-DEFAULT_OUT="$("${ROOT}/Scripts/verify-release-docs.sh" "${PARITY_REPO}" 2>&1)" \
-  || die "verify-release-docs.sh default run should pass when cask matches latest reachable tag"
-if [[ "${SHIPPED_VERSION}" != "${CAP_VERSION}" ]]; then
-  grep -q "warning: Casks/devtype.rb (${SHIPPED_VERSION}) lags docs/capabilities.json (${CAP_VERSION})" <<<"${DEFAULT_OUT}" \
-    || die "default run did not warn about Casks/devtype.rb lagging docs/capabilities.json"
-  # --tag (preflight) stays unblocked before a new release DMG publishes.
-  "${ROOT}/Scripts/verify-release-docs.sh" --tag "v${CAP_VERSION}" "${PARITY_REPO}" >/dev/null \
-    || die "verify-release-docs.sh --tag should stay unblocked when cask lags before publish"
-  # --check-cask-parity fails while cask lags capabilities.json.
-  if "${ROOT}/Scripts/verify-release-docs.sh" --check-cask-parity "${PARITY_REPO}" >/dev/null 2>&1; then
-    die "verify-release-docs.sh --check-cask-parity should fail when cask lags capabilities.json"
-  fi
+# Default and --check-cask-parity runs pass when cask, publishedVersion, and latest tag all match.
+"${ROOT}/Scripts/verify-release-docs.sh" "${PARITY_REPO}" >/dev/null \
+  || die "verify-release-docs.sh default run should pass when cask, publishedVersion, and latest tag match"
+"${ROOT}/Scripts/verify-release-docs.sh" --check-cask-parity "${PARITY_REPO}" >/dev/null \
+  || die "verify-release-docs.sh --check-cask-parity should pass when cask, publishedVersion, and latest tag match"
+
+if [[ -n "${NEXT_VERSION}" ]]; then
+  # --tag (preflight) stays unblocked for the upcoming nextVersion release while cask matches publishedVersion.
+  "${ROOT}/Scripts/verify-release-docs.sh" --tag "v${NEXT_VERSION}" --check-cask-parity "${PARITY_REPO}" >/dev/null \
+    || die "verify-release-docs.sh --tag v${NEXT_VERSION} --check-cask-parity should pass before promotion"
 fi
 
-# A newer reachable tag the cask does not match (its release DMG not yet published, or the
-# cask PR still open) warns on the default run instead of turning CI red.
+# A newer reachable tag that diverges from Casks/devtype.rb and publishedVersion fails unconditionally.
 git -C "${PARITY_REPO}" tag "v9.9.9"
-TAG_LAG_OUT="$("${ROOT}/Scripts/verify-release-docs.sh" "${PARITY_REPO}" 2>&1)" \
-  || die "verify-release-docs.sh default run should only warn when Casks/devtype.rb lags the latest reachable tag"
-grep -q "warning: Casks/devtype.rb version '${SHIPPED_VERSION}' does not match latest reachable release tag 'v9.9.9'" <<<"${TAG_LAG_OUT}" \
-  || die "default run did not warn about Casks/devtype.rb lagging the latest reachable tag"
+if "${ROOT}/Scripts/verify-release-docs.sh" "${PARITY_REPO}" >/dev/null 2>&1; then
+  die "verify-release-docs.sh should fail unconditionally when Casks/devtype.rb lags the latest reachable tag"
+fi
+if "${ROOT}/Scripts/verify-release-docs.sh" --check-cask-parity "${PARITY_REPO}" >/dev/null 2>&1; then
+  die "verify-release-docs.sh --check-cask-parity should fail when Casks/devtype.rb lags the latest reachable tag"
+fi
 git -C "${PARITY_REPO}" tag -d "v9.9.9" >/dev/null
 
-# Updating Casks/devtype.rb to match docs/capabilities.json makes --check-cask-parity pass.
-DIST_CAP="${TMP}/dist-cap"
-mkdir -p "${DIST_CAP}"
-printf 'fake-dmg-payload-v%s\n' "${CAP_VERSION}" > "${DIST_CAP}/DevType-${CAP_VERSION}.dmg"
-CAP_SHA="$(sha256_of "${DIST_CAP}/DevType-${CAP_VERSION}.dmg")"
-printf '%s  %s\n' "${CAP_SHA}" "DevType-${CAP_VERSION}.dmg" > "${DIST_CAP}/DevType-${CAP_VERSION}.dmg.sha256"
-"${SCRIPT}" "v${CAP_VERSION}" "${DIST_CAP}" "${PARITY_REPO}/Casks/devtype.rb" >/dev/null
+# Diverging Casks/devtype.rb from publishedVersion fails unconditionally.
+DIST_DRIFT="${TMP}/dist-drift"
+mkdir -p "${DIST_DRIFT}"
+printf 'fake-dmg-payload-v9.8.7\n' > "${DIST_DRIFT}/DevType-9.8.7.dmg"
+DRIFT_SHA="$(sha256_of "${DIST_DRIFT}/DevType-9.8.7.dmg")"
+printf '%s  %s\n' "${DRIFT_SHA}" "DevType-9.8.7.dmg" > "${DIST_DRIFT}/DevType-9.8.7.dmg.sha256"
+"${SCRIPT}" "v9.8.7" "${DIST_DRIFT}" "${PARITY_REPO}/Casks/devtype.rb" >/dev/null
+if "${ROOT}/Scripts/verify-release-docs.sh" --check-cask-parity "${PARITY_REPO}" >/dev/null 2>&1; then
+  die "verify-release-docs.sh --check-cask-parity should fail when cask diverges from publishedVersion (${PUBLISHED_VERSION})"
+fi
+
+# Restoring Casks/devtype.rb to publishedVersion makes --check-cask-parity pass again.
+cp "${ROOT}/Casks/devtype.rb" "${PARITY_REPO}/Casks/devtype.rb"
 "${ROOT}/Scripts/verify-release-docs.sh" --check-cask-parity "${PARITY_REPO}" >/dev/null \
-  || die "verify-release-docs.sh --check-cask-parity should pass once cask matches capabilities.json"
+  || die "verify-release-docs.sh --check-cask-parity should pass once cask matches publishedVersion"
 
 echo "PASS: test-update-homebrew-cask"

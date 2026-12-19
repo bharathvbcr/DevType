@@ -22,6 +22,26 @@ TARGET_CAPABILITIES_PATH = "src/data/devtypeCapabilities.json"
 GITHUB_API_BASE = "https://api.github.com"
 
 
+def _semver_tuple(ver: str) -> tuple[int, int, int]:
+    major, minor, patch = ver.split(".")
+    return (int(major), int(minor), int(patch))
+
+
+def _validate_split_versions(doc: dict, rel_path: Path) -> tuple[str, str | None]:
+    published = doc.get("publishedVersion")
+    next_version = doc.get("nextVersion")
+    if not isinstance(published, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", published):
+        raise ValueError(f"{rel_path} has invalid SemVer publishedVersion: {published!r}")
+    if next_version is not None:
+        if not isinstance(next_version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", next_version):
+            raise ValueError(f"{rel_path} has invalid SemVer nextVersion: {next_version!r}")
+        if _semver_tuple(next_version) <= _semver_tuple(published):
+            raise ValueError(
+                f"{rel_path} nextVersion {next_version!r} must be greater than publishedVersion {published!r}"
+            )
+    return published, next_version
+
+
 def load_contract_files(repo_root: Path, release_tag: str | None = None) -> tuple[dict, dict, str, str]:
     claims_path = repo_root / CLAIMS_REL
     capabilities_path = repo_root / CAPABILITIES_REL
@@ -40,21 +60,58 @@ def load_contract_files(repo_root: Path, release_tag: str | None = None) -> tupl
     if not isinstance(capabilities, dict):
         raise ValueError(f"{CAPABILITIES_REL} must be a JSON object")
 
+    claims_published, claims_next = _validate_split_versions(claims, CLAIMS_REL)
+    caps_published, caps_next = _validate_split_versions(capabilities, CAPABILITIES_REL)
+
     claims_tag = claims.get("tag")
-    claims_version = claims.get("version")
-    capabilities_version = capabilities.get("version")
     if not isinstance(claims_tag, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", claims_tag):
         raise ValueError(f"{CLAIMS_REL} has invalid SemVer tag: {claims_tag!r}")
-    if claims_version != claims_tag[1:]:
-        raise ValueError(f"{CLAIMS_REL} version {claims_version!r} disagrees with tag {claims_tag!r}")
-    if capabilities_version != claims_version:
+    if claims_tag != f"v{claims_published}":
+        raise ValueError(f"{CLAIMS_REL} tag {claims_tag!r} disagrees with publishedVersion {claims_published!r}")
+    if caps_published != claims_published:
         raise ValueError(
-            f"{CAPABILITIES_REL} version {capabilities_version!r} disagrees with {CLAIMS_REL} version {claims_version!r}"
+            f"{CAPABILITIES_REL} publishedVersion {caps_published!r} disagrees with "
+            f"{CLAIMS_REL} publishedVersion {claims_published!r}"
         )
-    if release_tag is not None and claims_tag != release_tag:
-        raise ValueError(f"{CLAIMS_REL} tag {claims_tag!r} disagrees with requested release tag {release_tag!r}")
+    if caps_next != claims_next:
+        raise ValueError(
+            f"{CAPABILITIES_REL} nextVersion {caps_next!r} disagrees with {CLAIMS_REL} nextVersion {claims_next!r}"
+        )
 
-    return claims, capabilities, claims_text, capabilities_text
+    target_version = claims_published
+    if release_tag is not None:
+        allowed_tags = {f"v{claims_published}"}
+        if claims_next is not None:
+            allowed_tags.add(f"v{claims_next}")
+        if release_tag not in allowed_tags:
+            raise ValueError(
+                f"{CLAIMS_REL} publishedVersion/nextVersion ({', '.join(sorted(allowed_tags))}) "
+                f"disagrees with requested release tag {release_tag!r}"
+            )
+        target_version = release_tag[1:]
+
+    # Emit a promoted, downstream-safe contract that preserves publishedVersion/nextVersion
+    # while keeping the legacy `version` alias populated with the published release version
+    # so Portfolio-VBCR consumers never read an unreleased nextVersion.
+    synced_claims = dict(claims)
+    synced_claims["publishedVersion"] = target_version
+    synced_claims["version"] = target_version
+    synced_claims["tag"] = f"v{target_version}"
+    if synced_claims.get("nextVersion") == target_version:
+        synced_claims["nextVersion"] = None
+
+    synced_capabilities = dict(capabilities)
+    synced_capabilities["publishedVersion"] = target_version
+    synced_capabilities["version"] = target_version
+    if synced_capabilities.get("nextVersion") == target_version:
+        synced_capabilities["nextVersion"] = None
+
+    return (
+        synced_claims,
+        synced_capabilities,
+        json.dumps(synced_claims, indent=2, ensure_ascii=False) + "\n",
+        json.dumps(synced_capabilities, indent=2, ensure_ascii=False) + "\n",
+    )
 
 
 def build_sync_payload(
@@ -66,7 +123,7 @@ def build_sync_payload(
 ) -> dict:
     claims, capabilities, claims_text, capabilities_text = load_contract_files(repo_root, release_tag=release_tag)
     tag = claims["tag"]
-    version = claims["version"]
+    version = claims["publishedVersion"]
     commit = claims["commit"]
     caps = claims.get("capabilities", {})
     total = caps.get("totalTransforms")
@@ -80,7 +137,7 @@ def build_sync_payload(
         f"- Updates `{TARGET_CLAIMS_PATH}` (schema v{claims['schemaVersion']}: "
         f"{total} transforms = {local_count} local + {model_count} model-backed, "
         f"`measurementCoverage`, and `{len(claims.get('retiredClaimPatterns', []))}` shared `retiredClaimPatterns`).\n"
-        f"- Updates `{TARGET_CAPABILITIES_PATH}` (version `{capabilities['version']}`).\n\n"
+        f"- Updates `{TARGET_CAPABILITIES_PATH}` (publishedVersion `{capabilities['publishedVersion']}`).\n\n"
         "This pull request is intentionally **not** auto-merged and requires "
         "`.github/workflows/frontend-ci.yml` to pass plus maintainer review.\n"
     )
@@ -90,6 +147,7 @@ def build_sync_payload(
         "baseBranch": base_branch,
         "headBranch": branch,
         "releaseTag": tag,
+        "publishedVersion": version,
         "version": version,
         "commit": commit,
         "autoMerge": False,

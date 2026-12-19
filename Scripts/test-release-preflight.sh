@@ -30,10 +30,12 @@ SWIFT
 
 write_claims() {
   local tag="$1"
+  local next_json="${2:-null}"
   cat > "${REPO}/docs/benchmarks/devtype-claims.json" <<JSON
 {
   "schemaVersion": 2,
-  "version": "${tag#v}",
+  "publishedVersion": "${tag#v}",
+  "nextVersion": ${next_json},
   "tag": "${tag}",
   "commit": "0123456789abcdef0123456789abcdef01234567",
   "generatedAt": "2026-10-14T00:00:00Z",
