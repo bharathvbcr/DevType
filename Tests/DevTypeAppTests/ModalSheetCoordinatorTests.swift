@@ -1830,10 +1830,13 @@ final class ModalSheetCoordinatorTests: XCTestCase {
                 source.contains(".keyboardPolicy ="),
                 "\(path) must declare its keyboard policy via ModalSheetKeyboardPolicy"
             )
-            // A panel either owns a KeyViewLoopCoordinator directly or (InlineSearchPanel since
-            // #414) inherits one from AccessiblePanelController through its WindowFocusManager.
+            // A panel either owns a KeyViewLoopCoordinator directly, owns a WindowFocusManager
+            // (whose coordinator is a KeyViewLoopCoordinator; AIPreviewPanel since #428), or
+            // (InlineSearchPanel since #414) inherits one from AccessiblePanelController.
             XCTAssertTrue(
-                source.contains("KeyViewLoopCoordinator()") || source.contains(": AccessiblePanelController"),
+                source.contains("KeyViewLoopCoordinator()")
+                    || source.contains("WindowFocusManager()")
+                    || source.contains(": AccessiblePanelController"),
                 "\(path) must manage Tab traversal via KeyViewLoopCoordinator"
             )
             XCTAssertFalse(
