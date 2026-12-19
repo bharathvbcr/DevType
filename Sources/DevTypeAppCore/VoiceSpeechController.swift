@@ -343,7 +343,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
 
     // MARK: - Playback Entry Points
 
-    /// Synchronously issues a `SpeechPlaybackHandle` for plain text playback on-device.
+    /// Synchronously issues a `SpeechPlaybackHandle` for local plain text playback on-device.
     @discardableResult
     public func startPlayback(
         _ text: String,
@@ -351,7 +351,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
         rate: Float? = nil,
         pitchMultiplier: Float? = nil,
         volume: Float? = nil,
-        suppressHUD: Bool = false
+        suppressHUD: Bool = false,
+        source: SpeechSynthesisAdmissionGate.AdmissionContext.LocalSource = .utterance
     ) -> SpeechPlaybackHandle {
         let supersedesPending = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return beginPlayback(
@@ -366,7 +367,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 pitchMultiplier: pitchMultiplier,
                 volume: volume,
                 privacyRoute: .onDeviceOnly,
-                utteranceID: utteranceID
+                utteranceID: utteranceID,
+                source: source
             )
         }
     }
@@ -411,7 +413,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         startPlayback(selection: selection).startupTask
     }
 
-    /// Synchronously issues a `SpeechPlaybackHandle` for a non-secret snippet body.
+    /// Synchronously issues a `SpeechPlaybackHandle` for a local non-secret snippet body.
     @discardableResult
     public func startPlayback(
         snippet: SnippetModel,
@@ -419,7 +421,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
         rate: Float? = nil,
         pitchMultiplier: Float? = nil,
         volume: Float? = nil,
-        suppressHUD: Bool = false
+        suppressHUD: Bool = false,
+        source: SpeechSynthesisAdmissionGate.AdmissionContext.LocalSource = .snippetPlayback
     ) -> SpeechPlaybackHandle {
         let spokenText: String
         if !snippet.isSecret && !snippet.isImageSnippet {
@@ -442,7 +445,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 pitchMultiplier: pitchMultiplier,
                 volume: volume,
                 privacyRoute: .onDeviceOnly,
-                utteranceID: utteranceID
+                utteranceID: utteranceID,
+                source: source
             )
         }
     }
@@ -1372,7 +1376,8 @@ private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, SpeechPre
             rate: VoicePreferences.clampSpeechRate(configuration.rate),
             pitchMultiplier: VoicePreferences.clampSpeechPitch(configuration.pitch),
             volume: VoicePreferences.clampSpeechVolume(configuration.volume),
-            suppressHUD: true
+            suppressHUD: true,
+            source: .voicePreview
         )
 
         let (previousHandle, previousToken, handler, lifecycleHandler) = lock.withLock {

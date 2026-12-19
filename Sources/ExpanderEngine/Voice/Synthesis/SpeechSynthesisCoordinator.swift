@@ -243,7 +243,9 @@ public actor SpeechSynthesisCoordinator {
         secret: SecretModel,
         utteranceID: UUID = UUID()
     ) async throws -> SessionGeneration {
-        if case .failure(let failure) = admissionGate.validate(secret: secret) {
+        let validation = admissionGate.validateLocal(secret: secret)
+        recordAdmissionOutcome(context: .local(.secret), outcome: validation)
+        if case .failure(let failure) = validation {
             recordFailure(failure)
             failUtterance(utteranceID, failure: failure)
             throw failure
@@ -263,7 +265,8 @@ public actor SpeechSynthesisCoordinator {
         return renderer.render(snippet: snippet, snippetLookup: lookup)
     }
 
-    /// Speaks a non-secret snippet body. Refuses any snippet where `isSecret == true` before synthesis.
+    /// Speaks a non-secret snippet body through the local admission boundary. Refuses any snippet
+    /// where `isSecret == true` before synthesis without querying Accessibility focus.
     @discardableResult
     public func speak(
         snippet: SnippetModel,
@@ -272,13 +275,17 @@ public actor SpeechSynthesisCoordinator {
         pitchMultiplier: Float? = nil,
         volume: Float? = nil,
         privacyRoute: PrivacyRoute = .onDeviceOnly,
-        utteranceID: UUID = UUID()
+        utteranceID: UUID = UUID(),
+        source: SpeechSynthesisAdmissionGate.AdmissionContext.LocalSource = .snippetPlayback
     ) async throws -> SessionGeneration {
-        switch admissionGate.validate(
+        let validation = admissionGate.validateLocal(
             snippet: snippet,
+            source: source,
             speechRenderer: speechRenderer,
             snippetLookup: snippetLookup
-        ) {
+        )
+        recordAdmissionOutcome(context: .local(source), outcome: validation)
+        switch validation {
         case .failure(let failure):
             recordFailure(failure)
             failUtterance(utteranceID, failure: failure)
@@ -296,8 +303,9 @@ public actor SpeechSynthesisCoordinator {
         }
     }
 
-    /// Speaks a resolved selection after enforcing clipboard privacy markers, secure input,
-    /// preferences, privacy route, and voice filtering.
+    /// Speaks a resolved external selection after enforcing clipboard privacy markers, OS Secure
+    /// Event Input, live AX focus checks (when `selection.source == .live`), preferences, privacy
+    /// route, and voice filtering.
     @discardableResult
     public func speak(
         selection: SelectionReader.Result,
@@ -308,7 +316,9 @@ public actor SpeechSynthesisCoordinator {
         privacyRoute: PrivacyRoute = .onDeviceOnly,
         utteranceID: UUID = UUID()
     ) async throws -> SessionGeneration {
-        switch admissionGate.validate(selection: selection) {
+        let validation = admissionGate.validateExternal(selection: selection)
+        recordAdmissionOutcome(context: .externalSelection(selection.source), outcome: validation)
+        switch validation {
         case .failure(let failure):
             recordFailure(failure)
             failUtterance(utteranceID, failure: failure)
@@ -326,7 +336,8 @@ public actor SpeechSynthesisCoordinator {
         }
     }
 
-    /// Speaks plain text after enforcing preferences, privacy route, admission gate, and voice filtering.
+    /// Speaks local plain text after enforcing OS Secure Event Input, preferences, privacy route,
+    /// and voice filtering without querying Accessibility focus.
     @discardableResult
     public func speak(
         _ text: String,
@@ -335,9 +346,12 @@ public actor SpeechSynthesisCoordinator {
         pitchMultiplier: Float? = nil,
         volume: Float? = nil,
         privacyRoute: PrivacyRoute = .onDeviceOnly,
-        utteranceID: UUID = UUID()
+        utteranceID: UUID = UUID(),
+        source: SpeechSynthesisAdmissionGate.AdmissionContext.LocalSource = .utterance
     ) async throws -> SessionGeneration {
-        switch admissionGate.validate(text: text) {
+        let validation = admissionGate.validateLocal(text: text, source: source)
+        recordAdmissionOutcome(context: .local(source), outcome: validation)
+        switch validation {
         case .failure(let failure):
             recordFailure(failure)
             failUtterance(utteranceID, failure: failure)
@@ -1363,6 +1377,24 @@ public actor SpeechSynthesisCoordinator {
         for observer in utteranceStateObservers.values {
             observer(newState, activeVoiceName, activeUtteranceID)
         }
+    }
+
+    private func recordAdmissionOutcome(
+        context: SpeechSynthesisAdmissionGate.AdmissionContext,
+        outcome: Result<String, SpeechSynthesisFailure>
+    ) {
+        let note = SpeechSynthesisAdmissionGate.diagnosticNote(context: context, outcome: outcome)
+        diagnosticsRecorder.record("synthesis.admission", note: note)
+        DevTypeLog.voice.info("[Speech] admission \(note, privacy: .public)")
+    }
+
+    private func recordAdmissionOutcome(
+        context: SpeechSynthesisAdmissionGate.AdmissionContext,
+        outcome: Result<Void, SpeechSynthesisFailure>
+    ) {
+        let note = SpeechSynthesisAdmissionGate.diagnosticNote(context: context, outcome: outcome)
+        diagnosticsRecorder.record("synthesis.admission", note: note)
+        DevTypeLog.voice.info("[Speech] admission \(note, privacy: .public)")
     }
 
     private func recordFailure(_ failure: SpeechSynthesisFailure) {
