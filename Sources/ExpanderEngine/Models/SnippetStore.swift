@@ -298,6 +298,8 @@ public final class SnippetStore {
         case disable
         case delete
         case renameTrigger(String)
+        case renameAlias(from: String, to: String)
+        case removeAlias(String)
     }
 
     /// Stable identity for one rendered occurrence in a malformed library that may contain

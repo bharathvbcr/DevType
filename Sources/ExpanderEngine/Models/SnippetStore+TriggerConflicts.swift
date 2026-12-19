@@ -159,6 +159,37 @@ extension SnippetStore {
                     return (.persisted, nil)
                 }
                 groups[location.group].snippets[location.snippet].triggerKeyword = trimmed
+            case .renameAlias(let oldAlias, let newAlias):
+                let trimmed = newAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    return (.refused(.failed(LocalizationManager.shared.s("editor.error.emptyTrigger"))), nil)
+                }
+                guard trimmed.count <= AbbreviationMatcher.matchableTriggerLimit else {
+                    return (.refused(.failed(
+                        LocalizationManager.shared.s("editor.error.tooLong", AbbreviationMatcher.matchableTriggerLimit)
+                    )), nil)
+                }
+                let targetAlias = oldAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+                var aliases = groups[location.group].snippets[location.snippet].triggerAliases
+                if let index = aliases.firstIndex(of: targetAlias) {
+                    if aliases[index] == trimmed {
+                        return (.persisted, nil)
+                    }
+                    aliases[index] = trimmed
+                    groups[location.group].snippets[location.snippet].triggerAliases = aliases
+                } else if aliases.contains(trimmed) {
+                    return (.persisted, nil)
+                } else {
+                    return (.targetUnavailable, nil)
+                }
+            case .removeAlias(let alias):
+                let targetAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+                var aliases = groups[location.group].snippets[location.snippet].triggerAliases
+                guard let index = aliases.firstIndex(of: targetAlias) else {
+                    return (.persisted, nil)
+                }
+                aliases.remove(at: index)
+                groups[location.group].snippets[location.snippet].triggerAliases = aliases
             }
 
             let commit = saveGroupsSerialized(groups)

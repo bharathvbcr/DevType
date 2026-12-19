@@ -373,8 +373,15 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             announcementCoordinator: announcementCoordinator,
             isBusy: isResolving,
             onBeginRename: { [weak self] target in self?.toggleInlineRename(row: row, target: target) },
-            onCommitRename: { [weak self] target, newTrigger in
-                self?.resolve(target: target, action: .renameTrigger(newTrigger))
+            onCommitRename: { [weak self] target, newTrigger, replacingAlias in
+                if let replacingAlias {
+                    self?.resolve(target: target, action: .renameAlias(from: replacingAlias, to: newTrigger))
+                } else {
+                    self?.resolve(target: target, action: .renameTrigger(newTrigger))
+                }
+            },
+            onRemoveAlias: { [weak self] target, alias in
+                self?.resolve(target: target, action: .removeAlias(alias))
             },
             onCancelRename: { [weak self] in self?.cancelInlineRename() },
             onValidationStateChange: { [weak self] in self?.rebuildKeyViewLoop() },
@@ -651,7 +658,8 @@ private final class ConflictRowView: NSView, ThemeReactive {
     private let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let isBusy: Bool
     private let onBeginRename: (SnippetStore.TriggerConflictTarget) -> Void
-    private let onCommitRename: (SnippetStore.TriggerConflictTarget, String) -> Void
+    private let onCommitRename: (SnippetStore.TriggerConflictTarget, String, String?) -> Void
+    private let onRemoveAlias: (SnippetStore.TriggerConflictTarget, String) -> Void
     private let onCancelRename: () -> Void
     private let onValidationStateChange: () -> Void
     private let onEdit: (ConflictResolverSnapshot.Item) -> Void
@@ -697,7 +705,8 @@ private final class ConflictRowView: NSView, ThemeReactive {
         announcementCoordinator: VoiceOverAnnouncementCoordinator,
         isBusy: Bool,
         onBeginRename: @escaping (SnippetStore.TriggerConflictTarget) -> Void,
-        onCommitRename: @escaping (SnippetStore.TriggerConflictTarget, String) -> Void,
+        onCommitRename: @escaping (SnippetStore.TriggerConflictTarget, String, String?) -> Void,
+        onRemoveAlias: @escaping (SnippetStore.TriggerConflictTarget, String) -> Void,
         onCancelRename: @escaping () -> Void,
         onValidationStateChange: @escaping () -> Void,
         onEdit: @escaping (ConflictResolverSnapshot.Item) -> Void,
@@ -712,6 +721,7 @@ private final class ConflictRowView: NSView, ThemeReactive {
         self.isBusy = isBusy
         self.onBeginRename = onBeginRename
         self.onCommitRename = onCommitRename
+        self.onRemoveAlias = onRemoveAlias
         self.onCancelRename = onCancelRename
         self.onValidationStateChange = onValidationStateChange
         self.onEdit = onEdit
@@ -832,6 +842,7 @@ private final class ConflictRowView: NSView, ThemeReactive {
         let trigger = item.effectiveTrigger.isEmpty
             ? loc.s("conflict.resolver.noTrigger")
             : item.effectiveTrigger
+        let isAliasConflict = item.conflictingAlias != nil
 
         let isWinner = item.isWinner
         let statusBadgeText: String
@@ -860,7 +871,13 @@ private final class ConflictRowView: NSView, ThemeReactive {
         container.translatesAutoresizingMaskIntoConstraints = false
         container.dtApplyAccessibility(
             role: .group,
-            label: loc.s("conflict.resolver.ax.item", title, statusBadgeText, trigger, item.groupName),
+            label: loc.s(
+                isAliasConflict ? "conflict.resolver.ax.itemAlias" : "conflict.resolver.ax.item",
+                title,
+                statusBadgeText,
+                trigger,
+                item.groupName
+            ),
             value: isWinner ? loc.s("conflict.resolver.ax.winner") : nil
         )
 
@@ -906,6 +923,27 @@ private final class ConflictRowView: NSView, ThemeReactive {
         )
         triggerLabel.lineBreakMode = .byTruncatingMiddle
         triggerLabel.toolTip = trigger
+        triggerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let triggerView: NSView
+        if isAliasConflict {
+            let aliasBadge = PillBadgeView(
+                text: loc.s("conflict.resolver.badge.alias"),
+                tint: DevTypeTheme.accent,
+                showsDot: false,
+                style: .micro,
+                weight: .semibold
+            )
+            aliasBadge.translatesAutoresizingMaskIntoConstraints = false
+            aliasBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let triggerRow = NSStackView(views: [triggerLabel, aliasBadge])
+            triggerRow.orientation = .horizontal
+            triggerRow.alignment = .centerY
+            triggerRow.spacing = 6
+            triggerView = triggerRow
+        } else {
+            triggerView = triggerLabel
+        }
 
         let previewText = snippet.isImageSnippet
             ? loc.s("editor.image.attached")
@@ -918,7 +956,7 @@ private final class ConflictRowView: NSView, ThemeReactive {
         previewLabel.lineBreakMode = .byTruncatingTail
         previewLabel.toolTip = previewText
 
-        let infoStack = NSStackView(views: [titleRow, groupLabel, triggerLabel, previewLabel])
+        let infoStack = NSStackView(views: [titleRow, groupLabel, triggerView, previewLabel])
         infoStack.orientation = .vertical
         infoStack.alignment = .leading
         infoStack.spacing = 2
@@ -929,13 +967,15 @@ private final class ConflictRowView: NSView, ThemeReactive {
         let renameTarget = ConflictSnippetActionTarget(target: item.target, handler: onBeginRename)
         actionTargets.append(renameTarget)
         let renameButton = CapsuleButton(
-            title: loc.s("conflict.action.rename"),
+            title: loc.s(isAliasConflict ? "conflict.action.renameAlias" : "conflict.action.rename"),
             style: .secondary,
             target: renameTarget,
             action: #selector(ConflictSnippetActionTarget.invoke(_:))
         )
         renameButton.controlSize = .small
-        renameButton.setAccessibilityLabel(loc.s("conflict.resolver.ax.rename", title))
+        renameButton.setAccessibilityLabel(
+            loc.s(isAliasConflict ? "conflict.resolver.ax.renameAlias" : "conflict.resolver.ax.rename", title)
+        )
         renameButtons.append((target: item.target, button: renameButton))
 
         let editTarget = ConflictSnippetActionTarget(target: item.target) { [onEdit, item] _ in
@@ -1024,8 +1064,13 @@ private final class ConflictRowView: NSView, ThemeReactive {
                 isBusy: isBusy,
                 loc: loc,
                 announcementCoordinator: announcementCoordinator,
-                onSave: { [onCommitRename, target = item.target] newTrigger in
-                    onCommitRename(target, newTrigger)
+                onSave: { [onCommitRename, target = item.target, alias = item.conflictingAlias] newTrigger in
+                    onCommitRename(target, newTrigger, alias)
+                },
+                onRemoveAlias: item.conflictingAlias.map { alias in
+                    { [onRemoveAlias, target = item.target] in
+                        onRemoveAlias(target, alias)
+                    }
                 },
                 onCancel: onCancelRename,
                 onValidationStateChange: onValidationStateChange
@@ -1061,6 +1106,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
     private let loc: LocalizationManager
     private let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let onSave: (String) -> Void
+    private let onRemoveAlias: (() -> Void)?
     private let onCancel: () -> Void
     private let onValidationStateChange: () -> Void
     private let triggerField = GlassTextField(
@@ -1070,6 +1116,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         minimumHeight: 26
     )
     private let saveButton: CapsuleButton
+    private let removeAliasButton: CapsuleButton?
     private let cancelButton: CapsuleButton
     private let statusLabel = DevTypeTheme.makeLabel(
         "",
@@ -1087,12 +1134,18 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
     private var lastValidationIsValid = false
 
     var focusableControls: [NSView] {
-        [triggerField, saveButton, cancelButton]
+        var controls: [NSView] = [triggerField, saveButton]
+        if let removeAliasButton {
+            controls.append(removeAliasButton)
+        }
+        controls.append(cancelButton)
+        return controls
     }
 
     func setControlsEnabled(_ enabled: Bool) {
         isBusy = !enabled
         triggerField.isEnabled = enabled
+        removeAliasButton?.isEnabled = enabled
         cancelButton.isEnabled = enabled
         saveButton.isEnabled = enabled && lastValidationIsValid
     }
@@ -1106,9 +1159,11 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         loc: LocalizationManager,
         announcementCoordinator: VoiceOverAnnouncementCoordinator,
         onSave: @escaping (String) -> Void,
+        onRemoveAlias: (() -> Void)? = nil,
         onCancel: @escaping () -> Void,
         onValidationStateChange: @escaping () -> Void
     ) {
+        let isAliasConflict = item.conflictingAlias != nil
         self.item = item
         self.allGroups = allGroups
         self.detectionEnabled = detectionEnabled
@@ -1116,32 +1171,55 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         self.loc = loc
         self.announcementCoordinator = announcementCoordinator
         self.onSave = onSave
+        self.onRemoveAlias = onRemoveAlias
         self.onCancel = onCancel
         self.onValidationStateChange = onValidationStateChange
         self.saveButton = CapsuleButton(title: loc.s("conflict.action.save"), style: .primary)
+        self.removeAliasButton = isAliasConflict
+            ? CapsuleButton(title: loc.s("conflict.action.removeAlias"), style: .destructive)
+            : nil
         self.cancelButton = CapsuleButton(title: loc.s("common.cancel"), style: .secondary)
         super.init(frame: .zero)
 
-        triggerField.stringValue = item.snippet.triggerKeyword
+        triggerField.stringValue = item.conflictingAlias ?? item.snippet.triggerKeyword
         triggerField.placeholderString = loc.s("editor.trigger.placeholder")
         triggerField.delegate = self
-        triggerField.setAccessibilityLabel(loc.s("conflict.resolver.ax.renameField", title))
+        triggerField.setAccessibilityLabel(
+            loc.s(isAliasConflict ? "conflict.resolver.ax.renameAliasField" : "conflict.resolver.ax.renameField", title)
+        )
 
         saveButton.controlSize = .small
         saveButton.target = self
         saveButton.action = #selector(saveTapped)
-        saveButton.setAccessibilityLabel(loc.s("conflict.resolver.ax.saveRename", title))
+        saveButton.setAccessibilityLabel(
+            loc.s(isAliasConflict ? "conflict.resolver.ax.saveRenameAlias" : "conflict.resolver.ax.saveRename", title)
+        )
+
+        if let removeAliasButton {
+            removeAliasButton.controlSize = .small
+            removeAliasButton.target = self
+            removeAliasButton.action = #selector(removeAliasTapped)
+            removeAliasButton.setAccessibilityLabel(loc.s("conflict.resolver.ax.removeAlias", title))
+        }
 
         cancelButton.controlSize = .small
         cancelButton.target = self
         cancelButton.action = #selector(cancelTapped)
-        cancelButton.setAccessibilityLabel(loc.s("conflict.resolver.ax.cancelRename", title))
+        cancelButton.setAccessibilityLabel(
+            loc.s(isAliasConflict ? "conflict.resolver.ax.cancelRenameAlias" : "conflict.resolver.ax.cancelRename", title)
+        )
 
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.maximumNumberOfLines = 2
         statusLabel.lineBreakMode = .byTruncatingTail
 
-        let inputRow = NSStackView(views: [triggerField, saveButton, cancelButton])
+        var inputViews: [NSView] = [triggerField, saveButton]
+        if let removeAliasButton {
+            inputViews.append(removeAliasButton)
+        }
+        inputViews.append(cancelButton)
+
+        let inputRow = NSStackView(views: inputViews)
         inputRow.orientation = .horizontal
         inputRow.alignment = .centerY
         inputRow.spacing = 6
@@ -1207,7 +1285,8 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
             rawTrigger: triggerField.stringValue,
             for: item.snippet,
             in: allGroups,
-            detectionEnabled: detectionEnabled
+            detectionEnabled: detectionEnabled,
+            replacingAlias: item.conflictingAlias
         )
         switch validation {
         case .valid:
@@ -1271,7 +1350,8 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
             rawTrigger: triggerField.stringValue,
             for: item.snippet,
             in: allGroups,
-            detectionEnabled: detectionEnabled
+            detectionEnabled: detectionEnabled,
+            replacingAlias: item.conflictingAlias
         )
         guard case .valid(let trimmed) = validation else {
             validationFeedback.coordinator.reset(clearHistory: true)
@@ -1279,6 +1359,11 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
             return
         }
         onSave(trimmed)
+    }
+
+    @objc private func removeAliasTapped() {
+        guard !isBusy else { return }
+        onRemoveAlias?()
     }
 
     @objc private func cancelTapped() {

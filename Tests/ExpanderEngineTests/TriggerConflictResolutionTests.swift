@@ -334,4 +334,200 @@ final class TriggerConflictResolutionTests: XCTestCase {
         )
         XCTAssertEqual(try Data(contentsOf: fileURL), externalBytes)
     }
+
+    func testRenameAliasPersistsOnlyMatchingAliasAndResolvesConflict() throws {
+        let (store, directory) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let peer = snippet(":thanks", title: "Peer")
+        let target = SnippetModel(
+            title: "Thank you",
+            triggerKeyword: ":ty",
+            triggerAliases: [":thanks", ":thx"],
+            replacementText: "Thank you"
+        )
+        let group = SnippetGroup(name: "G", snippets: [peer, target])
+        XCTAssertEqual(store.saveGroups([group]), .saved)
+
+        let conflictTarget = SnippetStore.TriggerConflictTarget(
+            groupID: group.id,
+            snippet: target,
+            occurrence: 0
+        )
+
+        // Concurrent edit lands after the resolver snapshot was captured.
+        let late = snippet(":late", title: "Added Elsewhere")
+        var latest = store.loadGroups()
+        latest[0].snippets.append(late)
+        XCTAssertEqual(store.saveGroups(latest), .saved)
+
+        XCTAssertEqual(
+            store.resolveTriggerConflict(
+                target: conflictTarget,
+                action: .renameAlias(from: ":thanks", to: "  :ty2  ")
+            ),
+            .persisted
+        )
+        let saved = store.loadGroups().flatMap(\.snippets)
+        let updated = try XCTUnwrap(saved.first { $0.id == target.id })
+        XCTAssertEqual(updated.triggerKeyword, ":ty")
+        XCTAssertEqual(updated.triggerAliases, [":ty2", ":thx"])
+        XCTAssertTrue(updated.enabled)
+        XCTAssertEqual(saved.first { $0.id == peer.id }, peer)
+        XCTAssertEqual(saved.first { $0.id == late.id }, late)
+        XCTAssertTrue(store.triggerConflicts().isEmpty)
+    }
+
+    func testRenameAliasRefusesInvalidStaleAndMissingTargetsAndIsIdempotent() throws {
+        let (store, directory) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("snippets.json")
+        let peer = snippet(":thanks", title: "Peer")
+        let target = SnippetModel(
+            title: "Thank you",
+            triggerKeyword: ":ty",
+            triggerAliases: [":thanks", ":thx"],
+            replacementText: "Thank you"
+        )
+        let group = SnippetGroup(name: "G", snippets: [peer, target])
+        XCTAssertEqual(store.saveGroups([group]), .saved)
+        let conflictTarget = SnippetStore.TriggerConflictTarget(
+            groupID: group.id,
+            snippet: target,
+            occurrence: 0
+        )
+        let before = try Data(contentsOf: fileURL)
+
+        // Empty target alias is refused without writing.
+        if case .refused(.failed) = store.resolveTriggerConflict(
+            target: conflictTarget,
+            action: .renameAlias(from: ":thanks", to: "   ")
+        ) {
+            // expected
+        } else {
+            XCTFail("Expected empty renameAlias to be refused")
+        }
+        XCTAssertEqual(try Data(contentsOf: fileURL), before)
+
+        // Over-limit target alias is refused without writing.
+        let overLength = ":" + String(repeating: "a", count: AbbreviationMatcher.matchableTriggerLimit)
+        if case .refused(.failed) = store.resolveTriggerConflict(
+            target: conflictTarget,
+            action: .renameAlias(from: ":thanks", to: overLength)
+        ) {
+            // expected
+        } else {
+            XCTFail("Expected over-length renameAlias to be refused")
+        }
+        XCTAssertEqual(try Data(contentsOf: fileURL), before)
+
+        // Idempotent when old and trimmed new alias are identical (no write).
+        XCTAssertEqual(
+            store.resolveTriggerConflict(
+                target: conflictTarget,
+                action: .renameAlias(from: ":thanks", to: " :thanks ")
+            ),
+            .persisted
+        )
+        XCTAssertEqual(try Data(contentsOf: fileURL), before)
+
+        // Unknown old alias when target alias is absent returns .targetUnavailable without writing.
+        XCTAssertEqual(
+            store.resolveTriggerConflict(
+                target: conflictTarget,
+                action: .renameAlias(from: ":missing", to: ":new")
+            ),
+            .targetUnavailable
+        )
+        XCTAssertEqual(try Data(contentsOf: fileURL), before)
+
+        // Idempotent when old alias is already gone and target alias is already present (UUID-only).
+        XCTAssertEqual(
+            store.resolveTriggerConflict(
+                snippetID: target.id,
+                action: .renameAlias(from: ":thanks", to: ":ty2")
+            ),
+            .persisted
+        )
+        let afterFirstRename = try Data(contentsOf: fileURL)
+        XCTAssertEqual(
+            store.resolveTriggerConflict(
+                snippetID: target.id,
+                action: .renameAlias(from: ":thanks", to: ":ty2")
+            ),
+            .persisted
+        )
+        XCTAssertEqual(try Data(contentsOf: fileURL), afterFirstRename)
+
+        // Stale rendered target is rejected after the snippet changed.
+        XCTAssertEqual(
+            store.resolveTriggerConflict(
+                target: conflictTarget,
+                action: .renameAlias(from: ":thanks", to: ":ty3")
+            ),
+            .targetUnavailable
+        )
+        XCTAssertEqual(try Data(contentsOf: fileURL), afterFirstRename)
+    }
+
+    func testRemoveAliasPersistsOnlyMatchingAliasHandlesStaleTargetsAndIsIdempotent() throws {
+        let (store, directory) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("snippets.json")
+        let peer = snippet(":thanks", title: "Peer")
+        let target = SnippetModel(
+            title: "Thank you",
+            triggerKeyword: ":ty",
+            triggerAliases: [":thanks", ":thx"],
+            replacementText: "Thank you"
+        )
+        let group = SnippetGroup(name: "G", snippets: [peer, target])
+        XCTAssertEqual(store.saveGroups([group]), .saved)
+        let conflictTarget = SnippetStore.TriggerConflictTarget(
+            groupID: group.id,
+            snippet: target,
+            occurrence: 0
+        )
+
+        XCTAssertEqual(
+            store.resolveTriggerConflict(target: conflictTarget, action: .removeAlias(":thanks")),
+            .persisted
+        )
+        let saved = store.loadGroups().flatMap(\.snippets)
+        let updated = try XCTUnwrap(saved.first { $0.id == target.id })
+        XCTAssertEqual(updated.triggerKeyword, ":ty")
+        XCTAssertEqual(updated.triggerAliases, [":thx"])
+        XCTAssertTrue(updated.enabled)
+        XCTAssertTrue(store.triggerConflicts().isEmpty)
+
+        // Idempotent when the alias is already absent (UUID-only, no write).
+        let afterRemoval = try Data(contentsOf: fileURL)
+        XCTAssertEqual(
+            store.resolveTriggerConflict(snippetID: target.id, action: .removeAlias(":thanks")),
+            .persisted
+        )
+        XCTAssertEqual(try Data(contentsOf: fileURL), afterRemoval)
+
+        // Stale rendered target is refused without writing.
+        XCTAssertEqual(
+            store.resolveTriggerConflict(target: conflictTarget, action: .removeAlias(":thx")),
+            .targetUnavailable
+        )
+        XCTAssertEqual(try Data(contentsOf: fileURL), afterRemoval)
+
+        // Remote change refusal does not overwrite external bytes.
+        let freshTarget = SnippetStore.TriggerConflictTarget(
+            groupID: group.id,
+            snippet: updated,
+            occurrence: 0
+        )
+        let external = [SnippetGroup(name: "External", snippets: [snippet(":external")])]
+        let externalBytes = try SnippetStore.exportLibraryData(groups: external)
+        try externalBytes.write(to: fileURL, options: .atomic)
+
+        XCTAssertEqual(
+            store.resolveTriggerConflict(target: freshTarget, action: .removeAlias(":thx")),
+            .refused(.blockedByRemoteChange)
+        )
+        XCTAssertEqual(try Data(contentsOf: fileURL), externalBytes)
+    }
 }
