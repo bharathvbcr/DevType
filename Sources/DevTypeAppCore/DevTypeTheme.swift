@@ -1751,6 +1751,8 @@ class CapsuleButton: NSButton, ThemeReactive, AccessibleRadioChoiceControl {
 final class GlassIconButton: NSButton, ThemeReactive {
     private var hovering = false { didSet { needsDisplay = true } }
     private var isActive = false { didSet { needsDisplay = true } }
+    private(set) var showsStatusBadge = false { didSet { needsDisplay = true } }
+    private var statusBadgeTint: NSColor = DevTypeTheme.statusOrange { didSet { needsDisplay = true } }
     private var symbolName: String
     private var symbolTint: NSColor
     private var symbolImage: NSImage?
@@ -1818,11 +1820,17 @@ final class GlassIconButton: NSButton, ThemeReactive {
         symbol: String,
         tint: NSColor = DevTypeTheme.textPrimary,
         active: Bool = false,
+        showsStatusBadge: Bool = false,
+        statusBadgeTint: NSColor? = nil,
         accessibilityLabel: String? = nil
     ) {
         self.symbolName = symbol
         self.symbolTint = tint
         self.isActive = active
+        self.showsStatusBadge = showsStatusBadge
+        if let statusBadgeTint {
+            self.statusBadgeTint = statusBadgeTint
+        }
         rebuildSymbol(for: lastSnapshot)
         if let accessibilityLabel {
             setAccessibilityLabel(accessibilityLabel)
@@ -1923,6 +1931,34 @@ final class GlassIconButton: NSButton, ThemeReactive {
             respectFlipped: true,
             hints: nil
         )
+
+        if showsStatusBadge {
+            let badgeDiameter = max(8, (bounds.width * 0.30).rounded())
+            let badgeInset: CGFloat = 1
+            let badgeRect = NSRect(
+                x: bounds.maxX - badgeDiameter - badgeInset,
+                y: badgeInset,
+                width: badgeDiameter,
+                height: badgeDiameter
+            )
+            let badgePath = NSBezierPath(ovalIn: badgeRect)
+            statusBadgeTint.setFill()
+            badgePath.fill()
+
+            DevTypeTheme.windowBackground.setStroke()
+            badgePath.lineWidth = highContrast ? 2.0 : 1.5
+            badgePath.stroke()
+
+            let innerSize = max(2.5, (badgeDiameter * 0.34).rounded())
+            let innerRect = NSRect(
+                x: badgeRect.midX - innerSize / 2,
+                y: badgeRect.midY - innerSize / 2,
+                width: innerSize,
+                height: innerSize
+            )
+            DevTypeTheme.windowBackground.setFill()
+            NSBezierPath(ovalIn: innerRect).fill()
+        }
     }
 }
 

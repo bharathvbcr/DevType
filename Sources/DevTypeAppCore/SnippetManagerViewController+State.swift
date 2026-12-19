@@ -576,10 +576,14 @@ extension SnippetManagerViewController {
 
     private func applyInspectorUserPreference(_ visible: Bool) {
         let wasVisible = isInspectorCurrentlyVisible
+        let wasPopoverShown = isInspectorPopoverShown
         isInspectorPopoverDismissedTransiently = false
         userWantsInspectorVisible = visible
         SnippetInspectorLayoutPolicy.savePersistedVisibility(visible)
         updateInspectorLayoutForCurrentWidth()
+        if !visible && wasPopoverShown {
+            restoreFocusAfterInspectorPopoverClose()
+        }
         if isInspectorCurrentlyVisible != wasVisible {
             accessibilityCoordinator.announceInspectorVisibilityChanged(
                 isVisible: isInspectorCurrentlyVisible
@@ -619,6 +623,7 @@ extension SnippetManagerViewController {
 
         switch targetMode {
         case .docked:
+            inspectorPopoverReturnResponder = nil
             attachInspectorToCard()
             listCardTrailingToMainConstraint?.isActive = false
             inspectorCard.isHidden = false
@@ -656,10 +661,90 @@ extension SnippetManagerViewController {
         }
     }
 
+    @discardableResult
+    func attachInspectorPopoverFocusManager(to popoverWindow: NSWindow) -> [NSView] {
+        inspectorPopoverFocusManager.attach(
+            to: popoverWindow,
+            rootView: inspectorController.view,
+            preferredInitialFirstResponder: { [weak self] in
+                self?.inspectorController.keyLoopControls.first
+            },
+            sectionsProvider: { [weak self] in
+                guard let self else { return [] }
+                return [self.inspectorController.keyLoopControls]
+            }
+        )
+        return inspectorPopoverFocusManager.activeViews
+    }
+
+    func refreshInspectorKeyViewLoop() {
+        if isInspectorPopoverShown {
+            if inspectorPopoverFocusManager.isAttached {
+                let active = inspectorPopoverFocusManager.rebuildNow()
+                if let popoverWindow = inspectorController.view.window {
+                    let responder = popoverWindow.firstResponder
+                    if responder == nil || responder === popoverWindow || responder === popoverWindow.contentView,
+                       let fallback = popoverWindow.initialFirstResponder ?? active.first {
+                        _ = popoverWindow.makeFirstResponder(fallback)
+                    }
+                }
+            } else if let popoverWindow = inspectorController.view.window {
+                attachInspectorPopoverFocusManager(to: popoverWindow)
+            } else {
+                inspectorController.configurePopoverKeyViewLoop()
+            }
+        } else if isInspectorDocked {
+            rebuildKeyViewLoop()
+        }
+    }
+
+    private func currentMainWindowResponderForPopoverReturn() -> NSResponder? {
+        guard let mainWindow = view.window,
+              let responder = mainWindow.firstResponder else {
+            return nil
+        }
+        let resolved: NSResponder
+        if let textView = responder as? NSTextView,
+           textView.isFieldEditor,
+           let delegateView = textView.delegate as? NSView {
+            resolved = delegateView
+        } else {
+            resolved = responder
+        }
+        if resolved === mainWindow || resolved === mainWindow.contentView {
+            return nil
+        }
+        if let viewResponder = resolved as? NSView,
+           viewResponder.isDescendant(of: inspectorController.view) {
+            return nil
+        }
+        return resolved
+    }
+
+    private func restoreFocusAfterInspectorPopoverClose() {
+        let savedResponder = inspectorPopoverReturnResponder
+        inspectorPopoverReturnResponder = nil
+        guard let mainWindow = view.window else { return }
+
+        if let savedView = savedResponder as? NSView,
+           savedView.window === mainWindow,
+           !savedView.isDescendant(of: inspectorController.view),
+           KeyViewLoopCoordinator.isEligible(savedView),
+           mainWindow.makeFirstResponder(savedView) {
+            return
+        }
+        if let toggle = inspectorToggleButton,
+           toggle.window === mainWindow,
+           KeyViewLoopCoordinator.isEligible(toggle) {
+            _ = mainWindow.makeFirstResponder(toggle)
+        }
+    }
+
     private func closeInspectorPopoverForTransition() {
         let wasTransitioning = isTransitioningInspectorHost
         isTransitioningInspectorHost = true
         defer { isTransitioningInspectorHost = wasTransitioning }
+        inspectorPopoverFocusManager.detach()
         if inspectorPopover.isShown {
             inspectorPopover.close()
         }
@@ -707,12 +792,17 @@ extension SnippetManagerViewController {
         if inspectorPopover.isShown, inspectorPopover.contentViewController === inspectorController {
             inspectorPopover.contentSize = contentSize
             inspectorController.preferredContentSize = contentSize
+            if !inspectorPopoverFocusManager.isAttached, let popoverWindow = inspectorController.view.window {
+                attachInspectorPopoverFocusManager(to: popoverWindow)
+            }
             return true
         }
 
         let wasTransitioning = isTransitioningInspectorHost
         isTransitioningInspectorHost = true
         defer { isTransitioningInspectorHost = wasTransitioning }
+
+        inspectorPopoverReturnResponder = currentMainWindowResponderForPopoverReturn()
 
         NSLayoutConstraint.deactivate(inspectorDockedConstraints)
         inspectorDockedConstraints.removeAll()
@@ -735,8 +825,19 @@ extension SnippetManagerViewController {
         inspectorPopover.contentSize = contentSize
         inspectorPopover.contentViewController = inspectorController
         inspectorPopover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
-        inspectorController.configurePopoverKeyViewLoop()
-        return inspectorPopover.isShown
+        guard inspectorPopover.isShown else {
+            inspectorPopoverReturnResponder = nil
+            return false
+        }
+        if let popoverWindow = inspectorController.view.window {
+            let activeControls = attachInspectorPopoverFocusManager(to: popoverWindow)
+            if let initialControl = popoverWindow.initialFirstResponder ?? activeControls.first {
+                _ = popoverWindow.makeFirstResponder(initialControl)
+            }
+        } else {
+            inspectorController.configurePopoverKeyViewLoop()
+        }
+        return true
     }
 
     func updateInspectorToggleAppearance() {
@@ -744,9 +845,11 @@ extension SnippetManagerViewController {
         let isCompact = currentLayoutWidth() < SnippetInspectorLayoutPolicy.autoCollapseThreshold
         let isVisible = isInspectorCurrentlyVisible
         let hasDirtyHiddenDraft = inspectorController.hasUnsavedChanges && !isVisible
-        let tooltip = loc.s(
+        let baseTooltip = loc.s(
             isCompact ? "inspector.toggle.popover.tooltip" : "inspector.toggle.docked.tooltip"
         )
+        let unsavedStatus = loc.s("inspector.unsaved")
+        let tooltip = hasDirtyHiddenDraft ? "\(baseTooltip) — \(unsavedStatus)" : baseTooltip
         let tint: NSColor
         if hasDirtyHiddenDraft {
             tint = DevTypeTheme.statusOrange
@@ -759,11 +862,17 @@ extension SnippetManagerViewController {
             symbol: "sidebar.right",
             tint: tint,
             active: isVisible || hasDirtyHiddenDraft,
+            showsStatusBadge: hasDirtyHiddenDraft,
+            statusBadgeTint: DevTypeTheme.statusOrange,
             accessibilityLabel: loc.s("inspector.toggle")
         )
         button.toolTip = tooltip
         button.setAccessibilityHelp(tooltip)
-        button.setAccessibilityValue(loc.s(isVisible ? "ax.selected" : "ax.notSelected"))
+        let baseAccessibilityValue = loc.s(isVisible ? "ax.selected" : "ax.notSelected")
+        let accessibilityValue = hasDirtyHiddenDraft
+            ? "\(baseAccessibilityValue), \(unsavedStatus)"
+            : baseAccessibilityValue
+        button.setAccessibilityValue(accessibilityValue)
     }
 
     // MARK: - NSPopoverDelegate
@@ -796,6 +905,7 @@ extension SnippetManagerViewController {
         if isTransitioningInspectorHost {
             return
         }
+        inspectorPopoverFocusManager.detach()
         if inspectorPopover.contentViewController === inspectorController {
             inspectorPopover.contentViewController = nil
         }
@@ -809,6 +919,7 @@ extension SnippetManagerViewController {
         isInspectorPopoverDismissedTransiently = true
         updateInspectorToggleAppearance()
         rebuildKeyViewLoop()
+        restoreFocusAfterInspectorPopoverClose()
         if wasVisible {
             accessibilityCoordinator.announceInspectorVisibilityChanged(isVisible: false)
         }
