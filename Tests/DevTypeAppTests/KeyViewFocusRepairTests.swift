@@ -589,6 +589,9 @@ final class KeyViewFocusRepairTests: XCTestCase {
         // With no row selected, selection buttons are disabled and excluded from the closed loop.
         table.deselectAll(nil)
         manager.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: table))
+        // The selection buttons' `isEnabled` changes reach the loop through the manager's
+        // `WindowFocusManager` coalesced KVO rebuild (#433), on the next main-queue turn.
+        spin(0.05)
         let unselectedLoop = walkClosedKeyViewLoop(startingAt: table)
         for btn in selectionButtons {
             XCTAssertFalse(btn.isEnabled)
@@ -598,6 +601,9 @@ final class KeyViewFocusRepairTests: XCTestCase {
         // Selecting a row enables toolbar buttons and adds them to the closed Tab loop.
         table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         manager.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: table))
+        // The selection buttons' `isEnabled` changes reach the loop through the manager's
+        // `WindowFocusManager` coalesced KVO rebuild (#433), on the next main-queue turn.
+        spin(0.05)
         let selectedLoop = walkClosedKeyViewLoop(startingAt: table)
         for btn in selectionButtons {
             XCTAssertTrue(btn.isEnabled)
@@ -612,6 +618,9 @@ final class KeyViewFocusRepairTests: XCTestCase {
         XCTAssertTrue(window.makeFirstResponder(focusedButton))
         table.deselectAll(nil)
         manager.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: table))
+        // The selection buttons' `isEnabled` changes reach the loop through the manager's
+        // `WindowFocusManager` coalesced KVO rebuild (#433), on the next main-queue turn.
+        spin(0.05)
 
         XCTAssertFalse(focusedButton.isEnabled)
         let rescued = try XCTUnwrap(KeyViewLoopCoordinator.resolvedFocusedView(in: window))

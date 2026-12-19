@@ -1645,7 +1645,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private func refreshActions() {
         for button in selectionButtons { button.isEnabled = selection != nil }
         copyButton?.isEnabled = !isCopyingSecret && !secretAccessCoordinator.isResolving && selection?.enabled == true
-        rebuildKeyViewLoop()
+        // No explicit rebuild: `focusManager` observes these buttons' `isEnabled` and coalesces
+        // the selection-driven changes into one reactive rebuild (and focus repair).
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) { refreshActions() }
