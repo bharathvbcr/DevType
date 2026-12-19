@@ -759,7 +759,9 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         let editorWindow = makePanelWindow(editor.view)
         DevTypeFocusRing.keyWindowOverride = true
         defer { DevTypeFocusRing.keyWindowOverride = nil }
-        XCTAssertTrue(editorWindow.makeFirstResponder(editor.newTagField))
-        XCTAssertTrue(editor.newTagField.isShowingFocusRing, "SnippetEditorSheet.newTagField must retain a visible focus ring when focused")
+        XCTAssertTrue(editorWindow.makeFirstResponder(editor.tagTokenField))
+        XCTAssertTrue(editor.tagTokenField.isShowingFocusRing, "SnippetEditorSheet.tagTokenField must retain a visible focus ring when focused")
+        XCTAssertTrue(editorWindow.makeFirstResponder(editor.aliasTokenField))
+        XCTAssertTrue(editor.aliasTokenField.isShowingFocusRing, "SnippetEditorSheet.aliasTokenField must retain a visible focus ring when focused")
     }
 }

@@ -164,7 +164,261 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         XCTAssertEqual(conflict?.trigger, ":email")
     }
 
-    func testAliasChipsUseAccessibleActionChipButtonRoleAndSuppressNonColorCheckmark() {
+    private func makeWindowedController(
+        existing: SnippetModel? = nil,
+        groups: [SnippetGroup],
+        announcement: @escaping (String) -> Void = { _ in },
+        onPersist: ((SnippetModel, UUID?) -> Void)? = nil
+    ) -> (NSWindow, SnippetEditorController) {
+        let controller = SnippetEditorController(
+            existing: existing,
+            groups: groups,
+            currentGroupID: groups.first?.id,
+            loc: .shared,
+            announcement: announcement,
+            persist: { snippet, groupID in
+                onPersist?(snippet, groupID)
+                return SnippetEditorPersistenceReceipt(
+                    outcome: .saved,
+                    rollback: { .saved },
+                    finalize: {}
+                )
+            },
+            onDismiss: {}
+        )
+        let window = NSWindow(
+            contentRect: NSRect(
+                x: 0,
+                y: 0,
+                width: SnippetEditorSheet.panelWidth,
+                height: SnippetEditorSheet.panelHeight
+            ),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        // Closed explicitly by each test; ARC owns the window, so close must not also release it.
+        window.isReleasedWhenClosed = false
+        window.contentView = controller.view
+        window.layoutIfNeeded()
+        return (window, controller)
+    }
+
+    func testAliasTokenFieldPreservesCommasAndTagTokenFieldTokenizesCommas() {
+        let group = SnippetGroup(name: "General")
+        let controller = makeController(groups: [group])
+
+        let comma: Unicode.Scalar = ","
+        let newline: Unicode.Scalar = "\n"
+        XCTAssertFalse(
+            controller.aliasTokenField.tokenizingCharacterSet.contains(comma),
+            "Alias NSTokenField must not tokenize commas because literal triggers may contain commas"
+        )
+        XCTAssertTrue(
+            controller.aliasTokenField.tokenizingCharacterSet.contains(newline),
+            "Alias NSTokenField must tokenize Return/newline"
+        )
+        XCTAssertTrue(
+            controller.tagTokenField.tokenizingCharacterSet.contains(comma),
+            "Tag NSTokenField must tokenize commas"
+        )
+        XCTAssertTrue(
+            controller.tagTokenField.tokenizingCharacterSet.contains(newline),
+            "Tag NSTokenField must tokenize Return/newline"
+        )
+
+        let acceptedAlias = controller.tokenField(
+            controller.aliasTokenField,
+            shouldAdd: [":hello,world"],
+            at: 0
+        ) as? [String]
+        XCTAssertEqual(acceptedAlias, [":hello,world"])
+    }
+
+    func testSaveFinalizesUncommittedAliasAndTagTextAndMergesAISuggestions() throws {
+        let target = SnippetModel(
+            title: "Signature",
+            triggerKeyword: ":sig",
+            triggerAliases: [":regards"],
+            replacementText: "Best regards",
+            tags: ["work"]
+        )
+        let group = SnippetGroup(name: "General", snippets: [target])
+        let savedExpectation = expectation(description: "Snippet saved with finalized tokens")
+        var persistedSnippet: SnippetModel?
+        let (window, controller) = makeWindowedController(existing: target, groups: [group]) { snippet, _ in
+            persistedSnippet = snippet
+            savedExpectation.fulfill()
+        }
+        defer { window.close() }
+
+        // Accept an AI tag suggestion chip alongside custom token field tags.
+        controller.applyTagSuggestion(SnippetTagSuggester.Suggestion(tags: ["email"], groupName: nil))
+        let suggestionChip = try XCTUnwrap(controller.suggestionChips.first)
+        suggestionChip.performClick(nil)
+
+        // Type an uncommitted alias without pressing Return, then move focus to tagTokenField.
+        XCTAssertTrue(window.makeFirstResponder(controller.aliasTokenField))
+        let aliasEditor = try XCTUnwrap(controller.aliasTokenField.currentEditor())
+        let aliasInsertLocation = (aliasEditor.string as NSString).length
+        aliasEditor.replaceCharacters(in: NSRange(location: aliasInsertLocation, length: 0), with: ":cheers")
+
+        // Moving focus out of aliasTokenField automatically finalizes ":cheers" into a token.
+        XCTAssertTrue(window.makeFirstResponder(controller.tagTokenField))
+        XCTAssertEqual(controller.currentTriggerAliases, [":regards", ":cheers"])
+
+        // Type uncommitted comma-separated tags without pressing Return, then trigger ⌘Return save.
+        let tagEditor = try XCTUnwrap(controller.tagTokenField.currentEditor())
+        let tagInsertLocation = (tagEditor.string as NSString).length
+        tagEditor.replaceCharacters(
+            in: NSRange(location: tagInsertLocation, length: 0),
+            with: "Urgent, Followup"
+        )
+        controller.saveFromKeyboard()
+
+        wait(for: [savedExpectation], timeout: 2.0)
+        XCTAssertEqual(persistedSnippet?.triggerAliases, [":regards", ":cheers"])
+        XCTAssertEqual(persistedSnippet?.tags, ["work", "urgent", "followup", "email"])
+    }
+
+    func testUncommittedAliasAndTagTextTriggersUnsavedChangesDirtyState() throws {
+        let target = SnippetModel(
+            title: "Signature",
+            triggerKeyword: ":sig",
+            triggerAliases: [":regards"],
+            replacementText: "Best regards",
+            tags: ["work"]
+        )
+        let group = SnippetGroup(name: "General", snippets: [target])
+        let (window, controller) = makeWindowedController(existing: target, groups: [group])
+        defer { window.close() }
+
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        // Typing uncommitted text in aliasTokenField marks the draft dirty immediately.
+        XCTAssertTrue(window.makeFirstResponder(controller.aliasTokenField))
+        let aliasEditor = try XCTUnwrap(controller.aliasTokenField.currentEditor())
+        let aliasEnd = (aliasEditor.string as NSString).length
+        aliasEditor.replaceCharacters(in: NSRange(location: aliasEnd, length: 0), with: ":draft")
+        XCTAssertTrue(controller.hasUnsavedChanges)
+
+        // Deleting the uncommitted alias text restores clean state.
+        aliasEditor.replaceCharacters(
+            in: NSRange(location: aliasEnd, length: (":draft" as NSString).length),
+            with: ""
+        )
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        // Typing uncommitted text in tagTokenField marks the draft dirty immediately.
+        XCTAssertTrue(window.makeFirstResponder(controller.tagTokenField))
+        let tagEditor = try XCTUnwrap(controller.tagTokenField.currentEditor())
+        let tagEnd = (tagEditor.string as NSString).length
+        tagEditor.replaceCharacters(in: NSRange(location: tagEnd, length: 0), with: "pending")
+        XCTAssertTrue(controller.hasUnsavedChanges)
+    }
+
+    func testUncommittedInvalidAliasBlocksSaveWithTriggerRuleError() throws {
+        let other = SnippetModel(
+            title: "Other",
+            triggerKeyword: ":taken",
+            replacementText: "Taken body"
+        )
+        let target = SnippetModel(
+            title: "Signature",
+            triggerKeyword: ":sig",
+            replacementText: "Best regards"
+        )
+        let group = SnippetGroup(name: "General", snippets: [other, target])
+        var didPersist = false
+        let (window, controller) = makeWindowedController(existing: target, groups: [group]) { _, _ in
+            didPersist = true
+        }
+        defer { window.close() }
+
+        XCTAssertTrue(window.makeFirstResponder(controller.aliasTokenField))
+        let aliasEditor = try XCTUnwrap(controller.aliasTokenField.currentEditor())
+        let aliasEnd = (aliasEditor.string as NSString).length
+        aliasEditor.replaceCharacters(in: NSRange(location: aliasEnd, length: 0), with: ":taken")
+
+        controller.saveFromKeyboard()
+
+        XCTAssertFalse(didPersist)
+        XCTAssertEqual(controller.formState.triggerValidation, .duplicate(trigger: ":taken"))
+        XCTAssertFalse(controller.formState.isSaveEnabled)
+        XCTAssertFalse(controller.triggerRuleLabel.stringValue.isEmpty)
+    }
+
+    func testInvalidTagsAreRejectedWithoutDataLossBlockSaveAndAnnounceToVoiceOver() throws {
+        let target = SnippetModel(
+            title: "Signature",
+            triggerKeyword: ":sig",
+            replacementText: "Best regards",
+            tags: ["work"]
+        )
+        let group = SnippetGroup(name: "General", snippets: [target])
+        var announcements: [String] = []
+        var didPersist = false
+        let (window, controller) = makeWindowedController(
+            existing: target,
+            groups: [group],
+            announcement: { announcements.append($0) },
+            onPersist: { _, _ in didPersist = true }
+        )
+        defer { window.close() }
+
+        // Delimiter-bearing tag blocks Save, preserves text in the field editor, and announces rejection.
+        XCTAssertTrue(window.makeFirstResponder(controller.tagTokenField))
+        let tagEditor = try XCTUnwrap(controller.tagTokenField.currentEditor())
+        let tagEnd = (tagEditor.string as NSString).length
+        tagEditor.replaceCharacters(in: NSRange(location: tagEnd, length: 0), with: "billing;urgent")
+
+        controller.saveFromKeyboard()
+
+        XCTAssertFalse(didPersist)
+        XCTAssertEqual(announcements.last, LocalizationManager.shared.s("ax.announce.editor.tagRejected"))
+        XCTAssertTrue(
+            controller.tagTokenField.uncommittedEditorText.contains("billing;urgent"),
+            "Rejected tag text must remain in the field editor for correction"
+        )
+
+        // Overlong tag is likewise rejected without silent data loss.
+        announcements.removeAll()
+        let overlong = String(repeating: "a", count: SnippetTagSuggester.maximumTagLength + 5)
+        tagEditor.replaceCharacters(
+            in: NSRange(location: tagEnd, length: ("billing;urgent" as NSString).length),
+            with: overlong
+        )
+        controller.saveTapped()
+
+        XCTAssertFalse(didPersist)
+        XCTAssertEqual(announcements.last, LocalizationManager.shared.s("ax.announce.editor.tagRejected"))
+        XCTAssertTrue(controller.tagTokenField.uncommittedEditorText.contains(overlong))
+    }
+
+    // MARK: - Tip tests ported onto aliasTokenField (lane A2: #465 replaces the alias chips)
+
+    private func typeUncommitted(_ text: String, into field: GlassTokenField, in window: NSWindow) throws {
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor())
+        let end = (editor.string as NSString).length
+        editor.replaceCharacters(in: NSRange(location: end, length: 0), with: text)
+    }
+
+    private func replaceUncommitted(with text: String, in field: GlassTokenField) throws {
+        let editor = try XCTUnwrap(field.currentEditor())
+        let uncommitted = field.uncommittedEditorText as NSString
+        let full = editor.string as NSString
+        let start = full.length - uncommitted.length
+        editor.replaceCharacters(in: NSRange(location: start, length: uncommitted.length), with: text)
+    }
+
+    private func postAliasTextDidChange(_ controller: SnippetEditorController) {
+        controller.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: controller.aliasTokenField)
+        )
+    }
+
+    func testAliasTokensSeedInOrderWithAccessibleFieldLabelUnderDifferentiateWithoutColor() {
         let target = SnippetModel(
             title: "Signature",
             triggerKeyword: ":sig",
@@ -174,24 +428,14 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         let group = SnippetGroup(name: "General", snippets: [target])
         let controller = makeController(existing: target, groups: [group])
 
-        XCTAssertEqual(controller.aliasChips.count, 2)
+        XCTAssertEqual(controller.currentTriggerAliases, [":regards", ":cheers"])
         ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(differentiateWithoutColor: true))
-
-        for (chip, alias) in zip(controller.aliasChips, [":regards", ":cheers"]) {
-            XCTAssertEqual(chip.title, alias)
-            XCTAssertEqual(chip.accessibilityRole(), .button)
-            XCTAssertNil(chip.accessibilityValue())
-            XCTAssertEqual(
-                chip.accessibilityLabel(),
-                LocalizationManager.shared.s("ax.editor.aliases.remove", alias)
-            )
-            XCTAssertEqual(
-                chip.accessibilityHelp(),
-                LocalizationManager.shared.s("editor.aliases.chip.help")
-            )
-            XCTAssertTrue(chip.isActive)
-            XCTAssertFalse(chip.isShowingNonColorIndicator)
-        }
+        XCTAssertEqual(controller.currentTriggerAliases, [":regards", ":cheers"])
+        XCTAssertEqual(
+            controller.aliasTokenField.accessibilityLabel(),
+            LocalizationManager.shared.s("ax.editor.aliases")
+        )
+        XCTAssertTrue(controller.aliasTokenField.delegate === controller)
     }
 
     func testAliasAddPostsVoiceOverAnnouncementOnlyWhenValid() {
@@ -215,10 +459,8 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
 
         // Valid alias addition posts the localized added confirmation.
         announcements.removeAll()
-        controller.newAliasField.stringValue = ":thanks"
-        controller.newAliasEntered()
+        controller.addTriggerAlias(":thanks")
         XCTAssertEqual(controller.currentTriggerAliases, [":thanks"])
-        XCTAssertTrue(controller.newAliasField.stringValue.isEmpty)
         XCTAssertEqual(
             announcements.last,
             LocalizationManager.shared.s("ax.announce.editor.aliasAdded", ":thanks")
@@ -226,17 +468,16 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
 
         // Conflicting alias suppresses the success announcement so the validation error stands.
         announcements.removeAll()
-        controller.newAliasField.stringValue = ":taken"
-        controller.newAliasEntered()
+        controller.addTriggerAlias(":taken")
         XCTAssertTrue(controller.formState.triggerValidation.isError)
         XCTAssertFalse(
             announcements.contains(LocalizationManager.shared.s("ax.announce.editor.aliasAdded", ":taken"))
         )
 
-        // Empty/whitespace alias posts the rejection announcement.
+        // An empty/whitespace alias token is refused and posts the rejection announcement.
         announcements.removeAll()
-        controller.newAliasField.stringValue = "   "
-        controller.newAliasEntered()
+        let added = controller.tokenField(controller.aliasTokenField, shouldAdd: ["   "], at: 0)
+        XCTAssertTrue(added.isEmpty)
         XCTAssertEqual(
             announcements.last,
             LocalizationManager.shared.s("ax.announce.editor.aliasRejected")
@@ -252,21 +493,22 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         )
         let group = SnippetGroup(name: "General", snippets: [target])
 
-        // 1. Save button path flushes pending alias.
+        // 1. Save button path commits the pending alias.
         let saveExpectation = expectation(description: "Save button persists pending alias")
         var savedFromButton: SnippetModel?
-        let buttonController = makeController(existing: target, groups: [group]) { snippet, _ in
+        let (window, buttonController) = makeWindowedController(existing: target, groups: [group]) { snippet, _ in
             savedFromButton = snippet
             saveExpectation.fulfill()
         }
-        buttonController.newAliasField.stringValue = "  :thanks  "
+        defer { window.close() }
+        try typeUncommitted("  :thanks  ", into: buttonController.aliasTokenField, in: window)
         buttonController.saveTapped()
 
         wait(for: [saveExpectation], timeout: 2.0)
         XCTAssertEqual(savedFromButton?.triggerAliases, [":regards", ":thanks"])
-        XCTAssertTrue(buttonController.newAliasField.stringValue.isEmpty)
+        XCTAssertTrue(buttonController.aliasTokenField.uncommittedEditorText.isEmpty)
 
-        // 2. Command-Return path via EditorKeyablePanel flushes pending alias.
+        // 2. Command-Return path via EditorKeyablePanel commits the pending alias.
         let cmdReturnExpectation = expectation(description: "Command-Return persists pending alias")
         var savedFromShortcut: SnippetModel?
         let panel = EditorKeyablePanel(
@@ -283,20 +525,21 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
             cmdReturnExpectation.fulfill()
         }
         panel.contentView = shortcutController.view
+        panel.layoutIfNeeded()
         panel.saveHandler = { [weak shortcutController] in
             shortcutController?.saveFromKeyboard()
         }
-        shortcutController.newAliasField.stringValue = ":cheers"
+        try typeUncommitted(":cheers", into: shortcutController.aliasTokenField, in: panel)
 
         let cmdReturnEvent = try makeCommandReturnEvent(windowNumber: panel.windowNumber)
         XCTAssertTrue(panel.performKeyEquivalent(with: cmdReturnEvent))
 
         wait(for: [cmdReturnExpectation], timeout: 2.0)
         XCTAssertEqual(savedFromShortcut?.triggerAliases, [":regards", ":cheers"])
-        XCTAssertTrue(shortcutController.newAliasField.stringValue.isEmpty)
+        XCTAssertTrue(shortcutController.aliasTokenField.uncommittedEditorText.isEmpty)
     }
 
-    func testPendingAliasFlushesOnBlurValidatesLiveAndTracksDirtyState() {
+    func testPendingAliasFlushesOnBlurValidatesLiveAndTracksDirtyState() throws {
         let other = SnippetModel(
             title: "Existing",
             triggerKeyword: ":taken",
@@ -309,25 +552,22 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
             replacementText: "Best regards"
         )
         let group = SnippetGroup(name: "General", snippets: [other, target])
-        let controller = makeController(existing: target, groups: [group])
+        let (window, controller) = makeWindowedController(existing: target, groups: [group])
+        defer { window.close() }
 
-        XCTAssertTrue(controller.newAliasField.delegate === controller)
+        XCTAssertTrue(controller.aliasTokenField.delegate === controller)
         XCTAssertFalse(controller.hasUnsavedChanges)
 
-        // Whitespace-only input does not mark dirty or create a chip on blur.
-        controller.newAliasField.stringValue = "   "
+        // Whitespace-only input does not mark dirty or create a token on blur.
+        try typeUncommitted("   ", into: controller.aliasTokenField, in: window)
         XCTAssertFalse(controller.hasUnsavedChanges)
-        controller.newAliasField.delegate?.controlTextDidEndEditing?(
-            Notification(name: NSControl.textDidEndEditingNotification, object: controller.newAliasField)
-        )
+        XCTAssertTrue(window.makeFirstResponder(controller.titleField))
         XCTAssertEqual(controller.currentTriggerAliases, [":regards"])
 
-        // Live edits in newAliasField evaluate conflicts immediately and update triggerRuleLabel and saveButton.
-        controller.newAliasField.stringValue = ":taken"
+        // Live edits evaluate conflicts immediately and update triggerRuleLabel and saveButton.
+        try typeUncommitted(":taken", into: controller.aliasTokenField, in: window)
         XCTAssertTrue(controller.hasUnsavedChanges)
-        controller.newAliasField.delegate?.controlTextDidChange?(
-            Notification(name: NSControl.textDidChangeNotification, object: controller.newAliasField)
-        )
+        postAliasTextDidChange(controller)
         XCTAssertEqual(controller.formState.triggerValidation, .duplicate(trigger: ":taken"))
         XCTAssertFalse(controller.formState.isSaveEnabled)
         XCTAssertEqual(controller.saveButton?.isEnabled, false)
@@ -336,20 +576,16 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
             SnippetEditorTriggerValidation.duplicate(trigger: ":taken").errorMessage(loc: .shared)
         )
 
-        // Fixing the pending alias recovers live validation and blur commits it into a chip.
-        controller.newAliasField.stringValue = ":thanks"
-        controller.newAliasField.delegate?.controlTextDidChange?(
-            Notification(name: NSControl.textDidChangeNotification, object: controller.newAliasField)
-        )
+        // Fixing the pending alias recovers live validation and blur commits it into a token.
+        try replaceUncommitted(with: ":thanks", in: controller.aliasTokenField)
+        postAliasTextDidChange(controller)
         XCTAssertEqual(controller.formState.triggerValidation, .valid)
         XCTAssertTrue(controller.formState.isSaveEnabled)
         XCTAssertEqual(controller.saveButton?.isEnabled, true)
 
-        controller.newAliasField.delegate?.controlTextDidEndEditing?(
-            Notification(name: NSControl.textDidEndEditingNotification, object: controller.newAliasField)
-        )
+        XCTAssertTrue(window.makeFirstResponder(controller.titleField))
         XCTAssertEqual(controller.currentTriggerAliases, [":regards", ":thanks"])
-        XCTAssertTrue(controller.newAliasField.stringValue.isEmpty)
+        XCTAssertTrue(controller.aliasTokenField.uncommittedEditorText.isEmpty)
         XCTAssertTrue(controller.hasUnsavedChanges)
     }
 
@@ -367,105 +603,68 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         )
         let group = SnippetGroup(name: "General", snippets: [other, target])
 
-        // 1. Conflicting alias blocks Save, shows inline error, and announces.
-        var conflictAnnouncements: [String] = []
-        var conflictPersistCount = 0
-        let conflictController = makeController(
-            existing: target,
-            groups: [group],
-            announcement: { conflictAnnouncements.append($0) },
-            onPersist: { _, _ in conflictPersistCount += 1 }
-        )
-        conflictController.newAliasField.stringValue = ":taken"
-        conflictController.saveTapped()
-        XCTAssertEqual(conflictPersistCount, 0)
-        XCTAssertFalse(conflictController.formState.isSaving)
-        XCTAssertEqual(conflictController.formState.triggerValidation, .duplicate(trigger: ":taken"))
-        let expectedDuplicate = try XCTUnwrap(
-            SnippetEditorTriggerValidation.duplicate(trigger: ":taken").errorMessage(loc: .shared)
-        )
-        XCTAssertEqual(conflictController.triggerRuleLabel.stringValue, expectedDuplicate)
-        XCTAssertTrue(conflictAnnouncements.contains(expectedDuplicate))
-
-        // 2. Duplicate of an existing draft alias blocks Save.
-        var dupAnnouncements: [String] = []
-        var dupPersistCount = 0
-        let dupController = makeController(
-            existing: target,
-            groups: [group],
-            announcement: { dupAnnouncements.append($0) },
-            onPersist: { _, _ in dupPersistCount += 1 }
-        )
-        dupController.newAliasField.stringValue = ":regards"
-        dupController.saveTapped()
-        XCTAssertEqual(dupPersistCount, 0)
-        XCTAssertEqual(dupController.formState.triggerValidation, .duplicate(trigger: ":regards"))
-        let expectedSelfDup = try XCTUnwrap(
-            SnippetEditorTriggerValidation.duplicate(trigger: ":regards").errorMessage(loc: .shared)
-        )
-        XCTAssertEqual(dupController.triggerRuleLabel.stringValue, expectedSelfDup)
-        XCTAssertTrue(dupAnnouncements.contains(expectedSelfDup))
-
-        // 3. Overlong pending alias blocks Save.
-        var overlongAnnouncements: [String] = []
-        var overlongPersistCount = 0
-        let overlongController = makeController(
-            existing: target,
-            groups: [group],
-            announcement: { overlongAnnouncements.append($0) },
-            onPersist: { _, _ in overlongPersistCount += 1 }
-        )
-        overlongController.newAliasField.stringValue =
-            ":" + String(repeating: "x", count: AbbreviationMatcher.matchableTriggerLimit)
-        overlongController.saveTapped()
-        XCTAssertEqual(overlongPersistCount, 0)
-        XCTAssertEqual(
-            overlongController.formState.triggerValidation,
-            .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
-        )
-        let expectedOverlong = try XCTUnwrap(
-            SnippetEditorTriggerValidation
-                .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
-                .errorMessage(loc: .shared)
-        )
-        XCTAssertEqual(overlongController.triggerRuleLabel.stringValue, expectedOverlong)
-        XCTAssertTrue(overlongAnnouncements.contains(expectedOverlong))
-
-        // 4. Excess alias past SnippetModel.maxTriggerAliases blocks Save.
-        var excessAnnouncements: [String] = []
-        var excessPersistCount = 0
-        let excessController = makeController(
-            groups: [group],
-            announcement: { excessAnnouncements.append($0) },
-            onPersist: { _, _ in excessPersistCount += 1 }
-        )
-        excessController.triggerField.stringValue = ":base"
-        excessController.replacementView.string = "Body"
-        excessController.triggerDidChange()
-        for index in 1...SnippetModel.maxTriggerAliases {
-            excessController.addTriggerAlias(":a\(index)")
+        func assertPendingAliasBlocksSave(
+            _ pending: String,
+            existing: SnippetModel?,
+            expected: SnippetEditorTriggerValidation,
+            prepare: (SnippetEditorController) -> Void = { _ in },
+            line: UInt = #line
+        ) throws {
+            var announcements: [String] = []
+            var persistCount = 0
+            let (window, controller) = makeWindowedController(
+                existing: existing,
+                groups: [group],
+                announcement: { announcements.append($0) },
+                onPersist: { _, _ in persistCount += 1 }
+            )
+            defer { window.close() }
+            prepare(controller)
+            try typeUncommitted(pending, into: controller.aliasTokenField, in: window)
+            controller.saveTapped()
+            XCTAssertEqual(persistCount, 0, line: line)
+            XCTAssertFalse(controller.formState.isSaving, line: line)
+            XCTAssertEqual(controller.formState.triggerValidation, expected, line: line)
+            let message = try XCTUnwrap(expected.errorMessage(loc: .shared), line: line)
+            XCTAssertEqual(controller.triggerRuleLabel.stringValue, message, line: line)
+            XCTAssertTrue(announcements.contains(message), line: line)
         }
-        excessController.newAliasField.stringValue = ":extra"
-        excessController.saveTapped()
-        XCTAssertEqual(excessPersistCount, 0)
-        XCTAssertEqual(
-            excessController.formState.triggerValidation,
-            .tooManyAliases(limit: SnippetModel.maxTriggerAliases)
+
+        // 1. Conflicting alias blocks Save, shows inline error, and announces.
+        try assertPendingAliasBlocksSave(":taken", existing: target, expected: .duplicate(trigger: ":taken"))
+        // 2. Duplicate of an existing draft alias blocks Save.
+        try assertPendingAliasBlocksSave(":regards", existing: target, expected: .duplicate(trigger: ":regards"))
+        // 3. Overlong pending alias blocks Save.
+        try assertPendingAliasBlocksSave(
+            ":" + String(repeating: "x", count: AbbreviationMatcher.matchableTriggerLimit),
+            existing: target,
+            expected: .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
         )
-        let expectedExcess = try XCTUnwrap(
-            SnippetEditorTriggerValidation
-                .tooManyAliases(limit: SnippetModel.maxTriggerAliases)
-                .errorMessage(loc: .shared)
+        // 4. Excess alias past SnippetModel.maxTriggerAliases blocks Save.
+        try assertPendingAliasBlocksSave(
+            ":extra",
+            existing: nil,
+            expected: .tooManyAliases(limit: SnippetModel.maxTriggerAliases),
+            prepare: { controller in
+                controller.triggerField.stringValue = ":base"
+                controller.replacementView.string = "Body"
+                controller.triggerDidChange()
+                for index in 1...SnippetModel.maxTriggerAliases {
+                    controller.addTriggerAlias(":a\(index)")
+                }
+            }
         )
-        XCTAssertEqual(excessController.triggerRuleLabel.stringValue, expectedExcess)
-        XCTAssertTrue(excessAnnouncements.contains(expectedExcess))
     }
 
+    /// Ported from #445. With the token field, the alias strip is hidden while aliases are
+    /// disallowed, so there is no route to type and blur a pending alias there. What stays
+    /// testable is the user-visible invariant: alias text left in the field neither changes
+    /// validation nor is saved.
     func testPendingAliasIsIgnoredWhenRegexOrParameterizedDisallowsAliases() {
         let group = SnippetGroup(name: "General")
 
-        // 1. Regex mode: pending alias is neither committed on blur nor validated/saved.
-        let regexSaved = expectation(description: "Regex snippet saves without committing pending alias")
+        // 1. Regex mode.
+        let regexSaved = expectation(description: "Regex snippet saves without the leftover alias")
         var savedRegexSnippet: SnippetModel?
         let regexController = makeController(groups: [group]) { snippet, _ in
             savedRegexSnippet = snippet
@@ -474,21 +673,16 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         regexController.triggerField.stringValue = "foo\\d+"
         regexController.replacementView.string = "Matched"
         regexController.chipTapped(regexController.regexChip)
-        regexController.newAliasField.stringValue = ":ignored"
-        regexController.newAliasField.delegate?.controlTextDidChange?(
-            Notification(name: NSControl.textDidChangeNotification, object: regexController.newAliasField)
-        )
-        regexController.newAliasField.delegate?.controlTextDidEndEditing?(
-            Notification(name: NSControl.textDidEndEditingNotification, object: regexController.newAliasField)
-        )
-        XCTAssertTrue(regexController.currentTriggerAliases.isEmpty)
+        XCTAssertEqual(regexController.aliasScrollView?.isHidden, true)
+        regexController.aliasTokenField.objectValue = [":ignored"]
+        regexController.triggerDidChange()
         XCTAssertEqual(regexController.formState.triggerValidation, .valid)
         regexController.saveTapped()
         wait(for: [regexSaved], timeout: 2.0)
         XCTAssertEqual(savedRegexSnippet?.triggerAliases, [])
 
-        // 2. Parameterized trigger: pending alias is neither committed on blur nor validated/saved.
-        let paramSaved = expectation(description: "Parameterized snippet saves without committing pending alias")
+        // 2. Parameterized trigger.
+        let paramSaved = expectation(description: "Parameterized snippet saves without the leftover alias")
         var savedParamSnippet: SnippetModel?
         let paramController = makeController(groups: [group]) { snippet, _ in
             savedParamSnippet = snippet
@@ -498,11 +692,9 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         paramController.triggerField.stringValue = ":pr{num:digits}"
         paramController.replacementView.string = "PR {{num}}"
         paramController.triggerDidChange()
-        paramController.newAliasField.stringValue = ":ignored"
-        paramController.newAliasField.delegate?.controlTextDidEndEditing?(
-            Notification(name: NSControl.textDidEndEditingNotification, object: paramController.newAliasField)
-        )
-        XCTAssertTrue(paramController.currentTriggerAliases.isEmpty)
+        XCTAssertEqual(paramController.aliasScrollView?.isHidden, true)
+        paramController.aliasTokenField.objectValue = [":ignored"]
+        paramController.triggerDidChange()
         XCTAssertEqual(paramController.formState.triggerValidation, .valid)
         paramController.saveTapped()
         wait(for: [paramSaved], timeout: 2.0)

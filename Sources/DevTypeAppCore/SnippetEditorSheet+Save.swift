@@ -5,8 +5,15 @@ import UniformTypeIdentifiers
 extension SnippetEditorController {
     @objc func saveTapped() {
         guard !isSaving else { return }
-        flushPendingAliasInput()
-        guard flushPendingTagInput(moveFocusOnRejection: true) else { return }
+        // End field editing before reading token arrays so trailing text in either
+        // `NSTokenField` finalizes on Save button click and ⌘Return alike.
+        if let window = view.window,
+           let editor = window.firstResponder as? NSTextView,
+           editor.isFieldEditor {
+            guard window.makeFirstResponder(nil) else { return }
+        }
+        finalizeAliasTokensForSave()
+        guard finalizeAndValidateTagsForSave() else { return }
         let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
         let replacement = replacementView.string
         let aiTransformKind = selectedAITransformKind

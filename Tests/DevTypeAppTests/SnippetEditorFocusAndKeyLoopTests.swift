@@ -65,6 +65,18 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         return (panel, controller)
     }
 
+    private func typeUncommitted(_ text: String, into field: GlassTokenField, in window: NSWindow) throws {
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor())
+        let end = (editor.string as NSString).length
+        editor.replaceCharacters(in: NSRange(location: end, length: 0), with: text)
+    }
+
+    private func isEditing(_ field: NSTextField, in window: NSWindow) -> Bool {
+        window.firstResponder === field
+            || (window.firstResponder as? NSTextView)?.delegate as? NSTextField === field
+    }
+
     private func walkLoop(from start: NSView, limit: Int = 64) -> [NSView] {
         var visited: [NSView] = []
         var current: NSView? = start
@@ -396,8 +408,9 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertFalse(plainLoop.contains(where: { $0 === controller.markdownPreviewToggle }))
         XCTAssertFalse(plainLoop.contains(where: { $0 === controller.propagateCaseChip }))
         XCTAssertFalse(plainLoop.contains(where: { $0 === controller.removeImageButton }))
+        XCTAssertTrue(plainLoop.contains(where: { $0 === controller.aliasTokenField }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.appScopeChip }))
-        XCTAssertTrue(plainLoop.contains(where: { $0 === controller.newTagField }))
+        XCTAssertTrue(plainLoop.contains(where: { $0 === controller.tagTokenField }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.macroButton }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.fillInButton }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.imageButton }))
@@ -430,21 +443,17 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertFalse(previewLoop.contains(where: { $0 === controller.replacementView }))
         XCTAssertTrue(previewLoop.contains(where: { $0 === controller.markdownPreviewView }))
 
-        // Dynamic tags: hand-typed tag + AI tag suggestions enter in reading order before newTagField.
-        controller.newTagField.stringValue = "urgent"
-        controller.newTagEntered()
-        XCTAssertEqual(controller.existingTagChips.count, 1)
-        let typedChip = controller.existingTagChips[0]
+        // Dynamic tags: hand-typed tag token + AI tag suggestions enter in reading order before tagTokenField.
+        XCTAssertTrue(controller.addTag("urgent"))
+        XCTAssertEqual(controller.keptExistingTags, ["urgent"])
 
         controller.applyTagSuggestion(SnippetTagSuggester.Suggestion(tags: ["docs"], groupName: "General"))
         XCTAssertEqual(controller.suggestionChips.count, 2)
         let tagLoop = walkLoop(from: controller.titleField)
         assertClosedLoop(tagLoop)
-        let typedIdx = try XCTUnwrap(tagLoop.firstIndex(where: { $0 === typedChip }))
         let suggestionIdx = try XCTUnwrap(tagLoop.firstIndex(where: { $0 === controller.suggestionChips[0] }))
-        let newTagIdx = try XCTUnwrap(tagLoop.firstIndex(where: { $0 === controller.newTagField }))
-        XCTAssertLessThan(typedIdx, newTagIdx)
-        XCTAssertLessThan(suggestionIdx, newTagIdx)
+        let tagFieldIdx = try XCTUnwrap(tagLoop.firstIndex(where: { $0 === controller.tagTokenField }))
+        XCTAssertLessThan(suggestionIdx, tagFieldIdx)
 
         // Clearing suggestions removes them cleanly from the loop.
         let removedSuggestion = controller.suggestionChips[0]
@@ -815,7 +824,9 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertFalse(removableChip.isShowingNonColorIndicator)
     }
 
-    func testRemovingFocusedAliasChipTransfersFocusPredictablyWithoutStealingPointerFocus() throws {
+    /// Ported onto `aliasTokenField` (#465 replaces alias chips with tokens). The chip-to-chip
+    /// focus-transfer steps have no counterpart: tokens are not separate key views.
+    func testRemovingAliasTokenDoesNotStealFocusFromAnotherField() throws {
         let target = SnippetModel(
             title: "Signature",
             triggerKeyword: ":sig",
@@ -829,32 +840,14 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         // Pointer removal while another field owns focus must not steal focus.
         XCTAssertTrue(panel.makeFirstResponder(controller.titleField))
         controller.addTriggerAlias(":four")
-        XCTAssertEqual(controller.aliasChips.count, 4)
+        XCTAssertEqual(controller.currentTriggerAliases.count, 4)
         controller.removeTriggerAlias(at: 3)
+        XCTAssertEqual(controller.currentTriggerAliases, [":one", ":two", ":three"])
         XCTAssertTrue(ModalSheetKeyboardPolicy.focusedControl(in: panel) === controller.titleField)
 
-        // Removing a focused chip moves focus to the next sibling chip.
-        let firstChip = controller.aliasChips[0]
-        let secondChip = controller.aliasChips[1]
-        XCTAssertTrue(panel.makeFirstResponder(firstChip))
-        XCTAssertTrue(panel.firstResponder === firstChip)
         controller.removeTriggerAlias(at: 0)
-        XCTAssertTrue(panel.firstResponder === secondChip)
-
-        // Removing the last focused chip moves focus to the previous sibling chip.
-        let lastChip = try XCTUnwrap(controller.aliasChips.last)
-        XCTAssertTrue(panel.makeFirstResponder(lastChip))
-        XCTAssertTrue(panel.firstResponder === lastChip)
-        controller.removeTriggerAlias(at: 1)
-        XCTAssertTrue(panel.firstResponder === secondChip)
-
-        // Removing the only remaining focused chip moves focus to newAliasField.
-        controller.removeTriggerAlias(at: 0)
-        XCTAssertTrue(controller.aliasChips.isEmpty)
-        XCTAssertTrue(
-            ModalSheetKeyboardPolicy.focusedControl(in: panel) === controller.newAliasField ||
-                panel.firstResponder === controller.newAliasField
-        )
+        XCTAssertEqual(controller.currentTriggerAliases, [":two", ":three"])
+        XCTAssertTrue(ModalSheetKeyboardPolicy.focusedControl(in: panel) === controller.titleField)
     }
 
     func testConflictResolverKeyLoopIncludesRowActionsInlineRenameAndBusyGuard() throws {
@@ -1081,26 +1074,22 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.layoutIfNeeded()
 
-        XCTAssertTrue(controller.newTagField.delegate === controller)
+        XCTAssertTrue(controller.tagTokenField.delegate === controller)
         XCTAssertFalse(controller.hasUnsavedChanges)
 
-        // Whitespace-only text does not mark dirty or create a chip on blur.
-        controller.newTagField.stringValue = "   "
+        // Whitespace-only text does not mark dirty or create a tag on blur.
+        try typeUncommitted("   ", into: controller.tagTokenField, in: panel)
         XCTAssertFalse(controller.hasUnsavedChanges)
-        controller.newTagField.delegate?.controlTextDidEndEditing?(
-            Notification(name: NSControl.textDidEndEditingNotification, object: controller.newTagField)
-        )
+        XCTAssertTrue(panel.makeFirstResponder(controller.titleField))
         XCTAssertEqual(controller.keptExistingTags, ["work"])
         XCTAssertTrue(announcements.isEmpty)
 
-        // Typing a valid tag marks dirty; blurring commits it into a ToggleChip and clears the field.
-        controller.newTagField.stringValue = "Urgent"
+        // Typing a valid tag marks dirty; blurring commits it as a token and clears the editor text.
+        try typeUncommitted("Urgent", into: controller.tagTokenField, in: panel)
         XCTAssertTrue(controller.hasUnsavedChanges)
-        controller.newTagField.delegate?.controlTextDidEndEditing?(
-            Notification(name: NSControl.textDidEndEditingNotification, object: controller.newTagField)
-        )
+        XCTAssertTrue(panel.makeFirstResponder(controller.titleField))
         XCTAssertEqual(controller.keptExistingTags, ["work", "urgent"])
-        XCTAssertTrue(controller.newTagField.stringValue.isEmpty)
+        XCTAssertTrue(controller.tagTokenField.uncommittedEditorText.isEmpty)
         XCTAssertTrue(announcements.isEmpty)
 
         let loop = walkLoop(from: controller.titleField)
@@ -1108,13 +1097,11 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertEqual(panel.frame.width, SnippetEditorSheet.panelWidth, accuracy: 0.5)
         XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight, accuracy: 0.5)
 
-        // Exact duplicate of an already kept tag is a no-op that clears newTagField on blur.
-        controller.newTagField.stringValue = "WORK"
-        controller.newTagField.delegate?.controlTextDidEndEditing?(
-            Notification(name: NSControl.textDidEndEditingNotification, object: controller.newTagField)
-        )
+        // Exact duplicate of an already kept tag is a no-op that clears the editor text on blur.
+        try typeUncommitted("WORK", into: controller.tagTokenField, in: panel)
+        XCTAssertTrue(panel.makeFirstResponder(controller.titleField))
         XCTAssertEqual(controller.keptExistingTags, ["work", "urgent"])
-        XCTAssertTrue(controller.newTagField.stringValue.isEmpty)
+        XCTAssertTrue(controller.tagTokenField.uncommittedEditorText.isEmpty)
         XCTAssertTrue(announcements.isEmpty)
     }
 
@@ -1124,6 +1111,8 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         // 1. Save button path.
         let saveButtonExpectation = expectation(description: "Save button persists pending tag")
         var persistedFromButton: SnippetModel?
+        let buttonPanel = makePanel()
+        defer { buttonPanel.close() }
         let buttonController = SnippetEditorController(
             existing: nil,
             groups: [group],
@@ -1137,16 +1126,17 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
             },
             onDismiss: {}
         )
-        _ = buttonController.view
+        buttonPanel.contentView = buttonController.view
+        buttonPanel.layoutIfNeeded()
         buttonController.triggerField.stringValue = ":tagbtn"
         buttonController.replacementView.string = "Hello"
         buttonController.triggerDidChange()
-        buttonController.newTagField.stringValue = "release"
+        try typeUncommitted("release", into: buttonController.tagTokenField, in: buttonPanel)
         buttonController.saveTapped()
 
         wait(for: [saveButtonExpectation], timeout: 2.0)
         XCTAssertEqual(persistedFromButton?.tags, ["release"])
-        XCTAssertTrue(buttonController.newTagField.stringValue.isEmpty)
+        XCTAssertTrue(buttonController.tagTokenField.uncommittedEditorText.isEmpty)
 
         // 2. Command-Return path via EditorKeyablePanel.
         let cmdReturnExpectation = expectation(description: "Command-Return persists pending tag")
@@ -1174,13 +1164,14 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
             onDismiss: {}
         )
         panel.contentView = shortcutController.view
+        panel.layoutIfNeeded()
         panel.saveHandler = { [weak shortcutController] in
             shortcutController?.saveFromKeyboard()
         }
         shortcutController.triggerField.stringValue = ":tagcmd"
         shortcutController.replacementView.string = "World"
         shortcutController.triggerDidChange()
-        shortcutController.newTagField.stringValue = "shortcuts"
+        try typeUncommitted("shortcuts", into: shortcutController.tagTokenField, in: panel)
 
         let cmdReturnEvent = try XCTUnwrap(
             NSEvent.keyEvent(
@@ -1200,10 +1191,13 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
 
         wait(for: [cmdReturnExpectation], timeout: 2.0)
         XCTAssertEqual(persistedFromShortcut?.tags, ["shortcuts"])
-        XCTAssertTrue(shortcutController.newTagField.stringValue.isEmpty)
+        XCTAssertTrue(shortcutController.tagTokenField.uncommittedEditorText.isEmpty)
     }
 
-    func testInvalidPendingTagBlocksSaveKeepsTextFocusesFieldAndAnnouncesRejection() {
+    /// Ported onto `tagTokenField`. Comma now tokenizes tags (#465), so the delimiter-bearing case
+    /// uses `;`. Pending text only exists while the field is being edited, so "Save moves focus
+    /// back to the field" becomes "Save keeps focus in the field".
+    func testInvalidPendingTagBlocksSaveKeepsTextFocusesFieldAndAnnouncesRejection() throws {
         let existing = SnippetModel(
             title: "Greeting",
             triggerKeyword: ":hi",
@@ -1231,38 +1225,37 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         panel.dtLockContentSize(NSSize(width: SnippetEditorSheet.panelWidth, height: SnippetEditorSheet.panelHeight))
         controller.rebuildKeyViewLoop(in: panel)
 
-        // Move focus elsewhere so we can verify Save moves focus back to newTagField.
-        XCTAssertTrue(panel.makeFirstResponder(controller.titleField))
-
-        // Delimiter-bearing pending tag blocks Save, keeps text, focuses newTagField, and announces rejection.
-        controller.newTagField.stringValue = "bad,tag"
+        // Delimiter-bearing pending tag blocks Save, keeps text, keeps focus, and announces rejection.
+        try typeUncommitted("bad;tag", into: controller.tagTokenField, in: panel)
         controller.saveTapped()
         XCTAssertEqual(persistCount, 0)
         XCTAssertFalse(controller.formState.isSaving)
-        XCTAssertEqual(controller.newTagField.stringValue, "bad,tag")
+        XCTAssertTrue(controller.tagTokenField.uncommittedEditorText.contains("bad;tag"))
         XCTAssertEqual(announcements.last, loc.s("ax.announce.editor.tagRejected"))
         XCTAssertTrue(
-            panel.firstResponder === controller.newTagField
-                || (panel.firstResponder as? NSTextView)?.delegate as? NSTextField === controller.newTagField,
-            "Invalid pending tag on Save must move focus to newTagField"
+            isEditing(controller.tagTokenField, in: panel),
+            "Invalid pending tag on Save must keep focus in tagTokenField"
         )
 
         // Overlong pending tag also blocks Save, keeps text, and announces rejection.
         announcements.removeAll()
         let overlongTag = String(repeating: "t", count: SnippetTagSuggester.maximumTagLength + 1)
-        controller.newTagField.stringValue = overlongTag
-        XCTAssertTrue(panel.makeFirstResponder(controller.titleField))
+        let editor = try XCTUnwrap(controller.tagTokenField.currentEditor())
+        let pending = controller.tagTokenField.uncommittedEditorText as NSString
+        editor.replaceCharacters(
+            in: NSRange(location: (editor.string as NSString).length - pending.length, length: pending.length),
+            with: overlongTag
+        )
         controller.saveTapped()
         XCTAssertEqual(persistCount, 0)
-        XCTAssertEqual(controller.newTagField.stringValue, overlongTag)
+        XCTAssertTrue(controller.tagTokenField.uncommittedEditorText.contains(overlongTag))
         XCTAssertEqual(announcements.last, loc.s("ax.announce.editor.tagRejected"))
-        XCTAssertTrue(
-            panel.firstResponder === controller.newTagField
-                || (panel.firstResponder as? NSTextView)?.delegate as? NSTextField === controller.newTagField
-        )
+        XCTAssertTrue(isEditing(controller.tagTokenField, in: panel))
 
-        // Exact duplicate of an already kept tag clears newTagField and allows Save.
+        // Exact duplicate of an already kept tag clears the pending text and allows Save.
         let savedExpectation = expectation(description: "Duplicate pending tag does not block save")
+        let dupPanel = makePanel()
+        defer { dupPanel.close() }
         let dupController = SnippetEditorController(
             existing: existing,
             groups: [group],
@@ -1276,10 +1269,11 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
             },
             onDismiss: {}
         )
-        _ = dupController.view
-        dupController.newTagField.stringValue = "work"
+        dupPanel.contentView = dupController.view
+        dupPanel.layoutIfNeeded()
+        try typeUncommitted("work", into: dupController.tagTokenField, in: dupPanel)
         dupController.saveTapped()
         wait(for: [savedExpectation], timeout: 2.0)
-        XCTAssertTrue(dupController.newTagField.stringValue.isEmpty)
+        XCTAssertTrue(dupController.tagTokenField.uncommittedEditorText.isEmpty)
     }
 }

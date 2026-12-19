@@ -1493,8 +1493,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
             onDismiss: {}
         )
         _ = editor.view
-        editor.newTagField.stringValue = "   "
-        editor.newTagEntered()
+        XCTAssertFalse(editor.addTag("   "))
         XCTAssertEqual(editorAnnouncements.last, loc.s("ax.announce.editor.tagRejected"))
 
         // 6. InlineSearchController announces arrow selection.
