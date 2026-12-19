@@ -242,7 +242,7 @@ final class SecretLockStatusButton: NSButton, ThemeReactive {
         path.stroke()
 
         if highlighted {
-            NSColor.black.withAlphaComponent(0.14).setFill()
+            DevTypeTheme.pressedOverlay(0.14).setFill()
             path.fill()
         }
 

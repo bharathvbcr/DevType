@@ -119,6 +119,13 @@ enum DevTypeTheme {
         )
     }
 
+    /// Pressed-state shade drawn over a control: black in both appearances, so a press
+    /// darkens the control the way DevTypeTheme's own capsule buttons do. Use
+    /// `contrastOverlay(_:)` instead for fills that must stay visible in Dark Mode.
+    static func pressedOverlay(_ alpha: CGFloat) -> NSColor {
+        NSColor.black.withAlphaComponent(alpha)
+    }
+
     static let accent = catalogColor("accent")
     static let accentBright = catalogColor("accentBright")
     static let accentDeep = catalogColor("accentDeep")
