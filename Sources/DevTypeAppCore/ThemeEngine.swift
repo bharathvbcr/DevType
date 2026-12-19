@@ -466,20 +466,17 @@ class ThemedTextView: NSTextView, ThemeReactive {
     private var fontWeight: NSFont.Weight = .regular
     private var fontFamily: DevTypeFontFamily = .system
 
-    override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
-        super.init(frame: frameRect, textContainer: container)
-        ThemeEngine.shared.register(self)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
+    // No designated initializer is overridden: Swift then inherits NSTextView's convenience
+    // `init(frame:)`, which builds the text system. Overriding `init(frame:textContainer:)`
+    // hides it ("missing argument for parameter 'textContainer'"), so registration with
+    // `ThemeEngine` happens here instead.
     convenience init(
         style: DevTypeTextStyle = .body,
         weight: NSFont.Weight = .regular,
         family: DevTypeFontFamily = .system
     ) {
         self.init(frame: .zero)
+        ThemeEngine.shared.register(self)
         setTextStyle(style, weight: weight, family: family)
     }
 
