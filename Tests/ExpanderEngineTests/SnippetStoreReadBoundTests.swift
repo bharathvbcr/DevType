@@ -109,6 +109,38 @@ final class SnippetStoreReadBoundTests: XCTestCase {
         XCTAssertEqual(head, prefix, "live snippets.json was replaced")
     }
 
+    /// Conflict discovery (git markers), backups, restore, snapshots and conflict adoption read
+    /// through `LibraryConflictRecovery.boundedRead`. An over-bound file must be refused by its
+    /// size, not after 64 MiB of it has been read.
+    func testConflictRecoveryBoundedReadRefusesAnOversizedFileWithoutReadingIt() throws {
+        let scratch = try Scratch()
+        defer { scratch.cleanup() }
+        let ceiling = LibraryConflictRecovery.maximumCandidateBytes
+        try Data("<<<<<<< ours\n".utf8).write(to: scratch.library)
+        let fd = open(scratch.library.path, O_RDWR)
+        XCTAssertGreaterThanOrEqual(fd, 0, "open errno \(errno)")
+        XCTAssertEqual(ftruncate(fd, off_t(ceiling) + 1), 0, "ftruncate errno \(errno)")
+        close(fd)
+
+        let faultsBefore = minorFaultBytes()
+        XCTAssertThrowsError(try LibraryConflictRecovery.boundedRead(scratch.library)) { error in
+            guard case LibraryConflictRecovery.Failure.oversizedCandidate? = error as? LibraryConflictRecovery.Failure else {
+                return XCTFail("expected oversizedCandidate, got \(error)")
+            }
+        }
+        XCTAssertFalse(SnippetStore.hasGitConflictMarkers(at: scratch.library))
+        let faulted = minorFaultBytes() &- faultsBefore
+        XCTAssertLessThan(
+            faulted, UInt64(ceiling) / 2,
+            "refusing a \(ceiling + 1)-byte sparse file faulted \(faulted) bytes"
+        )
+        // A file under the bound still reads whole.
+        let small = Data("<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n".utf8)
+        try small.write(to: scratch.library)
+        XCTAssertEqual(try LibraryConflictRecovery.boundedRead(scratch.library), small)
+        XCTAssertTrue(SnippetStore.hasGitConflictMarkers(at: scratch.library))
+    }
+
     func testNonJSONUnderCeilingWritesExactlyOneCorruptedCopy() throws {
         let scratch = try Scratch()
         defer { scratch.cleanup() }
