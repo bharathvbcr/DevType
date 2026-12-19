@@ -624,7 +624,7 @@
 "conflict.resolver.badge.alias" = "エイリアス";
 "conflict.resolver.ax.table" = "トリガーの競合";
 "conflict.resolver.ax.item" = "%@、%@、トリガー %@、グループ %@";
-"conflict.resolver.ax.itemAlias" = "%@、%@、エイリアス %@、グループ %@";
+"conflict.resolver.ax.item.alias" = "%@、%@、エイリアス %@、グループ %@";
 "conflict.resolver.ax.winner" = "優先される項目";
 "conflict.resolver.ax.updated.other" = "競合リストを更新しました。残り %1$d 件の競合（対象スニペット %2$d 件）。";
 "conflict.resolver.ax.resolvedAll" = "すべてのトリガー競合が解決されました。";
@@ -637,7 +637,7 @@
 "conflict.resolver.ax.saveRenameAlias" = "%@ の変更後のエイリアスを保存";
 "conflict.resolver.ax.cancelRename" = "%@ のトリガー名変更をキャンセル";
 "conflict.resolver.ax.cancelRenameAlias" = "%@ のエイリアス名変更をキャンセル";
-"conflict.resolver.ax.removeAlias" = "%@ のエイリアスを削除";
+"conflict.resolver.ax.removeAlias" = "%@ からエイリアスを削除";
 "conflict.resolver.ax.disable" = "%@ を無効化";
 "conflict.resolver.ax.delete" = "%@ を削除";
 "conflict.issue.empty" = "使用不可: 空のトリガー";

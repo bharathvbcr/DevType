@@ -649,7 +649,7 @@
 "conflict.resolver.badge.alias" = "Alias";
 "conflict.resolver.ax.table" = "Trigger conflicts";
 "conflict.resolver.ax.item" = "%@, %@, trigger %@, group %@";
-"conflict.resolver.ax.itemAlias" = "%@, %@, alias %@, group %@";
+"conflict.resolver.ax.item.alias" = "%@, %@, alias %@, group %@";
 "conflict.resolver.ax.winner" = "Active winner";
 "conflict.resolver.ax.updated.one" = "Conflict list updated. %1$d conflict remaining across %2$d snippets.";
 "conflict.resolver.ax.updated.other" = "Conflict list updated. %1$d conflicts remaining across %2$d snippets.";
@@ -663,7 +663,7 @@
 "conflict.resolver.ax.saveRenameAlias" = "Save renamed alias for %@";
 "conflict.resolver.ax.cancelRename" = "Cancel renaming trigger for %@";
 "conflict.resolver.ax.cancelRenameAlias" = "Cancel renaming alias for %@";
-"conflict.resolver.ax.removeAlias" = "Remove alias for %@";
+"conflict.resolver.ax.removeAlias" = "Remove alias from %@";
 "conflict.resolver.ax.disable" = "Disable %@";
 "conflict.resolver.ax.delete" = "Delete %@";
 "conflict.issue.empty" = "Unusable: Empty Trigger";
