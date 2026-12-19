@@ -123,7 +123,8 @@
 "alert.openAtLogin.title" = "ログイン時に開く";
 "alert.openAtLogin.message" = "ログイン項目を更新できませんでした: %@\n\nログイン時に開くにはパッケージ化された DevType.app が必要です。";
 "alert.secureInput.title" = "セキュア入力の診断";
-"alert.secureInput.enabled" = "現在 macOS のセキュア入力が有効です。ロックが解除されるまで展開は停止します。\n\nmacOS 27 以降ではセキュア入力の PID を取得する非公開 API が削除されたため、どのプロセスがロックしているかは特定できません。\n\n最前面のアプリ（参考情報 — ロック保持者ではありません）:\n• 名前: %@\n• PID: %@\n• パス: %@\n\nパスワードやセキュアフィールドから離れるとロックが解除されます。";
+"alert.secureInput.enabledWithHolder" = "現在 macOS のセキュア入力が有効です。ロックが解除されるまで展開は停止します。\n\nセキュア入力を保持しているプロセス:\n• 名前: %@\n• PID: %@\n• パス: %@\n\nこのプロセスのパスワードまたはセキュア入力フィールドから離れるか、セキュア入力が解除されない場合はプロセスを終了して再起動してください。";
+"alert.secureInput.enabled" = "現在 macOS のセキュア入力が有効です。ロックが解除されるまで展開は停止します。\n\nmacOS からセキュア入力を保持しているプロセスが報告されませんでした。\n\n最前面のアプリ（参考情報 — ロック保持者とは限りません）:\n• 名前: %@\n• PID: %@\n• パス: %@\n\nパスワードやセキュアフィールドから離れるとロックが解除されます。";
 "alert.secureInput.disabled" = "セキュア入力は無効です。展開は正常に動作しています。";
 "alert.secureInput.unknown" = "不明";
 "alert.muteFrontmost.failed.title" = "最前面のアプリをミュート";
