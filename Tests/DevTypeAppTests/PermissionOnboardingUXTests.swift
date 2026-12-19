@@ -1497,8 +1497,8 @@ final class PermissionOnboardingUXTests: XCTestCase {
         engine.isEnabled = true
 
         let home = HomeViewController(
-            engine: engine,
             defaults: defaults,
+            engine: engine,
             permissionSnapshotProvider: { missingSnapshot },
             isTapRunningProvider: { false },
             openOnboarding: { onboardingCalls += 1 },
