@@ -518,4 +518,193 @@ final class InjectionPolicyRoutingTests: XCTestCase {
         XCTAssertNotNil(harness.board.data(forType: .rtf))
         XCTAssertNotNil(harness.board.data(forType: .html))
     }
+
+    // MARK: - Unified deliveryRoute planning and secure paste parity
+
+    func testUnifiedDeliveryRouteMatchesStandardWhenNotUnderSecureInputAndForcesClipboardUnderSecureInput() {
+        let cursor = "com.todesktop.230313mzl4w4u92"
+        let vscode = "com.microsoft.VSCode"
+        let notes = "com.apple.Notes"
+        let terminal = "com.googlecode.iterm2"
+
+        let matrix: [(bundleID: String?, text: String, shellLike: Bool, isRichPaste: Bool, policy: InjectionBackendMode, expected: InjectionPlanner.AfterEraseInsert)] = [
+            (cursor, "hello", false, false, .auto, .unicode),
+            (vscode, "fn()", false, false, .auto, .unicode),
+            (notes, "hello", false, false, .auto, .clipboard),
+            (notes, "hello", false, false, .unicode, .unicode),
+            (cursor, "hello", false, false, .clipboard, .clipboard),
+            (terminal, "ls\n", true, false, .auto, .clipboard),
+            (terminal, "ls\n", true, false, .unicode, .unicode),
+            (cursor, "rich", false, true, .auto, .clipboard),
+            (notes, "rich", false, true, .unicode, .clipboard),
+            (cursor, "a\u{0008}", false, false, .auto, .clipboard),
+            (notes, "a\u{0008}", false, false, .unicode, .clipboard)
+        ]
+
+        for entry in matrix {
+            let standard = InjectionPlanner.insertAfterErase(
+                bundleID: entry.bundleID,
+                text: entry.text,
+                shellLike: entry.shellLike,
+                isRichPaste: entry.isRichPaste,
+                policy: entry.policy
+            )
+            let unified = InjectionPlanner.deliveryRoute(
+                bundleID: entry.bundleID,
+                text: entry.text,
+                shellLike: entry.shellLike,
+                isRichPaste: entry.isRichPaste,
+                underSecureInput: false,
+                policy: entry.policy
+            )
+            XCTAssertEqual(standard, entry.expected)
+            XCTAssertEqual(unified.backend, standard)
+            XCTAssertTrue(unified.allowsCursorPlacement)
+
+            let underSI = InjectionPlanner.deliveryRoute(
+                bundleID: entry.bundleID,
+                text: entry.text,
+                shellLike: entry.shellLike,
+                isRichPaste: entry.isRichPaste,
+                underSecureInput: true,
+                policy: entry.policy
+            )
+            XCTAssertEqual(
+                underSI,
+                InjectionPlanner.DeliveryRoute(backend: .clipboard, allowsCursorPlacement: false),
+                "Secure Input must force clipboard paste and disable cursor placement"
+            )
+        }
+
+        XCTAssertEqual(
+            InjectionPlanner.deliveryRoute(bundleID: cursor, text: "", underSecureInput: false, policy: .unicode),
+            InjectionPlanner.DeliveryRoute(backend: .nothing, allowsCursorPlacement: false)
+        )
+        XCTAssertEqual(
+            InjectionPlanner.deliveryRoute(bundleID: cursor, text: "", underSecureInput: true, policy: .unicode),
+            InjectionPlanner.DeliveryRoute(backend: .nothing, allowsCursorPlacement: false)
+        )
+    }
+
+    func testSecureClipboardPasteHonorsSwallowsSyntheticPasteAndPreResolvedCursorOffset() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let harness = try InjectionHarness(policyStore: store)
+        harness.frontmostBundleID = "com.todesktop.230313mzl4w4u92"
+        harness.landUnicodeKeys = true
+        harness.seed("")
+        harness.seedUserClipboard("keep-user-clipboard")
+
+        let snippet = SnippetModel(title: "IDE Wrapper", triggerKeyword: "", replacementText: "<div>{{cursor}}</div>")
+        var outcome: PermissionCoordinator.InjectOutcome?
+        var finished = false
+        harness.pipeline.inject(
+            snippet: snippet,
+            triggerLength: 0,
+            swallowed: .notSwallowed,
+            erasePlan: .empty,
+            preResolvedText: "<div></div>",
+            preResolvedCursorOffset: 5,
+            secureClipboardPaste: true,
+            targetFocus: .resolved(harness.field),
+            completion: {
+                outcome = $0
+                finished = true
+            }
+        )
+        harness.pump(in: self, timeout: 10, "secure paste in Cursor uses unicode and cursor offset") { finished }
+
+        XCTAssertEqual(outcome, .postedUnverified)
+        XCTAssertEqual(harness.chords, 0, "Cursor swallows synthetic Cmd+V and must take the Unicode path")
+        XCTAssertEqual(harness.page.value(of: harness.field), "<div></div>")
+        XCTAssertEqual(
+            harness.log.filter { $0 == .key(kVK_LeftArrow) }.count,
+            6,
+            "preResolvedCursorOffset (5) must move left past '</div>' (6 chars)"
+        )
+        XCTAssertEqual(harness.board.string(forType: .string), "keep-user-clipboard")
+    }
+
+    func testSecureClipboardPasteHonorsPerAppUnicodePolicyAndCursorOffset() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let harness = try InjectionHarness(policyStore: store)
+        let bundleID = try XCTUnwrap(harness.frontmostBundleID)
+        store.setPolicy(AppInjectionPolicy(backend: .unicode), for: bundleID)
+        harness.landUnicodeKeys = true
+        harness.seed("")
+        harness.seedUserClipboard("keep-user-clipboard")
+
+        let snippet = SnippetModel(title: "Unicode Policy", triggerKeyword: "", replacementText: "hello {{cursor}}world")
+        var outcome: PermissionCoordinator.InjectOutcome?
+        var finished = false
+        harness.pipeline.injectSecureClipboardPasteOnMain(
+            snippet: snippet,
+            clipboardOverride: nil,
+            swallowed: .notSwallowed,
+            preResolvedText: "hello world",
+            preResolvedCursorOffset: 6,
+            trailingKeys: [],
+            snippetLookup: nil,
+            focus: .resolved(harness.field),
+            replacesSelection: false,
+            shouldContinue: { true },
+            operationIsCurrent: { true },
+            completion: {
+                outcome = $0
+                finished = true
+            }
+        )
+        harness.pump(in: self, timeout: 10, "secure paste honors per-app .unicode policy") { finished }
+
+        XCTAssertEqual(outcome, .postedUnverified)
+        XCTAssertEqual(harness.chords, 0, "explicit .unicode policy must bypass clipboard paste")
+        XCTAssertEqual(harness.page.value(of: harness.field), "hello world")
+        XCTAssertEqual(
+            harness.log.filter { $0 == .key(kVK_LeftArrow) }.count,
+            5,
+            "preResolvedCursorOffset (6) must move left past 'world' (5 chars)"
+        )
+        XCTAssertEqual(harness.board.string(forType: .string), "keep-user-clipboard")
+    }
+
+    func testSecureClipboardPasteForcesClipboardAndSkipsCursorUnderSecureInput() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let harness = try InjectionHarness(secureInput: true, policyStore: store)
+        harness.frontmostBundleID = "com.todesktop.230313mzl4w4u92"
+        store.setPolicy(AppInjectionPolicy(backend: .unicode), for: "com.todesktop.230313mzl4w4u92")
+        harness.landUnicodeKeys = true
+        harness.seed("")
+        harness.seedUserClipboard("keep-user-clipboard")
+
+        let snippet = SnippetModel(title: "Secret", triggerKeyword: "", replacementText: "s3cr3t")
+        var finished = false
+        harness.pipeline.injectSecureClipboardPasteOnMain(
+            snippet: snippet,
+            clipboardOverride: nil,
+            swallowed: .notSwallowed,
+            preResolvedText: "s3cr3t",
+            preResolvedCursorOffset: 2,
+            trailingKeys: [],
+            snippetLookup: nil,
+            focus: .resolved(harness.field),
+            replacesSelection: false,
+            shouldContinue: { true },
+            operationIsCurrent: { true },
+            completion: { _ in finished = true }
+        )
+        harness.pump(in: self, timeout: 10, "secure paste under Secure Input forces clipboard") { finished }
+
+        XCTAssertEqual(harness.chords, 1, "Secure Input must force clipboard paste even in Cursor with .unicode policy")
+        XCTAssertEqual(
+            harness.log.filter { $0 == .key(kVK_LeftArrow) }.count,
+            0,
+            "Secure Input must not post synthetic cursor arrow keys"
+        )
+        XCTAssertEqual(harness.page.value(of: harness.field), "s3cr3t")
+    }
 }

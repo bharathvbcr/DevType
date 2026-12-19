@@ -100,10 +100,73 @@ extension InjectionPlanner {
     }
 
     /// How to put `text` into the field once the trigger is gone.
-    public enum AfterEraseInsert: Equatable {
+    public enum AfterEraseInsert: Equatable, Sendable {
         case nothing
         case unicode
         case clipboard
+    }
+
+    /// Unified delivery-route decision shared by standard expansions and the secure clipboard
+    /// paste path (Inline Search, AI replacement, hotkeys, secrets).
+    public struct DeliveryRoute: Equatable, Sendable {
+        public let backend: AfterEraseInsert
+        public let allowsCursorPlacement: Bool
+
+        public init(backend: AfterEraseInsert, allowsCursorPlacement: Bool) {
+            self.backend = backend
+            self.allowsCursorPlacement = allowsCursorPlacement
+        }
+    }
+
+    /// Single source of truth for choosing between `.nothing`, `.unicode`, and `.clipboard`,
+    /// along with whether post-insertion caret placement (`{{cursor}}`) is permitted.
+    ///
+    /// When `underSecureInput` is true, always chooses `.clipboard` and disables cursor placement
+    /// so password fields keep the extended pasteboard hold window and never receive synthetic
+    /// Unicode keystrokes or arrow keys.
+    public static func deliveryRoute(
+        bundleID: String?,
+        text: String,
+        shellLike: Bool = false,
+        isRichPaste: Bool = false,
+        underSecureInput: Bool = false,
+        policy: InjectionBackendMode = .auto
+    ) -> DeliveryRoute {
+        if text.isEmpty {
+            return DeliveryRoute(backend: .nothing, allowsCursorPlacement: false)
+        }
+        if underSecureInput {
+            return DeliveryRoute(backend: .clipboard, allowsCursorPlacement: false)
+        }
+        // Rich content (RTF, HTML, images) exists only on the pasteboard. Typing it as Unicode
+        // would drop the formatting and lose an image-only snippet entirely, so a rich paste
+        // takes the clipboard under every policy.
+        if isRichPaste {
+            return DeliveryRoute(backend: .clipboard, allowsCursorPlacement: true)
+        }
+        let backend: AfterEraseInsert
+        switch policy {
+        case .unicode:
+            // Keep the control-scalar safety gate: unsafe scalars still fall back to clipboard.
+            backend = HIDKeyPoster.unicodeInsertEvents(for: text) != nil ? .unicode : .clipboard
+        case .clipboard:
+            backend = .clipboard
+        case .auto:
+            // A terminal accepts ⌘V. A typed newline is not the Return key, so it would not
+            // submit a command and may not break the line in the pty.
+            if shellLike {
+                backend = .clipboard
+            } else {
+                let id = bundleID ?? ""
+                if AXWriteCapabilityStore.swallowsSyntheticPaste(bundleID: id),
+                   HIDKeyPoster.unicodeInsertEvents(for: text) != nil {
+                    backend = .unicode
+                } else {
+                    backend = .clipboard
+                }
+            }
+        }
+        return DeliveryRoute(backend: backend, allowsCursorPlacement: true)
     }
 
     public static func insertAfterErase(
@@ -113,28 +176,14 @@ extension InjectionPlanner {
         isRichPaste: Bool = false,
         policy: InjectionBackendMode = .auto
     ) -> AfterEraseInsert {
-        if text.isEmpty { return .nothing }
-        // Rich content (RTF, HTML, images) exists only on the pasteboard. Typing it as Unicode
-        // would drop the formatting and lose an image-only snippet entirely, so a rich paste
-        // takes the clipboard under every policy.
-        if isRichPaste { return .clipboard }
-        switch policy {
-        case .unicode:
-            // Keep the control-scalar safety gate: unsafe scalars still fall back to clipboard.
-            return HIDKeyPoster.unicodeInsertEvents(for: text) != nil ? .unicode : .clipboard
-        case .clipboard:
-            return .clipboard
-        case .auto:
-            // A terminal accepts ⌘V. A typed newline is not the Return key, so it would not
-            // submit a command and may not break the line in the pty.
-            if shellLike { return .clipboard }
-            let id = bundleID ?? ""
-            if AXWriteCapabilityStore.swallowsSyntheticPaste(bundleID: id),
-               HIDKeyPoster.unicodeInsertEvents(for: text) != nil {
-                return .unicode
-            }
-            return .clipboard
-        }
+        deliveryRoute(
+            bundleID: bundleID,
+            text: text,
+            shellLike: shellLike,
+            isRichPaste: isRichPaste,
+            underSecureInput: false,
+            policy: policy
+        ).backend
     }
 
     /// Whether this inject may touch the field through AX (range replace, then direct set) before
