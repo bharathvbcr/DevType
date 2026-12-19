@@ -1328,7 +1328,8 @@ extension SnippetStore {
                 : nil
             if let existingSnippetsURL, fm.fileExists(atPath: existingSnippetsURL.path) {
                 do {
-                    let onDisk = try? Data(contentsOf: existingSnippetsURL)
+                    // Bounded: an over-bound file is preserved by link, not read whole.
+                    let onDisk = try? Self.uncoordinatedBoundedRead(at: existingSnippetsURL)
                     let preserved = try self.backups.preserve(
                         fileAt: existingSnippetsURL,
                         bytes: onDisk,

@@ -97,7 +97,9 @@ extension SnippetStore {
         ) { actualURL in
             let fm = FileManager.default
             let exists = fm.fileExists(atPath: actualURL.path)
-            let onDisk = exists ? try? Data(contentsOf: actualURL) : nil
+            // Bounded like every library read: a live file over the bound is `.unreadable` here,
+            // as `currentFileDigest` reports it, and is kept by link rather than read into memory.
+            let onDisk = exists ? try? Self.uncoordinatedBoundedRead(at: actualURL) : nil
             if let expectedDigest {
                 let digest: FileDigest = !exists
                     ? .absent
@@ -179,7 +181,7 @@ extension SnippetStore {
     private func backupGuardsNothing(_ backup: URL, live: URL, previous: Data?) -> Bool {
         if backups.sameInode(backup, live) { return true }
         guard let previous else { return false }
-        return (try? Data(contentsOf: live)).map { Self.sha256(of: $0) } == Self.sha256(of: previous)
+        return (try? Self.uncoordinatedBoundedRead(at: live)).map { Self.sha256(of: $0) } == Self.sha256(of: previous)
     }
 
     struct DiskWrite {

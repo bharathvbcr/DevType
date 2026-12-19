@@ -141,6 +141,49 @@ final class SnippetStoreReadBoundTests: XCTestCase {
         XCTAssertTrue(SnippetStore.hasGitConflictMarkers(at: scratch.library))
     }
 
+    /// "Replace with Defaults" over a library refused for its size. The write path compares and
+    /// keeps the file it replaces; it must keep it by link, not by reading it whole into memory
+    /// and writing a 64 MiB copy.
+    func testForcedOverwriteOfAnOversizedLibraryKeepsItWithoutReadingIt() throws {
+        let scratch = try Scratch()
+        defer { scratch.cleanup() }
+        let ceiling = LibraryConflictRecovery.maximumCandidateBytes
+        let store = scratch.makeStore()
+        let kept = SnippetGroup(name: "Kept", snippets: [
+            SnippetModel(title: "Kept", triggerKeyword: ":kept", replacementText: "kept")
+        ])
+        XCTAssertTrue(store.saveGroups([kept]).didSave)
+        let fd = open(scratch.library.path, O_RDWR)
+        XCTAssertGreaterThanOrEqual(fd, 0, "open errno \(errno)")
+        XCTAssertEqual(ftruncate(fd, off_t(ceiling) + 1), 0, "ftruncate errno \(errno)")
+        close(fd)
+        store.reloadFromDisk()
+        XCTAssertTrue(store.isLibraryReadFailed)
+        let beforeNames = Set(scratch.backups().map(\.lastPathComponent))
+
+        let faultsBefore = minorFaultBytes()
+        let result = store.forceOverwriteLibrary(with: [kept])
+        let faulted = minorFaultBytes() &- faultsBefore
+
+        XCTAssertTrue(result.didSave, "overwrite refused: \(result.outcome)")
+        XCTAssertFalse(store.isLibraryReadFailed)
+        XCTAssertLessThan(
+            faulted, UInt64(ceiling) / 2,
+            "overwriting a \(ceiling + 1)-byte sparse library faulted \(faulted) bytes"
+        )
+        let created = scratch.backups().filter { !beforeNames.contains($0.lastPathComponent) }
+        XCTAssertEqual(created.count, 1, "expected one pre-overwrite copy, got \(created.map(\.lastPathComponent))")
+        if let copy = created.first {
+            XCTAssertEqual(try copy.resourceValues(forKeys: [.fileSizeKey]).fileSize, ceiling + 1)
+            let allocated = try copy.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize ?? 0
+            XCTAssertLessThan(allocated, ceiling / 2, "the kept copy was written out densely (\(allocated) bytes)")
+            XCTAssertEqual(result.backupURL?.lastPathComponent, copy.lastPathComponent)
+        }
+        let relaunched = scratch.makeStore()
+        XCTAssertFalse(relaunched.isLibraryReadFailed)
+        XCTAssertEqual(relaunched.loadGroups().map(\.name), ["Kept"])
+    }
+
     func testNonJSONUnderCeilingWritesExactlyOneCorruptedCopy() throws {
         let scratch = try Scratch()
         defer { scratch.cleanup() }
