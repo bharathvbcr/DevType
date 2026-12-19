@@ -47,6 +47,7 @@ final class SecretProtectionPopoverController: NSViewController {
     let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var coordinatorObserver: UUID?
     private var biometricObserver: UUID?
+    private var adaptiveLayout: AdaptiveFloatingPanelLayout?
 
     var focusCandidates: [NSView] { [requireBiometrySwitch, lockNowButton, openPreferencesButton] }
     var toggleSwitchForTesting: NSSwitch { requireBiometrySwitch }
@@ -162,7 +163,6 @@ final class SecretProtectionPopoverController: NSViewController {
 
         root.addSubview(stack)
         NSLayoutConstraint.activate([
-            root.widthAnchor.constraint(equalToConstant: 300),
             stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
@@ -171,6 +171,20 @@ final class SecretProtectionPopoverController: NSViewController {
             descriptionLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             scopeLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
+
+        adaptiveLayout = AdaptiveFloatingPanelLayout(
+            containerView: root,
+            baseWidth: 300,
+            minimumHeight: 160,
+            horizontalInset: 24,
+            verticalInset: 24,
+            visibleFrameProvider: { [weak self] in
+                AdaptiveFloatingPanelLayout.activeVisibleFrame(for: self?.view.window)
+            },
+            onReflow: { [weak self] size, _ in
+                self?.preferredContentSize = size
+            }
+        )
 
         coordinatorObserver = coordinator.addStateObserver { [weak self] _ in
             self?.refreshState()
@@ -227,6 +241,7 @@ final class SecretProtectionPopoverController: NSViewController {
             descriptionLabel.stringValue = loc.s("prefs.secrets.note.unavailable")
         }
         rebuildKeyViewLoop()
+        adaptiveLayout?.reflow()
     }
 
     @objc private func lockNowTapped() {

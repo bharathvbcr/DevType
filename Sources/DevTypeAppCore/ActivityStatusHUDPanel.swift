@@ -63,6 +63,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     }
 
     private let surfaceContainer: AdaptivePanelContainer
+    private var adaptiveLayout: AdaptiveFloatingPanelLayout?
     private let headerTitleLabel: NSTextField
     private let headerCountLabel: NSTextField
     private let rowsStack = NSStackView()
@@ -148,6 +149,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         for rowView in rowViewsByID.values {
             rowView.applyTheme()
         }
+        adaptiveLayout?.reflow(using: snapshot)
     }
 
     /// Ensures the shared singleton is initialized and observing `AsyncOperationCenter`.
@@ -185,8 +187,6 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         contentView = surfaceContainer
 
         NSLayoutConstraint.activate([
-            surfaceContainer.widthAnchor.constraint(equalToConstant: Self.panelWidth),
-
             rootStack.topAnchor.constraint(equalTo: surfaceHost.topAnchor, constant: 10),
             rootStack.leadingAnchor.constraint(equalTo: surfaceHost.leadingAnchor),
             rootStack.trailingAnchor.constraint(equalTo: surfaceHost.trailingAnchor),
@@ -197,6 +197,28 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
             headerDivider.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             rowsStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
         ])
+
+        adaptiveLayout = AdaptiveFloatingPanelLayout(
+            containerView: surfaceContainer,
+            baseWidth: Self.panelWidth,
+            minimumHeight: 72,
+            horizontalInset: 32,
+            verticalInset: 24,
+            visibleFrameProvider: { [weak self] in
+                AdaptiveFloatingPanelLayout.activeVisibleFrame(for: self)
+            },
+            onReflow: { [weak self] size, _ in
+                self?.applyReflowedSize(size)
+            }
+        )
+    }
+
+    private func applyReflowedSize(_ size: NSSize) {
+        setContentSize(size)
+        positionNearMenuBar()
+        if isVisible {
+            ToastPanel.repositionIfVisible()
+        }
     }
 
     private func apply(operations: [AsyncOperation]) {
@@ -316,10 +338,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
             renderedOperationIDOrder = newIDOrder
         }
 
-        surfaceContainer.layoutSubtreeIfNeeded()
-        let fittingHeight = max(72, surfaceContainer.fittingSize.height)
-        setContentSize(NSSize(width: Self.panelWidth, height: fittingHeight))
-        positionNearMenuBar()
+        adaptiveLayout?.reflow()
         ToastPanel.repositionIfVisible()
     }
 
@@ -688,18 +707,16 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     }
 
     private func positionNearMenuBar() {
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
-        guard let frame = screen?.visibleFrame else { return }
+        guard let visibleFrame = AdaptiveFloatingPanelLayout.activeVisibleFrame(for: self) else { return }
         let size = self.frame.size
-        setFrameOrigin(
-            NSPoint(
-                x: frame.maxX - size.width - 16,
-                y: frame.maxY - size.height - 12
-            )
+        let proposed = NSRect(
+            x: visibleFrame.maxX - size.width - 16,
+            y: visibleFrame.maxY - size.height - 12,
+            width: size.width,
+            height: size.height
         )
+        let clamped = AdaptiveFloatingPanelLayout.clampedFrame(proposed, to: visibleFrame, inset: 12)
+        setFrameOrigin(clamped.origin)
     }
 
     private func showPanel() {

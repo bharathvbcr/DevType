@@ -98,7 +98,7 @@ private final class SecretRowView: NSView {
 
 /// Interactive header pill button displaying the current biometric lock state and opening
 /// `SecretProtectionPopoverController` on click.
-private final class SecretLockStatusButton: NSButton, ThemeReactive {
+final class SecretLockStatusButton: NSButton, ThemeReactive {
     private var tint: NSColor
     private var hovering = false { didSet { needsDisplay = true } }
     private var lastSnapshot: ThemeSnapshot
@@ -182,12 +182,39 @@ private final class SecretLockStatusButton: NSButton, ThemeReactive {
         return "circle.inset.filled"
     }
 
+    private func resolvedLeadingGlyphWidth() -> CGFloat {
+        guard lastSnapshot.differentiateWithoutColor else { return 6 }
+        let symbolSize = lastSnapshot.scaled(10)
+        if let glyph = DevTypeTheme.tintedSymbol(
+            resolvedStatusSymbolName(),
+            size: symbolSize,
+            weight: .semibold,
+            color: tint
+        ) {
+            return max(11, ceil(glyph.size.width))
+        }
+        return max(11, symbolSize)
+    }
+
+    private func resolvedChevronWidth() -> CGFloat {
+        let symbolSize = lastSnapshot.scaled(9)
+        if let chevron = DevTypeTheme.tintedSymbol(
+            "chevron.down",
+            size: symbolSize,
+            weight: .semibold,
+            color: tint
+        ) {
+            return max(symbolSize, ceil(chevron.size.width))
+        }
+        return symbolSize
+    }
+
     override var intrinsicContentSize: NSSize {
         let font = lastSnapshot.font(for: .micro, weight: .semibold)
         let textSize = (title as NSString).size(withAttributes: [.font: font])
-        let leadingWidth: CGFloat = lastSnapshot.differentiateWithoutColor ? 11 : 6
-        let chevronWidth: CGFloat = lastSnapshot.scaled(9)
-        let width = 10 + leadingWidth + 6 + textSize.width + 5 + chevronWidth + 9
+        let leadingWidth = resolvedLeadingGlyphWidth()
+        let chevronWidth = resolvedChevronWidth()
+        let width = 10 + leadingWidth + 6 + ceil(textSize.width) + 5 + chevronWidth + 9
         let height = max(lastSnapshot.scaled(24), ceil(textSize.height) + 8)
         return NSSize(width: ceil(width), height: ceil(height))
     }
@@ -250,7 +277,7 @@ private final class SecretLockStatusButton: NSButton, ThemeReactive {
                 respectFlipped: true,
                 hints: nil
             )
-            x += max(11, glyph.size.width) + 6
+            x += max(11, ceil(glyph.size.width)) + 6
         } else {
             let dotRect = NSRect(x: x, y: (bounds.height - 6) / 2, width: 6, height: 6)
             tint.setFill()
