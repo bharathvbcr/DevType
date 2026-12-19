@@ -273,6 +273,84 @@ final class AppRuleStoreTests: XCTestCase {
         XCTAssertEqual(regexMatch?.terminator, " ")
     }
 
+    // MARK: - Keystroke Pacing Through the Rule Store (integration of #471 and #477)
+
+    /// `AppInjectionPolicyStore.shared` is backed by `AppRuleStore.shared`, so the rule store must
+    /// resolve per-app and global keystroke/backspace delays and the built-in remote-desktop presets
+    /// exactly as a standalone policy store does.
+    func testRuleStoreBackedResolutionKeepsKeystrokePacingAndMatchesStandaloneStore() throws {
+        let dir = try makeTempDir(prefix: "DevTypeRuleStorePacing")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let remoteID = "com.microsoft.rdc.macos"
+        let preset = try XCTUnwrap(AppInjectionPolicyStore.builtInPacingPreset(for: remoteID))
+        XCTAssertGreaterThan(preset.keystrokeDelayMs, 0)
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        let facade = AppInjectionPolicyStore(ruleStore: ruleStore)
+        let standalone = AppInjectionPolicyStore(
+            fileURL: dir.appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+        )
+
+        let global = AppInjectionPolicy(backend: .auto, keystrokeDelayMs: 3, backspaceDelayMs: 4)
+        let paced = AppInjectionPolicy(backend: .unicode, keystrokeDelayMs: 7, backspaceDelayMs: 9)
+        let unpacedRemote = AppInjectionPolicy(backend: .clipboard, keystrokeDelayMs: 0, backspaceDelayMs: 0)
+        ruleStore.setGlobalInjectionPolicy(global)
+        ruleStore.setInjectionPolicy(paced, for: "com.example.Paced")
+        standalone.setGlobalPolicy(global)
+        standalone.setPolicy(paced, for: "com.example.Paced")
+
+        // Per-app delays win.
+        XCTAssertEqual(facade.resolvedPolicy(for: "com.example.Paced").keystrokeDelayMs, 7)
+        XCTAssertEqual(facade.resolvedPolicy(for: "com.example.Paced").backspaceDelayMs, 9)
+        // A remote-desktop client with no rule gets its built-in preset ahead of the global default.
+        XCTAssertEqual(facade.resolvedPolicy(for: remoteID).keystrokeDelayMs, preset.keystrokeDelayMs)
+        XCTAssertEqual(facade.resolvedPolicy(for: remoteID).backspaceDelayMs, preset.backspaceDelayMs)
+        // Any other app falls back to the global default.
+        XCTAssertEqual(facade.resolvedPolicy(for: "com.example.Local").keystrokeDelayMs, 3)
+        XCTAssertEqual(facade.resolvedPolicy(for: "com.example.Local").backspaceDelayMs, 4)
+
+        for bundleID in ["com.example.Paced", remoteID, "com.example.Local"] {
+            XCTAssertEqual(
+                facade.resolvedPolicy(for: bundleID),
+                standalone.resolvedPolicy(for: bundleID),
+                "rule-store-backed resolution must match the standalone store for \(bundleID)"
+            )
+        }
+
+        // An explicit 0 ms on the remote client opts out of its preset.
+        ruleStore.setInjectionPolicy(unpacedRemote, for: remoteID)
+        standalone.setPolicy(unpacedRemote, for: remoteID)
+        XCTAssertEqual(facade.resolvedPolicy(for: remoteID).keystrokeDelayMs, 0)
+        XCTAssertEqual(facade.resolvedPolicy(for: remoteID).backspaceDelayMs, 0)
+        XCTAssertEqual(facade.resolvedPolicy(for: remoteID), standalone.resolvedPolicy(for: remoteID))
+    }
+
+    func testLegacyMigrationCarriesKeystrokePacingIntoAppRulesAndAcrossReload() throws {
+        let dir = try makeTempDir(prefix: "DevTypeRuleStorePacingMigration")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let legacyPolicySnapshot = AppInjectionPolicySnapshot(
+            globalPolicy: AppInjectionPolicy(backend: .auto, keystrokeDelayMs: 2, backspaceDelayMs: 5),
+            appPolicies: [
+                "com.example.paced": AppInjectionPolicy(backend: .unicode, keystrokeDelayMs: 11, backspaceDelayMs: 13)
+            ]
+        )
+        try AppInjectionPolicyStore.encodeSnapshot(legacyPolicySnapshot)
+            .write(to: dir.appendingPathComponent(LibraryPackage.injectionPoliciesFileName))
+
+        let migrated = AppRuleStore(localDirectory: dir)
+        XCTAssertEqual(migrated.injectionPolicy(for: "com.example.paced")?.keystrokeDelayMs, 11)
+        XCTAssertEqual(migrated.resolvedInjectionPolicy(for: "com.example.paced").keystrokeDelayMs, 11)
+        XCTAssertEqual(migrated.resolvedInjectionPolicy(for: "com.example.paced").backspaceDelayMs, 13)
+        XCTAssertEqual(migrated.resolvedInjectionPolicy(for: "com.example.other").keystrokeDelayMs, 2)
+
+        let reloaded = AppRuleStore(localDirectory: dir)
+        XCTAssertEqual(reloaded.resolvedInjectionPolicy(for: "com.example.paced").keystrokeDelayMs, 11)
+        XCTAssertEqual(reloaded.resolvedInjectionPolicy(for: "com.example.paced").backspaceDelayMs, 13)
+        XCTAssertEqual(reloaded.resolvedInjectionPolicy(for: "com.example.other").backspaceDelayMs, 5)
+    }
+
     // MARK: - Package Export & Import Round-Trip
 
     func testDevTypePackageAndZipRoundTripAppRulesAndLegacyFallback() throws {

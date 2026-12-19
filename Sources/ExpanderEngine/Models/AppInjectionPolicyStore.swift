@@ -614,7 +614,17 @@ public final class AppInjectionPolicyStore {
             appPolicy = nil
         }
         lock.unlock()
+        return Self.resolve(global: global, appPolicy: appPolicy, bundleID: bundleID)
+    }
 
+    /// The one merge of a global policy and an optional per-app policy into the effective policy
+    /// for `bundleID`, documented on `resolvedPolicy(for:)`. `AppRuleStore` resolves through this
+    /// too, so the rule-store-backed `shared` store and a standalone store cannot drift apart.
+    static func resolve(
+        global: AppInjectionPolicy,
+        appPolicy: AppInjectionPolicy?,
+        bundleID: String?
+    ) -> ResolvedInjectionPolicy {
         let preset = Self.builtInPacingPreset(for: bundleID)
         let globalPostPaste = global.postPasteActions ?? .disabled
         let globalForcePlainText = global.forcePlainText ?? false

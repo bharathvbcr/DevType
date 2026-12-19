@@ -426,23 +426,7 @@ public final class AppRuleStore {
             appPolicy = nil
         }
         lock.unlock()
-
-        let globalPostPaste = global.postPasteActions ?? .disabled
-        let globalForcePlainText = global.forcePlainText ?? false
-        if let appPolicy {
-            return ResolvedInjectionPolicy(
-                backend: appPolicy.backend,
-                pasteShortcut: appPolicy.pasteShortcut ?? global.pasteShortcut,
-                postPasteActions: appPolicy.postPasteActions ?? globalPostPaste,
-                forcePlainText: appPolicy.forcePlainText ?? globalForcePlainText
-            )
-        }
-        return ResolvedInjectionPolicy(
-            backend: global.backend,
-            pasteShortcut: global.pasteShortcut,
-            postPasteActions: globalPostPaste,
-            forcePlainText: globalForcePlainText
-        )
+        return AppInjectionPolicyStore.resolve(global: global, appPolicy: appPolicy, bundleID: bundleID)
     }
 
     /// Legacy compatibility projection of disabled bundle IDs.

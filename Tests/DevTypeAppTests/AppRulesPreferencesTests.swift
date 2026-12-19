@@ -13,6 +13,61 @@ final class AppRulesPreferencesTests: XCTestCase {
         return dir
     }
 
+    /// The unified editor has no keystroke/backspace delay fields, so re-saving an app rule must
+    /// keep the delays the rule already carries (set by the Delivery Rules editor before the rules
+    /// moved into `app-rules.json`, or migrated from `injection-policies.json`).
+    func testResavingAnAppRuleKeepsItsKeystrokePacing() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(
+            fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName),
+            selfBundleIdentifierProvider: { "com.devtype.DevType" }
+        )
+        ruleStore.setInjectionPolicy(
+            AppInjectionPolicy(backend: .unicode, keystrokeDelayMs: 8, backspaceDelayMs: 10),
+            for: "com.example.paced"
+        )
+        let timingStore = InjectTimingStore(fileURL: dir.appendingPathComponent("inject-timing.json"))
+        let editor = AppRulesEditorView(
+            ruleStore: ruleStore,
+            timingStore: timingStore,
+            excludedSelfBundleID: { "com.devtype.DevType" },
+            announcement: { _ in },
+            feedbackSound: {}
+        )
+
+        editor.rulesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        editor.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification))
+        XCTAssertEqual(editor.bundleIDField.stringValue, "com.example.paced")
+        editor.appForcePlainTextPopup.selectItem(at: 2) // true
+        editor.saveRuleTapped()
+        XCTAssertNil(editor.validationFeedback)
+
+        let saved = try XCTUnwrap(ruleStore.injectionPolicy(for: "com.example.paced"))
+        XCTAssertEqual(saved.backend, .unicode)
+        XCTAssertEqual(saved.forcePlainText, true)
+        XCTAssertEqual(saved.keystrokeDelayMs, 8)
+        XCTAssertEqual(saved.backspaceDelayMs, 10)
+
+        // A rule whose only delivery override is pacing must not collapse to "no override".
+        ruleStore.setInjectionPolicy(
+            AppInjectionPolicy(backend: .auto, keystrokeDelayMs: 6, backspaceDelayMs: 6),
+            for: "com.example.paceonly"
+        )
+        editor.reload()
+        XCTAssertEqual(editor.rulesTableView.numberOfRows, 2)
+        // Rows sort by bundle ID: com.example.paced, then com.example.paceonly.
+        editor.rulesTableView.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        editor.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification))
+        XCTAssertEqual(editor.bundleIDField.stringValue, "com.example.paceonly")
+        editor.saveRuleTapped()
+        XCTAssertNil(editor.validationFeedback)
+        XCTAssertEqual(ruleStore.injectionPolicy(for: "com.example.paceonly")?.keystrokeDelayMs, 6)
+        XCTAssertEqual(ruleStore.injectionPolicy(for: "com.example.paceonly")?.backspaceDelayMs, 6)
+    }
+
     func testFilterModeSwitchingAndUnifiedPerAppRuleCRUD() throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()

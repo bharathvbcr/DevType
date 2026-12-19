@@ -1123,11 +1123,16 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             return
         }
 
+        // This editor has no keystroke/backspace delay fields: keep whatever pacing the rule already
+        // carries (set by the Delivery Rules editor or migrated from injection-policies.json).
+        let existingDelivery = ruleStore.injectionPolicy(for: canonical)
         let candidateDelivery = AppInjectionPolicy(
             backend: selectedBackend(in: appBackendPopup),
             pasteShortcut: pasteShortcut,
             postPasteActions: selectedAppPostPasteActionMode(),
-            forcePlainText: selectedAppForcePlainText()
+            forcePlainText: selectedAppForcePlainText(),
+            keystrokeDelayMs: existingDelivery?.keystrokeDelayMs,
+            backspaceDelayMs: existingDelivery?.backspaceDelayMs
         )
         let deliveryPolicy: AppInjectionPolicy? = candidateDelivery == .default ? nil : candidateDelivery
 
