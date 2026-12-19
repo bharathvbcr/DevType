@@ -113,7 +113,7 @@ enum AIPreviewPanel {
 
     static var activeSpeechControlBar: InlineSpeechControlBar? { controller?.speechControlBar }
     static var activeSpeechSession: InlineSpeechSessionController? { controller?.speechSession }
-    static var activeFocusManagerForTesting: WindowFocusManager? { controller?.focusManager }
+    static var activeFocusManagerForTesting: WindowFocusManager? { controller?.focusManagerForTesting }
 
     /// Closing always stops generation. There used to be a `discard: false` path for the
     /// Replace button, on the theory that an accepted result had nothing left to cancel —
@@ -879,11 +879,11 @@ private final class AIPreviewController: NSViewController {
             return false
         }
     }
-    let focusManager = WindowFocusManager()
-    var focusManagerForTesting: WindowFocusManager { focusManager }
+    /// The panel's single `WindowFocusManager`, owned by `accessibilityCoordinator`.
+    var focusManager: WindowFocusManager { accessibilityCoordinator.focusManager }
 
     private lazy var accessibilityCoordinator = FloatingPanelAccessibilityCoordinator(
-        keyViewLoopCoordinator: focusManager.coordinator,
+        keyViewLoopCoordinator: KeyViewLoopCoordinator(),
         announcementCoordinator: VoiceOverAnnouncementCoordinator(
             post: { [weak self] message, priority, allowDuringVoiceCapture in
                 self?.onAnnouncement?(message, priority)
@@ -895,6 +895,10 @@ private final class AIPreviewController: NSViewController {
             }
         )
     )
+
+    var focusManagerForTesting: WindowFocusManager {
+        accessibilityCoordinator.focusManager
+    }
 
     private let spinner = NSProgressIndicator()
     private let streamingSpinner = NSProgressIndicator()
@@ -1008,7 +1012,7 @@ private final class AIPreviewController: NSViewController {
         supersededHandle = nil
         abandoned?.discard()
         accessibilityCoordinator.resetAnnouncements(clearHistory: true)
-        focusManager.detach()
+        accessibilityCoordinator.detach()
         ThemeEngine.shared.unregister(self)
         return abandoned
     }
@@ -1447,17 +1451,19 @@ private final class AIPreviewController: NSViewController {
         }
         let targetPanel = panel ?? (isViewLoaded ? view.window as? FormKeyablePanel : nil)
         accessibilityCoordinator.updateTitle(loc.s(kind.localizationKey), on: targetPanel)
-        _ = focusManager.configure(
-            window: targetPanel,
-            rootView: isViewLoaded ? view : nil,
-            preferredInitialFirstResponder: { [weak self] in self?.preferredResultFocusView },
-            sectionsProvider: { [weak self] in self?.keyViewLoopSections() ?? [] }
-        )
         return accessibilityCoordinator.updateKeyViewLoop(
-            sections: sections,
             in: targetPanel,
-            preferredInitialFirstResponder: preferredResultFocusView,
-            allowAsyncFocusHandoff: !showingDiff
+            rootView: targetPanel?.contentView ?? (isViewLoaded ? view : nil),
+            preferredInitialFirstResponder: { [weak self] in
+                self?.preferredResultFocusView
+            },
+            allowAsyncFocusHandoff: { [weak self] in
+                guard let self else { return false }
+                return !self.showingDiff
+            },
+            sectionsProvider: { [weak self] in
+                self?.keyViewLoopSections() ?? []
+            }
         )
     }
 

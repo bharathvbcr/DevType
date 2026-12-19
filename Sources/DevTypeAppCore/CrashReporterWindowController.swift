@@ -49,14 +49,23 @@ struct CrashIncidentPresentation: Equatable {
 /// Presented once per newly detected unclean exit (deferred while Setup or Permission Recovery
 /// is open) and reusable from Diagnostics → Crash History for past incidents.
 final class CrashReporterWindowController: AccessibleWindowController {
+    typealias ExportRunner = (
+        CrashIncidentRecord,
+        CrashBundleOptions,
+        URL?,
+        URL,
+        @escaping (Result<CrashBundleExportResult, Error>) -> Void
+    ) -> Void
+
     static let defaultContentSize = NSSize(width: 640, height: 660)
     static let minimumContentSize = NSSize(width: 540, height: 520)
 
     let incident: CrashIncidentRecord
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private(set) var options: CrashBundleOptions
     private let diagnosticReportsDirectory: URL?
+    private let exportRunner: ExportRunner
     private let onDismiss: (UUID) -> Void
-    let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let loc = LocalizationManager.shared
 
     private var cachedContext: DiagnosticReport.Context?
@@ -110,11 +119,21 @@ final class CrashReporterWindowController: AccessibleWindowController {
         diagnosticReportsDirectory: URL? = nil,
         loadPreviewImmediately: Bool = true,
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
+        exportRunner: @escaping ExportRunner = { incident, options, reportsDir, destinationURL, completion in
+            CrashBundleExporter.exportBundleAsync(
+                incident: incident,
+                options: options,
+                diagnosticReportsDirectory: reportsDir,
+                to: destinationURL,
+                completion: completion
+            )
+        },
         onDismiss: @escaping (UUID) -> Void = { _ in }
     ) {
         self.incident = incident
-        self.diagnosticReportsDirectory = diagnosticReportsDirectory
         self.announcementCoordinator = announcementCoordinator
+        self.diagnosticReportsDirectory = diagnosticReportsDirectory
+        self.exportRunner = exportRunner
         self.onDismiss = onDismiss
 
         let ipsStatus = CrashBundleExporter.inspectIPSAttachment(
@@ -178,6 +197,7 @@ final class CrashReporterWindowController: AccessibleWindowController {
     }
 
     deinit {
+        announcementCoordinator.reset(clearHistory: false)
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -706,11 +726,11 @@ final class CrashReporterWindowController: AccessibleWindowController {
             deduplicate: false
         )
 
-        CrashBundleExporter.exportBundleAsync(
-            incident: incident,
-            options: options,
-            diagnosticReportsDirectory: diagnosticReportsDirectory,
-            to: destinationURL
+        exportRunner(
+            incident,
+            options,
+            diagnosticReportsDirectory,
+            destinationURL
         ) { [weak self] result in
             guard let self else { return }
             self.isExporting = false

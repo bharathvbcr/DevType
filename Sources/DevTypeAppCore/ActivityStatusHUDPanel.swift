@@ -23,12 +23,17 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     private let feedbackCoordinator: ExpansionFeedbackCoordinator
     private let frontmostApplicationProvider: () -> NSRunningApplication?
     private let appActivator: (NSRunningApplication) -> Void
-    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    private let accessibilityCoordinator = FloatingPanelAccessibilityCoordinator()
     private var observerToken: UUID?
     private var escapeKeyMonitor: Any?
     private var lastAnnouncedOperationIDs: Set<UUID> = []
     private var isExplicitFocusActive = false
     private var priorFrontmostApplication: NSRunningApplication?
+
+    /// Exposes the underlying `WindowFocusManager` for reactive loop and teardown verification.
+    var focusManagerForTesting: WindowFocusManager {
+        accessibilityCoordinator.focusManager
+    }
 
     /// Ordered `Cancel` buttons currently linked into the HUD's keyboard focus loop.
     var focusableCancelButtonsForTesting: [NSButton] {
@@ -128,6 +133,24 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         setAccessibilityLabel(loc.s("ax.activity.hud.title"))
 
         setupLayout()
+        accessibilityCoordinator.onActiveViewsDidChange = { [weak self] active in
+            guard let self, self.isExplicitFocusActive else { return }
+            if active.isEmpty {
+                self.releaseKeyFocusAndRestorePriorApp()
+                return
+            }
+            // While the HUD holds explicit focus, keep it on an eligible cancel button in
+            // this panel: move it to the first one when the focused control left the loop.
+            let current = KeyViewLoopCoordinator.resolvedFocusedView(in: self)
+            let hasFocusedActiveCancel = current.map { view in
+                active.contains(where: { $0 === view })
+                    && view.window === self
+                    && KeyViewLoopCoordinator.isEligible(view)
+            } ?? false
+            if !hasFocusedActiveCancel, let fallback = active.first {
+                self.makeFirstResponder(fallback)
+            }
+        }
         ThemeEngine.shared.register(self, applyImmediately: false)
         observerToken = operationCenter.addObserver(deliverInitial: true) { [weak self] operations in
             self?.apply(operations: operations)
@@ -135,6 +158,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     }
 
     deinit {
+        accessibilityCoordinator.detach()
         if let escapeKeyMonitor {
             NSEvent.removeMonitor(escapeKeyMonitor)
         }
@@ -585,36 +609,24 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
 
     override func close() {
         isExplicitFocusActive = false
+        accessibilityCoordinator.detach()
         super.close()
         restorePriorFrontmostApplication()
     }
 
     @discardableResult
     private func updateKeyViewLoop() -> [NSView] {
-        let cancelButtons: [NSView] = renderedOperationIDOrder.compactMap {
-            rowViewsByID[$0]?.currentCancelButton
-        }
-        let active = keyViewLoopCoordinator.update(
-            sections: [cancelButtons],
+        accessibilityCoordinator.updateKeyViewLoop(
             in: self,
-            preferredInitialFirstResponder: cancelButtons.first
+            rootView: contentView,
+            preferredInitialFirstResponder: { [weak self] in
+                self?.focusableCancelButtonsForTesting.first
+            },
+            allowAsyncFocusHandoff: { false },
+            sectionsProvider: { [weak self] in
+                [self?.focusableCancelButtonsForTesting ?? []]
+            }
         )
-        if active.isEmpty {
-            if isExplicitFocusActive {
-                releaseKeyFocusAndRestorePriorApp()
-            }
-        } else if isExplicitFocusActive {
-            let current = KeyViewLoopCoordinator.resolvedFocusedView(in: self)
-            let hasFocusedActiveCancel = current.map { view in
-                active.contains(where: { $0 === view })
-                    && view.window === self
-                    && KeyViewLoopCoordinator.isEligible(view)
-            } ?? false
-            if !hasFocusedActiveCancel, let fallback = active.first {
-                makeFirstResponder(fallback)
-            }
-        }
-        return active
     }
 
     private func capturePriorFrontmostApplicationIfNeeded() {
@@ -751,6 +763,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
 
     private func hidePanel() {
         removeEscapeKeyMonitor()
+        accessibilityCoordinator.detach()
         if isExplicitFocusActive {
             releaseKeyFocusAndRestorePriorApp()
         }
