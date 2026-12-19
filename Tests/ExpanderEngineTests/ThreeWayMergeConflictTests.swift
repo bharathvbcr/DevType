@@ -334,7 +334,7 @@ final class ThreeWayMergeConflictTests: XCTestCase {
         let backups = store.libraryBackups()
         let firstBackup = try XCTUnwrap(backups.first)
         let restoreResult = store.restoreLibrary(fromBackup: firstBackup.url)
-        if case .restored = restoreResult.outcome {
+        if restoreResult.outcome.didSave {
             XCTAssertNil(store.currentBaseSnapshot(), "Backup restore must invalidate the base snapshot")
         } else {
             XCTFail("Expected backup restore to succeed")
