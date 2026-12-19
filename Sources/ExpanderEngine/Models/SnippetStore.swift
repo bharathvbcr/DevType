@@ -150,12 +150,29 @@ public final class SnippetStore {
         case blockedByNewerSchema
         case blockedByRemoteChange
         case failed(String)
+        /// Refused before anything touched disk: the library (or one of its per-group files)
+        /// would be `byteCount` bytes, over the `limit` every library read enforces, so DevType
+        /// could not read it back. The library in memory and on disk is unchanged.
+        case libraryTooLarge(byteCount: Int, limit: Int)
 
         public var didSave: Bool {
             switch self {
             case .saved, .savedWithoutBackup: return true
-            case .blockedByNewerSchema, .blockedByRemoteChange, .failed: return false
+            case .blockedByNewerSchema, .blockedByRemoteChange, .failed, .libraryTooLarge: return false
             }
+        }
+
+        /// The user-facing explanation of a `.libraryTooLarge` refusal.
+        public static func libraryTooLargeMessage(
+            byteCount: Int,
+            limit: Int,
+            loc: LocalizationManager = .shared
+        ) -> String {
+            loc.s(
+                "library.save.tooLarge",
+                ByteCountFormatter.string(fromByteCount: Int64(byteCount), countStyle: .file),
+                ByteCountFormatter.string(fromByteCount: Int64(limit), countStyle: .file)
+            )
         }
 
         /// Stable, content-free label for public diagnostics. The associated failure prose is
@@ -168,6 +185,7 @@ public final class SnippetStore {
             case .blockedByNewerSchema: return "blockedByNewerSchema"
             case .blockedByRemoteChange: return "blockedByRemoteChange"
             case .failed: return "failed"
+            case .libraryTooLarge: return "libraryTooLarge"
             }
         }
     }

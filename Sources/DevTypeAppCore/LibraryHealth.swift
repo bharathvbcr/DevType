@@ -493,6 +493,8 @@ enum LibraryHealthPresenter {
             detail = loc.s("library.save.blockedSchema")
         case .failed(let reason):
             detail = loc.s("library.save.failed", reason)
+        case .libraryTooLarge(let byteCount, let limit):
+            detail = SnippetStore.SaveOutcome.libraryTooLargeMessage(byteCount: byteCount, limit: limit, loc: loc)
         case .saved, .savedWithoutBackup:
             return
         }
@@ -721,6 +723,8 @@ enum LibraryHealthPresenter {
             case .failed(let message): reason = message
             case .blockedByRemoteChange: reason = loc.s("library.save.blockedRemote")
             case .blockedByNewerSchema: reason = loc.s("library.save.blockedSchema")
+            case .libraryTooLarge(let byteCount, let limit):
+                reason = SnippetStore.SaveOutcome.libraryTooLargeMessage(byteCount: byteCount, limit: limit, loc: loc)
             case .saved, .savedWithoutBackup: return
             }
             DevTypeAlert.warn(

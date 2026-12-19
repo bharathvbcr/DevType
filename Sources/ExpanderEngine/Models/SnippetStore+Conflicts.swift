@@ -384,6 +384,19 @@ extension SnippetStore {
             }
         }
 
+        // Two versions under the read bound can merge into a library over it. Refuse that before
+        // the recovery copies or the live files are written, with the same per-layout bound the
+        // ordinary save path enforces; the conflict stays open and nothing changes on disk.
+        do {
+            if libraryLocation.isDirectory || LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) {
+                _ = try LibraryDirectoryFormat.encodedFiles(for: targetDoc)
+            } else {
+                try Self.requireWithinReadBound(Self.encodeLibrary(targetDoc.transactionGroups))
+            }
+        } catch {
+            return .adoptionFailed(error.localizedDescription, recoveryURL: nil)
+        }
+
         // Write verified recovery copies before touching live files.
         let recoveryFolder = conflictRecoveryRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {

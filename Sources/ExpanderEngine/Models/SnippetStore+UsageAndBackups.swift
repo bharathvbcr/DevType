@@ -240,7 +240,7 @@ extension SnippetStore {
             if let blocked = blockedReason() {
                 let outcome: SaveOutcome
                 switch blocked {
-                case .blockedByNewerSchema, .blockedByRemoteChange:
+                case .blockedByNewerSchema, .blockedByRemoteChange, .libraryTooLarge:
                     outcome = blocked
                 case .failed:
                     outcome = .failed(

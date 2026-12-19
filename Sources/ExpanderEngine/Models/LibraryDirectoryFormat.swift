@@ -379,12 +379,15 @@ public enum LibraryDirectoryFormat {
         return out
     }
 
+    typealias EncodedFiles = (payloads: [String: Data], groupFileNames: Set<String>)
+
     /// Encodes a `SnippetDocument` into its deterministic per-group file payloads
     /// (`manifest.json`, `secrets.json`, and `groups/<slug>-<idPrefix>.json`) without
     /// touching the filesystem.
-    static func encodedFiles(
-        for document: SnippetDocument
-    ) throws -> (payloads: [String: Data], groupFileNames: Set<String>) {
+    ///
+    /// Throws `SnippetStore.OversizedLibraryWrite` when any one file would be over the per-file
+    /// bound `readDirectory` enforces, so no caller can write a directory library it cannot read.
+    static func encodedFiles(for document: SnippetDocument) throws -> EncodedFiles {
         let normalized = SnippetDocument(
             schemaVersion: max(document.schemaVersion, SnippetDocument.currentSchemaVersion),
             groups: document.groups,
@@ -414,6 +417,11 @@ public enum LibraryDirectoryFormat {
         )
         desiredPayloads[manifestFileName] = try encoder.encode(manifest)
         desiredPayloads[secretsFileName] = try encoder.encode(normalized.secrets)
+        for relPath in desiredPayloads.keys.sorted() {
+            if let data = desiredPayloads[relPath] {
+                try SnippetStore.requireWithinReadBound(data)
+            }
+        }
         return (desiredPayloads, usedGroupFiles)
     }
 
@@ -425,12 +433,20 @@ public enum LibraryDirectoryFormat {
         document: SnippetDocument,
         previousDigests: [String: SnippetStore.FileDigest] = [:]
     ) throws -> WriteResult {
+        try writeDirectory(at: root, encoded: encodedFiles(for: document), previousDigests: previousDigests)
+    }
+
+    /// Writes payloads already produced (and bounded) by `encodedFiles(for:)`.
+    static func writeDirectory(
+        at root: URL,
+        encoded: EncodedFiles,
+        previousDigests: [String: SnippetStore.FileDigest] = [:]
+    ) throws -> WriteResult {
         let fm = FileManager.default
         let groupsDir = groupsDirectoryURL(in: root)
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         try fm.createDirectory(at: groupsDir, withIntermediateDirectories: true)
 
-        let encoded = try encodedFiles(for: document)
         let desiredPayloads = encoded.payloads
         let usedGroupFiles = encoded.groupFileNames
 

@@ -294,6 +294,9 @@ extension SnippetStore {
                     let snippetsExistedBefore = fm.fileExists(atPath: snippetsURL.path)
                     do {
                         let encoded = try Self.encodeLibrary(sanitized)
+                        // A single-file library over the read bound could never be read back:
+                        // refuse before `snippets.json` is created or replaced.
+                        try Self.requireWithinReadBound(encoded)
                         try encoded.write(to: snippetsURL, options: .atomic)
                         let readBack = try Self.uncoordinatedBoundedRead(at: snippetsURL)
                         let decoded = try Self.decodeDocument(from: readBack)
@@ -1291,6 +1294,8 @@ extension SnippetStore {
             return .success(backupURL: priorPerGroupBackup)
         case .backupFailed(let message), .failed(let message):
             return .failure(message)
+        case .tooLarge(let oversized):
+            return .failure(oversized.localizedDescription)
         case .raceDetected:
             // Unreachable without an expected digest; refuse rather than assume.
             return .failure("The destination changed while it was being written.")

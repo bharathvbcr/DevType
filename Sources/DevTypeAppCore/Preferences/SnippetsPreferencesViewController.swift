@@ -1172,6 +1172,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                         case .failed(let message): reason = message
                         case .blockedByRemoteChange: reason = self.loc.s("library.save.blockedRemote")
                         case .blockedByNewerSchema: reason = self.loc.s("library.save.blockedSchema")
+                        case .libraryTooLarge(let byteCount, let limit):
+                            reason = SnippetStore.SaveOutcome.libraryTooLargeMessage(
+                                byteCount: byteCount, limit: limit, loc: self.loc
+                            )
                         case .saved, .savedWithoutBackup: return
                         }
                         DevTypeAlert.warn(

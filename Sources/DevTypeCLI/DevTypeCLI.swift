@@ -1086,6 +1086,11 @@ private enum CLICommands {
             return .failed("save_refused", "The library changed on disk. Nothing was written.")
         case .failed(let message):
             return .failed("save_refused", message)
+        case .libraryTooLarge(let byteCount, let limit):
+            return .failed(
+                "library_too_large",
+                "The library would be \(byteCount) bytes, over the \(limit)-byte read limit. Nothing was written."
+            )
         }
     }
 }

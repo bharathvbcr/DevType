@@ -475,6 +475,7 @@
 "library.save.blockedRemote" = "別のデバイス（または別の DevType）が先にファイルを変更しました。読み込み直してから編集をやり直してください。";
 "library.save.blockedSchema" = "ディスク上のファイルはより新しい DevType で書き込まれています。編集する前に DevType を更新してください。";
 "library.save.failed" = "ライブラリの書き込みに失敗しました: %@";
+"library.save.tooLarge" = "ライブラリが %1$@ になり、DevType が読み戻せる上限 %2$@ を超えます。何も保存されず、ライブラリは変更されていません。スニペットを削除するか長いテキストを短くしてから、もう一度保存してください。";
 "library.save.banner" = "直前の変更は保存されていません。";
 "library.save.reload" = "ディスクから再読み込み";
 "library.backup.banner" = "保存されましたが、自動バックアップを作成できませんでした。";
