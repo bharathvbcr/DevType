@@ -514,7 +514,14 @@ final class InlineSpeechPlaybackTests: XCTestCase {
             popoverWindow.firstResponder === inspector.speechControlBar.stopButton,
             "WindowFocusManager must repair focus off stopButton when playback stops in popover mode"
         )
-        let repairedView = popoverWindow.firstResponder as? NSView
+        // A repaired NSTextField owns focus through the window's field editor, so resolve the editor
+        // to its field the same way WindowFocusManager does before checking loop membership.
+        let repairedView: NSView?
+        if let editor = popoverWindow.firstResponder as? NSTextView, editor.isFieldEditor {
+            repairedView = editor.delegate as? NSView
+        } else {
+            repairedView = popoverWindow.firstResponder as? NSView
+        }
         XCTAssertTrue(
             repairedView != nil && focusManager.activeViews.contains(where: { $0 === repairedView }),
             "Repaired firstResponder must land on an eligible control in the popover loop"
