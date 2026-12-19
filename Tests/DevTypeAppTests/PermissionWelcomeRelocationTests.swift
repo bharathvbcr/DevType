@@ -41,7 +41,7 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         return url
     }
 
-    func testWelcomeShowsOrangeRelocatedWarningAndMoveButtonForRelocatedBundle() throws {
+    func testStep1ShowsInlineInstallHealthBannerWithMoveAndRevealForRelocatedBundle() {
         let downloadsBundle = URL(fileURLWithPath: "/Users/tester/Downloads/DevType.app", isDirectory: true)
         let controller = PermissionOnboardingController(
             permissionSnapshotProvider: {
@@ -57,20 +57,25 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         controller.renderForTesting()
 
         let loc = LocalizationManager.shared
-        XCTAssertEqual(controller.currentStepForTesting, .welcome)
-        XCTAssertEqual(controller.statusLabelTextForTesting, loc.s("onboarding.welcome.relocated"))
-        XCTAssertEqual(controller.statusLabelColorForTesting, DevTypeTheme.statusOrange)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
         XCTAssertFalse(controller.anomalyBannerForTesting.isHidden)
-        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, true)
-        XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.anomalyLabelTextForTesting, loc.s("onboarding.welcome.relocated"))
+        XCTAssertEqual(controller.anomalyLabelColorForTesting, DevTypeTheme.statusOrange)
+        XCTAssertEqual(controller.anomalyMoveButtonForTesting.isHidden, false)
         XCTAssertEqual(
-            controller.secondaryButtonForTesting?.title,
+            controller.anomalyMoveButtonForTesting.title,
             loc.s("onboarding.welcome.moveToApplications")
         )
-        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, true)
+        XCTAssertEqual(controller.anomalyRevealButtonForTesting.isHidden, false)
+        XCTAssertEqual(
+            controller.anomalyRevealButtonForTesting.title,
+            loc.s("permission.dragCompanion.revealInFinder")
+        )
+        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, true)
+        XCTAssertEqual(controller.primaryButtonForTesting?.title, loc.s("onboarding.request"))
     }
 
-    func testWelcomeHidesMoveButtonForDevelopmentBundleAndNeverRelocatesIt() throws {
+    func testStep1HidesMoveButtonForDevelopmentBundleAndNeverRelocatesIt() throws {
         let fakeHome = tempRoot.appendingPathComponent("Home", isDirectory: true)
         let systemApps = tempRoot.appendingPathComponent("Applications", isDirectory: true)
         try FileManager.default.createDirectory(at: systemApps, withIntermediateDirectories: true)
@@ -109,19 +114,21 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         controller.renderForTesting()
 
         let loc = LocalizationManager.shared
-        // The relocated warning still shows (TCC grants do not stick to a dev package)...
-        XCTAssertEqual(controller.statusLabelTextForTesting, loc.s("onboarding.welcome.relocated"))
+        // The relocated warning still shows in the banner (TCC grants do not stick to a dev package)...
+        XCTAssertFalse(controller.anomalyBannerForTesting.isHidden)
+        XCTAssertEqual(controller.anomalyLabelTextForTesting, loc.s("onboarding.welcome.relocated"))
         // ...but the one-click move that would replace the installed app is not offered.
-        XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, true)
+        XCTAssertEqual(controller.anomalyMoveButtonForTesting.isHidden, true)
+        XCTAssertEqual(controller.anomalyRevealButtonForTesting.isHidden, false)
 
-        controller.secondaryButtonForTesting?.performClick(nil)
+        controller.anomalyMoveButtonForTesting.performClick(nil)
         XCTAssertEqual(executorCalls, 0)
         XCTAssertTrue(relaunchedURLs.isEmpty)
         XCTAssertTrue(FileManager.default.fileExists(atPath: installed.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: devBundle.path))
     }
 
-    func testWelcomeShowsGreenReadyAndHidesMoveButtonWhenInstalledAtPreferredPath() {
+    func testStep1HidesInstallHealthBannerWhenInstalledAtPreferredPathWithoutSiblings() {
         let installedBundle = URL(fileURLWithPath: "/Applications/DevType.app", isDirectory: true)
         let controller = PermissionOnboardingController(
             permissionSnapshotProvider: {
@@ -137,9 +144,112 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         controller.renderForTesting()
 
         let loc = LocalizationManager.shared
-        XCTAssertEqual(controller.statusLabelTextForTesting, loc.s("onboarding.welcome.ok"))
-        XCTAssertEqual(controller.statusLabelColorForTesting, DevTypeTheme.greenStatus)
-        XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, true)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+        XCTAssertTrue(controller.anomalyBannerForTesting.isHidden)
+        XCTAssertEqual(controller.statusLabelTextForTesting, loc.s("onboarding.im.missing"))
+        XCTAssertEqual(controller.primaryButtonForTesting?.title, loc.s("onboarding.request"))
+    }
+
+    func testStep1ShowsInstallHealthBannerForUnpackagedAndSiblingLaunches() {
+        let loc = LocalizationManager.shared
+        let unpackagedURL = URL(fileURLWithPath: "/tmp/DevType", isDirectory: false)
+        var revealedURLs: [URL] = []
+
+        let unpackagedController = PermissionOnboardingController(
+            permissionSnapshotProvider: {
+                PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+            },
+            bundleURLProvider: { unpackagedURL },
+            bundleInstallStateProvider: { .unpackaged },
+            siblingPathsProvider: { [] },
+            revealInFinderHandler: { revealedURLs.append($0) },
+            onFinished: { _ in }
+        )
+        let unpackagedWindow = NSWindow(contentViewController: unpackagedController)
+        unpackagedWindow.setContentSize(NSSize(width: 620, height: 640))
+        unpackagedController.renderForTesting()
+
+        XCTAssertEqual(unpackagedController.currentStepForTesting, .inputMonitoring)
+        XCTAssertFalse(unpackagedController.anomalyBannerForTesting.isHidden)
+        XCTAssertEqual(unpackagedController.anomalyLabelTextForTesting, loc.s("onboarding.welcome.unpackaged"))
+        XCTAssertEqual(unpackagedController.anomalyLabelColorForTesting, DevTypeTheme.redBright)
+        XCTAssertTrue(unpackagedController.anomalyMoveButtonForTesting.isHidden)
+        XCTAssertFalse(unpackagedController.anomalyRevealButtonForTesting.isHidden)
+        unpackagedController.anomalyRevealButtonForTesting.performClick(nil)
+        XCTAssertEqual(revealedURLs, [unpackagedURL])
+
+        let installedURL = URL(fileURLWithPath: "/Applications/DevType.app", isDirectory: true)
+        let siblingController = PermissionOnboardingController(
+            permissionSnapshotProvider: {
+                PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+            },
+            bundleURLProvider: { installedURL },
+            bundleInstallStateProvider: { .installedAtPreferredPath },
+            siblingPathsProvider: { ["/Users/tester/Downloads/DevType.app"] },
+            revealInFinderHandler: { revealedURLs.append($0) },
+            onFinished: { _ in }
+        )
+        let siblingWindow = NSWindow(contentViewController: siblingController)
+        siblingWindow.setContentSize(NSSize(width: 620, height: 640))
+        siblingController.renderForTesting()
+
+        XCTAssertEqual(siblingController.currentStepForTesting, .inputMonitoring)
+        XCTAssertFalse(siblingController.anomalyBannerForTesting.isHidden)
+        XCTAssertEqual(siblingController.anomalyLabelTextForTesting, loc.s("onboarding.welcome.siblings"))
+        XCTAssertEqual(siblingController.anomalyLabelColorForTesting, DevTypeTheme.statusOrange)
+        XCTAssertTrue(siblingController.anomalyMoveButtonForTesting.isHidden)
+        XCTAssertFalse(siblingController.anomalyRevealButtonForTesting.isHidden)
+        siblingController.anomalyRevealButtonForTesting.performClick(nil)
+        XCTAssertEqual(revealedURLs, [unpackagedURL, installedURL])
+    }
+
+    func testRelocationInFlightDisablesInputMonitoringRequests() throws {
+        let fakeHome = tempRoot.appendingPathComponent("Home", isDirectory: true)
+        let systemApps = tempRoot.appendingPathComponent("Applications", isDirectory: true)
+        try FileManager.default.createDirectory(at: systemApps, withIntermediateDirectories: true)
+        let source = try makeFakeBundle(at: fakeHome.appendingPathComponent("Downloads/DevType.app", isDirectory: true))
+
+        let relocator = AppBundleRelocator(
+            homeDirectory: fakeHome.path,
+            systemApplicationsDirectory: systemApps,
+            runningBundlePathsProvider: { [] },
+            isVolumeReadOnlyProvider: { _ in false },
+            volumeIdentifierProvider: { _ in "VOL-MAIN" }
+        )
+
+        var pendingCompletion: ((Result<URL, AppBundleRelocator.RelocationError>) -> Void)?
+        var requestedKinds: [PermissionKind] = []
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: {
+                PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+            },
+            requestPermissionHandler: { requestedKinds.append($0) },
+            bundleURLProvider: { source },
+            bundleInstallStateProvider: { .relocatedAppBundle },
+            siblingPathsProvider: { [] },
+            bundleRelocator: relocator,
+            relocateExecutor: { _, _, completion in
+                pendingCompletion = completion
+            },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.renderForTesting()
+
+        controller.anomalyMoveButtonForTesting.performClick(nil)
+        XCTAssertTrue(controller.isRelocatingBundleForTesting)
+        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, false)
+        XCTAssertEqual(controller.secondaryButtonForTesting?.isEnabled, false)
+        XCTAssertEqual(controller.anomalyMoveButtonForTesting.isEnabled, false)
+        XCTAssertEqual(controller.anomalyRevealButtonForTesting.isEnabled, false)
+
+        controller.primaryButtonForTesting?.performClick(nil)
+        XCTAssertTrue(requestedKinds.isEmpty)
+
+        pendingCompletion?(.failure(.noWritableApplicationsDirectory))
+        XCTAssertFalse(controller.isRelocatingBundleForTesting)
+        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, true)
     }
 
     func testClickingMoveToApplicationsRelocatesAndRelaunchesInstalledBundle() throws {
@@ -178,7 +288,7 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         window.setContentSize(NSSize(width: 620, height: 640))
         controller.renderForTesting()
 
-        controller.secondaryButtonForTesting?.performClick(nil)
+        controller.anomalyMoveButtonForTesting.performClick(nil)
 
         XCTAssertEqual(relaunchedURLs.count, 1)
         XCTAssertEqual(relaunchedURLs.first?.path, systemApps.appendingPathComponent("DevType.app").path)
@@ -231,19 +341,19 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         window.setContentSize(NSSize(width: 620, height: 640))
         controller.renderForTesting()
 
-        controller.secondaryButtonForTesting?.performClick(nil)
+        controller.anomalyMoveButtonForTesting.performClick(nil)
 
         let loc = LocalizationManager.shared
         XCTAssertTrue(confirmationPrompted)
         XCTAssertTrue(relaunchedURLs.isEmpty)
         XCTAssertTrue(controller.statusLabelTextForTesting.contains(loc.s("onboarding.welcome.relocateCancelled")))
-        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.anomalyRevealButtonForTesting.isHidden, false)
         XCTAssertEqual(
-            controller.utilityButtonForTesting?.title,
+            controller.anomalyRevealButtonForTesting.title,
             loc.s("permission.dragCompanion.revealInFinder")
         )
 
-        controller.utilityButtonForTesting?.performClick(nil)
+        controller.anomalyRevealButtonForTesting.performClick(nil)
         XCTAssertEqual(revealedURLs, [source])
     }
 
@@ -279,7 +389,7 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         window.setContentSize(NSSize(width: 620, height: 640))
         controller.renderForTesting()
 
-        controller.secondaryButtonForTesting?.performClick(nil)
+        controller.anomalyMoveButtonForTesting.performClick(nil)
 
         let loc = LocalizationManager.shared
         XCTAssertFalse(relaunchCalled)
@@ -288,7 +398,7 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
                 loc.s("onboarding.welcome.relocateFailed.noWritableDestination")
             )
         )
-        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.anomalyRevealButtonForTesting.isHidden, false)
         XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, true)
     }
 

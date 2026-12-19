@@ -75,10 +75,13 @@
 "status.speaking.stopHelp" = "DevType is speaking. Click %@ to stop playback immediately. Right-click, Control-click, or use the VoiceOver Open DevType Menu action for the DevType menu.";
 "status.speaking.pausedStopHelp" = "Speech playback is paused. Click %@ to stop playback immediately. Right-click, Control-click, or use the VoiceOver Open DevType Menu action for the DevType menu.";
 "status.needsPermissions" = "Needs Permissions";
+"status.setupIncomplete" = "Setup Incomplete";
 "status.tapFailed" = "Tap Failed";
 "status.injectIssue" = "Inject Issue";
 "status.tooltip.needsPermissions.generic" = "Grant Input Monitoring and Accessibility in Permission Recovery (⌘⇧P) so the typing monitor can start.";
 "status.tooltip.needsPermissions" = "%@. Open Permission Recovery (⌘⇧P).";
+"status.tooltip.setupIncomplete.generic" = "Setup is incomplete. Open Complete Setup… from the menu bar to finish.";
+"status.tooltip.setupIncomplete" = "%@. Open Complete Setup… from the menu bar to finish.";
 "status.tooltip.eventTapRequirements" = "Input Monitoring and Accessibility are both required for the typing monitor.";
 "status.tooltip.paused" = "DevType is paused.";
 "status.tooltip.muted" = "DevType is muted in the frontmost app.";

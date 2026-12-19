@@ -1666,7 +1666,7 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(windowsSource.contains("onDeferred:"))
         XCTAssertTrue(onboardingSource.contains("ProcessIdentity.markOnboardingDeferred("))
         XCTAssertTrue(startupSource.contains("ProcessIdentity.isOnboardingDeferred()"))
-        XCTAssertTrue(startupSource.contains("ProcessIdentity.promoteDeferredOnboardingIfReady("))
+        XCTAssertFalse(startupSource.contains("ProcessIdentity.promoteDeferredOnboardingIfReady("))
     }
 
     func testLaunchAndLiveStatusBothUpgradeAnAccessibilityOnlyPosture() throws {
