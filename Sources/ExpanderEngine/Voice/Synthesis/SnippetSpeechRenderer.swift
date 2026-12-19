@@ -78,13 +78,42 @@ public struct SnippetSpeechRenderer: Sendable {
         )
     }
 
-    /// Builds a fail-closed lookup closure over `SnippetStore.shared` that never resolves
-    /// secret or image snippets.
+    /// Resolves `abbreviation` against `snippets` using nested snippet eligibility and
+    /// case-folding rules while staying fail-closed for secret and image snippets.
+    ///
+    /// Only enabled, non-secret, non-image, non-regex snippets are eligible. An exact
+    /// `triggerKeyword` match in library order takes precedence over the first eligible
+    /// case-insensitive (`isCaseSensitive == false`) fallback.
+    public static func lookupSnippet(
+        abbreviation: String,
+        in snippets: [SnippetModel]
+    ) -> String? {
+        let foldedAbbreviation = abbreviation.lowercased()
+        var foldedFallback: String?
+
+        for snippet in snippets {
+            guard !snippet.isSecret, !snippet.isImageSnippet, snippet.enabled, !snippet.isRegexTrigger else {
+                continue
+            }
+            if snippet.triggerKeyword == abbreviation {
+                return snippet.replacementText
+            }
+            if foldedFallback == nil,
+               !snippet.isCaseSensitive,
+               snippet.triggerKeyword.lowercased() == foldedAbbreviation {
+                foldedFallback = snippet.replacementText
+            }
+        }
+
+        return foldedFallback
+    }
+
+    /// Builds a fail-closed lookup closure over `SnippetStore.shared` that excludes secret,
+    /// image, disabled, and regex-trigger snippets and applies case-insensitive fallback when
+    /// `isCaseSensitive` is `false`.
     public static func sharedStoreLookup() -> @Sendable (String) -> String? {
         { abbreviation in
-            SnippetStore.shared.allSnippets.first(where: {
-                $0.triggerKeyword == abbreviation && !$0.isSecret && !$0.isImageSnippet
-            })?.replacementText
+            Self.lookupSnippet(abbreviation: abbreviation, in: SnippetStore.shared.allSnippets)
         }
     }
 }
