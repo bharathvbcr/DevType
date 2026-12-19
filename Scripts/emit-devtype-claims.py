@@ -92,7 +92,7 @@ CANONICAL_RETIRED_CLAIM_PATTERNS: list[dict[str, str]] = [
         "pattern": r"(?:→|->)\s*Verify\s*(?:→|->)",
         "flags": "i",
         "domain": "capabilities",
-        "reason": "Retired 5-step onboarding flow; PermissionOnboardingController.Step has 3 steps without Verify",
+        "reason": "Retired 5-step onboarding flow; PermissionOnboardingController.Step has 4 steps without Verify",
     },
     {
         "id": "retired-unnotarized-artifacts",

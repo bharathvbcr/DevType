@@ -58,8 +58,9 @@
     ]
   },
   "onboardingSteps": {
-    "count": 3,
+    "count": 4,
     "steps": [
+      { "id": "welcome", "title": "Welcome" },
       { "id": "inputMonitoring", "title": "Input Monitoring" },
       { "id": "accessibilityAndPost", "title": "Accessibility + Post Events" },
       { "id": "done", "title": "Done" }

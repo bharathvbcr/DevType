@@ -63,7 +63,7 @@ RETIRED_DOC_CLAIMS: list[tuple[re.Pattern[str], str]] = [
     ),
     (
         re.compile(r"(?:→|->)\s*Verify\s*(?:→|->)", re.IGNORECASE),
-        "Retired 5-step onboarding flow; PermissionOnboardingController.Step has 3 steps without Verify",
+        "Retired 5-step onboarding flow; PermissionOnboardingController.Step has 4 steps without Verify",
     ),
     (
         re.compile(r"ad-hoc signed,\s*unnotarized artifacts", re.IGNORECASE),
