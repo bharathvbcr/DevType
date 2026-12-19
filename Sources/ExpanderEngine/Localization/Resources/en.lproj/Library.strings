@@ -541,6 +541,17 @@
 "library.diff.restore.full.confirm.action" = "Restore Full Library";
 "library.diff.selectGroup.accessibility" = "Select group %@";
 "library.diff.selectSnippet.accessibility" = "Select snippet %@";
+"library.diff.filter.conflicts" = "Conflicts";
+"library.diff.filter.autoMerged" = "Auto-Merged";
+"library.diff.status.conflict" = "Conflict";
+"library.diff.status.autoMerged" = "Auto-Merged";
+"library.diff.choice.local" = "Local";
+"library.diff.choice.remote" = "Remote";
+"library.diff.choice.keepBoth" = "Keep Both";
+"library.diff.choice.accessibility" = "Resolution for %@";
+"library.diff.conflict.applyResolution" = "Apply Resolution";
+"library.diff.conflict.summary" = "%d conflict(s) · %d auto-merged";
+"library.diff.conflict.twoWayNotice" = "No prior sync snapshot found; choose Local, Remote, or Keep Both for each item.";
 "library.banner.details" = "Details…";
 "library.banner.dismiss" = "Dismiss";
 

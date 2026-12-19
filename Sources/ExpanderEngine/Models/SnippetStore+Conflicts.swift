@@ -53,7 +53,12 @@ extension SnippetStore {
         Self.unresolvedConflicts(at: fileURL, iCloudVersions: iCloudConflictVersionsProvider)
     }
 
-    public enum ConflictChoice { case local, remote, merge }
+    public enum ConflictChoice: Equatable {
+        case local
+        case remote
+        case merge
+        case selective([UUID: LibraryDiff.ConflictResolutionChoice])
+    }
 
     public enum ConflictResolutionOutcome: Equatable {
         case adoptionFailed(String, recoveryURL: URL?)
@@ -98,6 +103,30 @@ extension SnippetStore {
             return nil
         }
         return LibraryDiff.compute(from: localGroups, to: remoteDocument.transactionGroups)
+    }
+
+    /// Computes a three-way merge preview against the device-local base snapshot (when present),
+    /// or falls back to a two-way conflict review (`hasBaseSnapshot == false`) so every differing
+    /// snippet can still be resolved per item with Local, Remote, or Keep Both.
+    ///
+    /// Returns `nil` if there are no unresolved conflicts or if any conflict version fails to
+    /// decode or exceeds `SnippetDocument.currentSchemaVersion`. Safe to call off the main thread.
+    public func previewThreeWayConflictMerge() -> LibraryDiff.ThreeWayMergeResult? {
+        let conflicts = unresolvedConflicts()
+        guard !conflicts.isEmpty else { return nil }
+        let localGroups = Self.sanitizeGroups(loadGroups())
+        let localDoc = SnippetDocument(groups: localGroups)
+        guard let remoteDoc = try? foldConflictVersions(
+            conflicts,
+            initial: nil,
+            baseline: localGroups
+        ) else {
+            return nil
+        }
+        if let baseDoc = baseSnapshots.load(for: fileURL) {
+            return LibraryDiff.mergeThreeWay(base: baseDoc, local: localDoc, remote: remoteDoc)
+        }
+        return LibraryDiff.twoWayConflictReview(local: localDoc, remote: remoteDoc)
     }
 
     /// Capture, recovery copies, verified adoption, and version cleanup share the same mutation
@@ -177,12 +206,49 @@ extension SnippetStore {
                 case .merge:
                     if conflictVersions.isEmpty {
                         localCandidate = try Self.encodeLibrary(localDocument.transactionGroups)
+                    } else if let baseDoc = baseSnapshots.load(for: fileURL),
+                              let remoteDoc = try foldConflictVersions(
+                                  conflictVersions,
+                                  initial: nil,
+                                  baseline: localDocument.transactionGroups
+                              ) {
+                        let merged = LibraryDiff.mergeThreeWay(
+                            base: baseDoc,
+                            local: localDocument,
+                            remote: remoteDoc
+                        ).mergedDocument
+                        localCandidate = try Self.encodeLibrary(merged.transactionGroups)
                     } else if let folded = try foldConflictVersions(
                         conflictVersions,
                         initial: localDocument,
                         baseline: localDocument.transactionGroups
                     ) {
                         localCandidate = try Self.encodeLibrary(folded.transactionGroups)
+                    } else {
+                        localCandidate = try Self.encodeLibrary(localDocument.transactionGroups)
+                    }
+                case .selective(let choices):
+                    if conflictVersions.isEmpty {
+                        localCandidate = try Self.encodeLibrary(localDocument.transactionGroups)
+                    } else if let remoteDoc = try foldConflictVersions(
+                        conflictVersions,
+                        initial: nil,
+                        baseline: localDocument.transactionGroups
+                    ) {
+                        let resolved: SnippetDocument
+                        if let baseDoc = baseSnapshots.load(for: fileURL) {
+                            resolved = LibraryDiff.mergeThreeWay(
+                                base: baseDoc,
+                                local: localDocument,
+                                remote: remoteDoc
+                            ).applying(choices: choices)
+                        } else {
+                            resolved = LibraryDiff.twoWayConflictReview(
+                                local: localDocument,
+                                remote: remoteDoc
+                            ).applying(choices: choices)
+                        }
+                        localCandidate = try Self.encodeLibrary(resolved.transactionGroups)
                     } else {
                         localCandidate = try Self.encodeLibrary(localDocument.transactionGroups)
                     }
@@ -231,6 +297,9 @@ extension SnippetStore {
             _cachedGroups = document.transactionGroups
             _lastLoadIssue = remaining.isEmpty ? nil : .conflicted(path: fileURL.path, versionCount: remaining.count)
             lock.unlock()
+            if remaining.isEmpty {
+                baseSnapshots.save(document, for: fileURL)
+            }
             if let pending { return .adoptedCleanupPending(pending, recoveryURL: recoveryURL) }
             return .adopted(recoveryURL: recoveryURL)
         }
@@ -267,11 +336,49 @@ extension SnippetStore {
             }
         case .merge:
             do {
-                targetDoc = try foldConflictVersions(
+                if let baseDoc = baseSnapshots.load(for: fileURL),
+                   let remoteDoc = try foldConflictVersions(
+                       conflicts,
+                       initial: nil,
+                       baseline: localDoc.transactionGroups
+                   ) {
+                    targetDoc = LibraryDiff.mergeThreeWay(
+                        base: baseDoc,
+                        local: localDoc,
+                        remote: remoteDoc
+                    ).mergedDocument
+                } else {
+                    targetDoc = try foldConflictVersions(
+                        conflicts,
+                        initial: localDoc,
+                        baseline: localDoc.transactionGroups
+                    ) ?? localDoc
+                }
+            } catch {
+                return .adoptionFailed(error.localizedDescription, recoveryURL: nil)
+            }
+        case .selective(let choices):
+            do {
+                if let remoteDoc = try foldConflictVersions(
                     conflicts,
-                    initial: localDoc,
+                    initial: nil,
                     baseline: localDoc.transactionGroups
-                ) ?? localDoc
+                ) {
+                    if let baseDoc = baseSnapshots.load(for: fileURL) {
+                        targetDoc = LibraryDiff.mergeThreeWay(
+                            base: baseDoc,
+                            local: localDoc,
+                            remote: remoteDoc
+                        ).applying(choices: choices)
+                    } else {
+                        targetDoc = LibraryDiff.twoWayConflictReview(
+                            local: localDoc,
+                            remote: remoteDoc
+                        ).applying(choices: choices)
+                    }
+                } else {
+                    targetDoc = localDoc
+                }
             } catch {
                 return .adoptionFailed(error.localizedDescription, recoveryURL: nil)
             }
@@ -392,6 +499,9 @@ extension SnippetStore {
         _cachedGroups = targetDoc.transactionGroups
         _lastLoadIssue = remaining.isEmpty ? nil : .conflicted(path: fileURL.path, versionCount: remaining.count)
         lock.unlock()
+        if remaining.isEmpty {
+            baseSnapshots.save(targetDoc, for: fileURL)
+        }
 
         if let pendingMessage {
             return .adoptedCleanupPending(pendingMessage, recoveryURL: recoveryFolder)

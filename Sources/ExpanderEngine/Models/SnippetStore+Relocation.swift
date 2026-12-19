@@ -1431,6 +1431,10 @@ extension SnippetStore {
         let previousPackageURL = libraryLocation.packageURL
         libraryLocation = location.libraryLocation
         expectsExistingLibrary = location.expectsExistingLibrary
+        // Invalidate any stale base snapshots for both the previous and target paths before
+        // loading the relocated library. A clean load below records a fresh base snapshot.
+        baseSnapshots.invalidate(for: previousFile)
+        baseSnapshots.invalidate(for: fileURL)
         // The hold follows the library. The load below then decides it: DevType's own Save As /
         // Stop Syncing write keeps it; linking to a library DevType did not write lifts it.
         moveCleanupHoldRecord(from: previousFile)
