@@ -44,6 +44,7 @@ final class SecretProtectionPopoverController: NSViewController {
         action: nil
     )
     private let openPreferencesButton = DevTypeTheme.makeButton(title: "", target: nil, action: nil)
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var coordinatorObserver: UUID?
     private var biometricObserver: UUID?
 
@@ -180,8 +181,23 @@ final class SecretProtectionPopoverController: NSViewController {
         refreshState()
     }
 
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        rebuildKeyViewLoop()
+    }
+
     override func cancelOperation(_ sender: Any?) {
         onDismiss(false)
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [focusCandidates],
+            in: targetWindow,
+            preferredInitialFirstResponder: requireBiometrySwitch
+        )
     }
 
     func refreshState() {
@@ -210,7 +226,7 @@ final class SecretProtectionPopoverController: NSViewController {
         case .unavailable:
             descriptionLabel.stringValue = loc.s("prefs.secrets.note.unavailable")
         }
-        KeyViewLoop.connect([requireBiometrySwitch, lockNowButton, openPreferencesButton])
+        rebuildKeyViewLoop()
     }
 
     @objc private func lockNowTapped() {
@@ -222,6 +238,7 @@ final class SecretProtectionPopoverController: NSViewController {
         guard !coordinator.isBusy else { return }
         let requested = requireBiometrySwitch.state == .on
         requireBiometrySwitch.isEnabled = false
+        rebuildKeyViewLoop()
         coordinator.requestRequireBiometry(requested) { [weak self] _ in
             self?.refreshState()
         }

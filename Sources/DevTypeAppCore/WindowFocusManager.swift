@@ -39,7 +39,11 @@ final class WindowFocusManager {
     private(set) var rebuildCountForTesting = 0
 
     /// Called after a rebuild moved focus off a control that became hidden or disabled.
-    var onFocusRepaired: ((NSView) -> Void)?
+    var onFocusRepaired: ((NSView) -> Void)? {
+        didSet {
+            coordinator.onFocusRepaired = onFocusRepaired
+        }
+    }
 
     deinit {
         detach()
