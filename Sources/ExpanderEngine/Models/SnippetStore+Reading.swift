@@ -132,23 +132,29 @@ extension SnippetStore {
 
     /// When `statedByteCount` is set it replaces the filesystem size. A nil size
     /// from that closure, or a filesystem that reports none, still caps the read.
+    ///
+    /// The filesystem size comes from `fstat` on the descriptor being read, never from
+    /// `URL.resourceValues`. Those values are cached on the `NSURL` object, which the store
+    /// shares with whoever handed it the library URL: a background digest read used to cache
+    /// the size there, so a later read (the store's or its caller's) through the same object
+    /// saw the size from before the file changed. `fstat` describes the file actually opened.
     private static func readBounded(
         at url: URL,
         maximumBytes: Int,
         statedByteCount: ((URL) -> Int?)?
     ) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
         let stated: Int?
         if let statedByteCount {
             stated = statedByteCount(url)
         } else {
-            stated = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+            stated = openedFileSize(of: handle)
         }
         if let stated, stated > maximumBytes {
             throw OversizedLibraryRead(byteCount: stated, ceiling: maximumBytes)
         }
 
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
         var data = Data()
         if let stated, stated > 0, stated <= maximumBytes {
             data.reserveCapacity(stated)
@@ -166,6 +172,18 @@ extension SnippetStore {
             throw OversizedLibraryRead(byteCount: data.count, ceiling: maximumBytes)
         }
         return data
+    }
+
+    /// Size of the regular file behind `handle`, or `nil` when `fstat` fails or the descriptor
+    /// is not a regular file (the read loop still caps those).
+    private static func openedFileSize(of handle: FileHandle) -> Int? {
+        var status = stat()
+        guard fstat(handle.fileDescriptor, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_size >= 0 else {
+            return nil
+        }
+        return Int(exactly: status.st_size)
     }
 
     static func loadFrom(
