@@ -214,8 +214,13 @@ final class SnippetStoreWriteBoundTests: XCTestCase {
 
         XCTAssertFalse(result.didAdopt, "a merged library over the read limit was adopted: \(result)")
         if case .adoptionFailed(let message, let recoveryURL) = result {
-            XCTAssertTrue(message.contains("\(ceiling)-byte limit"), "the refusal must name the limit: \(message)")
+            // The same localized text a refused save shows, naming the limit.
+            let limit = ByteCountFormatter.string(fromByteCount: Int64(ceiling), countStyle: .file)
+            XCTAssertTrue(message.contains(limit), "the refusal must name the limit (\(limit)): \(message)")
+            XCTAssertFalse(message.contains("library.save.tooLarge"), "the refusal must be localized: \(message)")
             XCTAssertNil(recoveryURL, "nothing was written, so there is no recovery folder")
+        } else {
+            XCTFail("expected adoptionFailed, got \(result)")
         }
         XCTAssertEqual(
             try Data(contentsOf: url), goodBytes,

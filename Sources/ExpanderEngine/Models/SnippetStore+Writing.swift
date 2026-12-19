@@ -24,9 +24,11 @@ extension SnippetStore {
         let byteCount: Int
         let ceiling: Int
 
+        /// The same localized text as `SaveOutcome.libraryTooLarge`, so a refusal that reaches the
+        /// user as an error message (conflict adoption, Save As, layout conversion) reads the same
+        /// as one that reaches them as a save outcome.
         var errorDescription: String? {
-            "The library would be \(byteCount) bytes, over the \(ceiling)-byte limit DevType can read back, "
-                + "so nothing was written."
+            SaveOutcome.libraryTooLargeMessage(byteCount: byteCount, limit: ceiling)
         }
 
         var saveOutcome: SaveOutcome { .libraryTooLarge(byteCount: byteCount, limit: ceiling) }
