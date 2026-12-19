@@ -1306,7 +1306,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
 
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
             baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(baseline["metrics"]), 51, baseline_path.name)
+            self.assertEqual(len(baseline["metrics"]), 54, baseline_path.name)
             emitted_suites = sorted({entry["suite"] for entry in baseline["metrics"].values()})
             self.assertEqual(len(emitted_suites), 12, baseline_path.name)
             for suite in emitted_suites:
