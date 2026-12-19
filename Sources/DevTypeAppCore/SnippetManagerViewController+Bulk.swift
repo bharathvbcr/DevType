@@ -49,10 +49,8 @@ extension SnippetManagerViewController {
         let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
         mutate(loc.s("manager.bulk.pin")) { groups in
             for gi in groups.indices {
-                for si in groups[gi].snippets.indices {
-                    if selectedIDs.contains(groups[gi].snippets[si].id) {
-                        groups[gi].snippets[si].isPinned = true
-                    }
+                for si in groups[gi].snippets.indices where selectedIDs.contains(groups[gi].snippets[si].id) {
+                    groups[gi].snippets[si].isPinned = true
                 }
             }
         }
@@ -65,10 +63,8 @@ extension SnippetManagerViewController {
         let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
         mutate(loc.s("manager.bulk.unpin")) { groups in
             for gi in groups.indices {
-                for si in groups[gi].snippets.indices {
-                    if selectedIDs.contains(groups[gi].snippets[si].id) {
-                        groups[gi].snippets[si].isPinned = false
-                    }
+                for si in groups[gi].snippets.indices where selectedIDs.contains(groups[gi].snippets[si].id) {
+                    groups[gi].snippets[si].isPinned = false
                 }
             }
         }

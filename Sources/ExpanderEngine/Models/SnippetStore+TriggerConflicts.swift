@@ -664,17 +664,16 @@ extension SnippetStore {
                     shadowed.append(sibling)
                 }
             }
-            for other in otherEntries {
-                if Self.prefixShadows(
-                    shadowerTrigger: cand.trigger,
-                    shadowerLower: cand.lower,
-                    shadowerCaseSensitive: cand.caseSensitive,
-                    victimTrigger: other.trigger,
-                    victimLower: other.lower,
-                    victimCaseSensitive: other.caseSensitive
-                ) {
-                    shadowed.append(other)
-                }
+            for other in otherEntries
+            where Self.prefixShadows(
+                shadowerTrigger: cand.trigger,
+                shadowerLower: cand.lower,
+                shadowerCaseSensitive: cand.caseSensitive,
+                victimTrigger: other.trigger,
+                victimLower: other.lower,
+                victimCaseSensitive: other.caseSensitive
+            ) {
+                shadowed.append(other)
             }
             if !shadowed.isEmpty {
                 let ordered = shadowed.sorted { $0.trigger < $1.trigger }
@@ -738,17 +737,16 @@ extension SnippetStore {
                     }
                 }
             }
-            for cand in candidateTriggers {
-                if Self.prefixShadows(
-                    shadowerTrigger: shadower.trigger,
-                    shadowerLower: shadower.lower,
-                    shadowerCaseSensitive: shadower.caseSensitive,
-                    victimTrigger: cand.trigger,
-                    victimLower: cand.lower,
-                    victimCaseSensitive: cand.caseSensitive
-                ) {
-                    blocked.append((id: candidate.id, groupName: candidateGroupName, trigger: cand.trigger, slot: cand.slot))
-                }
+            for cand in candidateTriggers
+            where Self.prefixShadows(
+                shadowerTrigger: shadower.trigger,
+                shadowerLower: shadower.lower,
+                shadowerCaseSensitive: shadower.caseSensitive,
+                victimTrigger: cand.trigger,
+                victimLower: cand.lower,
+                victimCaseSensitive: cand.caseSensitive
+            ) {
+                blocked.append((id: candidate.id, groupName: candidateGroupName, trigger: cand.trigger, slot: cand.slot))
             }
             if !blocked.isEmpty {
                 let ordered = blocked.sorted { $0.trigger < $1.trigger }

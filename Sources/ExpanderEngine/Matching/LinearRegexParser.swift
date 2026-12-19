@@ -38,11 +38,9 @@ struct LinearRegexCharClass: Equatable, Sendable {
 
     func matches(_ character: Character, caseInsensitive: Bool) -> Bool {
         var matched = false
-        for item in items {
-            if itemMatches(item, character: character, caseInsensitive: caseInsensitive) {
-                matched = true
-                break
-            }
+        for item in items where itemMatches(item, character: character, caseInsensitive: caseInsensitive) {
+            matched = true
+            break
         }
         return negated ? !matched : matched
     }

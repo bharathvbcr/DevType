@@ -313,10 +313,8 @@ public enum LibraryDirectoryFormat {
         // group files present in `groups/` that are not yet listed in `manifest.json`.
         var seenFileNames = Set<String>()
         var filesToRead: [String] = []
-        for entry in orderedEntries {
-            if seenFileNames.insert(entry.fileName).inserted {
-                filesToRead.append(entry.fileName)
-            }
+        for entry in orderedEntries where seenFileNames.insert(entry.fileName).inserted {
+            filesToRead.append(entry.fileName)
         }
         if includeUnlistedGroupFiles {
             for diskName in groupFileNames where seenFileNames.insert(diskName).inserted {
