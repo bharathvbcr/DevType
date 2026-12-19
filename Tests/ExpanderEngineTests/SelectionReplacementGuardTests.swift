@@ -1114,6 +1114,62 @@ final class SelectionReplacementGuardTests: XCTestCase {
         XCTAssertNil(SelectionReader.Result(text: original, bundleID: nil, isWeakAX: false, source: .cached).replacement?.capturedElement)
     }
 
+    func testWidenedReadsProduceUnverifiedReplacementsWhileDirectReadsRequireEvidence() throws {
+        let widenedVias: [SelectionReader.ReadVia] = [
+            .ancestor(1),
+            .ancestor(4),
+            .applicationElement
+        ]
+        for via in widenedVias {
+            let result = SelectionReader.Result(
+                text: original,
+                bundleID: "com.google.Chrome",
+                isWeakAX: true,
+                source: .live,
+                via: via,
+                element: element
+            )
+            let replacement = try XCTUnwrap(result.replacement)
+            XCTAssertEqual(replacement.original, original)
+            XCTAssertFalse(
+                replacement.requiresEvidence,
+                "Widened read \(via.rawValue) must deliver unverified instead of refusing as .unreadable"
+            )
+            let captured = try XCTUnwrap(replacement.capturedElement)
+            XCTAssertTrue(CFEqual(captured, element))
+            XCTAssertEqual(
+                confirm(FakeField([observation(value: nil)]), replacement: replacement),
+                .unverified
+            )
+        }
+
+        let directVias: [SelectionReader.ReadVia] = [
+            .selectedText,
+            .selectedTextSlow,
+            .stringForRange,
+            .attributedStringForRange,
+            .valueSubstring,
+            .selectedTextRanges,
+            .textMarker,
+            .unknown
+        ]
+        for via in directVias {
+            let result = SelectionReader.Result(
+                text: original,
+                bundleID: "com.apple.Safari",
+                isWeakAX: false,
+                source: .live,
+                via: via,
+                element: element
+            )
+            let replacement = try XCTUnwrap(result.replacement)
+            XCTAssertTrue(
+                replacement.requiresEvidence,
+                "Direct focused-element read \(via.rawValue) must still require replacement evidence"
+            )
+        }
+    }
+
     func testBlankReadingAbandonsOnlyWindowLevelContainers() {
         let containers = [
             kAXApplicationRole, kAXWindowRole, kAXSheetRole, kAXDrawerRole, kAXPopoverRole,

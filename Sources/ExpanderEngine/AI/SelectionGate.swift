@@ -126,6 +126,19 @@ public extension SelectionReader {
         /// No rung answered, or the caller did not track one.
         case unknown
 
+        /// True when the selection was read by widening outward past the focused element
+        /// (an `AXParent` ancestor or the application element itself). `SelectionReplacementGuard`
+        /// only observes the focused child, so widened reads cannot be confirmed there.
+        public var isWidened: Bool {
+            switch self {
+            case .ancestor, .applicationElement:
+                return true
+            case .selectedText, .selectedTextSlow, .stringForRange, .attributedStringForRange,
+                 .valueSubstring, .selectedTextRanges, .textMarker, .cache, .clipboardCopy, .unknown:
+                return false
+            }
+        }
+
         public var rawValue: String {
             switch self {
             case .selectedText: return "selectedText"

@@ -115,6 +115,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speakSelectionToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
         ToastPanel.show(message, symbol: symbol)
     }
+    /// Injectable seam for external-app AI undo (`performUndoLastAI`).
+    var externalAIUndoEnvironment: ExternalAIUndoEnvironment = .live
+    /// Guards against overlapping external-app AI undo activations / ⌘Z chords. Main-thread only.
+    var isPerformingExternalAIUndo = false
     /// The selection-capture hotkey trigger whose async selection read may still act. Main-thread only.
     var snippetCaptureSelectionGeneration: UInt64 = 0
     /// Selection reader closure used by the New Snippet from Selection hotkey (injectable for tests).

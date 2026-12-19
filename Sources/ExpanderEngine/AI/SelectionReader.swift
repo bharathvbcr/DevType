@@ -129,10 +129,14 @@ public enum SelectionReader {
         }
 
         /// What a delivery that replaces this selection must still find selected when it pastes.
-        /// A ⌘C capture came from an app AX cannot see into, so nothing there can be confirmed.
+        /// A ⌘C capture came from an app AX cannot see into, and a widened read (`.ancestor` or
+        /// `.applicationElement`) came from an enclosing node because the focused child reported
+        /// nothing; neither can be confirmed on the focused child without refusing as `.unreadable`.
         public var replacement: SelectionReplacement? {
             SelectionReplacement(
-                original: text, requiresEvidence: source != .clipboard, capturedElement: element
+                original: text,
+                requiresEvidence: source != .clipboard && !via.isWidened,
+                capturedElement: element
             )
         }
     }

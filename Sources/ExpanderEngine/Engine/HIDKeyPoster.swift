@@ -460,6 +460,29 @@ public final class HIDKeyPoster: BackspacePosting {
         postPasteChordAsync(shortcut: nil, shouldContinue: shouldContinue, completion: completion)
     }
 
+    // MARK: - Cmd+Z
+
+    /// Physical ⌘Z: Command down → Z → Command up, using the active keyboard layout's keycode
+    /// for `"z"` (falling back to `kVK_ANSI_Z`). Used by external-app AI undo so the host app's
+    /// native undo stack reverts the AI paste without touching the user's clipboard.
+    /// Every posted event carries `SyntheticEventMarker.magicUserData`, and any cancellation or
+    /// permission revocation mid-chord releases Command before completing with `false`.
+    public func postCmdZKeyEventsAsync(
+        shouldContinue: @escaping () -> Bool = { true },
+        completion: @escaping (Bool) -> Void
+    ) {
+        let keyCode = virtualKeyCode(for: "z") ?? CGKeyCode(kVK_ANSI_Z)
+        postKeyChord(
+            modifiers: [(CGKeyCode(kVK_Command), .maskCommand)],
+            keyCode: keyCode,
+            shouldContinue: shouldContinue,
+            schedule: { action in
+                DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.cmdVModifierGap, execute: action)
+            },
+            completion: completion
+        )
+    }
+
     /// Posts either a custom paste shortcut or the default layout-aware Command+V chord.
     /// Every posted event carries `SyntheticEventMarker.magicUserData`, and any cancellation
     /// mid-chord releases all pressed modifiers in reverse order before completing with `false`.

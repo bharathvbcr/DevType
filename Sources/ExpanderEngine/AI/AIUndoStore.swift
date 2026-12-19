@@ -151,6 +151,24 @@ public enum AIUndoStore {
         DispatchQueue.main.asyncAfter(deadline: .now() + ttl, execute: workItem)
     }
 
+    /// Non-consuming read of the typed undo entry, or `nil` when empty or expired.
+    ///
+    /// Allows `AppDelegate.performUndoLastAI` to inspect `sourcePID` and verify delivery
+    /// preconditions before clearing the slot.
+    public static func peekEntry() -> AIUndoEntry? {
+        let now = currentDate()
+        lock.lock()
+        defer { lock.unlock() }
+        clearIfExpiredLocked(now: now)
+        guard let value = originalText else {
+            return nil
+        }
+        if let undoAction = inAppUndoAction {
+            return .inAppEditor(originalText: value, undoAction: undoAction)
+        }
+        return .externalApp(originalText: value, sourcePID: sourcePID)
+    }
+
     /// Returns and clears the typed undo entry, or `nil` when empty or expired.
     public static func consumeEntry() -> AIUndoEntry? {
         let now = currentDate()

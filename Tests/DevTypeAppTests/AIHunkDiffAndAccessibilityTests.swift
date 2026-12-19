@@ -444,9 +444,9 @@ final class AIHunkDiffAndAccessibilityTests: XCTestCase {
             "Empty undo stack must emit localized spoken feedback"
         )
 
-        // Stashed undo entry announces ai.undo.restored.
+        // Stashed in-app undo entry announces ai.undo.restored.
         announcements.removeAll()
-        AIUndoStore.stash("Original sentence before AI rewrite")
+        AIUndoStore.stashInAppEditor("Original sentence before AI rewrite", undoAction: {})
         appDelegate.performUndoLastAI(sourceApp: nil)
         XCTAssertTrue(
             announcements.contains(loc.s("ai.undo.restored")),
