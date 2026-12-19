@@ -447,6 +447,13 @@
 "ax.announce.editor.richtext.styleOn" = "%@ on";
 "ax.announce.editor.richtext.styleOff" = "%@ off";
 "ax.announce.editor.richtext.fontSize" = "Text size %d points";
+"editor.richtext.loadFailed" = "Could not load the rich-text package. The body is locked to protect your formatting, or you can retry loading it.";
+"editor.richtext.retry" = "Retry";
+"ax.editor.rtfdLoadWarning" = "Rich-text load warning";
+"editor.richtext.leaveConfirm.title" = "Remove Rich Text Formatting?";
+"editor.richtext.leaveConfirm.message" = "Switching out of Rich Text mode will strip text styles and embedded images from this snippet.";
+"editor.richtext.leaveConfirm.unloadedMessage" = "The original rich-text package has not loaded yet. Switching out of Rich Text mode will replace it with plain text when saved.";
+"editor.richtext.leaveConfirm.confirm" = "Convert to Plain Text";
 "editor.markdown.bold" = "Bold";
 "editor.markdown.italic" = "Italic";
 "editor.markdown.link" = "Link";

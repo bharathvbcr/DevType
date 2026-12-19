@@ -435,6 +435,13 @@
 "ax.announce.editor.richtext.styleOn" = "%@ 켜짐";
 "ax.announce.editor.richtext.styleOff" = "%@ 꺼짐";
 "ax.announce.editor.richtext.fontSize" = "텍스트 크기 %d포인트";
+"editor.richtext.loadFailed" = "리치 텍스트 패키지를 불러올 수 없습니다. 서식을 보호하기 위해 본문이 잠겨 있으며 다시 시도할 수 있습니다.";
+"editor.richtext.retry" = "다시 시도";
+"ax.editor.rtfdLoadWarning" = "리치 텍스트 로드 경고";
+"editor.richtext.leaveConfirm.title" = "리치 텍스트 서식을 제거하시겠습니까?";
+"editor.richtext.leaveConfirm.message" = "리치 텍스트 모드를 해제하면 이 스니펫의 텍스트 스타일과 삽입된 이미지가 제거됩니다.";
+"editor.richtext.leaveConfirm.unloadedMessage" = "원본 리치 텍스트 패키지가 아직 로드되지 않았습니다. 리치 텍스트 모드를 해제하면 저장 시 일반 텍스트로 대체됩니다.";
+"editor.richtext.leaveConfirm.confirm" = "일반 텍스트로 변환";
 "editor.markdown.bold" = "굵게";
 "editor.markdown.italic" = "기울임꼴";
 "editor.markdown.link" = "링크";

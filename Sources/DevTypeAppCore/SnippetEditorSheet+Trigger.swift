@@ -376,15 +376,18 @@ extension SnippetEditorController {
     }
 
     private func applyControlsEditable(_ editable: Bool) {
+        let bodyEditable = editable && !isRTFDBodyLocked
         setControlEnabled(titleField, isEnabled: editable)
         setControlEnabled(triggerField, isEnabled: editable)
         setControlEnabled(groupPopup, isEnabled: editable)
         setControlEnabled(aiTransformPopup, isEnabled: editable)
         setControlEnabled(delimiterModePopup, isEnabled: editable)
-        replacementView.isEditable = editable
-        if let macroButton { setControlEnabled(macroButton, isEnabled: editable) }
-        if let fillInButton { setControlEnabled(fillInButton, isEnabled: editable) }
-        if let imageButton { setControlEnabled(imageButton, isEnabled: editable) }
+        replacementView.isEditable = bodyEditable
+        for button in richTextFormatButtons { setControlEnabled(button, isEnabled: bodyEditable) }
+        if let rtfdLoadRetryButton { setControlEnabled(rtfdLoadRetryButton, isEnabled: editable) }
+        if let macroButton { setControlEnabled(macroButton, isEnabled: bodyEditable) }
+        if let fillInButton { setControlEnabled(fillInButton, isEnabled: bodyEditable) }
+        if let imageButton { setControlEnabled(imageButton, isEnabled: bodyEditable) }
         setControlEnabled(newTagField, isEnabled: editable)
         setControlEnabled(newAliasField, isEnabled: editable)
         for chip in aliasChips { setControlEnabled(chip, isEnabled: editable) }
@@ -401,8 +404,7 @@ extension SnippetEditorController {
         if let helpButton { setControlEnabled(helpButton, isEnabled: editable) }
         for button in markdownFormatButtons { setControlEnabled(button, isEnabled: editable) }
         if let markdownPreviewToggle { setControlEnabled(markdownPreviewToggle, isEnabled: editable) }
-        if let richTextStyleControl { setControlEnabled(richTextStyleControl, isEnabled: editable) }
-        for button in richTextFormatButtons { setControlEnabled(button, isEnabled: editable) }
+        if let richTextStyleControl { setControlEnabled(richTextStyleControl, isEnabled: bodyEditable) }
         if let scriptTrustActionButton {
             setControlEnabled(scriptTrustActionButton, isEnabled: editable && !isApprovingScript)
         }

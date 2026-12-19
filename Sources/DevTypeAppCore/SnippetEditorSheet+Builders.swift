@@ -526,12 +526,20 @@ extension SnippetEditorController {
         let rtHeight = rtBar.heightConstraint
         richTextBarHeightConstraint = rtHeight
 
+        let rtfdBanner = makeRTFDLoadBanner()
+        rtfdLoadBanner = rtfdBanner
+        let rtfdBannerTop = rtfdBanner.topAnchor.constraint(equalTo: rtRule.bottomAnchor, constant: 0)
+        rtfdLoadBannerTopConstraint = rtfdBannerTop
+        let rtfdBannerHeight = rtfdBanner.heightAnchor.constraint(equalToConstant: 0)
+        rtfdLoadBannerHeightConstraint = rtfdBannerHeight
+
         configureMarkdownPreview()
 
         container.addSubview(mdBar)
         container.addSubview(mdRule)
         container.addSubview(rtBar)
         container.addSubview(rtRule)
+        container.addSubview(rtfdBanner)
         container.addSubview(scroll)
         container.addSubview(markdownPreviewView)
         container.addSubview(toolbarRule)
@@ -560,7 +568,12 @@ extension SnippetEditorController {
             rtRule.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
             rtRule.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
 
-            scroll.topAnchor.constraint(equalTo: rtRule.bottomAnchor, constant: 3),
+            rtfdBannerTop,
+            rtfdBanner.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+            rtfdBanner.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+            rtfdBannerHeight,
+
+            scroll.topAnchor.constraint(equalTo: rtfdBanner.bottomAnchor, constant: 3),
             scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
             scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4),
             scroll.bottomAnchor.constraint(equalTo: toolbarRule.topAnchor, constant: -2),
@@ -593,6 +606,85 @@ extension SnippetEditorController {
             charCountLabel.leadingAnchor.constraint(greaterThanOrEqualTo: listen.trailingAnchor, constant: 8)
         ])
         return container
+    }
+
+    /// Inline collapsing warning banner inside `editorContainer` shown when an existing `.rtfd`
+    /// package fails to load, locking the body to read-only and offering a Retry action.
+    func makeRTFDLoadBanner() -> NSView {
+        let banner = ThemedSurfaceView(
+            background: { DevTypeTheme.accent.withAlphaComponent(0.10) },
+            border: { DevTypeTheme.accent.withAlphaComponent(0.28) },
+            borderWidth: 1,
+            cornerRadius: 8,
+            observesDisplayOptions: true
+        )
+        banner.translatesAutoresizingMaskIntoConstraints = false
+        banner.isHidden = true
+
+        let icon = NSImageView()
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.image = DevTypeTheme.tintedSymbol(
+            "exclamationmark.triangle",
+            size: 12,
+            weight: .semibold,
+            color: DevTypeTheme.accentBright
+        )
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.dtSetAccessibilityElement(false)
+
+        let message = loc.s("editor.richtext.loadFailed")
+        rtfdLoadBannerLabel.translatesAutoresizingMaskIntoConstraints = false
+        rtfdLoadBannerLabel.stringValue = message
+        rtfdLoadBannerLabel.maximumNumberOfLines = 2
+        rtfdLoadBannerLabel.lineBreakMode = .byWordWrapping
+        rtfdLoadBannerLabel.cell?.wraps = true
+        rtfdLoadBannerLabel.cell?.isScrollable = false
+        rtfdLoadBannerLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 40 - 16 - 118
+        rtfdLoadBannerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        rtfdLoadBannerLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
+        rtfdLoadBannerLabel.setAccessibilityLabel(loc.s("ax.editor.rtfdLoadWarning"))
+        rtfdLoadBannerLabel.setAccessibilityValue(message)
+
+        let retryButton = ThemedButton(
+            background: { DevTypeTheme.accent.withAlphaComponent(0.16) },
+            cornerRadius: 6
+        )
+        retryButton.translatesAutoresizingMaskIntoConstraints = false
+        retryButton.isBordered = false
+        retryButton.setThemedAttributedTitle(
+            loc.s("editor.richtext.retry"),
+            style: .tiny,
+            weight: .semibold,
+            color: { DevTypeTheme.accentBright }
+        )
+        retryButton.target = self
+        retryButton.action = #selector(retryRTFDLoad(_:))
+        retryButton.setAccessibilityRole(NSAccessibility.Role.button)
+        retryButton.setAccessibilityLabel(loc.s("editor.richtext.retry"))
+        retryButton.setContentHuggingPriority(.required, for: .horizontal)
+        retryButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        retryButton.dtBindHeight(base: 20)
+        rtfdLoadRetryButton = retryButton
+
+        banner.addSubview(icon)
+        banner.addSubview(rtfdLoadBannerLabel)
+        banner.addSubview(retryButton)
+
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 9),
+            icon.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 13),
+            icon.heightAnchor.constraint(equalToConstant: 13),
+
+            rtfdLoadBannerLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            rtfdLoadBannerLabel.trailingAnchor.constraint(lessThanOrEqualTo: retryButton.leadingAnchor, constant: -8),
+            rtfdLoadBannerLabel.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+
+            retryButton.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -8),
+            retryButton.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            retryButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 56)
+        ])
+        return banner
     }
 
     /// Inline collapsing validation strip attached directly beneath `editorContainer` for
