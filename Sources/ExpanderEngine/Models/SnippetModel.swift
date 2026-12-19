@@ -175,7 +175,20 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     public var title: String
     /// Optional display label (TextExpander import). Falls back to `title` when empty.
     public var label: String
+    /// How a snippet may be invoked: either by typing its trigger and searching Command Palette,
+    /// or strictly via Command Palette / explicit search without typed expansion.
+    public enum InvocationMode: String, Codable, Hashable, CaseIterable, Sendable {
+        /// Expands on typed trigger (when non-empty) and appears in Command Palette search.
+        case typedAndSearch
+        /// Never expands on typing; remains searchable in Command Palette and retains any stored
+        /// `triggerKeyword` without participating in matching, conflicts, or group affix composition.
+        case searchOnly
+    }
+
     public var triggerKeyword: String
+    /// Controls whether this snippet participates in typed trigger expansion. Backward-compatible
+    /// via `decodeIfPresent` (defaults to `.typedAndSearch`) and omitted on encode when `.typedAndSearch`.
+    public var invocationMode: InvocationMode
     /// Maximum number of secondary trigger aliases allowed per snippet.
     public static let maxTriggerAliases = 16
     /// Optional secondary literal triggers that expand this same snippet (for example from an
@@ -420,14 +433,17 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
 
     /// May this snippet expand from a *typed* trigger?
     ///
-    /// Never, for a secret. Two independent reasons, either sufficient:
+    /// Never, for a secret, a `.searchOnly` snippet, or a snippet with an empty trigger.
+    /// For secrets, two independent reasons, either sufficient:
     ///
     /// 1. It cannot work where it is wanted. macOS Secure Event Input withholds keystrokes from
     ///    every event tap while a password field has focus (TN2150), so the trigger is never seen.
     /// 2. It is dangerous everywhere else. A trigger that fires on typing fires in the chat window
     ///    and the shared document too — the one place a password must never appear is wherever the
     ///    user did not deliberately ask for it. An explicit gesture (menu, palette) cannot misfire.
-    public var isTypedTriggerExpandable: Bool { !isSecret }
+    public var isTypedTriggerExpandable: Bool {
+        !isSecret && invocationMode != .searchOnly && !triggerKeyword.isEmpty
+    }
 
     /// What the UI may show in place of the value. Never the value itself.
     public var maskedReplacement: String { String(repeating: "•", count: 12) }
@@ -513,12 +529,14 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         isSecret: Bool = false,
         isParameterizedTrigger: Bool = false,
         isPinned: Bool = false,
-        ignoreGroupAffixes: Bool = false
+        ignoreGroupAffixes: Bool = false,
+        invocationMode: InvocationMode = .typedAndSearch
     ) {
         self.id = id
         self.title = title
         self.label = label
         self.triggerKeyword = triggerKeyword
+        self.invocationMode = invocationMode
         // A trigger is literal, parameterized or regex — never two at once. The Regex chip is the
         // explicit choice, so it wins over a parameterized flag derived from brace syntax.
         let resolvedParameterized = isSecret || isRegexTrigger ? false : isParameterizedTrigger
@@ -585,6 +603,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             && lhs.title == rhs.title
             && lhs.label == rhs.label
             && lhs.triggerKeyword == rhs.triggerKeyword
+            && lhs.invocationMode == rhs.invocationMode
             && lhs.triggerAliases == rhs.triggerAliases
             && lhs.isParameterizedTrigger == rhs.isParameterizedTrigger
             && lhs.replacementText == rhs.replacementText
@@ -623,6 +642,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         hasher.combine(title)
         hasher.combine(label)
         hasher.combine(triggerKeyword)
+        hasher.combine(invocationMode)
         hasher.combine(triggerAliases)
         hasher.combine(isParameterizedTrigger)
         hasher.combine(replacementText)
@@ -690,6 +710,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         case ignoreGroupAffixes
         // Secondary literal trigger aliases — absent in every library written before them.
         case triggerAliases
+        // Explicit invocation mode — omitted on encode when `.typedAndSearch` for downgrade compatibility.
+        case invocationMode
     }
 
     /// Encoding is where the guarantee is enforced, not at the call sites.
@@ -766,6 +788,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         if !isSecret, ignoreGroupAffixes {
             try c.encode(ignoreGroupAffixes, forKey: .ignoreGroupAffixes)
         }
+        if !isSecret, invocationMode == .searchOnly {
+            try c.encode(invocationMode, forKey: .invocationMode)
+        }
     }
 
     public init(from decoder: Decoder) throws {
@@ -817,6 +842,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         isParameterizedTrigger = try c.decodeIfPresent(Bool.self, forKey: .isParameterizedTrigger) ?? false
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         ignoreGroupAffixes = try c.decodeIfPresent(Bool.self, forKey: .ignoreGroupAffixes) ?? false
+        invocationMode = try c.decodeIfPresent(InvocationMode.self, forKey: .invocationMode) ?? .typedAndSearch
         let decodedAliases = try c.decodeIfPresent([String].self, forKey: .triggerAliases) ?? []
         // A hand-edited or merged library can carry both flags; regex wins, as in `init`.
         if isRegexTrigger { isParameterizedTrigger = false }

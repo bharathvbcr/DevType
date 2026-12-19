@@ -330,6 +330,40 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
                 groups: [group]
             ).isValid
         )
+
+        let searchOnlyBaseline = SnippetModel(
+            title: "Runbook",
+            triggerKeyword: "",
+            replacementText: "Runbook body",
+            invocationMode: .searchOnly
+        )
+        let searchOnlyGroup = SnippetGroup(name: "General", snippets: [searchOnlyBaseline, other])
+        let searchOnlyEmptyDraft = SnippetInspectorDraft(
+            title: "Runbook",
+            triggerKeyword: "",
+            replacementText: "Updated runbook body"
+        )
+        XCTAssertTrue(
+            SnippetInspectorValidator.validate(
+                draft: searchOnlyEmptyDraft,
+                baseline: searchOnlyBaseline,
+                groupID: searchOnlyGroup.id,
+                groups: [searchOnlyGroup]
+            ).isValid
+        )
+        let searchOnlyDormantDraft = SnippetInspectorDraft(
+            title: "Runbook",
+            triggerKeyword: ":beta",
+            replacementText: "Updated runbook body"
+        )
+        XCTAssertTrue(
+            SnippetInspectorValidator.validate(
+                draft: searchOnlyDormantDraft,
+                baseline: searchOnlyBaseline,
+                groupID: searchOnlyGroup.id,
+                groups: [searchOnlyGroup]
+            ).isValid
+        )
     }
 
     func testInspectorValidatorEvaluatesComposedLengthPlaceholderAndIgnoreGroupAffixes() {

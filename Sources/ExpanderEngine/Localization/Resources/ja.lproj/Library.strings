@@ -307,6 +307,12 @@
 "editor.regex.help" = "線形時間の正規表現でこのトリガーを照合します。(?P<name>...) と (?<name>...) キャプチャに対応し、安定した低遅延のため先読み・後読みと後方参照は無効です。";
 "editor.ignoreGroupAffixes" = "グループ接辞を無視";
 "editor.ignoreGroupAffixes.help" = "グループの接頭辞・接尾辞を継承せず、このスニペット固有のトリガーで展開します。";
+"editor.searchOnly" = "検索のみ";
+"editor.searchOnly.help" = "入力トリガーでの展開を行わず、コマンドパレットからの検索のみで呼び出せるようにします。入力済みのトリガーは保持されます。";
+"editor.searchOnly.switchAction" = "検索のみに切り替え";
+"editor.trigger.searchOnlyStatus" = "検索のみ";
+"editor.trigger.searchOnlyRule" = "検索のみのスニペット — 入力トリガーなしでコマンドパレットから呼び出せます。";
+"editor.trigger.searchOnlyRetainedRule" = "検索のみのスニペット — トリガー「%@」は休止状態で保持され、入力では展開されません。";
 "editor.wordBoundary" = "単語境界";
 "editor.wordBoundary.inert" = "このトリガーでは使用されません — 「%@」で始まるため、入力した瞬間に実行されます。接頭辞がすでに境界として機能します。";
 "editor.trigger.regexRule" = "線形時間の正規表現トリガーです。(?P<id>\\d+) のような名前付きグループは {{id}} として展開されます。";

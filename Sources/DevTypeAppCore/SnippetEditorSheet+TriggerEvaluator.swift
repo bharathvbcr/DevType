@@ -52,9 +52,18 @@ enum SnippetTriggerAuthoringEvaluator {
         groupID: UUID?,
         ignoreGroupAffixes: Bool,
         groups: [SnippetGroup],
-        detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled
+        detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled,
+        invocationMode: SnippetModel.InvocationMode = .typedAndSearch
     ) -> Result {
         let trimmed = rawTrigger.trimmingCharacters(in: .whitespaces)
+        if invocationMode == .searchOnly {
+            return Result(
+                trimmedTrigger: trimmed,
+                effectiveTrigger: "",
+                isParameterizedTrigger: false,
+                validation: .valid
+            )
+        }
         guard !trimmed.isEmpty else {
             return Result(
                 trimmedTrigger: "",

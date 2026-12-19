@@ -500,19 +500,10 @@ public enum TEImporter {
             try budget.consumeSnippets(rawSnippetEntries.count)
 
             for case let raw as [String: Any] in rawSnippetEntries {
-                let abbreviation = raw["abbreviation"] as? String ?? ""
+                let abbreviation = (raw["abbreviation"] as? String ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
                 let label = raw["label"] as? String ?? ""
-                guard !abbreviation.isEmpty else {
-                    skippedEmpty += 1
-                    diagnostics.append(SnippetImporter.ImportDiagnostic(
-                        trigger: "",
-                        title: label,
-                        groupName: name,
-                        severity: .skipped,
-                        reason: .missingTrigger
-                    ))
-                    continue
-                }
+                let isSearchOnly = abbreviation.isEmpty
                 // TextExpander richText snippets carry RTF payloads alongside plainText; convert
                 // RTF to Markdown best-effort and fall back to plainText when RTF is absent or
                 // unreadable.
@@ -525,7 +516,7 @@ public enum TEImporter {
                 let modified = raw["modificationDate"] as? Date ?? created
                 _ = (raw["uuidString"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
 
-                let title = label.isEmpty ? abbreviation : label
+                let initialTitle = label.isEmpty ? abbreviation : label
 
                 // Payload and format only; the per-type counts and diagnostics are recorded below,
                 // once the snippet is known to survive the size limit.
@@ -545,7 +536,7 @@ public enum TEImporter {
                     preparedPicture = try? imageStore.prepareImage(
                         data: imageData,
                         preferredExtension: ext,
-                        sourceDescription: title
+                        sourceDescription: initialTitle
                     )
                 }
 
@@ -634,13 +625,29 @@ public enum TEImporter {
                     }
                 }
 
+                let hasEmptyBody = replacementText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && preparedPicture == nil
+                    && pendingPreparedRTFD == nil
+                if isSearchOnly && hasEmptyBody {
+                    skippedEmpty += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: label,
+                        groupName: name,
+                        severity: .skipped,
+                        reason: .missingTrigger
+                    ))
+                    continue
+                }
+                let title = initialTitle.isEmpty ? RaycastJSONImporter.derivedTitle(from: replacementText) : initialTitle
+
                 // Per-snippet override only when TextExpander wrote one; otherwise inherit group policy.
                 let snippetModeOverride = intValue(in: raw, keys: expandAfterKeys)
                     .map { TEExpandAfterMode(rawPlistValue: $0).delimiterMode }
                 let snippetExpandAfter = snippetModeOverride?.requiresDelimiter ?? requireWordBoundary
 
                 if SnippetImporter.SnippetImportLimits.isOversized(
-                    trigger: groupPrefix + abbreviation + groupSuffix,
+                    trigger: isSearchOnly ? "" : (groupPrefix + abbreviation + groupSuffix),
                     replacement: replacementText
                 ) {
                     skippedOversized += 1
@@ -698,7 +705,8 @@ public enum TEImporter {
                     imagePath: imagePath,
                     rtfdPath: rtfdPath,
                     createdAt: created,
-                    updatedAt: modified
+                    updatedAt: modified,
+                    invocationMode: isSearchOnly ? .searchOnly : .typedAndSearch
                 )
 
                 switch snippetType {

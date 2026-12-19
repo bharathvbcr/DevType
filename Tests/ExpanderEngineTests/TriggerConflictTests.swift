@@ -187,7 +187,9 @@ final class TriggerConflictTests: XCTestCase {
         excludingID: UUID?,
         in groups: [SnippetGroup]
     ) -> SnippetStore.TriggerConflict? {
-        guard candidate.enabled, candidate.isTypedTriggerExpandable else { return nil }
+        guard candidate.enabled,
+              !candidate.isSecret,
+              candidate.invocationMode != .searchOnly else { return nil }
 
         var probe = groups.map { group -> SnippetGroup in
             var copy = group
@@ -459,5 +461,27 @@ final class TriggerConflictTests: XCTestCase {
             wholeMs,
             "Single-candidate conflict check (\(singleMs) ms) must beat whole-library scan (\(wholeMs) ms)"
         )
+    }
+
+    func testSearchOnlySnippetsProduceNoTriggerConflictsEvenWithEmptyOrCollidingTriggers() {
+        let active = SnippetModel(title: "Active", triggerKeyword: ";sig", replacementText: "Active body")
+        let emptySearchOnly = SnippetModel(
+            title: "Search Only Empty",
+            triggerKeyword: "",
+            replacementText: "Search only body",
+            invocationMode: .searchOnly
+        )
+        let collidingSearchOnly = SnippetModel(
+            title: "Search Only Colliding",
+            triggerKeyword: ";sig",
+            replacementText: "Search only dormant trigger",
+            invocationMode: .searchOnly
+        )
+        let groups = [group("General", [active, emptySearchOnly, collidingSearchOnly])]
+
+        XCTAssertTrue(SnippetStore.triggerConflicts(in: groups).isEmpty)
+        XCTAssertNil(SnippetStore.triggerConflict(for: emptySearchOnly, in: groups))
+        XCTAssertNil(SnippetStore.triggerConflict(for: collidingSearchOnly, in: groups))
+        XCTAssertNil(SnippetStore.triggerConflict(for: active, excludingID: active.id, in: groups))
     }
 }

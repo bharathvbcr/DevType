@@ -212,14 +212,16 @@ extension SnippetStore {
 
         for group in groups where group.enabled {
             for snippet in group.snippets {
-                // A secret never reaches the matcher (`EventTapEngine.snippets` filters it), so it
-                // can neither shadow another trigger nor be shadowed, and an empty trigger on one
-                // is intentional rather than a mistake to report. Including them here produced
-                // conflicts the user could not act on and warnings about triggers that do nothing.
-                // Disabled snippets and snippets in disabled groups are equally absent from the
-                // matcher. Reporting either made the resolver's Disable action appear to work
-                // while the same duplicate/case/empty warning immediately returned.
-                guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
+                // Secrets and `.searchOnly` snippets never reach the matcher (`EventTapEngine.snippets`
+                // filters on `isTypedTriggerExpandable`), so they can neither shadow another trigger
+                // nor be shadowed, and an empty or dormant trigger on one is intentional rather than
+                // a mistake to report. Typed-mode snippets with an empty trigger still enter below so
+                // accidental blank triggers surface as `.emptyTrigger`.
+                guard snippet.enabled,
+                      snippet.isTypedTriggerExpandable
+                          || (!snippet.isSecret && snippet.invocationMode != .searchOnly && snippet.triggerKeyword.isEmpty) else {
+                    continue
+                }
                 guard let scope = Self.effectiveScope(of: snippet, in: group) else { continue }
                 let instanceIndex = nextInstanceIndex
                 nextInstanceIndex += 1
@@ -406,7 +408,11 @@ extension SnippetStore {
         in groups: [SnippetGroup],
         groupID: UUID? = nil
     ) -> TriggerConflict? {
-        guard candidate.enabled, candidate.isTypedTriggerExpandable else { return nil }
+        guard candidate.enabled,
+              candidate.isTypedTriggerExpandable
+                  || (!candidate.isSecret && candidate.invocationMode != .searchOnly && candidate.triggerKeyword.isEmpty) else {
+            return nil
+        }
 
         // The group the candidate would live in decides its inherited `ExpansionPolicy` and
         // composed group affixes. An explicit target that is disabled keeps the candidate out of
@@ -425,7 +431,11 @@ extension SnippetStore {
             var emptyGroups: [String] = []
             for group in groups where group.enabled {
                 for snippet in group.snippets {
-                    guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
+                    guard snippet.enabled,
+                          snippet.isTypedTriggerExpandable
+                              || (!snippet.isSecret && snippet.invocationMode != .searchOnly && snippet.triggerKeyword.isEmpty) else {
+                        continue
+                    }
                     if let excludingID, snippet.id == excludingID { continue }
                     guard snippet.id != candidate.id else { continue }
                     if snippet.triggerKeyword.isEmpty {

@@ -245,14 +245,15 @@ enum SnippetInspectorValidator {
             groupID: groupID,
             ignoreGroupAffixes: baseline.ignoreGroupAffixes,
             groups: groups,
-            detectionEnabled: detectionEnabled
+            detectionEnabled: detectionEnabled,
+            invocationMode: baseline.invocationMode
         )
 
         let triggerValidation: SnippetEditorTriggerValidation
         var bodyIssue: SnippetInspectorValidationResult.InlineBodyIssue?
 
         if evaluation.validation == .empty {
-            triggerValidation = .emptySubmitted
+            triggerValidation = baseline.invocationMode == .searchOnly ? .valid : .emptySubmitted
         } else if case .tooLong = evaluation.validation {
             triggerValidation = evaluation.validation
         } else if ParameterizedTriggerParser.containsPlaceholderSyntax(evaluation.effectiveTrigger) {

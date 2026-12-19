@@ -165,6 +165,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let propagateCase: Bool
         let isRegexTrigger: Bool
         let ignoreGroupAffixes: Bool
+        let invocationMode: SnippetModel.InvocationMode
         let isPlainText: Bool
         let isRichText: Bool
         let rtfdData: Data?
@@ -211,6 +212,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     var propagateCaseChip: ToggleChip!
     var regexChip: ToggleChip!
     var ignoreGroupAffixesChip: ToggleChip!
+    var searchOnlyChip: ToggleChip!
+    var switchToSearchOnlyButton: NSButton?
     var plainChip: ToggleChip!
     var richTextChip: ToggleChip!
     /// The replacement text view's scroller, hidden while the secure field or Markdown preview has the slot.
@@ -600,6 +603,20 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         triggerRuleLabel.setAccessibilityLabel(loc.s("ax.editor.triggerStatus"))
         root.addSubview(triggerCaption)
         root.addSubview(triggerStatusLabel)
+        let switchButton = NSButton(
+            title: loc.s("editor.searchOnly.switchAction"),
+            target: self,
+            action: #selector(switchToSearchOnlyTapped)
+        )
+        switchButton.translatesAutoresizingMaskIntoConstraints = false
+        switchButton.isBordered = false
+        switchButton.bezelStyle = .inline
+        switchButton.dtBindFont(style: .tiny, weight: .semibold)
+        switchButton.contentTintColor = DevTypeTheme.accentBright
+        switchButton.isHidden = true
+        switchButton.setAccessibilityLabel(loc.s("editor.searchOnly.switchAction"))
+        switchToSearchOnlyButton = switchButton
+        root.addSubview(switchButton)
         root.addSubview(triggerField)
         root.addSubview(triggerRuleLabel)
 
@@ -717,6 +734,12 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             help: loc.s("editor.ignoreGroupAffixes.help"),
             target: self, action: #selector(chipTapped(_:))
         )
+        searchOnlyChip = ToggleChip(
+            title: loc.s("editor.searchOnly"), symbol: "magnifyingglass",
+            isOn: seed?.invocationMode == .searchOnly,
+            help: loc.s("editor.searchOnly.help"),
+            target: self, action: #selector(chipTapped(_:))
+        )
         plainChip = ToggleChip(
             title: loc.s("editor.plainText"), symbol: "doc.plaintext",
             // Seeded from the format the snippet actually expands with, so a pre-Markdown snippet
@@ -733,7 +756,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             target: self, action: #selector(chipTapped(_:))
         )
         let chipsRow = NSStackView(views: [
-            enabledChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip
+            enabledChip, searchOnlyChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip
         ])
         // Suggestion chips are appended to this same row rather than given a row of their own:
         // the panel is a fixed 690pt and this one already scrolls horizontally when it overflows.
@@ -1013,6 +1036,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             triggerStatusLabel.centerYAnchor.constraint(equalTo: triggerCaption.centerYAnchor),
             triggerStatusLabel.leadingAnchor.constraint(equalTo: triggerCaption.trailingAnchor, constant: 8),
             triggerStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: triggerField.trailingAnchor),
+            switchButton.centerYAnchor.constraint(equalTo: triggerCaption.centerYAnchor),
+            switchButton.leadingAnchor.constraint(greaterThanOrEqualTo: triggerCaption.trailingAnchor, constant: 8),
+            switchButton.trailingAnchor.constraint(equalTo: triggerField.trailingAnchor),
             triggerField.topAnchor.constraint(equalTo: triggerCaption.bottomAnchor, constant: 4),
             triggerField.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             triggerField.trailingAnchor.constraint(equalTo: root.centerXAnchor, constant: -columnGap / 2),
@@ -1157,6 +1183,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             guideSection.append(contentsOf: guideView.starterButtons)
         }
         var formTopSection: [NSView] = [titleField, triggerField]
+        if let switchToSearchOnlyButton, !switchToSearchOnlyButton.isHidden {
+            formTopSection.append(switchToSearchOnlyButton)
+        }
         if aliasScrollView?.isHidden == false {
             formTopSection.append(aliasTokenField)
         }
@@ -1182,7 +1211,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
 
         let delimiterSection: [NSView] = [delimiterModePopup]
         let chipsSection: [NSView] = chipsRow?.arrangedSubviews ?? [
-            enabledChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip, tagTokenField
+            enabledChip, searchOnlyChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip, tagTokenField
         ].compactMap { $0 }
         let footerSection: [NSView] = [cancelButton, saveButton].compactMap { $0 }
 
@@ -1442,9 +1471,10 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             updateMarkdownBarVisibility()
             refreshPreview()
         }
-        // Case sensitivity, regex mode, group affix opt-out, and enabled state change validation
-        // and conflicts — re-run live. The delimiter mode popup re-runs it through its own action.
-        if sender === caseChip || sender === enabledChip || sender === regexChip || sender === ignoreGroupAffixesChip {
+        // Case sensitivity, regex mode, group affix opt-out, search-only mode, and enabled state
+        // change validation and conflicts — re-run live. The delimiter mode popup re-runs it through its own action.
+        if sender === caseChip || sender === enabledChip || sender === regexChip
+            || sender === ignoreGroupAffixesChip || sender === searchOnlyChip {
             triggerDidChange()
         }
         rebuildKeyViewLoop()
@@ -1464,6 +1494,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             propagateCase: previous.propagateCase,
             isRegexTrigger: previous.isRegexTrigger,
             ignoreGroupAffixes: previous.ignoreGroupAffixes,
+            invocationMode: previous.invocationMode,
             isPlainText: previous.isPlainText,
             isRichText: previous.isRichText,
             rtfdData: loadedRTFDData,
@@ -1475,6 +1506,12 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             attachedImagePath: previous.attachedImagePath,
             pickedImageURL: previous.pickedImageURL
         )
+    }
+
+    @objc func switchToSearchOnlyTapped() {
+        guard !isSaving, let searchOnlyChip else { return }
+        searchOnlyChip.isOn = true
+        triggerDidChange()
     }
 
     func focusInitialField() {
@@ -1498,6 +1535,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             propagateCase: !caseChip.isOn && propagateCaseChip.isOn,
             isRegexTrigger: regexChip.isOn,
             ignoreGroupAffixes: ignoreGroupAffixesChip.isOn,
+            invocationMode: currentInvocationMode,
             isPlainText: plainChip.isOn,
             isRichText: isRichTextMode,
             rtfdData: currentRTFDDataForDirtyCheck(),

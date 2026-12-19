@@ -74,7 +74,9 @@ public enum RaycastJSONImporter {
         for entry in entries {
             let rawTitle = (entry.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let trigger = (entry.keyword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trigger.isEmpty else {
+            let adapted = DynamicPlaceholderAdapter.adapt(entry.text, dialect: .raycast)
+            let isSearchOnly = trigger.isEmpty
+            if isSearchOnly && adapted.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 skippedEmptyKeyword += 1
                 diagnostics.append(SnippetImporter.ImportDiagnostic(
                     trigger: "",
@@ -86,8 +88,9 @@ public enum RaycastJSONImporter {
                 continue
             }
 
-            let adapted = DynamicPlaceholderAdapter.adapt(entry.text, dialect: .raycast)
-            let resolvedTitle = rawTitle.isEmpty ? trigger : rawTitle
+            let resolvedTitle = rawTitle.isEmpty
+                ? (trigger.isEmpty ? derivedTitle(from: adapted.text) : trigger)
+                : rawTitle
             if SnippetImporter.SnippetImportLimits.isOversized(
                 trigger: trigger,
                 replacement: adapted.text
@@ -115,7 +118,8 @@ public enum RaycastJSONImporter {
                 isCaseSensitive: false,
                 requireWordBoundary: true,
                 isPlainText: true,
-                enabled: true
+                enabled: true,
+                invocationMode: isSearchOnly ? .searchOnly : .typedAndSearch
             )
             snippets.append(snippet)
 
@@ -173,5 +177,16 @@ public enum RaycastJSONImporter {
             skippedOversized: skippedOversized,
             diagnostics: diagnostics
         )
+    }
+
+    /// Derives a concise display title from the first non-blank line of a replacement body
+    /// when an imported triggerless snippet carries neither a title nor a label.
+    internal static func derivedTitle(from replacement: String) -> String {
+        let firstLine = replacement
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        guard !firstLine.isEmpty else { return "" }
+        return firstLine.count > 40 ? String(firstLine.prefix(40)) + "…" : firstLine
     }
 }

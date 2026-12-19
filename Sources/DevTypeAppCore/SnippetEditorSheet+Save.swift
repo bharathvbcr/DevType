@@ -37,13 +37,15 @@ extension SnippetEditorController {
                 currentData: currentRTFDDataForDirtyCheck()
             )
             : .stageNew
+        let invocationMode = currentInvocationMode
         let triggerEvaluation = evaluateTriggerAuthoring()
         dispatch(
             .submitAttempted(
                 triggerValidation: triggerEvaluation.validation,
                 hasImage: hasImage || (isRTFD && rtfdLoadFailed),
                 replacement: replacement,
-                aiTransformKind: aiTransformKind
+                aiTransformKind: aiTransformKind,
+                invocationMode: invocationMode
             )
         )
         guard formState.isSaving else { return }
@@ -65,6 +67,7 @@ extension SnippetEditorController {
             )
             : title
         snippet.triggerKeyword = trigger
+        snippet.invocationMode = invocationMode
         // Literal, parameterized and regex are exclusive: with the Regex chip on, braces are
         // regex quantifiers, so brace syntax never makes a regex trigger parameterized.
         snippet.isRegexTrigger = regexChip.isOn
