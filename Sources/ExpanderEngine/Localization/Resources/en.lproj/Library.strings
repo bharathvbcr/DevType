@@ -437,6 +437,16 @@
 "editor.richtext.color" = "Text Color";
 "editor.richtext.insertImage" = "Insert Image";
 "editor.richtext.imageRejected" = "That image could not be inserted because it is unsupported or exceeds DevType's attachment limits.";
+"editor.richtext.altText.label" = "Image description (alt text)";
+"editor.richtext.altText.placeholder" = "Optional description for VoiceOver";
+"editor.richtext.altText.help" = "Describe this image for VoiceOver readers. Leave blank to use the file name.";
+"ax.editor.richtext.toolbar" = "Rich Text formatting toolbar";
+"ax.editor.richtext.styleGroup" = "Text styles";
+"ax.editor.richtext.imageFallback" = "Inline image: %@";
+"ax.editor.richtext.imageGeneric" = "Inline image";
+"ax.announce.editor.richtext.styleOn" = "%@ on";
+"ax.announce.editor.richtext.styleOff" = "%@ off";
+"ax.announce.editor.richtext.fontSize" = "Text size %d points";
 "editor.markdown.bold" = "Bold";
 "editor.markdown.italic" = "Italic";
 "editor.markdown.link" = "Link";
@@ -444,7 +454,9 @@
 "editor.markdown.list" = "List";
 "editor.markdown.preview" = "Preview";
 "editor.markdown.preview.help" = "Preview the formatted Markdown output before saving.";
+"ax.editor.markdown.toolbar" = "Markdown formatting toolbar";
 "ax.editor.markdownPreview" = "Formatted Markdown preview";
+"ax.announce.editor.markdown.applied" = "Applied %@ formatting";
 "editor.hint.save" = "⌘↩ to save";
 "editor.hint.macros" = "⌘⇧/ for macros";
 

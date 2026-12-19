@@ -213,15 +213,16 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     /// The replacement text view's scroller, hidden while the secure field or Markdown preview has the slot.
     weak var replacementScroll: NSScrollView?
     /// Slim Markdown helper bar + hairline shown inside `editorContainer` while `plainChip` is off.
-    var markdownBar: NSView?
+    var markdownBar: ComposerToolbarView?
     var markdownBarRule: NSView?
     var markdownBarHeightConstraint: NSLayoutConstraint?
-    var markdownFormatButtons: [MarkdownIconButton] = []
+    var markdownFormatButtons: [NSButton] = []
     /// Slim WYSIWYG Rich Text formatting bar + hairline shown inside `editorContainer` while `richTextChip` is on.
-    var richTextBar: NSView?
+    var richTextBar: ComposerToolbarView?
     var richTextBarRule: NSView?
     var richTextBarHeightConstraint: NSLayoutConstraint?
-    var richTextFormatButtons: [MarkdownIconButton] = []
+    var richTextStyleControl: NSSegmentedControl?
+    var richTextFormatButtons: [NSButton] = []
     weak var markdownPreviewToggle: MarkdownPreviewToggleButton?
     let markdownPreviewController = MarkdownPreviewWebController()
     var markdownPreviewView: NSView { markdownPreviewController.containerView }
@@ -1130,16 +1131,12 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         if aliasScrollView?.isHidden == false {
             aliasScrollHeightConstraint?.constant = rowHeight
         }
-        if isRichTextMode {
-            richTextBarHeightConstraint?.constant = max(28, snapshot.scaled(28))
-        } else if !(plainChip?.isOn ?? true) {
-            markdownBarHeightConstraint?.constant = max(28, snapshot.scaled(28))
-            if isMarkdownPreviewActive {
-                markdownPreviewController.updateAppearance(
-                    isDarkMode: isDarkPreviewAppearance,
-                    fontSize: snapshot.font(for: .callout).pointSize
-                )
-            }
+        updateRichTextStyleControlSymbols(for: snapshot)
+        if !isRichTextMode && !(plainChip?.isOn ?? true) && isMarkdownPreviewActive {
+            markdownPreviewController.updateAppearance(
+                isDarkMode: isDarkPreviewAppearance,
+                fontSize: snapshot.font(for: .callout).pointSize
+            )
         }
     }
 
@@ -1171,6 +1168,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         composerSection.append(contentsOf: markdownFormatButtons)
         if let markdownPreviewToggle {
             composerSection.append(markdownPreviewToggle)
+        }
+        if let richTextStyleControl {
+            composerSection.append(richTextStyleControl)
         }
         composerSection.append(contentsOf: richTextFormatButtons)
         composerSection.append(replacementView)
@@ -1268,6 +1268,11 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         schedulePreviewRefresh()
         dispatch(.bodyEdited)
         scheduleTagSuggestion()
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard (notification.object as? NSTextView) === replacementView else { return }
+        syncRichTextToolbarSelection()
     }
 
     /// Delegates Tab / Shift-Tab / Option-Tab handling (including `beforeTabTraversal`

@@ -6,32 +6,31 @@ extension SnippetEditorController {
     // MARK: Markdown helper bar & live preview
 
     /// Slim Markdown formatting bar revealed inside `editorContainer` whenever `Plain Text` is off.
-    func makeMarkdownToolbar() -> NSView {
-        let bar = NSView()
-        bar.translatesAutoresizingMaskIntoConstraints = false
+    func makeMarkdownToolbar() -> ComposerToolbarView {
+        let bar = ComposerToolbarView(accessibilityLabel: loc.s("ax.editor.markdown.toolbar"))
         bar.isHidden = true
 
-        let boldBtn = makeMarkdownIconButton(
+        let boldBtn = makeMarkdownToolbarButton(
             symbol: "bold",
             title: loc.s("editor.markdown.bold"),
             action: #selector(applyMarkdownBold(_:))
         )
-        let italicBtn = makeMarkdownIconButton(
+        let italicBtn = makeMarkdownToolbarButton(
             symbol: "italic",
             title: loc.s("editor.markdown.italic"),
             action: #selector(applyMarkdownItalic(_:))
         )
-        let linkBtn = makeMarkdownIconButton(
+        let linkBtn = makeMarkdownToolbarButton(
             symbol: "link",
             title: loc.s("editor.markdown.link"),
             action: #selector(applyMarkdownLink(_:))
         )
-        let codeBtn = makeMarkdownIconButton(
+        let codeBtn = makeMarkdownToolbarButton(
             symbol: "chevron.left.forwardslash.chevron.right",
             title: loc.s("editor.markdown.code"),
             action: #selector(applyMarkdownCode(_:))
         )
-        let listBtn = makeMarkdownIconButton(
+        let listBtn = makeMarkdownToolbarButton(
             symbol: "list.bullet",
             title: loc.s("editor.markdown.list"),
             action: #selector(applyMarkdownList(_:))
@@ -69,8 +68,8 @@ extension SnippetEditorController {
         return bar
     }
 
-    private func makeMarkdownIconButton(symbol: String, title: String, action: Selector) -> MarkdownIconButton {
-        return MarkdownIconButton(symbol: symbol, title: title, target: self, action: action)
+    private func makeMarkdownToolbarButton(symbol: String, title: String, action: Selector) -> ComposerToolbarButton {
+        ComposerToolbarButton(symbol: symbol, title: title, target: self, action: action)
     }
 
     /// Configures accessibility metadata for the sandboxed `WKWebView` Markdown preview container.
@@ -91,7 +90,6 @@ extension SnippetEditorController {
         let showMarkdown = !(plainChip?.isOn ?? true) && !isRichTextMode
         markdownBar?.isHidden = !showMarkdown
         markdownBarRule?.isHidden = !showMarkdown
-        markdownBarHeightConstraint?.constant = showMarkdown ? max(28, ThemeEngine.shared.snapshot.scaled(28)) : 0
         if !showMarkdown {
             cancelPendingPreviewCompilation()
             if isMarkdownPreviewActive {
@@ -169,106 +167,22 @@ extension SnippetEditorController {
         replacementView.setSelectedRange(result.selectedRange)
         lastTextLength = (replacementView.string as NSString).length
         replacementView.didChangeText()
+        let actionTitle: String
+        switch action {
+        case .bold: actionTitle = loc.s("editor.markdown.bold")
+        case .italic: actionTitle = loc.s("editor.markdown.italic")
+        case .link: actionTitle = loc.s("editor.markdown.link")
+        case .inlineCode: actionTitle = loc.s("editor.markdown.code")
+        case .list: actionTitle = loc.s("editor.markdown.list")
+        }
+        announcement(loc.s("ax.announce.editor.markdown.applied", actionTitle))
         if !isMarkdownPreviewActive {
             view.window?.makeFirstResponder(replacementView)
         }
     }
 }
 
-// MARK: - Compact Markdown bar buttons
-
-final class MarkdownIconButton: NSButton {
-    private let symbolName: String
-    private var hovering = false { didSet { needsDisplay = true } }
-    private let focusRing = DevTypeFocusRing()
-
-    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
-
-    init(symbol: String, title: String, target: AnyObject?, action: Selector?) {
-        self.symbolName = symbol
-        super.init(frame: .zero)
-        self.title = ""
-        self.target = target
-        self.action = action
-        self.toolTip = title
-        isBordered = false
-        wantsLayer = true
-        focusRingType = .none
-        translatesAutoresizingMaskIntoConstraints = false
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-        setAccessibilityRole(NSAccessibility.Role.button)
-        setAccessibilityLabel(title)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override var intrinsicContentSize: NSSize { NSSize(width: 24, height: 20) }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        replaceTrackingAreaOverBounds()
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovering = true }
-    override func mouseExited(with event: NSEvent) { hovering = false }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        focusRing.attach(to: self)
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
-
-    override func becomeFirstResponder() -> Bool {
-        let accepted = super.becomeFirstResponder()
-        if accepted {
-            focusRing.didBecomeFirstResponder(in: self)
-        }
-        return accepted
-    }
-
-    override func resignFirstResponder() -> Bool {
-        let resigned = super.resignFirstResponder()
-        if resigned {
-            focusRing.didResignFirstResponder(in: self)
-        }
-        return resigned
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
-        if hovering {
-            DevTypeTheme.accent.withAlphaComponent(0.18).setFill()
-            path.fill()
-            DevTypeTheme.accent.withAlphaComponent(0.45).setStroke()
-            path.lineWidth = 1
-            path.stroke()
-        }
-        let color = hovering ? DevTypeTheme.accentBright : DevTypeTheme.textSecondary
-        if let icon = DevTypeTheme.tintedSymbol(symbolName, size: 10.5, weight: .semibold, color: color) {
-            icon.draw(
-                in: NSRect(
-                    x: (bounds.width - icon.size.width) / 2,
-                    y: (bounds.height - icon.size.height) / 2,
-                    width: icon.size.width,
-                    height: icon.size.height
-                ),
-                from: .zero,
-                operation: .sourceOver,
-                fraction: 1.0,
-                respectFlipped: true,
-                hints: nil
-            )
-        }
-        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 5, policy: focusRing)
-    }
-}
+// MARK: - Compact Markdown bar preview toggle
 
 final class MarkdownPreviewToggleButton: NSButton, ThemeReactive {
     private let symbolName: String
