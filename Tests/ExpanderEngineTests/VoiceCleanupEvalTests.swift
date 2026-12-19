@@ -184,7 +184,7 @@ final class VoiceCleanupEvalTests: XCTestCase {
         XCTAssertEqual(trace.audioFinalizeMs, 0)
         XCTAssertEqual(trace.flacEncodeMs, 0)
         XCTAssertEqual(trace.diffMs, 0)
-        XCTAssertEqual(trace.recognitionMs ?? -1, 12.25, accuracy: 0.0001)
+        XCTAssertEqual(trace.recognitionMs ?? -1, 12.25, accuracy: 0.0_001)
         XCTAssertEqual(trace.correctionProvider, .deterministic)
 
         let encoded = try JSONEncoder().encode(trace)
@@ -241,8 +241,8 @@ final class VoiceCleanupEvalTests: XCTestCase {
         let stored = recorder.recentFinishLatencyTraces(limit: 5)
         XCTAssertEqual(stored.count, 1)
         XCTAssertEqual(stored.first?.id, trace.id)
-        XCTAssertEqual(stored.first?.flacEncodeMs ?? -1, 8.4, accuracy: 0.0001)
-        XCTAssertEqual(stored.first?.diffMs ?? -1, 0.65, accuracy: 0.0001)
+        XCTAssertEqual(stored.first?.flacEncodeMs ?? -1, 8.4, accuracy: 0.0_001)
+        XCTAssertEqual(stored.first?.diffMs ?? -1, 0.65, accuracy: 0.0_001)
 
         recorder.clearFinishLatencyTraces()
         XCTAssertTrue(recorder.recentFinishLatencyTraces().isEmpty)

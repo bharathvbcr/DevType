@@ -829,7 +829,7 @@ final class SnippetEditorFormStateTests: XCTestCase {
     }
 
     @MainActor
-    func testEditorSheetSearchOnlyToggleAndOneClickSwitchSaveTriggerlessSnippet() throws {
+    func testEditorSheetSearchOnlyToggleAndOneClickSwitchSaveTriggerlessSnippet() {
         _ = NSApplication.shared
         var savedSnippet: SnippetModel?
         let persisted = expectation(description: "searchOnly snippet persisted")

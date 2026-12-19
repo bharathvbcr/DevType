@@ -47,14 +47,14 @@ final class AccessibleReorderControlsTests: XCTestCase {
         SnippetManagerViewController.libraryOverride = store
         let controller = SnippetManagerViewController(restorationState: nil)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
+            contentRect: NSRect(x: 0, y: 0, width: 1_180, height: 740),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.isReleasedWhenClosed = false
         window.contentViewController = controller
-        window.setContentSize(NSSize(width: 1180, height: 740))
+        window.setContentSize(NSSize(width: 1_180, height: 740))
         window.layoutIfNeeded()
         controller.attachFocusManager(to: window)
         controller.reloadGroups()

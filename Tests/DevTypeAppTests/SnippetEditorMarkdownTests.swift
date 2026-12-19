@@ -559,7 +559,7 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         }
     }
 
-    func testRefreshPreviewCompilesHTMLOffMainThreadAndAppliesOnMainActor() throws {
+    func testRefreshPreviewCompilesHTMLOffMainThreadAndAppliesOnMainActor() {
         let group = SnippetGroup(name: "General")
         let controller = SnippetEditorController(
             existing: nil,
@@ -602,7 +602,7 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         XCTAssertTrue(stageAX.contains("Async Preview"), "Expected stage preview to reflect compiled text, got: \(stageAX)")
     }
 
-    func testRapidSequentialEditsDiscardStaleBackgroundCompilationAndApplyFinalEditOnly() throws {
+    func testRapidSequentialEditsDiscardStaleBackgroundCompilationAndApplyFinalEditOnly() {
         let group = SnippetGroup(name: "General")
         let controller = SnippetEditorController(
             existing: nil,
@@ -665,7 +665,7 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         XCTAssertTrue(controller.markdownPreviewController.lastRenderedHTML.contains("<strong>Final Edit</strong>"))
     }
 
-    func testClearingTextSwitchingAwayFromMarkdownAndClosingInvalidatePendingPreview() throws {
+    func testClearingTextSwitchingAwayFromMarkdownAndClosingInvalidatePendingPreview() {
         let group = SnippetGroup(name: "General")
         let controller = SnippetEditorController(
             existing: nil,

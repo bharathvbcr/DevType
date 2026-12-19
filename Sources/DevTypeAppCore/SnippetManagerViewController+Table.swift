@@ -1090,46 +1090,47 @@ extension SnippetManagerViewController {
                     self.view.window?.makeFirstResponder(self.groupOutline)
                 }
             },
-            completion: completion
-        ) { groups in
-            let tree = SnippetGroupTree(groups: groups)
-            guard tree.canReparent(groupID: groupID, toParent: targetParentID),
-                  let sourceIndex = groups.firstIndex(where: { $0.id == groupID }) else {
-                return false
-            }
-            let previousSiblingOrder = tree.children(of: targetParentID).map(\.id)
-            let previousParent = tree.effectiveParentID(for: groupID)
+            completion: completion,
+            { groups in
+                let tree = SnippetGroupTree(groups: groups)
+                guard tree.canReparent(groupID: groupID, toParent: targetParentID),
+                      let sourceIndex = groups.firstIndex(where: { $0.id == groupID }) else {
+                    return false
+                }
+                let previousSiblingOrder = tree.children(of: targetParentID).map(\.id)
+                let previousParent = tree.effectiveParentID(for: groupID)
 
-            var movedGroup = groups.remove(at: sourceIndex)
-            movedGroup.parentID = targetParentID
+                var movedGroup = groups.remove(at: sourceIndex)
+                movedGroup.parentID = targetParentID
 
-            if childIndex >= 0 {
-                let remainingSiblings = SnippetGroupTree(groups: groups).children(of: targetParentID)
-                if childIndex < remainingSiblings.count,
-                   let anchorIndex = groups.firstIndex(where: { $0.id == remainingSiblings[childIndex].id }) {
-                    groups.insert(movedGroup, at: anchorIndex)
-                } else if let lastSibling = remainingSiblings.last,
-                          let lastIndex = groups.firstIndex(where: { $0.id == lastSibling.id }) {
-                    groups.insert(movedGroup, at: lastIndex + 1)
-                } else if let parentID = targetParentID,
-                          let parentIndex = groups.firstIndex(where: { $0.id == parentID }) {
-                    groups.insert(movedGroup, at: parentIndex + 1)
+                if childIndex >= 0 {
+                    let remainingSiblings = SnippetGroupTree(groups: groups).children(of: targetParentID)
+                    if childIndex < remainingSiblings.count,
+                       let anchorIndex = groups.firstIndex(where: { $0.id == remainingSiblings[childIndex].id }) {
+                        groups.insert(movedGroup, at: anchorIndex)
+                    } else if let lastSibling = remainingSiblings.last,
+                              let lastIndex = groups.firstIndex(where: { $0.id == lastSibling.id }) {
+                        groups.insert(movedGroup, at: lastIndex + 1)
+                    } else if let parentID = targetParentID,
+                              let parentIndex = groups.firstIndex(where: { $0.id == parentID }) {
+                        groups.insert(movedGroup, at: parentIndex + 1)
+                    } else {
+                        groups.append(movedGroup)
+                    }
                 } else {
                     groups.append(movedGroup)
                 }
-            } else {
-                groups.append(movedGroup)
+                let updatedTree = SnippetGroupTree(groups: groups)
+                guard updatedTree.triggersExceedingMatchableLimit(inSubtreeOf: groupID).isEmpty else {
+                    return false
+                }
+                if previousParent == targetParentID,
+                   updatedTree.children(of: targetParentID).map(\.id) == previousSiblingOrder {
+                    return false
+                }
+                return true
             }
-            let updatedTree = SnippetGroupTree(groups: groups)
-            guard updatedTree.triggersExceedingMatchableLimit(inSubtreeOf: groupID).isEmpty else {
-                return false
-            }
-            if previousParent == targetParentID,
-               updatedTree.children(of: targetParentID).map(\.id) == previousSiblingOrder {
-                return false
-            }
-            return true
-        }
+        )
         return true
     }
 
@@ -1314,22 +1315,23 @@ extension SnippetManagerViewController {
                     self.view.window?.makeFirstResponder(self.tableView)
                 }
             },
-            completion: completion
-        ) { groups in
-            guard let gi = groups.firstIndex(where: { $0.id == groupID }) else { return false }
-            let existing = groups[gi].snippets
-            let moved = existing.filter { draggedSet.contains($0.id) }
-            guard !moved.isEmpty else { return false }
-            let removedBeforeDestination = existing.prefix(min(max(0, destinationRow), existing.count))
-                .filter { draggedSet.contains($0.id) }
-                .count
-            var remaining = existing.filter { !draggedSet.contains($0.id) }
-            let destination = max(0, min(destinationRow - removedBeforeDestination, remaining.count))
-            remaining.insert(contentsOf: moved, at: destination)
-            guard remaining.map(\.id) != existing.map(\.id) else { return false }
-            groups[gi].snippets = remaining
-            return true
-        }
+            completion: completion,
+            { groups in
+                guard let gi = groups.firstIndex(where: { $0.id == groupID }) else { return false }
+                let existing = groups[gi].snippets
+                let moved = existing.filter { draggedSet.contains($0.id) }
+                guard !moved.isEmpty else { return false }
+                let removedBeforeDestination = existing.prefix(min(max(0, destinationRow), existing.count))
+                    .filter { draggedSet.contains($0.id) }
+                    .count
+                var remaining = existing.filter { !draggedSet.contains($0.id) }
+                let destination = max(0, min(destinationRow - removedBeforeDestination, remaining.count))
+                remaining.insert(contentsOf: moved, at: destination)
+                guard remaining.map(\.id) != existing.map(\.id) else { return false }
+                groups[gi].snippets = remaining
+                return true
+            }
+        )
         return true
     }
 

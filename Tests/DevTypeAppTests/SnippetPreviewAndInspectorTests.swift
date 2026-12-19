@@ -1199,7 +1199,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         SnippetManagerViewController.libraryOverride = store
 
         let controller = SnippetManagerViewController()
-        controller.view.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        controller.view.frame = NSRect(x: 0, y: 0, width: 1_080, height: 600)
         controller.view.layoutSubtreeIfNeeded()
         controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
 
@@ -1501,7 +1501,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         SnippetManagerViewController.libraryOverride = store
 
         let controller = SnippetManagerViewController()
-        controller.view.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        controller.view.frame = NSRect(x: 0, y: 0, width: 1_080, height: 600)
         controller.view.layoutSubtreeIfNeeded()
         controller.updateInspectorLayoutForCurrentWidth()
         controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
@@ -1850,7 +1850,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         )
         let snippet = makeRTFDSnippet(rtfdPath: initialPath, replacement: "Original Rich")
         let store = try makeStore(snippets: [snippet])
-        let (window, controller) = makeHostedManager(store: store, width: 1080, initiallyVisible: true)
+        let (window, controller) = makeHostedManager(store: store, width: 1_080, initiallyVisible: true)
         defer { window.orderOut(nil) }
 
         controller.inspectorController.richTextStore = rtfdStore
@@ -1892,7 +1892,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         )
         let snippet = makeRTFDSnippet(rtfdPath: initialPath, replacement: "Original Rich")
         let store = try makeStore(snippets: [snippet])
-        let (window, controller) = makeHostedManager(store: store, width: 1080, initiallyVisible: true)
+        let (window, controller) = makeHostedManager(store: store, width: 1_080, initiallyVisible: true)
         defer { window.orderOut(nil) }
 
         let lock = NSLock()
@@ -2120,7 +2120,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
             triggerPrefix: ":w."
         )
         let store = try makeStore(groups: [workGroup])
-        let (window, controller) = makeHostedManager(store: store, width: 1080, initiallyVisible: true)
+        let (window, controller) = makeHostedManager(store: store, width: 1_080, initiallyVisible: true)
         defer { window.orderOut(nil) }
 
         let inspector = controller.inspectorController

@@ -34,6 +34,7 @@ private final class InlineSpeechTestBackend: SpeechSynthesizingBackend, @uncheck
         get { lock.withLock { speakShouldSucceedStorage } }
         set { lock.withLock { speakShouldSucceedStorage = newValue } }
     }
+
     /// When true, `pause()`/`resume()` emit `.didPause`/`.didContinue` for the latest generation
     /// (the #452 tests rely on this); otherwise tests emit delegate events themselves (#458).
     var autoEmitsPauseResume: Bool {
@@ -1241,7 +1242,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         )
     }
 
-    func testSnippetInspectorPopoverWindowFocusManagerRebuildsRepairsFocusAndDetachesAcrossTransitions() throws {
+    func testSnippetInspectorPopoverWindowFocusManagerRebuildsRepairsFocusAndDetachesAcrossTransitions() {
         _ = NSApplication.shared
         let backend = InlineSpeechTestBackend()
         let controller = makeSpeechController(backend: backend)

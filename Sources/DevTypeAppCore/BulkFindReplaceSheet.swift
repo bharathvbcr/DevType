@@ -571,30 +571,19 @@ enum BulkFindReplaceSheet {
 
 // MARK: - Recessed preview container
 
-private final class BulkFindReplacePreviewWellView: NSView {
+private final class BulkFindReplacePreviewWellView: ThemedSurfaceView {
     override init(frame frameRect: NSRect) {
+        // ThemedSurfaceView re-resolves these providers on every appearance change.
         super.init(frame: frameRect)
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = DevTypeTheme.Radius.control
-        applyAppearance()
+        backgroundColorProvider = { DevTypeTheme.editorWellBackground }
+        borderColorProvider = { DevTypeTheme.subtleControlBorder }
+        borderWidthProvider = { 1 }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
-    }
-
-    private func applyAppearance() {
-        dtPerformWithEffectiveAppearance {
-            layer?.backgroundColor = DevTypeTheme.editorWellBackground.cgColor
-            layer?.borderWidth = 1
-            layer?.borderColor = DevTypeTheme.subtleControlBorder.cgColor
-        }
-    }
 }
 
 // MARK: - Preview row cell

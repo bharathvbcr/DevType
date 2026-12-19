@@ -181,7 +181,7 @@ public enum RaycastJSONImporter {
 
     /// Derives a concise display title from the first non-blank line of a replacement body
     /// when an imported triggerless snippet carries neither a title nor a label.
-    internal static func derivedTitle(from replacement: String) -> String {
+    static func derivedTitle(from replacement: String) -> String {
         let firstLine = replacement
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }

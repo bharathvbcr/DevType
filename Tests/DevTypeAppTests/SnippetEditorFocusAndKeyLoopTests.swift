@@ -826,7 +826,7 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
 
     /// Ported onto `aliasTokenField` (#465 replaces alias chips with tokens). The chip-to-chip
     /// focus-transfer steps have no counterpart: tokens are not separate key views.
-    func testRemovingAliasTokenDoesNotStealFocusFromAnotherField() throws {
+    func testRemovingAliasTokenDoesNotStealFocusFromAnotherField() {
         let target = SnippetModel(
             title: "Signature",
             triggerKeyword: ":sig",

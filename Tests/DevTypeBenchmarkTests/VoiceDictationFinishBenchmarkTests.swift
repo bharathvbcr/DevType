@@ -340,7 +340,7 @@ final class VoiceDictationFinishBenchmarkTests: XCTestCase {
                 privacyRoute: .onDeviceOnly,
                 vocabularySnapshot: vocabulary,
                 correctionPolicy: CorrectionPolicy(),
-                targetLease: TargetLease(bundleIdentifier: "com.devtype.bench", processIdentifier: 4242),
+                targetLease: TargetLease(bundleIdentifier: "com.devtype.bench", processIdentifier: 4_242),
                 timeoutSeconds: 10
             )
 

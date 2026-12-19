@@ -943,7 +943,7 @@ final class LibraryDiffReviewSheetTests: XCTestCase {
         }
     }
 
-    func testFullLibraryRestoreRequiresConfirmationAlert() throws {
+    func testFullLibraryRestoreRequiresConfirmationAlert() {
         let diff = makeSampleDiff()
         let loc = LocalizationManager.shared
         var capturedActions: [LibraryDiffReviewSheet.Action] = []

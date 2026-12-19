@@ -40,7 +40,7 @@ final class SnippetInvocationModeTests: XCTestCase {
             let crc = InMemoryZipReader.crc32(of: entry.data)
             let localHeaderOffset = UInt32(archive.count)
 
-            appendUInt32(0x0403_4b50, to: &archive)
+            appendUInt32(0x04034B50, to: &archive)
             appendUInt16(20, to: &archive)
             appendUInt16(0, to: &archive)
             appendUInt16(0, to: &archive)
@@ -54,7 +54,7 @@ final class SnippetInvocationModeTests: XCTestCase {
             archive.append(nameData)
             archive.append(entry.data)
 
-            appendUInt32(0x0201_4b50, to: &centralDirectory)
+            appendUInt32(0x02014B50, to: &centralDirectory)
             appendUInt16(20, to: &centralDirectory)
             appendUInt16(20, to: &centralDirectory)
             appendUInt16(0, to: &centralDirectory)
@@ -78,7 +78,7 @@ final class SnippetInvocationModeTests: XCTestCase {
         let cdSize = UInt32(centralDirectory.count)
         archive.append(centralDirectory)
 
-        appendUInt32(0x0605_4b50, to: &archive)
+        appendUInt32(0x06054B50, to: &archive)
         appendUInt16(0, to: &archive)
         appendUInt16(0, to: &archive)
         appendUInt16(UInt16(entries.count), to: &archive)

@@ -312,7 +312,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
     private func bounded<T>(
         _ what: String,
         within seconds: TimeInterval = 10,
-        context: @escaping @Sendable () -> String = { "" },
+        context: @autoclosure @escaping @Sendable () -> String = "",
         file: StaticString = #filePath,
         line: UInt = #line,
         _ operation: @escaping @Sendable () async throws -> T
@@ -429,7 +429,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
 
         timeline.record("capture.releasing")
         await arbitrator.releaseCaptureLease(lease)
-        try await bounded("deferred cue", context: { "timeline=\(timeline.events)" }) {
+        try await bounded("deferred cue", context: "timeline=\(timeline.events)") {
             await deferredCue.value
         }
 
@@ -843,7 +843,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
 
         timeline.record("capture.releasing")
         await arbitrator.releaseCaptureLease(captureLease)
-        let outputLease = try await bounded("deferred output lease", context: { "timeline=\(timeline.events)" }) {
+        let outputLease = try await bounded("deferred output lease", context: "timeline=\(timeline.events)") {
             try await deferredOutputTask.value
         }
         XCTAssertEqual(outputLease.generation, SessionGeneration(rawValue: 3))
@@ -1005,7 +1005,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         )
 
         await startCueGate.open()
-        let captureLease = try await bounded("capture lease after start cue", context: { "timeline=\(timeline.events)" }) {
+        let captureLease = try await bounded("capture lease after start cue", context: "timeline=\(timeline.events)") {
             try await captureTask.value
         }
         let captureActiveAfterStartCue = await arbitrator.isCaptureLeaseActive
@@ -1026,7 +1026,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         timeline.record("capture.releasing")
         await arbitrator.releaseCaptureLease(captureLease)
 
-        let outputLease = try await bounded("deferred output lease", context: { "timeline=\(timeline.events)" }) {
+        let outputLease = try await bounded("deferred output lease", context: "timeline=\(timeline.events)") {
             try await outputTask.value
         }
         XCTAssertEqual(outputLease.generation, SessionGeneration(rawValue: 2))
@@ -1095,7 +1095,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         await finishCueGate.open()
         try await bounded("capture release with finish cue") { await releaseTask.value }
 
-        let outputLease = try await bounded("deferred output lease", context: { "timeline=\(timeline.events)" }) {
+        let outputLease = try await bounded("deferred output lease", context: "timeline=\(timeline.events)") {
             try await deferredOutputTask.value
         }
         XCTAssertEqual(outputLease.generation, SessionGeneration(rawValue: 2))
@@ -1156,7 +1156,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
 
         let genOutputLease = try await bounded(
             "generation deferred output lease",
-            context: { "timeline=\(generationTimeline.events)" }
+            context: "timeline=\(generationTimeline.events)"
         ) {
             try await genOutputTask.value
         }
@@ -1278,10 +1278,10 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         await arbitrator.releaseCaptureLease(captureLease)
 
         // The cue asked first. It must play now, not after a speech lease that asked later has ended.
-        try await bounded("cue queued before the output request", context: { "timeline=\(timeline.events)" }) {
+        try await bounded("cue queued before the output request", context: "timeline=\(timeline.events)") {
             await cueTask.value
         }
-        let outputLease = try await bounded("output request queued after the cue", context: { "timeline=\(timeline.events)" }) {
+        let outputLease = try await bounded("output request queued after the cue", context: "timeline=\(timeline.events)") {
             try await outputTask.value
         }
         await arbitrator.releaseOutputLease(outputLease)
@@ -1330,14 +1330,14 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         try await bounded("standalone output") { await standaloneTask.value }
 
         // Dictation outranks queued output, so the microphone opens before speech that asked earlier.
-        let captureLease = try await bounded("queued capture", context: { "timeline=\(timeline.events)" }) {
+        let captureLease = try await bounded("queued capture", context: "timeline=\(timeline.events)") {
             try await captureTask.value
         }
         let outputActiveDuringCapture = await arbitrator.isOutputLeaseActive
         XCTAssertFalse(outputActiveDuringCapture, "Speech output must not be granted while capture holds the lease")
 
         await arbitrator.releaseCaptureLease(captureLease)
-        let outputLease = try await bounded("queued output after capture", context: { "timeline=\(timeline.events)" }) {
+        let outputLease = try await bounded("queued output after capture", context: "timeline=\(timeline.events)") {
             try await outputTask.value
         }
         await arbitrator.releaseOutputLease(outputLease)
@@ -1377,7 +1377,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         if case .success(let lease) = firstOutcome {
             await arbitrator.releaseOutputLease(lease)
         }
-        try await bounded("cue behind the cancelled request", context: { "timeline=\(timeline.events)" }) {
+        try await bounded("cue behind the cancelled request", context: "timeline=\(timeline.events)") {
             await cueTask.value
         }
         XCTAssertEqual(player.cues, [.finish])
@@ -1424,7 +1424,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         } catch is CancellationError {
             // Expected.
         }
-        try await bounded("cue behind the withdrawn capture", context: { "timeline=\(timeline.events)" }) {
+        try await bounded("cue behind the withdrawn capture", context: "timeline=\(timeline.events)") {
             await cueTask.value
         }
         XCTAssertEqual(player.cues, [.finish])
@@ -1476,7 +1476,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         timeline.record("capture.releasing")
         await arbitrator.releaseCaptureLease(captureLease)
 
-        try await bounded("standalone output start", context: { "timeline=\(timeline.events)" }) {
+        try await bounded("standalone output start", context: "timeline=\(timeline.events)") {
             await standaloneGate.waitUntilEntered()
         }
         // While standalone output holds the channel, a new output lease must wait until it finishes.
@@ -1493,15 +1493,15 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         )
 
         await standaloneGate.open()
-        try await bounded("standalone output", context: { "timeline=\(timeline.events)" }) {
+        try await bounded("standalone output", context: "timeline=\(timeline.events)") {
             await standaloneTask.value
         }
         // The cue queued while capture held the channel, before the output lease was requested, so it
         // must not wait for that later output lease to be released.
-        try await bounded("deferred cue", context: { "timeline=\(timeline.events)" }) {
+        try await bounded("deferred cue", context: "timeline=\(timeline.events)") {
             await cueTask.value
         }
-        let outputLease = try await bounded("output lease after standalone", context: { "timeline=\(timeline.events)" }) {
+        let outputLease = try await bounded("output lease after standalone", context: "timeline=\(timeline.events)") {
             try await outputAfterStandaloneTask.value
         }
         await arbitrator.releaseOutputLease(outputLease)

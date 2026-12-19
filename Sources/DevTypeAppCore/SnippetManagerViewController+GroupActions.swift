@@ -126,18 +126,19 @@ extension SnippetManagerViewController {
                 )
                 self.mutateValidated(
                     self.loc.s("manager.undo.addGroup"),
-                    onCommit: { self.sidebarSelection = .group(group.id) }
-                ) { groups in
-                    if let targetParentID {
-                        let tree = SnippetGroupTree(groups: groups)
-                        guard tree.canAddChild(to: targetParentID) else { return false }
+                    onCommit: { self.sidebarSelection = .group(group.id) },
+                    { groups in
+                        if let targetParentID {
+                            let tree = SnippetGroupTree(groups: groups)
+                            guard tree.canAddChild(to: targetParentID) else { return false }
+                        }
+                        guard !groups.contains(where: {
+                            $0.name.caseInsensitiveCompare(group.name) == .orderedSame
+                        }) else { return false }
+                        groups.append(group)
+                        return true
                     }
-                    guard !groups.contains(where: {
-                        $0.name.caseInsensitiveCompare(group.name) == .orderedSame
-                    }) else { return false }
-                    groups.append(group)
-                    return true
-                }
+                )
             }
         )
     }
@@ -185,41 +186,42 @@ extension SnippetManagerViewController {
                 guard let self, let draft else { return }
                 self.mutateValidated(
                     self.loc.s("manager.undo.editGroup"),
-                    onCommit: { self.sidebarSelection = .group(group.id) }
-                ) { groups in
-                    guard let index = groups.firstIndex(where: { $0.id == group.id }),
-                          groups[index] == group else { return false }
-                    guard !groups.contains(where: {
-                        $0.id != group.id
-                            && $0.name.caseInsensitiveCompare(draft.name) == .orderedSame
-                    }) else { return false }
-                    if groups[index].parentID != draft.parentID {
-                        let tree = SnippetGroupTree(groups: groups)
-                        guard tree.canReparent(groupID: group.id, toParent: draft.parentID) else {
+                    onCommit: { self.sidebarSelection = .group(group.id) },
+                    { groups in
+                        guard let index = groups.firstIndex(where: { $0.id == group.id }),
+                              groups[index] == group else { return false }
+                        guard !groups.contains(where: {
+                            $0.id != group.id
+                                && $0.name.caseInsensitiveCompare(draft.name) == .orderedSame
+                        }) else { return false }
+                        if groups[index].parentID != draft.parentID {
+                            let tree = SnippetGroupTree(groups: groups)
+                            guard tree.canReparent(groupID: group.id, toParent: draft.parentID) else {
+                                return false
+                            }
+                            groups[index].parentID = draft.parentID
+                        }
+                        groups[index].name = draft.name
+                        groups[index].symbol = draft.symbol
+                        groups[index].colorHex = draft.colorHex
+                        groups[index].enabled = draft.enabled
+                        groups[index].includeInQuickSearch = draft.includeInQuickSearch
+                        groups[index].includeApps = draft.scope.includeApps
+                        groups[index].excludeApps = draft.scope.excludeApps
+                        groups[index].includeWindowTitles = draft.scope.includeWindowTitles
+                        groups[index].excludeWindowTitles = draft.scope.excludeWindowTitles
+                        groups[index].includeURLs = draft.scope.includeURLs
+                        groups[index].excludeURLs = draft.scope.excludeURLs
+                        groups[index].expansionPolicy = draft.expansionPolicy
+                        groups[index].triggerPrefix = draft.triggerPrefix
+                        groups[index].triggerSuffix = draft.triggerSuffix
+                        let updatedTree = SnippetGroupTree(groups: groups)
+                        guard updatedTree.triggersExceedingMatchableLimit(inSubtreeOf: group.id).isEmpty else {
                             return false
                         }
-                        groups[index].parentID = draft.parentID
+                        return true
                     }
-                    groups[index].name = draft.name
-                    groups[index].symbol = draft.symbol
-                    groups[index].colorHex = draft.colorHex
-                    groups[index].enabled = draft.enabled
-                    groups[index].includeInQuickSearch = draft.includeInQuickSearch
-                    groups[index].includeApps = draft.scope.includeApps
-                    groups[index].excludeApps = draft.scope.excludeApps
-                    groups[index].includeWindowTitles = draft.scope.includeWindowTitles
-                    groups[index].excludeWindowTitles = draft.scope.excludeWindowTitles
-                    groups[index].includeURLs = draft.scope.includeURLs
-                    groups[index].excludeURLs = draft.scope.excludeURLs
-                    groups[index].expansionPolicy = draft.expansionPolicy
-                    groups[index].triggerPrefix = draft.triggerPrefix
-                    groups[index].triggerSuffix = draft.triggerSuffix
-                    let updatedTree = SnippetGroupTree(groups: groups)
-                    guard updatedTree.triggersExceedingMatchableLimit(inSubtreeOf: group.id).isEmpty else {
-                        return false
-                    }
-                    return true
-                }
+                )
             }
         )
     }
@@ -299,24 +301,25 @@ extension SnippetManagerViewController {
                         if self.selectedGroupID == group.id {
                             self.selectedGroupID = destinationID
                         }
+                    },
+                    { groups in
+                        guard let source = groups.firstIndex(where: { $0.id == group.id }),
+                              groups[source] == group,
+                              let destination = groups.firstIndex(where: { $0.id != group.id })
+                        else { return false }
+                        let moved = groups[source].snippets
+                        let promotedParentID = groups[source].parentID
+                        groups.remove(at: source)
+                        for gi in groups.indices where groups[gi].parentID == group.id {
+                            groups[gi].parentID = promotedParentID
+                        }
+                        let adjusted = destination > source ? destination - 1 : destination
+                        guard groups.indices.contains(adjusted) else { return false }
+                        groups[adjusted].snippets.append(contentsOf: moved)
+                        destinationID = groups[adjusted].id
+                        return true
                     }
-                ) { groups in
-                    guard let source = groups.firstIndex(where: { $0.id == group.id }),
-                          groups[source] == group,
-                          let destination = groups.firstIndex(where: { $0.id != group.id })
-                    else { return false }
-                    let moved = groups[source].snippets
-                    let promotedParentID = groups[source].parentID
-                    groups.remove(at: source)
-                    for gi in groups.indices where groups[gi].parentID == group.id {
-                        groups[gi].parentID = promotedParentID
-                    }
-                    let adjusted = destination > source ? destination - 1 : destination
-                    guard groups.indices.contains(adjusted) else { return false }
-                    groups[adjusted].snippets.append(contentsOf: moved)
-                    destinationID = groups[adjusted].id
-                    return true
-                }
+                )
             case 1:
                 removeGroup()
             default:

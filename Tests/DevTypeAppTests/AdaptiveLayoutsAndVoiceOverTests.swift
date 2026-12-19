@@ -540,7 +540,7 @@ final class AdaptiveLayoutsAndVoiceOverTests: XCTestCase {
         }
     }
 
-    func testAdaptiveButtonBarLeadingFlowWrapsIntoMultipleRowsAndPreservesReadingOrder() throws {
+    func testAdaptiveButtonBarLeadingFlowWrapsIntoMultipleRowsAndPreservesReadingOrder() {
         DevTypeAccessibility.textScaleOverride = 1.0
         ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
 
@@ -592,7 +592,7 @@ final class AdaptiveLayoutsAndVoiceOverTests: XCTestCase {
         XCTAssertEqual(bar.subviews, buttons)
     }
 
-    func testAdaptiveFlowRowWrapsMixedControlsPreservesMinWidthAndReadingOrder() throws {
+    func testAdaptiveFlowRowWrapsMixedControlsPreservesMinWidthAndReadingOrder() {
         DevTypeAccessibility.textScaleOverride = 1.0
         ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
 

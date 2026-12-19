@@ -152,6 +152,7 @@ public enum TextCaseTransform: String, Equatable, CaseIterable, Sendable {
 
     /// Percent-encodes UTF-8 bytes of all non-unreserved scalars while mapping UTF-16 anchors.
     private static func percentEncode(_ text: String, cursorOffsets: [Int]) -> (text: String, cursors: [Int]) {
+        // swiftlint:disable:next unused_enumerated - `anchors[i].offset` is read below; the index maps each cursor back.
         let anchors = cursorOffsets.enumerated().sorted { $0.element < $1.element }
         var mapped = Array(repeating: 0, count: cursorOffsets.count)
         var anchorIndex = 0
@@ -189,6 +190,7 @@ public enum TextCaseTransform: String, Equatable, CaseIterable, Sendable {
     /// Escapes backslashes, double quotes, and RFC 8259 control characters (`U+0000...U+001F`)
     /// for safe insertion inside a JSON string literal without adding surrounding quotes.
     private static func jsonEncode(_ text: String, cursorOffsets: [Int]) -> (text: String, cursors: [Int]) {
+        // swiftlint:disable:next unused_enumerated - `anchors[i].offset` is read below; the index maps each cursor back.
         let anchors = cursorOffsets.enumerated().sorted { $0.element < $1.element }
         var mapped = Array(repeating: 0, count: cursorOffsets.count)
         var anchorIndex = 0
@@ -250,6 +252,7 @@ public enum TextCaseTransform: String, Equatable, CaseIterable, Sendable {
     private func identifierTransform(_ text: String, cursorOffsets: [Int]) -> (text: String, cursors: [Int]) {
         let characters = Array(text)
         let locale = Locale(identifier: "en_US_POSIX")
+        // swiftlint:disable:next unused_enumerated - `anchors[i].offset` is read below; the index maps each cursor back.
         let anchors = cursorOffsets.enumerated().sorted { $0.element < $1.element }
         var mapped = Array(repeating: 0, count: cursorOffsets.count)
         var anchorIndex = 0

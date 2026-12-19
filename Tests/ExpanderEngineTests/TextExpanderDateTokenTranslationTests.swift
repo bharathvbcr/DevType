@@ -38,7 +38,7 @@ final class TextExpanderDateTokenTranslationTests: XCTestCase {
     }
 
     private func makeFixedDate(
-        year: Int = 2026,
+        year: Int = 2_026,
         month: Int = 6,
         day: Int = 5,
         hour: Int = 9,
@@ -195,7 +195,7 @@ final class TextExpanderDateTokenTranslationTests: XCTestCase {
         XCTAssertEqual(tmrw.replacementText, "%date:yyyy-MM-dd:+1D%")
         XCTAssertEqual(lastwk.replacementText, "%date:MMMM d, yyyy:-7D%")
 
-        let (fixedDate, env) = try makeFixedDate(year: 2026, month: 6, day: 15)
+        let (fixedDate, env) = try makeFixedDate(year: 2_026, month: 6, day: 15)
         let tmrwRendered = MacroParser.render(
             tokens: MacroParser.parse(tmrw.replacementText),
             now: fixedDate,
@@ -248,7 +248,7 @@ final class TextExpanderDateTokenTranslationTests: XCTestCase {
         XCTAssertEqual(reset.replacementText, "Tomorrow: %date:yyyy-MM-dd:+1D%, Today: %date:yyyy-MM-dd%")
         XCTAssertEqual(replace.replacementText, "%date:yyyy-MM-dd:+3D%")
 
-        let (fixedDate, env) = try makeFixedDate(year: 2026, month: 6, day: 15)
+        let (fixedDate, env) = try makeFixedDate(year: 2_026, month: 6, day: 15)
         XCTAssertEqual(
             MacroParser.render(tokens: MacroParser.parse(range.replacementText), now: fixedDate, environment: env).text,
             "Start: 2026-06-16, End: 2026-06-22"

@@ -352,7 +352,6 @@ final class PermissionRequestPresentationCoordinator {
         }
     }
 
-
     private func presentCompanion(for kind: PermissionKind, anchorScreen: NSScreen?) {
         cancelSuspensionTimeout()
         dragCompanion.show(for: kind, anchorScreen: anchorScreen)

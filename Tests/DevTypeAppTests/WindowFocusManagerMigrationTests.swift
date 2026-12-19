@@ -94,13 +94,12 @@ final class WindowFocusManagerMigrationTests: XCTestCase {
             SnippetDocument(groups: [SnippetGroup(name: "General", snippets: [])], secrets: secrets)
         ).write(to: file)
         let defaults = try makeDefaults()
-        let store = SnippetStore(
+        return SnippetStore(
             location: SnippetStore.Location(fileURL: file, expectsExistingLibrary: true),
             deviceDefaults: defaults,
             localSupportDirectory: dir,
             secretStore: SecretStore(backing: InMemorySecretBackingStore())
         )
-        return store
     }
 
     private func flushMainQueue() {

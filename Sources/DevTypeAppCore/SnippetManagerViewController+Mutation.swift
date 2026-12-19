@@ -381,49 +381,50 @@ extension SnippetManagerViewController {
                         self.accessibilityCoordinator.announceMutation(.committed(actionName: actionName))
                     }
                 )
-            }
-        ) { [weak self] outcome in
-            guard let self else {
-                completion?(committedResult ?? .rejected(current: store.loadGroups()))
-                return
-            }
-            switch outcome {
-            case .committed, .committedWithWarning:
-                completion?(committedResult ?? .saved(before: self.groups, after: self.groups))
-            case .failed(let failure):
-                self.pendingMutationSelectionClamp = false
-                let currentGroups = store.loadGroups()
-                let result: SnippetStore.GroupMutationResult
-                switch failure {
-                case .persistence(.blockedByRemoteChange):
-                    result = .rejected(current: currentGroups)
-                    DevTypeAlert.warn(
-                        title: self.loc.s("library.save.title"),
-                        message: self.loc.s("manager.action.stale.message"),
-                        window: self.view.window
-                    )
-                case .persistence(let saveOutcome):
-                    result = .refused(saveOutcome)
-                    LibraryHealthMonitor.shared.refresh()
-                case .rtfdStaging:
-                    result = .refused(.failed(self.loc.s("editor.transaction.rtfdStageFailed")))
-                    DevTypeAlert.warn(
-                        title: self.loc.s("library.save.title"),
-                        message: self.loc.s("editor.transaction.rtfdStageFailed"),
-                        window: self.view.window
-                    )
-                default:
-                    result = .refused(.failed(self.loc.s("editor.transaction.saveFailed")))
-                    DevTypeAlert.warn(
-                        title: self.loc.s("library.save.title"),
-                        message: self.loc.s("editor.transaction.saveFailed"),
-                        window: self.view.window
-                    )
+            },
+            completion: { [weak self] outcome in
+                guard let self else {
+                    completion?(committedResult ?? .rejected(current: store.loadGroups()))
+                    return
                 }
-                self.reloadGroups(clampSelectionOnRemoval: true)
-                completion?(result)
+                switch outcome {
+                case .committed, .committedWithWarning:
+                    completion?(committedResult ?? .saved(before: self.groups, after: self.groups))
+                case .failed(let failure):
+                    self.pendingMutationSelectionClamp = false
+                    let currentGroups = store.loadGroups()
+                    let result: SnippetStore.GroupMutationResult
+                    switch failure {
+                    case .persistence(.blockedByRemoteChange):
+                        result = .rejected(current: currentGroups)
+                        DevTypeAlert.warn(
+                            title: self.loc.s("library.save.title"),
+                            message: self.loc.s("manager.action.stale.message"),
+                            window: self.view.window
+                        )
+                    case .persistence(let saveOutcome):
+                        result = .refused(saveOutcome)
+                        LibraryHealthMonitor.shared.refresh()
+                    case .rtfdStaging:
+                        result = .refused(.failed(self.loc.s("editor.transaction.rtfdStageFailed")))
+                        DevTypeAlert.warn(
+                            title: self.loc.s("library.save.title"),
+                            message: self.loc.s("editor.transaction.rtfdStageFailed"),
+                            window: self.view.window
+                        )
+                    default:
+                        result = .refused(.failed(self.loc.s("editor.transaction.saveFailed")))
+                        DevTypeAlert.warn(
+                            title: self.loc.s("library.save.title"),
+                            message: self.loc.s("editor.transaction.saveFailed"),
+                            window: self.view.window
+                        )
+                    }
+                    self.reloadGroups(clampSelectionOnRemoval: true)
+                    completion?(result)
+                }
             }
-        }
+        )
     }
 
     func openAdvancedEditorFromInspector(for snippet: SnippetModel) {
