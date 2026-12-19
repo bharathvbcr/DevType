@@ -23,6 +23,15 @@ extension EventTapEngine {
             processID: app?.processIdentifier,
             executablePath: app?.executableURL?.path
         )
+        // Enable Chromium/Electron manual accessibility for the already-frontmost app at startup
+        // so the very first expansion does not wait for an app switch.
+        if let pid = app?.processIdentifier,
+           pid > 0,
+           pid != ProcessInfo.processInfo.processIdentifier {
+            DispatchQueue.main.async {
+                AXContextChecker.shared.ensureManualAccessibility(pid: pid)
+            }
+        }
     }
 
     func updateFrontmostContext(
@@ -37,6 +46,7 @@ extension EventTapEngine {
         let canonical = bundleID.map { AXWriteCapabilityStore.canonicalBundleID($0) }
         contextLock.lock()
         let previousMuted = _frontmostContext.isMuted
+        let previousPID = _frontmostContext.processID
         let sameApp = _frontmostContext.bundleID == bundleID && _frontmostContext.processID == processID
         let retainedTitle = sameApp ? _frontmostContext.windowTitle : nil
         let retainedURL = sameApp ? _frontmostContext.browserURL : nil
@@ -55,6 +65,14 @@ extension EventTapEngine {
         contextLock.unlock()
         if muted != previousMuted {
             notifyMutedContextChanged(muted)
+        }
+        if !sameApp {
+            if let previousPID, previousPID > 0 {
+                browserURLBridge.invalidate(processID: previousPID)
+            }
+            if let processID, processID > 0, processID != previousPID {
+                browserURLBridge.invalidate(processID: processID)
+            }
         }
 
         installAXWindowObserver(for: processID)
@@ -90,6 +108,10 @@ extension EventTapEngine {
         _frontmostContext.windowTitle = normalizedTitle
         let key = _frontmostContext.urlCacheKey
         contextLock.unlock()
+
+        if titleChanged {
+            browserURLBridge.invalidate(processID: pid)
+        }
 
         let cachedURL = browserURLBridge.cachedURL(for: key)
 

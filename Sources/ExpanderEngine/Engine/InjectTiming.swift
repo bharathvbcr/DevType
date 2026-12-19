@@ -178,10 +178,12 @@ public enum InjectTiming {
     // MARK: - Post-paste settle profiles
 
     /// Host bundle classes with distinct post-paste settle characteristics when AX cannot confirm
-    /// clipboard delivery (Chrome, Electron, Safari, Firefox, Office, or generic/terminals).
+    /// clipboard delivery (Chrome, Electron, JetBrains, Zed, Safari, Firefox, Office, or generic/terminals).
     public enum PostPasteHostClass: String, Equatable, CaseIterable, Codable, Sendable {
         case chromium
         case electron
+        case jetbrains
+        case zed
         case safari
         case firefox
         case office
@@ -193,6 +195,8 @@ public enum InjectTiming {
             switch self {
             case .chromium: return 0.14
             case .electron: return 0.18
+            case .jetbrains: return 0.16
+            case .zed: return 0.10
             case .safari: return 0.10
             case .firefox: return 0.12
             case .office: return 0.20
@@ -263,6 +267,7 @@ public enum InjectTiming {
             || lower == "com.github.githubapp"
             || lower == "com.github.githubclient"
             || lower == "com.google.antigravity"
+            || lower.hasPrefix("com.google.antigravity.")
             || lower == "com.anthropic.claudefordesktop"
             || lower == "notion.id"
             || lower == "com.linear"
@@ -270,8 +275,21 @@ public enum InjectTiming {
             || lower.hasPrefix("com.todesktop.")
             || lower.hasPrefix("com.microsoft.vscode")
             || lower.hasPrefix("com.visualstudio.code")
+            || lower.hasPrefix("com.exafunction.windsurf")
+            || lower == "com.vscodium"
+            || lower.hasPrefix("com.vscodium.")
             || lower.hasPrefix("com.electron.") {
             return .electron
+        }
+
+        // JetBrains & Java IDEs
+        if lower.hasPrefix("com.jetbrains.") || lower == "com.google.android.studio" {
+            return .jetbrains
+        }
+
+        // Zed editor
+        if lower.hasPrefix("dev.zed.") {
+            return .zed
         }
 
         // Safari / WebKit

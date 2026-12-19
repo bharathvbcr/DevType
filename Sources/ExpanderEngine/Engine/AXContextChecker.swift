@@ -74,6 +74,7 @@ public final class AXContextChecker {
         "com.mitchellh.ghostty",
         "net.kovidgoyal.kitty",
         "io.alacritty",
+        "org.alacritty",
         "com.github.wez.wezterm",
         "dev.warp.Warp-Stable",
         "dev.warp.Warp",
@@ -81,7 +82,7 @@ public final class AXContextChecker {
         "org.tabby",
         "com.raphaelamorim.rio",
         "org.contourterminal.Contour",
-        "com.cmuxterm.app",
+        "com.cmuxterm.app"
     ]
 
     /// Editors that host integrated terminals (treat as shell-like when AX role looks terminal-ish).
@@ -175,6 +176,25 @@ public final class AXContextChecker {
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(appElement, kAXRoleAttribute as CFString, &value)
         return status != .cannotComplete
+    }
+
+    /// Positive app-level AX responsiveness probe used to establish a paste-time baseline for
+    /// AX-unreadable hosts (whose focused text elements cannot be read even though the app itself
+    /// answers `kAXRoleAttribute` on its application element).
+    ///
+    /// Unlike `appRespondsToAX(pid:)` — which treats non-`.cannotComplete` errors as responding so
+    /// release-time checks never over-extend on doubt — this requires `.success` so untrusted,
+    /// dead, or non-AX processes cannot arm stall extensions.
+    public static func appRespondedToAXProbe(
+        pid: pid_t,
+        timeoutSeconds: Float = messagingTimeoutSeconds
+    ) -> Bool {
+        guard pid > 0 else { return false }
+        let appElement = AXUIElementCreateApplication(pid)
+        applyMessagingTimeout(to: appElement, seconds: timeoutSeconds)
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(appElement, kAXRoleAttribute as CFString, &value)
+        return status == .success
     }
 
     /// System-wide AX element with messaging timeout applied.
@@ -961,14 +981,14 @@ public final class AXContextChecker {
         var roleRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(axElement, kAXRoleAttribute as CFString, &roleRef) == .success,
            let role = roleRef as? String,
-           role == "AXSecureTextField" {
+           Self.secureFieldRoles.contains(role) {
             return true
         }
 
         var subroleRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(axElement, kAXSubroleAttribute as CFString, &subroleRef) == .success,
            let subrole = subroleRef as? String,
-           subrole == "AXSecureTextField" {
+           Self.secureFieldRoles.contains(subrole) {
             return true
         }
 

@@ -26,6 +26,9 @@ public final class BrowserURLBridge {
 
     /// Default timeout for blocking cold-miss URL verification on `processingQueue`.
     public static let defaultQueryTimeout: TimeInterval = 0.25
+    /// Short TTL for cached `(processID, windowTitle) -> URL` entries so single-page apps that
+    /// change routes without updating the window title do not serve stale URLs indefinitely.
+    public static let defaultCacheTTL: TimeInterval = 2.0
     /// Maximum cached `(processID, windowTitle) -> URL` entries retained in memory.
     public static let maxCacheEntries = 128
     /// Scripts allowed in flight at once: the one running plus one waiting. A caller past that
@@ -39,6 +42,9 @@ public final class BrowserURLBridge {
         case arc = "company.thebrowser.Browser"
         case brave = "com.brave.Browser"
         case edge = "com.microsoft.edgemac"
+        case vivaldi = "com.vivaldi.Vivaldi"
+        case opera = "com.operasoftware.Opera"
+        case orion = "com.kagi.orion"
 
         public var bundleID: String { rawValue }
 
@@ -49,14 +55,19 @@ public final class BrowserURLBridge {
             case .arc: return "Arc"
             case .brave: return "Brave Browser"
             case .edge: return "Microsoft Edge"
+            case .vivaldi: return "Vivaldi"
+            case .opera: return "Opera"
+            case .orion: return "Orion"
             }
         }
 
         public init?(bundleID: String?) {
             guard let bundleID, !bundleID.isEmpty else { return nil }
-            let canonical = AXWriteCapabilityStore.canonicalBundleID(bundleID)
+            // Do not canonicalize installed PWA wrapper bundle IDs (`<browser>.app.<32-char>` or
+            // `com.apple.Safari.WebApp.<UUID>`) to their parent browser: querying the parent
+            // browser's front window via AppleScript would return the wrong window's URL.
             guard let match = Self.allCases.first(where: {
-                $0.rawValue.caseInsensitiveCompare(canonical) == .orderedSame
+                $0.rawValue.caseInsensitiveCompare(bundleID) == .orderedSame
             }) else {
                 return nil
             }
@@ -65,10 +76,10 @@ public final class BrowserURLBridge {
 
         var appleScriptSource: String {
             switch self {
-            case .safari:
+            case .safari, .orion:
                 return """
                 with timeout of 1 seconds
-                    tell application id "com.apple.Safari"
+                    tell application id "\(rawValue)"
                         if (count of windows) > 0 then
                             return URL of current tab of front window
                         end if
@@ -76,7 +87,7 @@ public final class BrowserURLBridge {
                 end timeout
                 return ""
                 """
-            case .chrome, .arc, .brave, .edge:
+            case .chrome, .arc, .brave, .edge, .vivaldi, .opera:
                 return """
                 with timeout of 1 seconds
                     tell application id "\(rawValue)"
@@ -113,8 +124,13 @@ public final class BrowserURLBridge {
         }
     }
 
+    private struct CacheEntry {
+        let url: String
+        let storedAt: TimeInterval
+    }
+
     private let lock = UnfairLock()
-    private var cache: [BrowserURLCacheKey: String] = [:]
+    private var cache: [BrowserURLCacheKey: CacheEntry] = [:]
     private var cacheOrder: [BrowserURLCacheKey] = []
     private var deniedBrowsers: Set<SupportedBrowser> = []
     private var inFlightKeys: Set<BrowserURLCacheKey> = []
@@ -137,13 +153,19 @@ public final class BrowserURLBridge {
 
     private let queryExecutor: (SupportedBrowser) -> QueryResult
     private let permissionProbe: (SupportedBrowser) -> AutomationPermissionStatus
+    private let cacheTTL: TimeInterval
+    private let now: () -> TimeInterval
 
     public init(
         queryExecutor: @escaping (SupportedBrowser) -> QueryResult = BrowserURLBridge.liveQueryActiveTabURL,
-        permissionProbe: @escaping (SupportedBrowser) -> AutomationPermissionStatus = BrowserURLBridge.liveAutomationStatus
+        permissionProbe: @escaping (SupportedBrowser) -> AutomationPermissionStatus = BrowserURLBridge.liveAutomationStatus,
+        cacheTTL: TimeInterval = BrowserURLBridge.defaultCacheTTL,
+        now: @escaping () -> TimeInterval = InputClock.monotonicNow
     ) {
         self.queryExecutor = queryExecutor
         self.permissionProbe = permissionProbe
+        self.cacheTTL = cacheTTL
+        self.now = now
     }
 
     // MARK: - Permission status (non-prompting)
@@ -182,12 +204,23 @@ public final class BrowserURLBridge {
     // MARK: - Cache operations
 
     /// Fast O(1) memory cache read safe for the `CGEventTap` thread.
+    /// Evicts and returns `nil` once the entry has aged past `cacheTTL`.
     public func cachedURL(for key: BrowserURLCacheKey?) -> String? {
         guard let key else { return nil }
-        return lock.withLock { cache[key] }
+        let currentTime = now()
+        return lock.withLock {
+            guard let entry = cache[key] else { return nil }
+            if cacheTTL >= 0, currentTime - entry.storedAt >= cacheTTL {
+                cache.removeValue(forKey: key)
+                cacheOrder.removeAll { $0 == key }
+                return nil
+            }
+            return entry.url
+        }
     }
 
     public func storeURL(_ url: String?, for key: BrowserURLCacheKey) {
+        let timestamp = now()
         lock.withLock {
             if let url, !url.isEmpty {
                 if cache[key] == nil {
@@ -197,7 +230,7 @@ public final class BrowserURLBridge {
                         cache.removeValue(forKey: evicted)
                     }
                 }
-                cache[key] = url
+                cache[key] = CacheEntry(url: url, storedAt: timestamp)
             } else {
                 cache.removeValue(forKey: key)
                 cacheOrder.removeAll { $0 == key }

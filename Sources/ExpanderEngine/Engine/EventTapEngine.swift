@@ -89,6 +89,9 @@ public final class EventTapEngine {
 
     var _isEnabled: Bool = true
     var _isTapRunning: Bool = false
+    /// Desired tap intent, decoupled from live port state (`_isTapRunning`) so a transient
+    /// `CGEvent.tapCreate` failure does not halt future health-monitor reinstall retries.
+    var _wantsTapRunning: Bool = false
     /// Latched by the first `start()`, never cleared: the question it answers is "has this
     /// process ever asked?", and a later stop does not make the answer no again.
     var _hasAttemptedTapStart: Bool = false
@@ -235,6 +238,12 @@ public final class EventTapEngine {
     var _recentTimeoutStamps: [Date] = []
     var _nextReinstallAllowedAt: Date?
     var _reinstallBackoff: TimeInterval = EventTapEngine.tapReinstallInitialBackoff
+    /// Exponential backoff state for health-monitor reinstall retries after transient start failures.
+    var _nextHealthReinstallAllowedAt: Date?
+    var _healthReinstallBackoff: TimeInterval = EventTapEngine.tapReinstallInitialBackoff
+    /// Test seams for exercising health-monitor reinstall retries without live TCC/HID ports.
+    var tapStartAttemptForTesting: (() -> Bool)?
+    var permissionsBlockTapForTesting: (() -> Bool)?
 
     /// §2.10: public so `DiagnosticReport` can print them.
     public var tapDisableCounters: TapDisableCounters {

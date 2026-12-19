@@ -169,12 +169,15 @@ public final class AXWriteCapabilityStore {
     /// Editors that bind ⌘V to `document.execCommand("paste")` and insert nothing when Electron
     /// reports that command as failed. The trigger has already been erased, so a clipboard paste
     /// lands as an empty field. Cursor's bundle is exact — other ToDesktop apps are not this
-    /// editor. VS Code, Insiders, and the OSS `com.visualstudio.code` prefix share the binding.
+    /// editor. VS Code, Insiders, OSS Code, Windsurf, VSCodium, and Antigravity share the binding.
     public static func swallowsSyntheticPaste(bundleID rawBundleID: String) -> Bool {
         let lower = canonicalBundleID(rawBundleID).lowercased()
         if lower == "com.todesktop.230313mzl4w4u92" { return true }
         if lower.hasPrefix("com.microsoft.vscode") { return true }
         if lower.hasPrefix("com.visualstudio.code") { return true }
+        if lower.hasPrefix("com.exafunction.windsurf") { return true }
+        if lower == "com.vscodium" || lower.hasPrefix("com.vscodium.") { return true }
+        if lower == "com.google.antigravity" || lower.hasPrefix("com.google.antigravity.") { return true }
         return false
     }
 

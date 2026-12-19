@@ -21,6 +21,7 @@ extension EventTapEngine {
         if !listenGranted || !axGranted {
             lock.lock()
             _isTapRunning = false
+            _wantsTapRunning = false
             lock.unlock()
             DevTypeLog.eventTap.error(
                 "[EventTap] start refused — defaultTap requires Listen+Accessibility (listen=\(DevTypeLog.grantLabel(listenGranted), privacy: .public) ax=\(DevTypeLog.grantLabel(axGranted), privacy: .public))"
@@ -33,6 +34,12 @@ extension EventTapEngine {
         if hadPort {
             stop()
         }
+
+        // Permissions are valid and the caller wants the tap running. Keep this intent latched
+        // across a transient `CGEvent.tapCreate` failure so the health monitor retries with backoff.
+        lock.lock()
+        _wantsTapRunning = true
+        lock.unlock()
 
         var mask: CGEventMask = 0
         mask |= 1 << CGEventType.keyDown.rawValue
@@ -54,6 +61,9 @@ extension EventTapEngine {
             lock.lock()
             _isTapRunning = false
             lock.unlock()
+            // Keep `_wantsTapRunning == true` and ensure the health monitor is active so a
+            // transient start failure retries reinstall on subsequent ticks.
+            ensureHealthMonitorRunning()
             DevTypeLog.eventTap.error(
                 "[EventTap] start failed — CGEvent.tapCreate returned nil despite Listen+AX granted (check duplicate DevType processes / TCC identity)"
             )
@@ -90,7 +100,12 @@ extension EventTapEngine {
 
         lock.lock()
         _isTapRunning = true
+        _wantsTapRunning = true
         lock.unlock()
+        counterLock.withLock {
+            _nextHealthReinstallAllowedAt = nil
+            _healthReinstallBackoff = EventTapEngine.tapReinstallInitialBackoff
+        }
         // Refresh the AppKit-derived caches the callback depends on before the first key arrives.
         primeFrontmostContext()
         refreshInputSourceCache()
@@ -139,7 +154,12 @@ extension EventTapEngine {
 
         lock.lock()
         _isTapRunning = false
+        _wantsTapRunning = false
         lock.unlock()
+        counterLock.withLock {
+            _nextHealthReinstallAllowedAt = nil
+            _healthReinstallBackoff = EventTapEngine.tapReinstallInitialBackoff
+        }
         // With the tap gone, nothing can observe or cancel a live hold — its debounce timer
         // would fire into a field DevType is no longer watching.
         heldCoordinator.cancelAll(reason: .unobservedInput)
@@ -190,7 +210,9 @@ extension EventTapEngine {
         // timeout quiescence check is blind for the same reason the hold is (no events, no
         // marks). Cancel before anything else; the trigger stays literal.
         heldCoordinator.cancelAll(reason: .unobservedInput)
-        let now = Date()
+        resetBuffer()
+        pipeline.clearLastExpansion()
+        let now = self.now()
 
         counterLock.lock()
         switch reason {
@@ -277,9 +299,22 @@ extension EventTapEngine {
         healthTimer = nil
     }
 
+    private func ensureHealthMonitorRunning() {
+        if Thread.isMainThread {
+            if healthTimer == nil {
+                startHealthMonitor()
+            }
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.wantsTapRunning, self.healthTimer == nil else { return }
+                self.startHealthMonitor()
+            }
+        }
+    }
+
     /// If the tap is expected to be live but `tapIsEnabled` is false (or the port is gone),
     /// try `tapEnable` then a full reinstall. Addresses silent disable after timeout/re-sign.
-    private func checkTapHealth() {
+    func checkTapHealth() {
         // A live tap with matching suspended is *also* a total expansion outage, and the tap
         // health check is the only thing already running on a timer that can notice. Checked
         // before the port checks below so an orphaned suspension is recovered even while the tap
@@ -287,7 +322,7 @@ extension EventTapEngine {
         recoverOrphanedSuspensions(isDevTypeFrontmost: isDevTypeFrontmost())
 
         lock.lock()
-        let expectRunning = _isTapRunning
+        let expectRunning = _wantsTapRunning
         let userEnabled = _isEnabled
         lock.unlock()
         guard expectRunning, userEnabled else { return }
@@ -301,8 +336,10 @@ extension EventTapEngine {
             DevTypeLog.eventTap.notice(
                 "[EventTap] health: port missing while expected running — reinstalling"
             )
-            // No tap, no observation — any hold armed before the port vanished is blind.
+            // No tap, no observation — any hold, buffer, or undo armed before the port vanished is stale.
             heldCoordinator.cancelAll(reason: .unobservedInput)
+            resetBuffer()
+            pipeline.clearLastExpansion()
             reinstallFromHealthMonitor(reason: "nil port")
             return
         }
@@ -315,8 +352,10 @@ extension EventTapEngine {
             "[EventTap] health: tapIsEnabled=false — attempting tapEnable then reinstall"
         )
         // The tap was silently inert for up to one health interval — keystrokes reached the
-        // field unseen, so any live hold is miscounted by construction.
+        // field unseen, so any live hold, buffer, or undo state is stale by construction.
         heldCoordinator.cancelAll(reason: .unobservedInput)
+        resetBuffer()
+        pipeline.clearLastExpansion()
         CGEvent.tapEnable(tap: port, enable: true)
         if !CGEvent.tapIsEnabled(tap: port) {
             reinstallFromHealthMonitor(reason: "inert tap")
@@ -326,25 +365,49 @@ extension EventTapEngine {
     }
 
     private func reinstallFromHealthMonitor(reason: String) {
-        let snapshot = PermissionCoordinator.shared.cachedSnapshot
-        if snapshot.blocksDefaultEventTap {
+        let permissionsBlocked = permissionsBlockTapForTesting?()
+            ?? PermissionCoordinator.shared.cachedSnapshot.blocksDefaultEventTap
+        if permissionsBlocked {
             DevTypeLog.eventTap.error(
                 "[EventTap] health: reinstall skipped — Listen/AX missing (\(reason)); clearing running flag"
             )
             lock.lock()
             _isTapRunning = false
+            _wantsTapRunning = false
             lock.unlock()
+            counterLock.withLock {
+                _nextHealthReinstallAllowedAt = nil
+                _healthReinstallBackoff = EventTapEngine.tapReinstallInitialBackoff
+            }
             notifyTapHealthChanged()
             return
         }
 
-        let ok = start()
+        let attemptTime = now()
+        let allowed: Bool = counterLock.withLock {
+            let allowedAt = _nextHealthReinstallAllowedAt ?? Date.distantPast
+            return attemptTime >= allowedAt
+        }
+        guard allowed else { return }
+
+        let ok = tapStartAttemptForTesting?() ?? start()
         if !ok {
+            counterLock.withLock {
+                _nextHealthReinstallAllowedAt = attemptTime.addingTimeInterval(_healthReinstallBackoff)
+                _healthReinstallBackoff = min(
+                    _healthReinstallBackoff * 2,
+                    EventTapEngine.tapReinstallMaxBackoff
+                )
+            }
             DevTypeLog.eventTap.error(
                 "[EventTap] health: reinstall failed after \(reason) (possible TCC revoke / identity)"
             )
             notifyTapHealthChanged()
         } else {
+            counterLock.withLock {
+                _nextHealthReinstallAllowedAt = nil
+                _healthReinstallBackoff = EventTapEngine.tapReinstallInitialBackoff
+            }
             DevTypeLog.eventTap.info("[EventTap] health: reinstall succeeded after \(reason)")
             notifyTapHealthChanged()
         }

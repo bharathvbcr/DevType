@@ -274,6 +274,11 @@ public final class PasteboardBroker {
             target.isCurrent(checkRange: checkRange, checkElement: checkElement)
         }
         var snapshot: (NSPasteboard) -> PasteboardSnapshot? = { PasteboardBroker.snapshotPasteboard($0) }
+        /// Positive app-level AX probe used when `baseline == nil` to arm stall residency extension
+        /// for AX-unreadable hosts that still respond to app-level AX queries.
+        var appRespondedAtPaste: (pid_t) -> Bool = { AXContextChecker.appRespondedToAXProbe(pid: $0) }
+        /// Release-time stall probe; answers true on doubt so healthy apps are never over-extended.
+        var appRespondsNow: (pid_t) -> Bool = { AXContextChecker.appRespondsToAX(pid: $0) }
 
         static let live = Environment()
     }
@@ -1392,10 +1397,14 @@ public final class PasteboardBroker {
         // than at release time means a later app switch cannot re-point the stall probe at an
         // innocent process.
         let targetPID = target.pid
-        // Free responsiveness baseline: `baseline` is a completed AX read of this app's focused
-        // element taken moments ago by the caller. If it answered, the app was alive; if it never
-        // speaks AX, the stall probe stays disarmed rather than firing on every expansion.
-        let hostRespondedAtPaste = baseline != nil
+        // Responsiveness baseline: if `baseline` succeeded, the app already answered AX moments ago.
+        // For AX-unreadable hosts (`baseline == nil`), fall back to a bounded app-level AX probe so
+        // Electron/Chromium/editor hosts that answer `kAXRoleAttribute` on their app element still
+        // arm stall residency extension if they freeze while consuming ⌘V.
+        let hostRespondedAtPaste = resolveHostRespondedAtPaste(
+            baselinePresent: baseline != nil,
+            targetPID: targetPID
+        )
 
         let pasteShortcut = policyStore.resolvedPolicy(for: bundleID).pasteShortcut
         DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.prePasteSettleDelay) {
@@ -1685,7 +1694,10 @@ public final class PasteboardBroker {
                     unverifiedHold: unverifiedHold,
                     ceiling: max(InjectTiming.unverifiedPayloadResidencyCeiling, unverifiedHold),
                     targetPID: targetPID,
-                    hostRespondedAtPaste: baseline != nil,
+                    hostRespondedAtPaste: self.resolveHostRespondedAtPaste(
+                        baselinePresent: baseline != nil,
+                        targetPID: targetPID
+                    ),
                     bundleID: bundleID
                 )
                 self.registerPendingLease(for: ticket, residency: residency)
@@ -2056,7 +2068,7 @@ public final class PasteboardBroker {
             let elapsed = (now() - residency.postedAt)
             if PasteboardBroker.shouldExtendResidencyForStalledHost(
                 hostRespondedAtPaste: residency.hostRespondedAtPaste,
-                hostRespondsNow: residency.targetPID.map { AXContextChecker.appRespondsToAX(pid: $0) } ?? true,
+                hostRespondsNow: residency.targetPID.map { self.environment.appRespondsNow($0) } ?? true,
                 elapsedSincePaste: elapsed,
                 ceiling: max(residency.ceiling, residency.unverifiedHold)
             ) {
@@ -2111,6 +2123,15 @@ public final class PasteboardBroker {
         case .delivered, .notPosted: return false
         case .failed, .unavailable: return true
         }
+    }
+
+    func resolveHostRespondedAtPaste(
+        baselinePresent: Bool,
+        targetPID: pid_t?
+    ) -> Bool {
+        if baselinePresent { return true }
+        guard let targetPID, targetPID > 0 else { return false }
+        return environment.appRespondedAtPaste(targetPID)
     }
 
     // MARK: - Copy capture (clipboard-fallback selection read)

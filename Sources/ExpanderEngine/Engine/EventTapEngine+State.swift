@@ -148,6 +148,14 @@ extension EventTapEngine {
         return _isTapRunning
     }
 
+    /// Whether the engine currently intends to keep a CGEvent tap installed (remains true across
+    /// transient `start()` failures so the health monitor retries reinstall with backoff).
+    public var wantsTapRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _wantsTapRunning
+    }
+
     /// Whether `start()` has been called at all in this process.
     ///
     /// The window between the status item appearing and `PermissionCoordinator.start()`
