@@ -367,6 +367,25 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
                     metrics[metric_id]["baseline_ms"],
                 )
 
+    def test_voice_finish_metrics_are_baselined(self) -> None:
+        expected = (
+            "voice_finish.deterministic_corrector_dict_100",
+            "voice_finish.transcript_diff_500_tokens",
+            "voice_finish.flac_encode_5s_48k",
+            "voice_finish.stop_to_insert_pipeline",
+        )
+        for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            metrics = baseline["metrics"]
+            for metric_id in expected:
+                self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
+                self.assertEqual(metrics[metric_id]["suite"], "VoiceDictationFinishBenchmarkTests")
+                self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
+                self.assertGreaterEqual(
+                    metrics[metric_id]["ceiling_ms"],
+                    metrics[metric_id]["baseline_ms"],
+                )
+
     def test_ci_local_enforces_strict_new_against_release_baseline(self) -> None:
         ci_local = (ROOT / "Scripts" / "ci-local.sh").read_text(encoding="utf-8")
         self.assertIn("check-benchmark-baseline.py", ci_local)
@@ -507,6 +526,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
         "SelectionMonitorBenchmarkTests",
         "SnippetStoreAsyncMutationTests",
         "TriggerConflictTests",
+        "VoiceDictationFinishBenchmarkTests",
         "VoiceStreamingBenchmarkTests",
     )
 
@@ -1135,8 +1155,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
-            # 48 rows from #367's calibration plus #364's three provisional rows.
-            self.assertEqual(len(baseline["metrics"]), 51)
+            # 48 rows from #367's calibration, 3 provisional rows from #364, and 4 voice_finish.* provisional rows.
+            self.assertEqual(len(baseline["metrics"]), 55)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)

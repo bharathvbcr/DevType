@@ -30,6 +30,7 @@ SUITE_TO_TEST_FILTER: dict[str, str] = {
     "SelectionMonitorBenchmarkTests": "SelectionMonitorBenchmarkTests",
     "SnippetStoreAsyncMutationTests": "SnippetStoreAsyncMutationBenchmarkTests",
     "TriggerConflictTests": "TriggerConflictBenchmarkTests",
+    "VoiceDictationFinishBenchmarkTests": "VoiceDictationFinishBenchmarkTests",
     "VoiceStreamingBenchmarkTests": "VoiceStreamingBenchmarkTests",
 }
 
