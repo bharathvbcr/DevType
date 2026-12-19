@@ -373,10 +373,16 @@ final class WindowFocusManager {
                 effectiveView = responder
             }
 
-            let isDetachedFromWindow = effectiveView.window !== window
+            let isDetachedFromWindow = effectiveView.window == nil
+            // A control that is live in another window (a popover or child window whose field
+            // editor this window reports) belongs to that window; repairing here would end its
+            // editing session. Same rule as `KeyViewLoopCoordinator.focusNeedsRescue`.
+            let isLiveInAnotherWindow = !isDetachedFromWindow && effectiveView.window !== window
             let leftRootView = !effectiveView.isDescendant(of: rootView)
                 && (rootView === window.contentView || previousActiveIDs.contains(ObjectIdentifier(effectiveView)))
-            if isDetachedFromWindow || leftRootView {
+            if isLiveInAnotherWindow {
+                needsRepair = false
+            } else if isDetachedFromWindow || leftRootView {
                 needsRepair = true
             } else if effectiveView.isDescendant(of: rootView) {
                 needsRepair = !KeyViewLoopCoordinator.isEligible(effectiveView)
