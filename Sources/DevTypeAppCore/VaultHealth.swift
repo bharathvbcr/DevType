@@ -216,7 +216,7 @@ final class VaultHealthMonitor {
 /// Non-modal warning strip hosted in `SecretManagerViewController` while the vault is degraded.
 /// Mirrors `LibraryHealthBannerView`: collapses to zero height when hidden, pairs an SF Symbol
 /// with semantic tint, and exposes a single VoiceOver group.
-final class VaultHealthBannerView: NSView {
+final class VaultHealthBannerView: ThemedSurfaceView {
     private let iconView = NSImageView()
     private let messageLabel = DevTypeTheme.makeLabel(
         "",
@@ -244,10 +244,12 @@ final class VaultHealthBannerView: NSView {
             action: nil
         )
         super.init(frame: frameRect)
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = DevTypeTheme.Radius.control
         layer?.borderWidth = 1
+        // ThemedSurfaceView re-resolves the tint fill and border on every appearance change.
+        backgroundColorProvider = { [weak self] in self?.currentTint?.withAlphaComponent(0.14) }
+        borderColorProvider = { [weak self] in self?.currentTint?.withAlphaComponent(0.42) }
 
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconView.imageScaling = .scaleProportionallyUpOrDown
@@ -303,19 +305,6 @@ final class VaultHealthBannerView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyTintAppearance()
-    }
-
-    private func applyTintAppearance() {
-        guard let tint = currentTint else { return }
-        dtPerformWithEffectiveAppearance {
-            layer?.backgroundColor = tint.withAlphaComponent(0.14).cgColor
-            layer?.borderColor = tint.withAlphaComponent(0.42).cgColor
-        }
-    }
-
     func apply(
         _ condition: VaultCondition?,
         loc: LocalizationManager = .shared,
@@ -338,7 +327,7 @@ final class VaultHealthBannerView: NSView {
 
         let tint = condition.isBlocking ? DevTypeTheme.accent : DevTypeTheme.statusOrange
         currentTint = tint
-        applyTintAppearance()
+        applyThemeColors()
 
         iconView.image = DevTypeTheme.tintedSymbol(
             "exclamationmark.shield.fill",

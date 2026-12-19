@@ -1850,7 +1850,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 }
 
 /// Selectable radio-button card representing one precomputed import mode in the comparison strip.
-private final class ImportModeCardView: NSView {
+private final class ImportModeCardView: ThemedSurfaceView {
     let mode: SnippetStore.ImportMode
     var onSelect: ((SnippetStore.ImportMode) -> Void)?
     var onArrowNavigate: ((Int) -> Void)?
@@ -1959,12 +1959,21 @@ private final class ImportModeCardView: NSView {
         return true
     }
 
+    /// Fill for the current selection / hover state; `ThemedSurfaceView` resolves it per appearance.
+    private var surfaceFill: NSColor {
+        if isSelected { return DevTypeTheme.accent.withAlphaComponent(0.14) }
+        return isHovered ? DevTypeTheme.subtleControlFillHover : DevTypeTheme.subtleControlFill
+    }
+
+    private var surfaceBorder: NSColor {
+        if isSelected { return DevTypeTheme.accent.withAlphaComponent(0.75) }
+        return isHovered ? DevTypeTheme.subtleControlBorderHover : DevTypeTheme.subtleControlBorder
+    }
+
     func refreshAppearance() {
+        applyThemeColors()
         dtPerformWithEffectiveAppearance {
             if isSelected {
-                layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.14).cgColor
-                layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.75).cgColor
-                layer?.borderWidth = 1.5
                 summaryLabel.textColor = DevTypeTheme.accentBright
                 checkmarkView.isHidden = false
                 checkmarkView.image = DevTypeTheme.tintedSymbol(
@@ -1974,11 +1983,6 @@ private final class ImportModeCardView: NSView {
                     color: DevTypeTheme.accent
                 )
             } else {
-                let fill = isHovered ? DevTypeTheme.subtleControlFillHover : DevTypeTheme.subtleControlFill
-                let border = isHovered ? DevTypeTheme.subtleControlBorderHover : DevTypeTheme.subtleControlBorder
-                layer?.backgroundColor = fill.cgColor
-                layer?.borderColor = border.cgColor
-                layer?.borderWidth = 1
                 summaryLabel.textColor = DevTypeTheme.textSecondary
                 checkmarkView.isHidden = true
             }
@@ -1986,10 +1990,12 @@ private final class ImportModeCardView: NSView {
     }
 
     private func setup() {
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         focusRingType = .exterior
         layer?.cornerRadius = DevTypeTheme.Radius.control
+        backgroundColorProvider = { [weak self] in self?.surfaceFill }
+        borderColorProvider = { [weak self] in self?.surfaceBorder }
+        borderWidthProvider = { [weak self] in self?.isSelected == true ? 1.5 : 1 }
 
         titleLabel.dtBindFont(style: .footnote, weight: .semibold)
         titleLabel.textColor = DevTypeTheme.textPrimary
