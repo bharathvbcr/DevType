@@ -28,14 +28,18 @@ extension SnippetManagerViewController {
     func mutate(
         _ actionName: String,
         stagedImagePaths: [String] = [],
+        announcementKind: SnippetManagerAccessibilityCoordinator.MutationAnnouncementKind? = nil,
         onCommit: (() -> Void)? = nil,
+        afterReload: (() -> Void)? = nil,
         completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil,
         _ body: @escaping (inout [SnippetGroup]) -> Void
     ) {
         mutateValidated(
             actionName,
             stagedImagePaths: stagedImagePaths,
+            announcementKind: announcementKind,
             onCommit: onCommit,
+            afterReload: afterReload,
             completion: completion
         ) { latest in
             body(&latest)
@@ -46,7 +50,9 @@ extension SnippetManagerViewController {
     func mutateValidated(
         _ actionName: String,
         stagedImagePaths: [String] = [],
+        announcementKind: SnippetManagerAccessibilityCoordinator.MutationAnnouncementKind? = nil,
         onCommit: (() -> Void)? = nil,
+        afterReload: (() -> Void)? = nil,
         completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil,
         _ body: @escaping (inout [SnippetGroup]) -> Bool
     ) {
@@ -67,7 +73,9 @@ extension SnippetManagerViewController {
                     completion: cleanupOutcome,
                     actionName: actionName,
                     hadStagedImages: !stagedImagePaths.isEmpty,
-                    onCommit: onCommit
+                    announcementKind: announcementKind,
+                    onCommit: onCommit,
+                    afterReload: afterReload
                 )
                 completion?(result)
             }
@@ -104,11 +112,14 @@ extension SnippetManagerViewController {
         hadStagedImages: Bool = false,
         registerUndoOnCommit: Bool = true,
         announcementKind: SnippetManagerAccessibilityCoordinator.MutationAnnouncementKind? = nil,
-        onCommit: (() -> Void)? = nil
+        onCommit: (() -> Void)? = nil,
+        afterReload: (() -> Void)? = nil
     ) {
         var committedAnnouncement: SnippetManagerAccessibilityCoordinator.MutationAnnouncementKind?
+        var didCommit = false
         switch (result, completion) {
         case let (.saved(before, after), .committed(allowsUndo, cleanupFailures)):
+            didCommit = true
             if allowsUndo && registerUndoOnCommit {
                 registerUndo(restoring: before, expectedCurrent: after, actionName: actionName)
             }
@@ -148,6 +159,9 @@ extension SnippetManagerViewController {
 
         reloadGroups(clampSelectionOnRemoval: true)
         pendingMutationSelectionClamp = false
+        if didCommit {
+            afterReload?()
+        }
         if let committedAnnouncement {
             accessibilityCoordinator.announceMutation(committedAnnouncement)
         }

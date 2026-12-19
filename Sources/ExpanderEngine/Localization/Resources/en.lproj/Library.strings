@@ -1023,3 +1023,22 @@
 "manager.bulk.findReplace.ax.find" = "Text or pattern to find";
 "manager.bulk.findReplace.ax.replace" = "Replacement text";
 "manager.bulk.findReplace.ax.preview" = "Find and replace preview";
+
+/* Accessible Reorder & Reparent Controls */
+"manager.moveUp" = "Move Up";
+"manager.moveDown" = "Move Down";
+"manager.group.moveToParent" = "Move to Parent";
+"manager.group.topLevel" = "Top Level";
+"manager.group.reparent.invalidDepth.title" = "Cannot Move Group";
+"manager.group.reparent.invalidDepth.message" = "Groups cannot be nested inside themselves or deeper than %d levels.";
+"groupeditor.parent" = "Parent Group";
+"ax.groupeditor.parent" = "Parent group";
+"groupeditor.error.invalidParent" = "This group cannot be placed under the selected parent.";
+"ax.action.moveUp" = "Move Up";
+"ax.action.moveDown" = "Move Down";
+"ax.action.promoteToTopLevel" = "Promote to Top Level";
+"ax.announce.manager.snippetMoved" = "Moved “%1$@” to position %2$d of %3$d.";
+"ax.announce.manager.snippetsMoved" = "Moved %1$d snippets to position %2$d of %3$d.";
+"ax.announce.manager.groupMovedPosition" = "Moved group “%1$@” to position %2$d of %3$d.";
+"ax.announce.manager.groupMovedToParent" = "Moved group “%1$@” into “%2$@”.";
+"ax.announce.manager.groupPromotedToTopLevel" = "Moved group “%@” to Top Level.";
