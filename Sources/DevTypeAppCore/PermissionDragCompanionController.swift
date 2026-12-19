@@ -190,7 +190,7 @@ final class PermissionDragCompanionController: ThemeReactive {
         visibleFrameProvider: @escaping () -> NSRect? = PermissionDragCompanionController.defaultVisibleFrame,
         screenVisibleFramesProvider: @escaping () -> [NSRect] = { NSScreen.screens.map(\.visibleFrame) },
         systemSettingsWindowFrameProvider: @escaping () -> NSRect? = PermissionDragCompanionController.defaultSystemSettingsWindowFrame,
-        relocationCoordinator: AppBundleRelocationCoordinator = AppBundleRelocationCoordinator(),
+        relocationCoordinator: AppBundleRelocationCoordinator? = nil,
         onPermissionGranted: ((PermissionKind, PermissionSnapshot) -> Void)? = nil
     ) {
         self.probe = probe
@@ -205,7 +205,9 @@ final class PermissionDragCompanionController: ThemeReactive {
         self.visibleFrameProvider = visibleFrameProvider
         self.screenVisibleFramesProvider = screenVisibleFramesProvider
         self.systemSettingsWindowFrameProvider = systemSettingsWindowFrameProvider
-        self.relocationCoordinator = relocationCoordinator
+        // Built here rather than as a default argument: the coordinator's init is
+        // main-actor isolated and default arguments are evaluated in a nonisolated context.
+        self.relocationCoordinator = relocationCoordinator ?? AppBundleRelocationCoordinator()
         self.onPermissionGranted = onPermissionGranted
         ThemeEngine.shared.register(self, applyImmediately: false)
     }
