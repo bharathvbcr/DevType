@@ -730,6 +730,9 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         case .snippetChange(let change):
             toggleSnippetSelection(change.snippetID)
             return true
+        case .conflictItem:
+            // Conflict rows carry their own Local / Remote / Keep Both control, not a checkbox.
+            return false
         }
     }
 
@@ -949,8 +952,14 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
     func submitFromKeyboard() {
         switch mode {
-        case .conflictResolution:
-            mergeTapped()
+        case .conflictResolution(_, let mergeResult):
+            // Return follows the footer's primary button: Apply Resolution when per-item
+            // choices are shown, Merge otherwise.
+            if mergeResult != nil {
+                applyResolutionTapped()
+            } else {
+                mergeTapped()
+            }
         case .backupRestore:
             primaryRestoreTapped()
         }

@@ -1045,6 +1045,48 @@ final class LibraryDiffReviewSheetTests: XCTestCase {
         XCTAssertEqual(capturedAction, .resolveSelective([conflictBase.id: .keepBoth]))
     }
 
+    func testReturnInThreeWayConflictModeAppliesPerItemResolution() throws {
+        let groupID = UUID()
+        let conflictBase = SnippetModel(title: "Shared", triggerKeyword: ";sh", replacementText: "base")
+        var conflictLocal = conflictBase
+        conflictLocal.replacementText = "local change"
+        var conflictRemote = conflictBase
+        conflictRemote.replacementText = "remote change"
+        let base = SnippetDocument(groups: [SnippetGroup(id: groupID, name: "General", snippets: [conflictBase])])
+        let local = SnippetDocument(groups: [SnippetGroup(id: groupID, name: "General", snippets: [conflictLocal])])
+        let remote = SnippetDocument(groups: [SnippetGroup(id: groupID, name: "General", snippets: [conflictRemote])])
+        let mergeResult = LibraryDiff.mergeThreeWay(base: base, local: local, remote: remote)
+        let conflictVersion = SnippetStore.ConflictVersion(
+            url: URL(fileURLWithPath: "/tmp/snippets (conflicted copy).json"),
+            modificationDate: Date(),
+            deviceName: "Dropbox",
+            source: .dropbox,
+            groupName: nil
+        )
+
+        for modifiers: NSEvent.ModifierFlags in [[], .command] {
+            var capturedAction: LibraryDiffReviewSheet.Action?
+            LibraryDiffReviewSheet.present(
+                from: nil,
+                mode: .conflictResolution(versions: [conflictVersion], mergeResult: mergeResult),
+                diff: mergeResult.asLibraryDiff(),
+                onAction: { capturedAction = $0 }
+            )
+            let window = try XCTUnwrap(
+                NSApp.windows.compactMap { $0 as? ModalSheetWindow }
+                    .first { $0.contentViewController is LibraryDiffReviewSheet && $0.isVisible }
+            )
+            let sheet = try XCTUnwrap(window.contentViewController as? LibraryDiffReviewSheet)
+            sheet.setConflictChoice(.remote, for: conflictBase.id)
+
+            // Return follows the visible primary button (Apply Resolution), not the legacy Merge.
+            let event = try makeKeyEvent(keyCode: 36, characters: "\r", modifiers: modifiers)
+            XCTAssertTrue(window.performKeyEquivalent(with: event))
+            XCTAssertEqual(capturedAction, .resolveSelective([conflictBase.id: .remote]))
+            LibraryDiffReviewSheet.dismiss()
+        }
+    }
+
     func testTwoWayMissingBaseConflictModeDefaultsToKeepBothAndShowsNotice() {
         let groupID = UUID()
         let localSnippet = SnippetModel(title: "Snippet", triggerKeyword: ";sn", replacementText: "local")
