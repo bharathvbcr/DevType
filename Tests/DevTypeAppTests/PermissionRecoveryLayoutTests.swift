@@ -524,7 +524,9 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
 
             XCTAssertEqual(controller.relaunchButtonForTesting?.buttonStyle, CapsuleButton.Style.secondary)
             XCTAssertEqual(controller.relaunchButtonForTesting?.title, loc.s("recovery.relaunch"))
-            XCTAssertEqual(controller.guidanceTextForTesting, loc.s("recovery.guidance.finishGranting"))
+            // Accessibility granted with Input Monitoring missing is PermissionRecoveryGuidancePolicy's
+            // `.skippedInputMonitoring` state (#453), which carries its own secondary-tone guidance.
+            XCTAssertEqual(controller.guidanceTextForTesting, loc.s("recovery.guidance.skippedInputMonitoring"))
             XCTAssertEqual(controller.guidanceTextColorForTesting, DevTypeTheme.textSecondary)
             XCTAssertFalse(
                 controller.guidanceTextForTesting.contains(loc.s("permission.identity.settingsMismatch.intro"))
@@ -598,7 +600,8 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
                 controller.guidanceTextForTesting,
                 copy.relaunchAfterSettingsGuidance(missingNames: copy.missingCapabilityNames(missingSnapshot))
             )
-            XCTAssertEqual(controller.guidanceTextColorForTesting, DevTypeTheme.textSecondary)
+            // PermissionRecoveryGuidancePolicy (#453) gives the post-request relaunch guidance a warning tone.
+            XCTAssertEqual(controller.guidanceTextColorForTesting, DevTypeTheme.statusOrange)
             XCTAssertEqual(controller.extendedGuidanceToggleForTesting?.isHidden, false)
             XCTAssertTrue(controller.isExtendedGuidanceHiddenForTesting)
         }
