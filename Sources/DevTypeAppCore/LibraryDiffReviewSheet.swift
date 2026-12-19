@@ -26,6 +26,11 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         case removed = 3
     }
 
+    enum RestoreScope: Int, CaseIterable, Equatable {
+        case selectedSnippets = 0
+        case fullLibrary = 1
+    }
+
     private enum Row {
         case groupHeader(name: String, snippetIDs: [UUID])
         case snippetChange(LibraryDiff.SnippetChange)
@@ -85,6 +90,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     private let loc = LocalizationManager.shared
 
     private(set) var activeFilter: ChangeFilter = .all
+    private(set) var restoreScope: RestoreScope = .selectedSnippets
     private(set) var selectedSnippetIDs: Set<UUID> = []
     private var rows: [Row] = []
     let filterChipBar: AccessibleFilterChipBar<ChangeFilter>
@@ -97,8 +103,10 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     let footerBar = ThemedSurfaceView(background: { DevTypeTheme.cardBackground })
     private var actionButtons: [CapsuleButton] = []
     private(set) var footerButtonBar: AdaptiveButtonBar?
-    private(set) var restoreSelectedButton: CapsuleButton?
-    private(set) var restoreFullLibraryButton: CapsuleButton?
+    var footerActionButtonsForTesting: [CapsuleButton] { actionButtons }
+    private(set) var primaryRestoreButton: CapsuleButton?
+    var restoreSelectedButton: CapsuleButton? { primaryRestoreButton }
+    private(set) var restoreScopeControl: NSSegmentedControl?
     private(set) var selectAllButton: CapsuleButton?
     private(set) var clearSelectionButton: CapsuleButton?
     private(set) var hiddenSelectionLabel: NSTextField?
@@ -108,10 +116,15 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     private var rowSelectionHandlers: [ObjectIdentifier: () -> Void] = [:]
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var didFinish = false
+    private var isConfirmingFullRestore = false
 
-    private var isSelectiveRestoreEnabled: Bool {
+    private var isBackupRestoreMode: Bool {
         if case .backupRestore = mode { return true }
         return false
+    }
+
+    private var isSelectiveRestoreEnabled: Bool {
+        isBackupRestoreMode && restoreScope == .selectedSnippets
     }
 
     var sheetTitle: String {
@@ -204,8 +217,26 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         filterScrollView.documentView = filterChipBar
         toolbarBar.addSubview(filterScrollView)
 
-        let selectionControlsStack: NSStackView?
-        if isSelectiveRestoreEnabled {
+        // Backup restore gets a scope row (Selected Snippets | Full Library) above the filter chips,
+        // with the bulk selection controls and the hidden-selection count trailing it.
+        var scopeRowViews: (scope: NSSegmentedControl, bulkStack: NSStackView)?
+        if isBackupRestoreMode {
+            let scopeControl = DevTypeTheme.makeSegmentedControl(
+                labels: [
+                    loc.s("library.diff.restore.scope.selected"),
+                    loc.s("library.diff.restore.scope.full")
+                ],
+                trackingMode: .selectOne,
+                target: self,
+                action: #selector(restoreScopeChanged(_:)),
+                style: .callout,
+                weight: .medium
+            )
+            scopeControl.selectedSegment = restoreScope.rawValue
+            scopeControl.setAccessibilityLabel(loc.s("library.diff.restore.scope.accessibility"))
+            scopeControl.translatesAutoresizingMaskIntoConstraints = false
+            restoreScopeControl = scopeControl
+
             let hiddenLabel = DevTypeTheme.makeLabel(
                 "",
                 style: .caption, weight: .medium,
@@ -218,33 +249,29 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             hiddenSelectionLabel = hiddenLabel
 
             let selectAllBtn = CapsuleButton(
-                title: loc.s("library.diff.selection.selectAll"),
+                title: loc.s("library.diff.restore.selectAll"),
                 style: .secondary,
                 target: self,
-                action: #selector(selectAllVisibleTapped)
+                action: #selector(selectAllTapped)
             )
-            selectAllButton = selectAllBtn
-
-            let clearBtn = CapsuleButton(
-                title: loc.s("library.diff.selection.clear"),
+            let clearSelectionBtn = CapsuleButton(
+                title: loc.s("library.diff.restore.clearSelection"),
                 style: .secondary,
                 target: self,
                 action: #selector(clearSelectionTapped)
             )
-            clearSelectionButton = clearBtn
+            selectAllButton = selectAllBtn
+            clearSelectionButton = clearSelectionBtn
 
-            let stack = NSStackView(views: [hiddenLabel, selectAllBtn, clearBtn])
-            stack.orientation = .horizontal
-            stack.alignment = .centerY
-            stack.spacing = 6
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            toolbarBar.addSubview(stack)
-            selectionControlsStack = stack
-        } else {
-            hiddenSelectionLabel = nil
-            selectAllButton = nil
-            clearSelectionButton = nil
-            selectionControlsStack = nil
+            let bulkStack = NSStackView(views: [hiddenLabel, selectAllBtn, clearSelectionBtn])
+            bulkStack.orientation = .horizontal
+            bulkStack.alignment = .centerY
+            bulkStack.spacing = 6
+            bulkStack.translatesAutoresizingMaskIntoConstraints = false
+
+            toolbarBar.addSubview(scopeControl)
+            toolbarBar.addSubview(bulkStack)
+            scopeRowViews = (scopeControl, bulkStack)
         }
 
         let scroll = NSScrollView()
@@ -308,9 +335,9 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             toolbarBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             toolbarBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
 
-            filterScrollView.topAnchor.constraint(equalTo: toolbarBar.topAnchor),
             filterScrollView.bottomAnchor.constraint(equalTo: toolbarBar.bottomAnchor),
             filterScrollView.leadingAnchor.constraint(equalTo: toolbarBar.leadingAnchor, constant: 20),
+            filterScrollView.trailingAnchor.constraint(equalTo: toolbarBar.trailingAnchor, constant: -20),
 
             filterChipBar.leadingAnchor.constraint(equalTo: filterScrollView.contentView.leadingAnchor),
             filterChipBar.topAnchor.constraint(equalTo: filterScrollView.contentView.topAnchor),
@@ -337,18 +364,29 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             footerRow.topAnchor.constraint(equalTo: footerBar.topAnchor, constant: 10),
             footerRow.bottomAnchor.constraint(equalTo: footerBar.bottomAnchor, constant: -10)
         ])
-        if let selectionControlsStack {
-            // The filter chips scroll horizontally in whatever width the selection controls leave.
+        if let scopeRowViews {
+            // Scope row on top; the horizontally scrolling filter chips keep their own text-scaled
+            // row beneath it, so the toolbar grows to fit both.
             NSLayoutConstraint.activate([
-                filterScrollView.trailingAnchor.constraint(equalTo: selectionControlsStack.leadingAnchor, constant: -12),
-                selectionControlsStack.trailingAnchor.constraint(equalTo: toolbarBar.trailingAnchor, constant: -20),
-                selectionControlsStack.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor)
+                scopeRowViews.scope.topAnchor.constraint(equalTo: toolbarBar.topAnchor, constant: 10),
+                scopeRowViews.scope.leadingAnchor.constraint(equalTo: toolbarBar.leadingAnchor, constant: 20),
+
+                scopeRowViews.bulkStack.leadingAnchor.constraint(
+                    greaterThanOrEqualTo: scopeRowViews.scope.trailingAnchor,
+                    constant: 12
+                ),
+                scopeRowViews.bulkStack.trailingAnchor.constraint(equalTo: toolbarBar.trailingAnchor, constant: -20),
+                scopeRowViews.bulkStack.centerYAnchor.constraint(equalTo: scopeRowViews.scope.centerYAnchor),
+
+                filterScrollView.topAnchor.constraint(equalTo: scopeRowViews.scope.bottomAnchor, constant: 4)
             ])
+            _ = filterScrollView.dtBindHeight(base: 44)
         } else {
-            filterScrollView.trailingAnchor.constraint(equalTo: toolbarBar.trailingAnchor, constant: -20).isActive = true
+            // Toolbar grows with the text-size setting.
+            filterScrollView.topAnchor.constraint(equalTo: toolbarBar.topAnchor).isActive = true
+            _ = toolbarBar.dtBindHeight(base: 44)
         }
-        // Toolbar grows with the text-size setting; footer height adapts from AdaptiveButtonBar.
-        _ = toolbarBar.dtBindHeight(base: 44)
+        // Footer height adapts from AdaptiveButtonBar.
 
         view = root
         syncFilterUI()
@@ -403,8 +441,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     private func buildFooterButtons() -> AdaptiveButtonBar {
         actionButtons.removeAll()
         footerButtonBar = nil
-        restoreSelectedButton = nil
-        restoreFullLibraryButton = nil
+        primaryRestoreButton = nil
         let cancelBtn = CapsuleButton(
             title: loc.s("common.cancel"),
             style: .secondary,
@@ -438,24 +475,16 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             actionButtons.append(contentsOf: [keepLocalBtn, keepRemoteBtn, mergeBtn])
 
         case .backupRestore:
-            let restoreSelectedBtn = CapsuleButton(
+            // One primary commit action whose meaning follows the restore scope.
+            let primaryBtn = CapsuleButton(
                 title: loc.s("library.diff.restore.selected"),
-                style: .secondary,
-                target: self,
-                action: #selector(restoreSelectedTapped)
-            )
-            restoreSelectedBtn.isEnabled = !selectedSnippetIDs.isEmpty
-            restoreSelectedButton = restoreSelectedBtn
-
-            let restoreBtn = CapsuleButton(
-                title: loc.s("library.diff.restore.fullLibrary"),
                 style: .primary,
                 target: self,
-                action: #selector(restoreTapped)
+                action: #selector(primaryRestoreTapped)
             )
-            restoreBtn.keyEquivalent = "\r"
-            restoreFullLibraryButton = restoreBtn
-            actionButtons.append(contentsOf: [restoreSelectedBtn, restoreBtn])
+            primaryBtn.keyEquivalent = "\r"
+            primaryRestoreButton = primaryBtn
+            actionButtons.append(primaryBtn)
         }
 
         let bar = AdaptiveButtonBar(
@@ -497,8 +526,31 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         return ids
     }
 
-    var hiddenSelectionCount: Int {
+    var hiddenSelectedCount: Int {
         selectedSnippetIDs.subtracting(visibleSnippetIDs).count
+    }
+
+    func selectRestoreScope(_ scope: RestoreScope) {
+        guard isBackupRestoreMode, restoreScope != scope else { return }
+        let focusedWasSelectionControl = isViewLoaded && (
+            rowSelectionControls.values.contains { $0 === view.window?.firstResponder }
+                || selectAllButton === view.window?.firstResponder
+                || clearSelectionButton === view.window?.firstResponder
+        )
+        restoreScope = scope
+        restoreScopeControl?.selectedSegment = scope.rawValue
+        // Row highlighting only marks a toggle target, so it follows the selective scope.
+        tableView.selectionHighlightStyle = isSelectiveRestoreEnabled ? .regular : .none
+        updateRestoreActionUI()
+        reloadTableAndLoop()
+        if focusedWasSelectionControl && scope == .fullLibrary {
+            view.window?.makeFirstResponder(restoreScopeControl ?? tableView)
+        }
+    }
+
+    @objc private func restoreScopeChanged(_ sender: NSSegmentedControl) {
+        guard let scope = RestoreScope(rawValue: sender.selectedSegment) else { return }
+        selectRestoreScope(scope)
     }
 
     private func rebuildRows() {
@@ -579,31 +631,35 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         DevTypeAccessibility.announce(message)
     }
 
-    private func updateRestoreSelectedButtonState() {
+    private func updateRestoreActionUI() {
+        guard isBackupRestoreMode else { return }
+        let isSelective = (restoreScope == .selectedSnippets)
         let hasSelection = !selectedSnippetIDs.isEmpty
-        if let button = restoreSelectedButton {
-            button.isEnabled = hasSelection
-            button.title = hasSelection
-                ? loc.s("library.diff.restore.selected.count", selectedSnippetIDs.count)
-                : loc.s("library.diff.restore.selected")
-            button.style = hasSelection ? .primary : .secondary
-            button.keyEquivalent = hasSelection ? "\r" : ""
-        }
-        if let fullButton = restoreFullLibraryButton {
-            fullButton.style = hasSelection ? .secondary : .primary
-            fullButton.keyEquivalent = hasSelection ? "" : "\r"
+
+        if let button = primaryRestoreButton {
+            if isSelective {
+                button.isEnabled = hasSelection
+                button.title = hasSelection
+                    ? loc.s("library.diff.restore.selected.count", selectedSnippetIDs.count)
+                    : loc.s("library.diff.restore.selected")
+            } else {
+                button.isEnabled = true
+                button.title = loc.s("library.diff.restore.full")
+            }
         }
 
         let visibleIDs = visibleSnippetIDs
         let visibleCount = visibleIDs.count
         if let selectAllButton {
-            selectAllButton.isEnabled = !visibleIDs.isEmpty && !visibleIDs.isSubset(of: selectedSnippetIDs)
+            selectAllButton.isHidden = !isSelective
+            selectAllButton.isEnabled = isSelective && !visibleIDs.isEmpty && !visibleIDs.isSubset(of: selectedSnippetIDs)
             selectAllButton.setAccessibilityLabel(
                 loc.p("library.diff.selection.selectAll.accessibility", count: visibleCount, visibleCount)
             )
         }
         if let clearSelectionButton {
-            clearSelectionButton.isEnabled = hasSelection
+            clearSelectionButton.isHidden = !isSelective
+            clearSelectionButton.isEnabled = isSelective && hasSelection
             clearSelectionButton.setAccessibilityLabel(
                 hasSelection
                     ? loc.p(
@@ -611,20 +667,25 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
                         count: selectedSnippetIDs.count,
                         selectedSnippetIDs.count
                     )
-                    : loc.s("library.diff.selection.clear")
+                    : loc.s("library.diff.restore.clearSelection")
             )
         }
         if let hiddenSelectionLabel {
-            let hiddenCount = hiddenSelectionCount
-            hiddenSelectionLabel.isHidden = hiddenCount == 0
-            if hiddenCount > 0 {
-                hiddenSelectionLabel.stringValue = loc.s("library.diff.selection.hidden", hiddenCount)
+            let hiddenCount = hiddenSelectedCount
+            if isSelective && hiddenCount > 0 {
+                hiddenSelectionLabel.stringValue = loc.p(
+                    "library.diff.restore.hiddenSelection",
+                    count: hiddenCount,
+                    hiddenCount
+                )
                 hiddenSelectionLabel.setAccessibilityLabel(
                     loc.p("library.diff.selection.hidden.accessibility", count: hiddenCount, hiddenCount)
                 )
+                hiddenSelectionLabel.isHidden = false
             } else {
                 hiddenSelectionLabel.stringValue = ""
                 hiddenSelectionLabel.setAccessibilityLabel("")
+                hiddenSelectionLabel.isHidden = true
             }
         }
         // The count suffix changes the button width, so the adaptive footer may need to re-wrap.
@@ -643,7 +704,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     /// A checkbox toggle reloads only the rows whose state it changed (those snippets and their
     /// group headers), keeps keyboard focus on the replaced checkbox, and then rebuilds the loop.
     private func syncSelectionUI(affecting snippetIDs: Set<UUID>) {
-        updateRestoreSelectedButtonState()
+        updateRestoreActionUI()
         var affectedRows = IndexSet()
         for (index, row) in rows.enumerated() {
             switch row {
@@ -681,7 +742,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
     private func syncFilterUI() {
         emptyLabel.isHidden = !rows.isEmpty
-        updateRestoreSelectedButtonState()
+        updateRestoreActionUI()
         reloadTableAndLoop()
     }
 
@@ -690,12 +751,16 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     }
 
     func configureSheetWindow(_ sheetWindow: ModalSheetWindow) {
-        sheetWindow.keyboardPolicy = .form
+        // Plain Return and Command+Return both go through `submitFromKeyboard()`, so Return never
+        // replaces the full library from the selective scope and does nothing with zero checked.
+        var keyboardPolicy = ModalSheetKeyboardPolicy.form
+        keyboardPolicy.returnBehavior = .paletteCommit
+        sheetWindow.keyboardPolicy = keyboardPolicy
         sheetWindow.cancelHandler = { [weak self] in
             self?.cancelTapped()
         }
         sheetWindow.submitHandler = { [weak self] in
-            self?.submitDefaultAction()
+            self?.submitFromKeyboard()
         }
     }
 
@@ -703,11 +768,16 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
         let footerButtons = footerButtonBar?.arrangedButtons ?? actionButtons
-        let toolbarControls: [NSView] = [selectAllButton, clearSelectionButton].compactMap { $0 }
+        let scopeControls: [NSView] = restoreScopeControl.map { [$0] } ?? []
+        let bulkControls: [NSView] = [selectAllButton, clearSelectionButton]
+            .compactMap { $0 }
+            .filter { !$0.isHidden }
+        // Row checkboxes stay out of the loop: the table toggles its selected row with Space.
         return keyViewLoopCoordinator.update(
             sections: [
+                scopeControls,
+                bulkControls,
                 filterChipBar.chipButtons,
-                toolbarControls,
                 [tableView],
                 footerButtons
             ],
@@ -722,20 +792,26 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
     // MARK: - Actions
 
-    func submitDefaultAction() {
+    @objc func primaryRestoreTapped() {
+        guard isBackupRestoreMode else { return }
+        switch restoreScope {
+        case .selectedSnippets:
+            restoreSelectedTapped()
+        case .fullLibrary:
+            confirmFullRestore()
+        }
+    }
+
+    func submitFromKeyboard() {
         switch mode {
         case .conflictResolution:
             mergeTapped()
         case .backupRestore:
-            if selectedSnippetIDs.isEmpty {
-                restoreTapped()
-            } else {
-                restoreSelectedTapped()
-            }
+            primaryRestoreTapped()
         }
     }
 
-    @objc func selectAllVisibleTapped() {
+    @objc func selectAllTapped() {
         guard isSelectiveRestoreEnabled else { return }
         let visibleIDs = visibleSnippetIDs
         let added = visibleIDs.subtracting(selectedSnippetIDs)
@@ -749,6 +825,28 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         let cleared = selectedSnippetIDs
         selectedSnippetIDs.removeAll()
         syncSelectionUI(affecting: cleared)
+    }
+
+    private func confirmFullRestore() {
+        guard case .backupRestore(let backup) = mode, !didFinish, !isConfirmingFullRestore else { return }
+        isConfirmingFullRestore = true
+        let date = DateFormatter.localizedString(from: backup.createdAt, dateStyle: .medium, timeStyle: .short)
+        DevTypeAlert.confirm(
+            title: loc.s("library.diff.restore.full.confirm.title"),
+            message: loc.s("library.diff.restore.full.confirm.message", date),
+            confirmTitle: loc.s("library.diff.restore.full.confirm.action"),
+            destructive: true,
+            style: .warning,
+            window: isViewLoaded ? view.window : nil,
+            onCancel: { [weak self] in
+                self?.isConfirmingFullRestore = false
+            },
+            onConfirm: { [weak self] in
+                guard let self else { return }
+                self.isConfirmingFullRestore = false
+                self.restoreTapped()
+            }
+        )
     }
 
     @objc func cancelTapped() {
