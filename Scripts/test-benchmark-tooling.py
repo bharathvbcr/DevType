@@ -436,13 +436,15 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("--strict-new", full_body)
         self.assertIn("--max-retries 1", full_body)
 
-    def test_blocking_markdown_benchmark_job_is_decoupled_from_advisory_jobs(self) -> None:
+    def test_advisory_markdown_benchmark_job_is_decoupled_from_pr_and_full_jobs(self) -> None:
+        # The Markdown gate stays advisory (continue-on-error: true) until
+        # calibrate-benchmarks.yml measures its provisional hosted baselines.
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         md_body = ci.split("\n  benchmark-markdown:\n", 1)[1].split("\n  resource-metrics-filter:\n", 1)[0]
         md_header = md_body.split("\n    steps:\n", 1)[0]
         self.assertIn("runs-on: macos-26", md_header)
         self.assertIn("timeout-minutes: 15", md_header)
-        self.assertNotIn("continue-on-error: true", md_body)
+        self.assertIn("continue-on-error: true", md_header)
         self.assertIn("github.event_name == 'pull_request'", md_header)
         self.assertIn("github.event_name == 'workflow_call'", md_header)
         self.assertIn("github.event_name == 'workflow_dispatch'", md_header)
@@ -454,7 +456,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("--strict-new", md_body)
         self.assertIn("--max-retries 1", md_body)
 
-    def test_hosted_baseline_contains_all_six_non_provisional_markdown_metrics(self) -> None:
+    def test_hosted_baseline_contains_all_six_markdown_metrics_and_flags_unmeasured_ones(self) -> None:
         baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
         metrics = baseline["metrics"]
         expected_ids = (
@@ -470,10 +472,20 @@ class HostedBenchmarkJobTests(unittest.TestCase):
             for mid, entry in metrics.items()
             if entry.get("suite") == "MarkdownCompilerBenchmarkTests"
         }
+        # These three were never produced by a hosted run; they stay provisional until
+        # calibrate-benchmarks.yml records them.
+        unmeasured_ids = {
+            "markdown.large_doc_preview_html",
+            "markdown.docs_corpus_preview_html_42",
+            "markdown.webview_mermaid_preview_render",
+        }
         self.assertEqual(set(markdown_entries.keys()), set(expected_ids))
         for metric_id in expected_ids:
             entry = markdown_entries[metric_id]
-            self.assertNotIn("provisional", entry, f"{metric_id} must be non-provisional on macos-26")
+            if metric_id in unmeasured_ids:
+                self.assertIs(entry.get("provisional"), True, f"{metric_id} is not measured on macos-26 yet")
+            else:
+                self.assertNotIn("provisional", entry, f"{metric_id} must be non-provisional on macos-26")
             self.assertGreater(entry["baseline_ms"], 0)
             self.assertGreaterEqual(entry["ceiling_ms"], entry["baseline_ms"])
             self.assertIn("noise_floor_ms", entry)
@@ -547,9 +559,10 @@ class HostedBenchmarkJobTests(unittest.TestCase):
             self.assertEqual(pass_res.returncode, 0, pass_res.stdout + pass_res.stderr)
             self.assertIn("6 metrics verified", pass_res.stdout)
 
-            # Simulate a regression in compilePreviewHTML: gate must fail non-zero after retry.
+            # Simulate a regression in a measured (non-provisional) Markdown metric past its
+            # ceiling: the gate must fail non-zero after retry.
             regressed_metrics = {k: dict(v) for k, v in md_metrics.items()}
-            regressed_metrics["markdown.large_doc_preview_html"]["measured_ms"] = 200.0
+            regressed_metrics["markdown.large_doc_preview"]["measured_ms"] = 300.0
             fail_payload = json.dumps(
                 {
                     "schema_version": 1,
@@ -598,7 +611,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
                 timeout=15,
             )
             self.assertEqual(fail_res.returncode, 1, fail_res.stdout + fail_res.stderr)
-            self.assertIn("markdown.large_doc_preview_html", fail_res.stdout)
+            self.assertIn("markdown.large_doc_preview ", fail_res.stdout)
             self.assertIn("after bounded single retry", fail_res.stderr)
 
     def test_calibration_workflow_opens_pr_and_never_auto_merges(self) -> None:
