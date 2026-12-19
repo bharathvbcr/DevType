@@ -612,4 +612,48 @@ final class BiometricGateTests: XCTestCase {
         XCTAssertEqual(observed, [.locked], "Stale completion after invalidate must not emit .unlocked.")
     }
 
+    func testIsAuthorizationInFlightTracksInteractiveEvaluationAndInvalidateBumpsGeneration() {
+        var replies: [(Bool, Error?) -> Void] = []
+        let authenticator = LocalAuthenticationAuthenticator(
+            availabilityProbe: { .biometry("Touch ID") },
+            evaluator: { _, _, _, completion in replies.append(completion) }
+        )
+        let gate = BiometricGate(authenticator: authenticator, clock: { self.now })
+
+        XCTAssertFalse(gate.isAuthorizationInFlight)
+        XCTAssertNil(gate.lastSuccessForTesting)
+        XCTAssertEqual(gate.authorizationGenerationForTesting, 0)
+
+        var firstOutcome: BiometricGate.Outcome?
+        gate.authorize(reason: "reveal") { firstOutcome = $0 }
+        XCTAssertTrue(gate.isAuthorizationInFlight)
+
+        replies[0](true, nil)
+        XCTAssertFalse(gate.isAuthorizationInFlight)
+        XCTAssertEqual(firstOutcome, .authorized)
+        XCTAssertEqual(gate.lastSuccessForTesting, now)
+
+        // Reused authorization never marks an interactive prompt as in flight.
+        var reusedOutcome: BiometricGate.Outcome?
+        gate.authorize(reason: "reveal again") { reusedOutcome = $0 }
+        XCTAssertFalse(gate.isAuthorizationInFlight)
+        XCTAssertEqual(reusedOutcome, .authorized)
+        XCTAssertEqual(replies.count, 1)
+
+        // Invalidating clears lastSuccess, increments authorizationGeneration, and forces a fresh prompt.
+        gate.invalidate()
+        XCTAssertNil(gate.lastSuccessForTesting)
+        XCTAssertEqual(gate.authorizationGenerationForTesting, 1)
+
+        var cancelledOutcome: BiometricGate.Outcome?
+        gate.authorize(reason: "reveal after invalidate") { cancelledOutcome = $0 }
+        XCTAssertEqual(replies.count, 2)
+        XCTAssertTrue(gate.isAuthorizationInFlight)
+
+        replies[1](false, LAError(.userCancel))
+        XCTAssertFalse(gate.isAuthorizationInFlight)
+        XCTAssertEqual(cancelledOutcome, .cancelled)
+        XCTAssertNil(gate.lastSuccessForTesting)
+    }
+
 }
