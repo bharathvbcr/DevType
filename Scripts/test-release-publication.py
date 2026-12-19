@@ -361,12 +361,16 @@ class PublicationTests(unittest.TestCase):
             "AuditBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
             "FollowThroughBenchmarkTests",
+            "LibraryDirectoryBenchmarkTests",
             "LocalAITransformBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
+            "MultiSegmentExpansionBenchmarkTests",
             "PaletteSearchBenchmarkTests",
             "PostPasteActionCoordinatorTests",
+            "RTFDCompilerBenchmarkTests",
             "SelectionMonitorBenchmarkTests",
             "SnippetStoreAsyncMutationTests",
+            "TriggerAliasScalingBenchmarkTests",
             "TriggerConflictTests",
             "VoiceStreamingBenchmarkTests",
         ]
@@ -377,7 +381,7 @@ class PublicationTests(unittest.TestCase):
                     "generated_at": "2026-10-14T00:00:00Z",
                     "git_sha": measured_sha,
                     "configuration": "release",
-                    "executed_tests": 11,
+                    "executed_tests": len(suites),
                     "suites": suites,
                     "metrics": {
                         f"fixture.{suite}": {
@@ -456,7 +460,7 @@ class PublicationTests(unittest.TestCase):
                         "source": "Scripts/run-benchmarks.sh",
                         "provenance": {
                             "gitSha": measured_sha,
-                            "executedTests": 11,
+                            "executedTests": len(suites),
                             "suites": suites,
                             "reportSha256": report_sha256,
                             "recordedAt": "2026-10-14T00:00:00Z",
