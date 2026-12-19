@@ -948,7 +948,7 @@ public enum SnippetImporter {
             switch self {
             case .pathNotFound(let p): return "Path not found: \(p)"
             case .unrecognizedSource(let p):
-                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType package (.devtype or .devtype.zip), a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings) or .textexpander group file, an Espanso folder or .yml file, a Typinator Sets folder or .tyset/.typinator file, a DevType or Raycast .json file, a .csv file, an Alfred .alfredsnippets archive, or a macOS Text Replacement .plist file."
+                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType package (.devtype or .devtype.zip), a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings) or .textexpander group file, an Espanso folder or .yml file, a Typinator Sets folder or .tyset/.typinator file, a DevType or Raycast .json file, a .csv file, an Alfred snippets folder or .alfredsnippets archive, or a macOS Text Replacement .plist file."
             case .noImportableSnippets(let p):
                 return "No importable snippets were found at: \(p)"
             case .resourceLimitExceeded(.fileCount):
@@ -1226,6 +1226,9 @@ public enum SnippetImporter {
         if let typinatorSetsURL = TypinatorImporter.detectSetsFolder(homeDirectory: homeDirectory) {
             sources.append(DetectedSource(kind: .typinator, url: typinatorSetsURL))
         }
+        if let alfredSnippetsURL = AlfredImporter.detectSnippetsFolder(homeDirectory: homeDirectory) {
+            sources.append(DetectedSource(kind: .alfred, url: alfredSnippetsURL))
+        }
         if let macOSPrefsURL = MacOSTextReplacementImporter.detectGlobalPreferencesURL(homeDirectory: homeDirectory) {
             sources.append(DetectedSource(kind: .macOSTextReplacement, url: macOSPrefsURL))
         }
@@ -1282,6 +1285,14 @@ public enum SnippetImporter {
         if ext == "tyset" || ext == "typinator" {
             return .typinator
         }
+        if ext == "alfredpreferences" {
+            let snippetsURL = url.appendingPathComponent("snippets", isDirectory: true)
+            if let values = try? snippetsURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+               values.isDirectory == true,
+               values.isSymbolicLink != true {
+                return .alfred
+            }
+        }
 
         // Espanso root (match/), package dir, or any folder containing YAML files.
         let hasMatchDir = fm.fileExists(atPath: url.appendingPathComponent("match").path)
@@ -1290,12 +1301,14 @@ public enum SnippetImporter {
         // Stream the directory rather than materializing an unbounded array.
         guard let enumerator = fm.enumerator(
             at: url,
-            includingPropertiesForKeys: [.isRegularFileKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
         ) else { return nil }
         var foundTextExpander = false
         var foundTypinator = false
         var foundEspanso = false
+        var directJSONFiles: [URL] = []
+        var subdirectories: [URL] = []
         for case let child as URL in enumerator {
             try budget.registerFile(child)
             let childExtension = child.pathExtension.lowercased()
@@ -1309,10 +1322,69 @@ public enum SnippetImporter {
             if childExtension == "yml" || childExtension == "yaml" {
                 foundEspanso = true
             }
+
+            let values = try? child.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+            if values?.isSymbolicLink == true { continue }
+            if AlfredImporter.isIgnoredResourceFork(child.lastPathComponent) { continue }
+            if values?.isRegularFile == true && childExtension == "json" {
+                directJSONFiles.append(child)
+            } else if values?.isDirectory == true {
+                subdirectories.append(child)
+            }
         }
         if foundTextExpander { return .textExpander }
         if foundTypinator { return .typinator }
-        return foundEspanso ? .espanso : nil
+        if foundEspanso { return .espanso }
+
+        directJSONFiles.sort {
+            $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+        }
+        if try directJSONFiles.contains(where: { try isAlfredSnippetJSON(at: $0, budget: budget) }) {
+            return .alfred
+        }
+
+        subdirectories.sort {
+            $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+        }
+        for subdir in subdirectories {
+            guard let subEnumerator = fm.enumerator(
+                at: subdir,
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+            ) else { continue }
+            var subJSONFiles: [URL] = []
+            for case let child as URL in subEnumerator {
+                try budget.registerFile(child)
+                let values = try? child.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                if values?.isSymbolicLink == true { continue }
+                if AlfredImporter.isIgnoredResourceFork(child.lastPathComponent) { continue }
+                if values?.isRegularFile == true && child.pathExtension.lowercased() == "json" {
+                    subJSONFiles.append(child)
+                }
+            }
+            subJSONFiles.sort {
+                $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+            }
+            if try subJSONFiles.contains(where: { try isAlfredSnippetJSON(at: $0, budget: budget) }) {
+                return .alfred
+            }
+        }
+
+        return nil
+    }
+
+    /// Bounded content sniffing for unpacked Alfred snippet JSON files to confirm
+    /// the top-level `"alfredsnippet"` dictionary envelope while rejecting unrelated JSON folders.
+    private static func isAlfredSnippetJSON(at url: URL, budget: ResourceBudget) throws -> Bool {
+        guard let data = try SnippetImportLimits.boundedSourceData(at: url) else {
+            return false
+        }
+        try budget.consumeBytes(data.count, from: url)
+        guard let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let payload = dict["alfredsnippet"] as? [String: Any] else {
+            return false
+        }
+        return payload["snippet"] is String
     }
 
     /// Bounded content sniffing for `.json` files to distinguish DevType libraries
@@ -2317,7 +2389,7 @@ public enum SnippetImporter {
             ), [], [])
 
         case .alfred:
-            let result = try AlfredImporter.importArchive(url, budget: budget)
+            let result = try AlfredImporter.importSource(url, budget: budget)
             let notes = warningNotes(from: result.diagnostics)
             return (ImportResult(
                 kind: .alfred,
