@@ -308,6 +308,12 @@ class DocClaimsTests(unittest.TestCase):
         errors = VERIFY.verify_repo(self.repo)
         self.assertTrue(any("latest reachable release tag 'v1.6.1'" in e for e in errors), errors)
         # During release-preflight for the in-flight v1.6.1 tag, parity against prior v1.2.0 passes.
+        # Release mode also requires the benchmark provenance to name a commit reachable from
+        # HEAD (#435), so the claims are re-emitted against the fixture repository's commit.
+        head_sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=self.repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        self.emit_fixture("v1.2.0", git_sha=head_sha)
         self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.6.1"), [])
 
     def test_schema_v2_requires_measurement_coverage_and_retired_patterns(self):

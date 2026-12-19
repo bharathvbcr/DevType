@@ -34,6 +34,7 @@ def write_sync_fixture(
     prov_sha: str | None = None,
     include_report: bool = True,
     tamper_report: bool = False,
+    next_version: str | None = None,
 ) -> None:
     prov_sha = prov_sha or commit
     version = tag[1:]
@@ -60,6 +61,9 @@ def write_sync_fixture(
         )
     claims = {
         "schemaVersion": 2,
+        # Split published/next versions (#402); `version` stays the legacy alias.
+        "publishedVersion": version,
+        "nextVersion": next_version,
         "version": version,
         "tag": tag,
         "commit": commit,
@@ -76,7 +80,10 @@ def write_sync_fixture(
         },
     }
     (repo_root / "docs/benchmarks/devtype-claims.json").write_text(json.dumps(claims, indent=2) + "\n", encoding="utf-8")
-    (repo_root / "docs/capabilities.json").write_text(json.dumps({"version": version}, indent=2) + "\n", encoding="utf-8")
+    (repo_root / "docs/capabilities.json").write_text(
+        json.dumps({"publishedVersion": version, "nextVersion": next_version, "version": version}, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
 
 class SyncPortfolioContractsTests(unittest.TestCase):
@@ -100,11 +107,18 @@ class SyncPortfolioContractsTests(unittest.TestCase):
             self.assertEqual(claims["tag"], f"v{claims['publishedVersion']}")
 
     def test_release_tag_matching_next_version_emits_promoted_downstream_contract(self):
+        # A release-tag sync requires the verified benchmark report (#435), which the live
+        # repository does not commit, so the promotion runs against a fixture whose
+        # published/next versions mirror the live contract's.
         caps = json.loads((ROOT / "docs/capabilities.json").read_text(encoding="utf-8"))
         next_version = caps.get("nextVersion")
         if next_version is None:
             self.skipTest("live repo has no nextVersion queued")
-        payload = SYNC.build_sync_payload(ROOT, release_tag=f"v{next_version}")
+        tmp = tempfile.TemporaryDirectory(prefix="devtype-sync-next-version-")
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name)
+        write_sync_fixture(repo, tag=f"v{caps['publishedVersion']}", next_version=next_version)
+        payload = SYNC.build_sync_payload(repo, release_tag=f"v{next_version}")
         self.assertEqual(payload["releaseTag"], f"v{next_version}")
         self.assertEqual(payload["publishedVersion"], next_version)
         self.assertEqual(payload["version"], next_version)

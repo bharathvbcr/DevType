@@ -85,6 +85,18 @@ def load_contract_files(
             f"{CAPABILITIES_REL} nextVersion {caps_next!r} disagrees with {CLAIMS_REL} nextVersion {claims_next!r}"
         )
 
+    target_version = claims_published
+    if release_tag is not None:
+        allowed_tags = {f"v{claims_published}"}
+        if claims_next is not None:
+            allowed_tags.add(f"v{claims_next}")
+        if release_tag not in allowed_tags:
+            raise ValueError(
+                f"{CLAIMS_REL} publishedVersion/nextVersion ({', '.join(sorted(allowed_tags))}) "
+                f"disagrees with requested release tag {release_tag!r}"
+            )
+        target_version = release_tag[1:]
+
     commit = claims.get("commit")
     if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{7,40}", commit):
         raise ValueError(f"{CLAIMS_REL} has invalid commit SHA: {commit!r}")
@@ -125,18 +137,6 @@ def load_contract_files(
             )
     elif require_benchmark_report or release_tag is not None:
         raise FileNotFoundError(f"Missing benchmark report required for contract sync: {report_path}")
-
-    target_version = claims_published
-    if release_tag is not None:
-        allowed_tags = {f"v{claims_published}"}
-        if claims_next is not None:
-            allowed_tags.add(f"v{claims_next}")
-        if release_tag not in allowed_tags:
-            raise ValueError(
-                f"{CLAIMS_REL} publishedVersion/nextVersion ({', '.join(sorted(allowed_tags))}) "
-                f"disagrees with requested release tag {release_tag!r}"
-            )
-        target_version = release_tag[1:]
 
     # Emit a promoted, downstream-safe contract that preserves publishedVersion/nextVersion
     # while keeping the legacy `version` alias populated with the published release version
