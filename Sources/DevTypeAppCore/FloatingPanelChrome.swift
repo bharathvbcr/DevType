@@ -427,7 +427,6 @@ final class FloatingPanelAccessibilityCoordinator {
             }
         }
 
-
         // Initial-presentation handoff when the window itself holds focus: recover to the
         // preferred target when eligible, otherwise the first active view. Disabled, hidden,
         // detached and departed-responder repair is delegated to `WindowFocusManager` and
