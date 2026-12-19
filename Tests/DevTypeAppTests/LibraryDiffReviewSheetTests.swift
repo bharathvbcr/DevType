@@ -563,14 +563,15 @@ final class LibraryDiffReviewSheetTests: XCTestCase {
         window.contentView?.layoutSubtreeIfNeeded()
 
         let footerBar = try XCTUnwrap(sheet.footerButtonBar)
-        // Selective-restore toolbar controls (Select All / Clear) sit between the chips and the table;
-        // like footer buttons, only enabled ones join the loop.
-        let enabledToolbarControls: () -> [NSView] = {
-            [sheet.selectAllButton, sheet.clearSelectionButton].compactMap { $0 }.filter(\.isEnabled)
+        // The backup-restore scope row (scope control, then the enabled Select All / Clear controls)
+        // comes before the filter chips; like footer buttons, only enabled bulk controls join the loop.
+        let scopeRowControls: () -> [NSView] = {
+            [sheet.restoreScopeControl].compactMap { $0 }
+                + [sheet.selectAllButton, sheet.clearSelectionButton].compactMap { $0 }.filter(\.isEnabled)
         }
         // Before any snippet is selected, Restore Selected is disabled so eligible footer buttons exclude it.
-        let initialExpected: [NSView] = sheet.filterChipBar.chipButtons
-            + enabledToolbarControls()
+        let initialExpected: [NSView] = scopeRowControls()
+            + sheet.filterChipBar.chipButtons
             + [sheet.tableView]
             + footerBar.arrangedButtons.filter { ($0 as? NSControl)?.isEnabled ?? true }
         let loopBeforeMaterializing = sheet.rebuildKeyViewLoop(in: window)
@@ -585,8 +586,8 @@ final class LibraryDiffReviewSheetTests: XCTestCase {
         // Selecting a snippet enables Restore Selected so all AdaptiveButtonBar buttons appear in reading order.
         let firstChange = try XCTUnwrap(diff.groups.first?.changes.first)
         sheet.toggleSnippetSelection(firstChange.snippetID)
-        let allExpected: [NSView] = sheet.filterChipBar.chipButtons
-            + enabledToolbarControls()
+        let allExpected: [NSView] = scopeRowControls()
+            + sheet.filterChipBar.chipButtons
             + [sheet.tableView]
             + footerBar.arrangedButtons
         let loopWithSelection = sheet.rebuildKeyViewLoop(in: window)
@@ -794,7 +795,9 @@ final class LibraryDiffReviewSheetTests: XCTestCase {
         let selectiveHeaderRow = try XCTUnwrap(sheet.tableView(sheet.tableView, viewFor: nil, row: 0))
         let selectiveCheckbox = try XCTUnwrap(selectiveHeaderRow.subviews.compactMap { $0 as? NSButton }.first)
         let selectiveLoop = sheet.rebuildKeyViewLoop()
-        XCTAssertTrue(selectiveLoop.contains { $0 === selectiveCheckbox })
+        // Row checkboxes are never tab stops (#423): the table toggles its selected row with Space.
+        XCTAssertFalse(selectiveLoop.contains { $0 === selectiveCheckbox })
+        XCTAssertTrue(selectiveLoop.contains { $0 === sheet.tableView })
         XCTAssertTrue(selectiveLoop.contains { $0 === scopeControl })
         XCTAssertTrue(selectiveLoop.contains { $0 === selectAllBtn })
         XCTAssertTrue(selectiveLoop.contains { $0 === clearSelectionBtn })
@@ -924,9 +927,11 @@ final class LibraryDiffReviewSheetTests: XCTestCase {
                 onAction: { capturedAction = $0 }
             )
 
+            // The previous iteration's dismissed sheet window can still be listed in NSApp.windows,
+            // so pick the one that is on screen.
             let window = try XCTUnwrap(
                 NSApp.windows.compactMap { $0 as? ModalSheetWindow }
-                    .first { $0.contentViewController is LibraryDiffReviewSheet }
+                    .first { $0.contentViewController is LibraryDiffReviewSheet && $0.isVisible }
             )
             let sheet = try XCTUnwrap(window.contentViewController as? LibraryDiffReviewSheet)
             sheet.toggleSnippetSelection(firstID)
