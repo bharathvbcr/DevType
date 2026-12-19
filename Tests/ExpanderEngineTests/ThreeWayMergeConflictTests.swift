@@ -71,6 +71,37 @@ final class ThreeWayMergeConflictTests: XCTestCase {
         XCTAssertNil(store.load(for: libraryURL))
     }
 
+    /// A snapshot that cannot be recorded (here: over the read bound) must not leave the previous
+    /// one behind: that older ancestor no longer describes the library.
+    func testBaseSnapshotThatCannotBeSavedDropsTheStaleAncestor() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = SyncBaseSnapshotStore(directory: root.appendingPathComponent("SyncBaseSnapshots", isDirectory: true))
+        let libraryURL = root.appendingPathComponent("snippets.json")
+        let older = [SnippetGroup(name: "Older", snippets: [
+            SnippetModel(title: "Older", triggerKeyword: ":old", replacementText: "older")
+        ])]
+        XCTAssertTrue(store.save(groups: older, for: libraryURL))
+        XCTAssertEqual(store.load(for: libraryURL)?.groups.map(\.name), ["Older"])
+
+        let oversized = [SnippetGroup(name: "Newer", snippets: [
+            SnippetModel(
+                title: "Newer",
+                triggerKeyword: ":new",
+                replacementText: String(repeating: "x", count: LibraryConflictRecovery.maximumCandidateBytes + 1)
+            )
+        ])]
+        XCTAssertFalse(store.save(groups: oversized, for: libraryURL))
+
+        XCTAssertNil(
+            store.load(for: libraryURL)?.groups.map(\.name),
+            "the older ancestor survived a snapshot that could not be saved"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.snapshotURL(for: libraryURL).path))
+    }
+
     // MARK: - Three-way merge algorithm
 
     func testThreeWayMergePreservesOneSidedDeletionWithoutResurrection() {

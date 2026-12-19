@@ -46,9 +46,18 @@ public final class SyncBaseSnapshotStore {
             DevTypeLog.store.error(
                 "[SyncBase] Could not encode base snapshot \(DevTypeLog.errorMetadata(error), privacy: .public)"
             )
+            invalidate(for: libraryURL)
             return false
         }
-        return saveEncodedData(data, for: libraryURL)
+        guard saveEncodedData(data, for: libraryURL) else {
+            // The library moved on but its ancestor could not be recorded. The previous snapshot
+            // now describes an older library, and a three-way merge against it would read every
+            // change since as a conflict or an edit on one side. No snapshot (a two-way merge) is
+            // the safe fallback.
+            invalidate(for: libraryURL)
+            return false
+        }
+        return true
     }
 
     /// Convenience wrapper saving sanitized transaction groups as a `SnippetDocument` snapshot.
