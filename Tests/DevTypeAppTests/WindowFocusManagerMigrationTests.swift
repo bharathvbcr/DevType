@@ -186,7 +186,7 @@ final class WindowFocusManagerMigrationTests: XCTestCase {
         let monitor = VaultHealthMonitor(store: store)
         monitor.applySnapshotForTesting(
             VaultHealthSnapshot(
-                masterKeyACLMismatch: true,
+                vaultKeyACLMismatch: true,
                 totalAccountsNeedingAuthorization: 1
             )
         )

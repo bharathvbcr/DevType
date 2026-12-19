@@ -360,7 +360,7 @@ final class KeyViewFocusRepairTests: XCTestCase {
         let monitor = VaultHealthMonitor(store: store)
         monitor.applySnapshotForTesting(
             VaultHealthSnapshot(
-                masterKeyACLMismatch: true,
+                vaultKeyACLMismatch: true,
                 quarantinedArchives: [],
                 totalAccountsNeedingAuthorization: 1
             )
