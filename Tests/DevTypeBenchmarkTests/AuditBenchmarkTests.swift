@@ -34,6 +34,7 @@ final class AuditBenchmarkTests: XCTestCase {
         static let preDeliveryScriptSpawn10: Double = 500          // 10 ScriptMacroRunner.runSync /bin/sh -c "printf ok" spawns
         static let tapCallbackScoped1000: Double = 50              // 1,000 synthetic CGEvent keystrokes through handleTapEvent with scope/window/exec rules
         static let b1SaveToSnapshot2000: Double = 3_000
+        static let b1DirectorySaveToSnapshot2000: Double = 3_000
     }
 
     private func library(_ count: Int) -> [SnippetGroup] {
@@ -449,6 +450,84 @@ final class AuditBenchmarkTests: XCTestCase {
         XCTAssertEqual(engine.matchSnapshot.snippets.count, 2_000)
         XCTAssertFalse(engine.lastSnippetSnapshotBuiltOnMain,
                        "the waited production hop must build the matcher off the main thread")
+    }
+
+    /// B1 (per-group `LibraryDirectoryFormat`): a 2,000-snippet library partitioned across 10 groups
+    /// persisted in a real `.devtype` per-group directory, measuring differential save + off-main
+    /// snapshot rebuild alongside legacy monolithic `snippets.json`.
+    func testB1DirectoryLibrarySaveToSnapshotRebuild() throws {
+        try BenchmarkGate.requireBenchMode()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AuditBenchmark-dir-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let suite = "AuditBenchmark.dir.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let seedFile = directory.appendingPathComponent("snippets.json")
+        let seedStore = SnippetStore(
+            location: .init(fileURL: seedFile, expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            secretStore: SecretStore(backing: InMemorySecretBackingStore()),
+            watcherFactory: { _ in nil }
+        )
+        let allSnippets = library(2_000)[0].snippets
+        var groups: [SnippetGroup] = (0..<10).map { groupIndex in
+            let start = groupIndex * 200
+            let slice = Array(allSnippets[start..<(start + 200)])
+            return SnippetGroup(name: "Group \(groupIndex)", snippets: slice)
+        }
+        XCTAssertTrue(seedStore.saveGroups(groups).didSave)
+
+        let packageURL = directory.appendingPathComponent("Library.devtype", isDirectory: true)
+        let migration = seedStore.migrateToDirectoryLibrary(at: packageURL)
+        XCTAssertTrue(migration.success, migration.message ?? "Per-group migration failed")
+        XCTAssertTrue(LibraryDirectoryFormat.isDirectoryLibrary(at: packageURL))
+
+        let dirStore = SnippetStore(
+            location: .init(fileURL: packageURL, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            secretStore: SecretStore(backing: InMemorySecretBackingStore()),
+            watcherFactory: { _ in nil }
+        )
+        groups = dirStore.loadGroups()
+        XCTAssertEqual(groups.count, 10)
+
+        let engine = EventTapEngine()
+        var rebuilds = 0
+        dirStore.addListener { snippets in
+            let semaphore = DispatchSemaphore(value: 0)
+            engine.applySnippetSnapshot(snippets) { semaphore.signal() }
+            semaphore.wait()
+            rebuilds += 1
+        }
+
+        var toggle = false
+        let ms = BenchmarkGate.assertWithin(
+            "B1 directory save -> listener -> snapshot @ 2000 (10 groups)",
+            metricID: "audit.b1_directory_save_to_snapshot_2000",
+            ceilingMs: Ceiling.b1DirectorySaveToSnapshot2000,
+            runs: 7
+        ) {
+            toggle.toggle()
+            groups[0].snippets[0].enabled = toggle
+            let outcome = dirStore.saveGroups(groups)
+            XCTAssertTrue(
+                outcome == .saved || { if case .savedWithoutBackup = outcome { return true }; return false }(),
+                "directory save must reach disk: \(outcome)"
+            )
+        }
+        XCTAssertGreaterThan(rebuilds, 1, "listener must have fired on directory save (took \(ms) ms)")
+        XCTAssertEqual(engine.matchSnapshot.snippets.count, 2_000)
+        XCTAssertFalse(
+            engine.lastSnippetSnapshotBuiltOnMain,
+            "the waited production hop must build the matcher off the main thread"
+        )
     }
 
     /// B6: folding newlines on a multi-megabyte clipboard, then taking 80 characters, scans the

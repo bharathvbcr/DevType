@@ -2690,7 +2690,9 @@ public final class TextInjectionPipeline {
         let clipboardArg = context.clipboardOverride
 
         if context.snippet.isRTFDFormatted {
+            context.trace?.beginRTFCompile()
             guard let attributed = richTextStore.loadAttributedString(path: context.snippet.rtfdPath) else {
+                context.trace?.endRTFCompile()
                 refuseInject(
                     "Rich-text attachment missing or unreadable",
                     path: "rtfdLoad",
@@ -2699,7 +2701,6 @@ public final class TextInjectionPipeline {
                 )
                 return nil
             }
-            context.trace?.beginRTFCompile()
             let compiled = RTFDRichTextCompiler.compile(
                 attributedString: attributed,
                 fillValues: context.fillValues,
@@ -2840,12 +2841,18 @@ public final class TextInjectionPipeline {
             return nil
         }
         if isMultiSegment {
+            if context.snippet.isMarkdownFormatted {
+                context.trace?.beginRTFCompile()
+            }
             let compiledSegments = Self.compileResolvedSegments(
                 rawSegments,
                 isMarkdownFormatted: context.snippet.isMarkdownFormatted,
                 forcePlainText: context.snippet.isMarkdownFormatted
                     && policyStore.resolvedPolicy(for: context.frontBundleID).forcePlainText
             )
+            if context.snippet.isMarkdownFormatted {
+                context.trace?.endRTFCompile()
+            }
             return ResolvedText(
                 text: textToInject,
                 cursorOffset: cursorOffset,
@@ -2929,6 +2936,7 @@ public final class TextInjectionPipeline {
         let swallowed = context.swallowed
         let segments = resolved.segments
         guard !segments.isEmpty else {
+            context.trace?.cancel()
             refuseInject(
                 "Expansion resolved to empty segments — leaving the trigger in place",
                 path: "emptyExpansion",
@@ -2954,8 +2962,10 @@ public final class TextInjectionPipeline {
                 path: String,
                 abandoned: Bool = false
             ) {
+                context.trace?.endPasteHold()
                 let finalize = {
                     if abandoned {
+                        context.trace?.cancel()
                         PermissionCoordinator.shared.recordInjectOutcome(
                             outcome,
                             refuseContext: nil,
@@ -2972,6 +2982,22 @@ public final class TextInjectionPipeline {
                         refuseContext: nil,
                         path: context.purpose.deliveryPath(path)
                     )
+                    if case .expansion = context.purpose,
+                       outcome == .succeeded || outcome == .postedUnverified,
+                       let durations = context.trace?.finishDelivery() {
+                        self.telemetry.recordStageLatency(durations, bundleID: context.frontBundleID)
+                        let safeBundle = DevTypeLog.boundedPublicIdentifier(context.frontBundleID, label: "bundleID")
+                        let deliveryPath = context.purpose.deliveryPath(path)
+                        let totalMs = Int((durations.total * 1_000).rounded())
+                        let axGateMs = Int((durations.axGate * 1_000).rounded())
+                        let clipMs = Int((durations.clipboardRead * 1_000).rounded())
+                        let macroMs = Int((durations.macroRender * 1_000).rounded())
+                        let eraseMs = Int((durations.erase * 1_000).rounded())
+                        let pasteHoldMs = Int((durations.pasteHold * 1_000).rounded())
+                        DevTypeLog.inject.info(
+                            "[Inject] latency app=\(safeBundle, privacy: .public) path=\(deliveryPath, privacy: .public) total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms clip=\(clipMs, privacy: .public)ms macro=\(macroMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
+                        )
+                    }
                     // Key-bearing expansions are never undoable (`ExpansionUndoPolicy.undoPointAllowed`).
                     completion(outcome)
                 }
@@ -3131,11 +3157,13 @@ public final class TextInjectionPipeline {
                 }
             }
 
+            context.trace?.beginPasteHold()
             runSegment(at: 0)
         }
 
         if context.erasePlan.isEmpty {
             guard canProceed() else {
+                context.trace?.cancel()
                 refuseInject(
                     "Expansion cancelled — input or target application changed before multi-segment inject",
                     path: "eraseContextChanged",
@@ -3149,6 +3177,7 @@ public final class TextInjectionPipeline {
             return
         }
 
+        context.trace?.beginErase()
         eraser.performGuardedErase(
             plan: context.erasePlan,
             focus: focus,
@@ -3157,34 +3186,38 @@ public final class TextInjectionPipeline {
             intent: context.purpose.eraseIntent,
             canProceed: canProceed,
             postingContinue: postingContinue,
-            elementAfterContinue: { context.focusedElement }
-        ) { erased in
-            guard erased else {
-                self.refuseInject(
-                    "Trigger erase did not complete — field may hold a partial trigger",
-                    path: "eraseIncomplete",
-                    swallowed: swallowed,
-                    allowKeyReplay: canProceedAfterMutation(),
-                    refuseContext: .capture(
-                        reason: "Trigger erase did not complete",
-                        decision: context.gateDecision
-                    ),
-                    completion: completion
-                )
-                return
+            elementAfterContinue: { context.focusedElement },
+            completion: { erased in
+                context.trace?.endErase()
+                guard erased else {
+                    context.trace?.cancel()
+                    self.refuseInject(
+                        "Trigger erase did not complete — field may hold a partial trigger",
+                        path: "eraseIncomplete",
+                        swallowed: swallowed,
+                        allowKeyReplay: canProceedAfterMutation(),
+                        refuseContext: .capture(
+                            reason: "Trigger erase did not complete",
+                            decision: context.gateDecision
+                        ),
+                        completion: completion
+                    )
+                    return
+                }
+                guard self.canContinueMultiSegment(context) else {
+                    context.trace?.cancel()
+                    self.refuseInject(
+                        "Expansion cancelled — input or target application changed after trigger erase",
+                        path: "multiSegmentCancelled",
+                        swallowed: swallowed,
+                        allowKeyReplay: false,
+                        completion: completion
+                    )
+                    return
+                }
+                startSegments()
             }
-            guard self.canContinueMultiSegment(context) else {
-                self.refuseInject(
-                    "Expansion cancelled — input or target application changed after trigger erase",
-                    path: "multiSegmentCancelled",
-                    swallowed: swallowed,
-                    allowKeyReplay: false,
-                    completion: completion
-                )
-                return
-            }
-            startSegments()
-        }
+        )
     }
 
     /// Image snippets bypass all text/AX paths: erase the trigger with HID backspaces, then
@@ -3225,105 +3258,106 @@ public final class TextInjectionPipeline {
             focus: focus,
             canProceed: canProceed,
             postingContinue: postingContinue,
-            elementAfterContinue: { context.focusedElement }
-        ) { erased in
-            context.trace?.endErase()
-            guard erased else {
-                self.refuseInject(
-                    "Trigger erase did not complete — field may hold a partial trigger",
-                    path: "eraseIncomplete",
-                    swallowed: swallowed,
-                    allowKeyReplay: canProceedAfterMutation(),
-                    refuseContext: .capture(
-                        reason: "Trigger erase did not complete",
-                        decision: context.gateDecision
-                    ),
-                    completion: completion
-                )
-                return
-            }
-            if !canProceedAfterMutation() {
-                switch self.adoptVouchedContinuation(
-                    context,
-                    rangeGate: .afterMutation,
-                    checkRange: false,
-                    continuation: .beforeInsertion
-                ) {
-                case .proceed, .retarget:
-                    break
-                case .refuse(let refusal):
+            elementAfterContinue: { context.focusedElement },
+            completion: { erased in
+                context.trace?.endErase()
+                guard erased else {
                     self.refuseInject(
-                        refusal.reason,
-                        path: refusal.path,
+                        "Trigger erase did not complete — field may hold a partial trigger",
+                        path: "eraseIncomplete",
                         swallowed: swallowed,
-                        allowKeyReplay: false,
+                        allowKeyReplay: canProceedAfterMutation(),
                         refuseContext: .capture(
-                            reason: refusal.reason,
-                            decision: context.gateDecision,
-                            targetMismatch: refusal.recordedMismatch
+                            reason: "Trigger erase did not complete",
+                            decision: context.gateDecision
                         ),
                         completion: completion
                     )
                     return
                 }
-            }
-            let focus = FocusedElementSource.resolved(context.focusedElement)
-            context.trace?.beginPasteHold()
-            self.clipboard.pasteImageViaClipboard(
-                image: image,
-                imagePath: context.snippet.imagePath,
-                bundleID: context.frontBundleID,
-                focus: focus,
-                publicationGate: context.request.publicationGate,
-                shouldContinue: canProceedAfterMutation
-            ) { result in
-                context.trace?.endPasteHold()
-                guard canProceedAfterMutation() else {
-                    self.finishAbandonedPaste(result: result, path: "imagePasteAbandoned", completion: completion)
-                    return
-                }
-                // §3.4: the image path now reports what it actually observed instead of
-                // "posted, therefore succeeded".
-                let outcome: PermissionCoordinator.InjectOutcome
-                switch result {
-                case .delivered:
-                    outcome = .succeeded
-                case .unavailable:
-                    outcome = .postedUnverified
-                case .notPosted, .failed:
-                    outcome = .failedSilent
-                }
-                PermissionCoordinator.shared.recordInjectOutcome(
-                    outcome,
-                    refuseContext: nil,
-                    path: "imagePaste"
-                )
-                if case .expansion = context.purpose,
-                   outcome == .succeeded || outcome == .postedUnverified {
-                    if !context.replayKeptDelimiter,
-                       ExpansionUndoPolicy.imageUndoPointAllowed(outcome: outcome) {
-                        self.rememberExpansion(
-                            context: context,
-                            injectedText: "",
-                            isImageExpansion: true
+                if !canProceedAfterMutation() {
+                    switch self.adoptVouchedContinuation(
+                        context,
+                        rangeGate: .afterMutation,
+                        checkRange: false,
+                        continuation: .beforeInsertion
+                    ) {
+                    case .proceed, .retarget:
+                        break
+                    case .refuse(let refusal):
+                        self.refuseInject(
+                            refusal.reason,
+                            path: refusal.path,
+                            swallowed: swallowed,
+                            allowKeyReplay: false,
+                            refuseContext: .capture(
+                                reason: refusal.reason,
+                                decision: context.gateDecision,
+                                targetMismatch: refusal.recordedMismatch
+                            ),
+                            completion: completion
                         )
-                    }
-                    if let durations = context.trace?.finishDelivery() {
-                        self.telemetry.recordStageLatency(durations, bundleID: context.frontBundleID)
-                        let safeBundle = DevTypeLog.boundedPublicIdentifier(context.frontBundleID, label: "bundleID")
-                        let totalMs = Int((durations.total * 1_000).rounded())
-                        let axGateMs = Int((durations.axGate * 1_000).rounded())
-                        let imageLoadMs = Int((durations.imageLoad * 1_000).rounded())
-                        let eraseMs = Int((durations.erase * 1_000).rounded())
-                        let pasteHoldMs = Int((durations.pasteHold * 1_000).rounded())
-                        DevTypeLog.inject.info(
-                            "[Inject] latency app=\(safeBundle, privacy: .public) path=imagePaste total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms imageLoad=\(imageLoadMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
-                        )
+                        return
                     }
                 }
-                completion(outcome)
+                let focus = FocusedElementSource.resolved(context.focusedElement)
+                context.trace?.beginPasteHold()
+                self.clipboard.pasteImageViaClipboard(
+                    image: image,
+                    imagePath: context.snippet.imagePath,
+                    bundleID: context.frontBundleID,
+                    focus: focus,
+                    publicationGate: context.request.publicationGate,
+                    shouldContinue: canProceedAfterMutation
+                ) { result in
+                    context.trace?.endPasteHold()
+                    guard canProceedAfterMutation() else {
+                        self.finishAbandonedPaste(result: result, path: "imagePasteAbandoned", completion: completion)
+                        return
+                    }
+                    // §3.4: the image path now reports what it actually observed instead of
+                    // "posted, therefore succeeded".
+                    let outcome: PermissionCoordinator.InjectOutcome
+                    switch result {
+                    case .delivered:
+                        outcome = .succeeded
+                    case .unavailable:
+                        outcome = .postedUnverified
+                    case .notPosted, .failed:
+                        outcome = .failedSilent
+                    }
+                    PermissionCoordinator.shared.recordInjectOutcome(
+                        outcome,
+                        refuseContext: nil,
+                        path: "imagePaste"
+                    )
+                    if case .expansion = context.purpose,
+                       outcome == .succeeded || outcome == .postedUnverified {
+                        if !context.replayKeptDelimiter,
+                           ExpansionUndoPolicy.imageUndoPointAllowed(outcome: outcome) {
+                            self.rememberExpansion(
+                                context: context,
+                                injectedText: "",
+                                isImageExpansion: true
+                            )
+                        }
+                        if let durations = context.trace?.finishDelivery() {
+                            self.telemetry.recordStageLatency(durations, bundleID: context.frontBundleID)
+                            let safeBundle = DevTypeLog.boundedPublicIdentifier(context.frontBundleID, label: "bundleID")
+                            let totalMs = Int((durations.total * 1_000).rounded())
+                            let axGateMs = Int((durations.axGate * 1_000).rounded())
+                            let imageLoadMs = Int((durations.imageLoad * 1_000).rounded())
+                            let eraseMs = Int((durations.erase * 1_000).rounded())
+                            let pasteHoldMs = Int((durations.pasteHold * 1_000).rounded())
+                            DevTypeLog.inject.info(
+                                "[Inject] latency app=\(safeBundle, privacy: .public) path=imagePaste total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms imageLoad=\(imageLoadMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
+                            )
+                        }
+                    }
+                    completion(outcome)
+                }
             }
-        }
+        )
     }
 
     /// Explicit Inline Search / hotkey path: HID clipboard Cmd+V only (never AX).

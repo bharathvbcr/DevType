@@ -19,6 +19,13 @@
       "noise_floor_ms": 0.3,
       "provenance": "Measured 2026-12-15 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=0.3 ms, noise_floor=0.3 ms)"
     },
+    "audit.b1_directory_save_to_snapshot_2000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 40.0,
+      "ceiling_ms": 3000.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for per-group LibraryDirectoryFormat save-to-snapshot (2,000 snippets / 10 groups) pending first hosted runner measurement.",
+      "provisional": true
+    },
     "audit.b1_save_to_snapshot_2000": {
       "suite": "AuditBenchmarkTests",
       "baseline_ms": 45.0,
@@ -223,6 +230,27 @@
       "provenance": "Calibrated initial hosted macos-26 baseline from deterministic imageDeliveryHoldTimeout (500 ms) waits pending first hosted runner measurement.",
       "provisional": true
     },
+    "expansion.s7_multi_segment_key": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 350.0,
+      "ceiling_ms": 650.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for multi-segment %key:tab% expansion pending first hosted runner measurement.",
+      "provisional": true
+    },
+    "expansion.s8_rtfd_with_image": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 400.0,
+      "ceiling_ms": 950.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for native RTFD with embedded image respecting PasteboardBroker binary-attachment timing floors pending first hosted runner measurement.",
+      "provisional": true
+    },
+    "expansion.s9_alias_dense_library_2000": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 165.0,
+      "ceiling_ms": 320.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for alias-dense 2,000-snippet library expansion pending first hosted runner measurement.",
+      "provisional": true
+    },
     "follow_through.b4_folded_macro_rank_40": {
       "suite": "FollowThroughBenchmarkTests",
       "baseline_ms": 35.0,
@@ -352,6 +380,13 @@
       "noise_floor_ms": 1.0,
       "provenance": "Measured 2026-12-15 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=35.0 ms, noise_floor=1.0 ms)"
     },
+    "palette.q7_alias_dense_search_2000": {
+      "suite": "PaletteSearchBenchmarkTests",
+      "baseline_ms": 50.0,
+      "ceiling_ms": 2000.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for alias-dense 2,000-snippet palette narrowing search pending first hosted runner measurement.",
+      "provisional": true
+    },
     "post_paste.coordinator_dispatch_1000": {
       "suite": "PostPasteActionCoordinatorTests",
       "baseline_ms": 10.0,
@@ -373,12 +408,26 @@
       "noise_floor_ms": 0.15,
       "provenance": "Measured 2026-12-15 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=0.15 ms, noise_floor=0.15 ms)"
     },
+    "snippet_store.async_dispatch_directory_2000": {
+      "suite": "SnippetStoreAsyncMutationTests",
+      "baseline_ms": 0.2,
+      "ceiling_ms": 1.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for per-group LibraryDirectoryFormat async dispatch (2,000 snippets / 10 groups) pending first hosted runner measurement.",
+      "provisional": true
+    },
     "trigger_conflict.single_candidate_2000": {
       "suite": "TriggerConflictTests",
       "baseline_ms": 0.8,
       "ceiling_ms": 25.0,
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=0.8 ms, noise_floor=0.5 ms)"
+    },
+    "trigger_conflict.single_candidate_alias_dense_2000": {
+      "suite": "TriggerConflictTests",
+      "baseline_ms": 2.5,
+      "ceiling_ms": 40.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for alias-dense 2,000-snippet single-candidate trigger conflict check pending first hosted runner measurement.",
+      "provisional": true
     },
     "voice_streaming.reconciler_500x3": {
       "suite": "VoiceStreamingBenchmarkTests",

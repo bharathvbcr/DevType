@@ -25,6 +25,9 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
         static let largeLibraryExpansionMs: Double = 300
         static let backToBackBoardHoldOffMs: Double = 550
         static let imageAttachmentExpansionMs: Double = 950
+        static let multiSegmentKeyExpansionMs: Double = 650
+        static let rtfdWithImageExpansionMs: Double = 950
+        static let aliasDenseLibraryExpansionMs: Double = 320
     }
 
     private static let benchmarkSuite = "ExpansionHotPathBenchmarkTests"
@@ -224,15 +227,38 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
         return try XCTUnwrap(pixels.representation(using: .png, properties: [:]))
     }
 
+    private func makeRTFDDocumentWithEmbeddedImage(
+        prefix: String,
+        suffix: String
+    ) throws -> NSAttributedString {
+        let pngData = try makeOnePixelPNGData()
+        let wrapper = FileWrapper(regularFileWithContents: pngData)
+        wrapper.preferredFilename = "badge.png"
+        let attachment = NSTextAttachment(fileWrapper: wrapper)
+        let doc = NSMutableAttributedString()
+        doc.append(NSAttributedString(
+            string: prefix,
+            attributes: [.font: NSFont.boldSystemFont(ofSize: 14)]
+        ))
+        doc.append(NSAttributedString(attachment: attachment))
+        doc.append(NSAttributedString(
+            string: suffix,
+            attributes: [.font: NSFont.systemFont(ofSize: 13)]
+        ))
+        return doc
+    }
+
     private func makeSnippet(
         title: String,
         trigger: String,
+        triggerAliases: [String] = [],
         replacement: String,
         markdown: Bool = false
     ) -> SnippetModel {
         SnippetModel(
             title: title,
             triggerKeyword: trigger,
+            triggerAliases: triggerAliases,
             replacementText: replacement,
             isCaseSensitive: false,
             requireWordBoundary: false,
@@ -418,6 +444,143 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
             accuracy: 0.001,
             "Image expansion stage durations must reconcile with total elapsed time"
         )
+    }
+
+    func testScenario7MultiSegmentKeyExpansion() throws {
+        try BenchmarkGate.requireBenchMode()
+        let snippet = makeSnippet(
+            title: "Multi-segment form",
+            trigger: ";form",
+            replacement: "Jane%key:tab%Doe"
+        )
+        let driver = try HeadlessExpansionDriver(
+            snippets: [snippet],
+            bundleID: "com.example.multi-segment-bench"
+        )
+        let elsewhereKey = driver.harness.page.key(driver.harness.elsewhere)
+        driver.harness.page.values[elsewhereKey] = ""
+        driver.harness.page.selections[elsewhereKey] = NSRange(location: 0, length: 0)
+        driver.harness.onPostedKey = { harness, code in
+            if code == kVK_Tab {
+                harness.page.focused = harness.elsewhere
+            }
+        }
+
+        BenchmarkGate.assertWithin(
+            "E2E S7 multi-segment key expansion",
+            metricID: "expansion.s7_multi_segment_key",
+            suite: Self.benchmarkSuite,
+            ceilingMs: Ceiling.multiSegmentKeyExpansionMs,
+            warmup: 1,
+            runs: 3
+        ) {
+            driver.harness.page.focused = driver.harness.field
+            driver.harness.page.values[elsewhereKey] = ""
+            driver.harness.page.selections[elsewhereKey] = NSRange(location: 0, length: 0)
+            XCTAssertTrue(driver.expand(trigger: ";form", timeout: 5.0))
+            XCTAssertEqual(driver.harness.page.value(of: driver.harness.field), "Jane")
+            XCTAssertEqual(driver.harness.page.value(of: driver.harness.elsewhere), "Doe")
+        }
+
+        let recorded = try XCTUnwrap(driver.harness.telemetry.recentStageLatencies().last)
+        XCTAssertEqual(recorded.bundleID, "com.example.multi-segment-bench")
+        XCTAssertGreaterThanOrEqual(recorded.durations.erase, 0)
+        XCTAssertGreaterThan(recorded.durations.pasteHold, 0)
+        XCTAssertGreaterThan(recorded.durations.total, 0)
+        XCTAssertEqual(
+            recorded.durations.componentSum,
+            recorded.durations.total,
+            accuracy: 0.001,
+            "Multi-segment stage durations must reconcile with total elapsed time"
+        )
+    }
+
+    func testScenario8NativeRTFDWithImageExpansion() throws {
+        try BenchmarkGate.requireBenchMode()
+        let driver = try HeadlessExpansionDriver(snippets: [], bundleID: "com.example.rtfd-bench")
+        driver.clipboardText = "Release-42"
+        let document = try makeRTFDDocumentWithEmbeddedImage(
+            prefix: "Release ",
+            suffix: " Clip: %clipboard"
+        )
+        let savedPath = try driver.harness.richTextStore.save(attributedString: document)
+        let rtfdSnippet = SnippetModel(
+            title: "RTFD with image",
+            triggerKeyword: ";rtfd",
+            replacementText: "Release  Clip: %clipboard",
+            isCaseSensitive: false,
+            requireWordBoundary: false,
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: savedPath
+        )
+        driver.engine.snippets = [rtfdSnippet]
+
+        BenchmarkGate.assertWithin(
+            "E2E S8 native RTFD with image expansion",
+            metricID: "expansion.s8_rtfd_with_image",
+            suite: Self.benchmarkSuite,
+            ceilingMs: Ceiling.rtfdWithImageExpansionMs,
+            warmup: 1,
+            runs: 3
+        ) {
+            XCTAssertTrue(driver.expand(trigger: ";rtfd", timeout: 5.0))
+            let value = driver.harness.page.value(of: driver.harness.field) ?? ""
+            XCTAssertTrue(value.contains("Release"), value)
+            XCTAssertTrue(value.contains("Clip: Release-42"), value)
+        }
+
+        let recorded = try XCTUnwrap(driver.harness.telemetry.recentStageLatencies().last)
+        XCTAssertEqual(recorded.bundleID, "com.example.rtfd-bench")
+        XCTAssertGreaterThan(recorded.durations.rtfCompile, 0)
+        XCTAssertGreaterThanOrEqual(recorded.durations.erase, 0)
+        XCTAssertGreaterThan(recorded.durations.pasteHold, 0)
+        XCTAssertGreaterThan(recorded.durations.total, 0)
+        XCTAssertEqual(
+            recorded.durations.componentSum,
+            recorded.durations.total,
+            accuracy: 0.001,
+            "Native RTFD stage durations must reconcile with total elapsed time"
+        )
+    }
+
+    func testScenario9AliasDenseLibraryTriggerMatchAndExpand() throws {
+        try BenchmarkGate.requireBenchMode()
+        var snippets = (0..<1_999).map { index in
+            makeSnippet(
+                title: "Alias snippet \(index)",
+                trigger: ";trig\(index)",
+                triggerAliases: [
+                    ";al\(index)a",
+                    ";al\(index)b",
+                    ";al\(index)c",
+                    ";al\(index)d"
+                ],
+                replacement: "Replacement text for alias snippet \(index)"
+            )
+        }
+        snippets.append(makeSnippet(
+            title: "Alias target",
+            trigger: ";target",
+            triggerAliases: [";tgt1", ";tgt2", ";tgt3", ";tgt4"],
+            replacement: "Matched alias inside 2000-snippet library"
+        ))
+        let driver = try HeadlessExpansionDriver(snippets: snippets)
+
+        BenchmarkGate.assertWithin(
+            "E2E S9 alias-dense 2000-snippet library expansion",
+            metricID: "expansion.s9_alias_dense_library_2000",
+            suite: Self.benchmarkSuite,
+            ceilingMs: Ceiling.aliasDenseLibraryExpansionMs,
+            warmup: 1,
+            runs: 3
+        ) {
+            XCTAssertTrue(driver.expand(trigger: ";tgt4"))
+            XCTAssertEqual(
+                driver.harness.page.value(of: driver.harness.field),
+                "Matched alias inside 2000-snippet library"
+            )
+        }
     }
 
     // MARK: - Artificial delay ceiling violation (always runs)
@@ -704,5 +867,102 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
         XCTAssertLessThanOrEqual(cappedProjection.retainedLines.count, 8)
         XCTAssertLessThanOrEqual(cappedProjection.retainedUTF8Bytes, 512)
         XCTAssertGreaterThan(cappedProjection.droppedCount, 0)
+    }
+
+    func testMultiSegmentExpansionRecordsReconciledStageLatencies() throws {
+        let snippet = makeSnippet(
+            title: "Multi-segment telemetry",
+            trigger: ";mseg",
+            replacement: "FirstValue%key:tab%SecondValue"
+        )
+        let driver = try HeadlessExpansionDriver(
+            snippets: [snippet],
+            bundleID: "com.example.multi-segment-telemetry"
+        )
+        let elsewhereKey = driver.harness.page.key(driver.harness.elsewhere)
+        driver.harness.page.values[elsewhereKey] = ""
+        driver.harness.page.selections[elsewhereKey] = NSRange(location: 0, length: 0)
+        driver.harness.onPostedKey = { harness, code in
+            if code == kVK_Tab {
+                harness.page.focused = harness.elsewhere
+            }
+        }
+
+        XCTAssertTrue(driver.expand(trigger: ";mseg", timeout: 5.0))
+        XCTAssertEqual(driver.harness.page.value(of: driver.harness.field), "FirstValue")
+        XCTAssertEqual(driver.harness.page.value(of: driver.harness.elsewhere), "SecondValue")
+
+        let recorded = try XCTUnwrap(driver.harness.telemetry.recentStageLatencies().last)
+        XCTAssertEqual(recorded.bundleID, "com.example.multi-segment-telemetry")
+        XCTAssertGreaterThanOrEqual(recorded.durations.erase, 0)
+        XCTAssertGreaterThan(recorded.durations.pasteHold, 0)
+        XCTAssertGreaterThan(recorded.durations.total, 0)
+        XCTAssertEqual(
+            recorded.durations.componentSum,
+            recorded.durations.total,
+            accuracy: 0.001,
+            "Multi-segment expansion stage durations must reconcile with total elapsed time"
+        )
+
+        let projection = driver.harness.telemetry.diagnosticSummaryProjection(
+            itemLimit: DiagnosticReport.headerProjectionItemLimit,
+            byteLimit: DiagnosticReport.headerProjectionByteLimit
+        )
+        let rendered = projection.retainedLines.joined(separator: "\n")
+        XCTAssertTrue(rendered.contains("com.example.multi-segment-telemetry"), rendered)
+        XCTAssertFalse(rendered.contains("FirstValue"), "Diagnostic report must never leak snippet content")
+        XCTAssertFalse(rendered.contains(";mseg"), "Diagnostic report must never leak trigger text")
+    }
+
+    func testNativeRTFDExpansionAttributesDiskLoadAndExercisesBinaryAttachmentPath() throws {
+        let driver = try HeadlessExpansionDriver(
+            snippets: [],
+            bundleID: "com.example.rtfd-telemetry"
+        )
+        driver.clipboardText = "ClipToken-7"
+        let document = try makeRTFDDocumentWithEmbeddedImage(
+            prefix: "Styled ",
+            suffix: " Payload %clipboard"
+        )
+        let savedPath = try driver.harness.richTextStore.save(attributedString: document)
+        let rtfdSnippet = SnippetModel(
+            title: "RTFD telemetry",
+            triggerKeyword: ";rtfdtele",
+            replacementText: "Styled  Payload %clipboard",
+            isCaseSensitive: false,
+            requireWordBoundary: false,
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: savedPath
+        )
+        driver.engine.snippets = [rtfdSnippet]
+
+        var sawRTFDData = false
+        var sawHTMLData = false
+        driver.harness.afterPaste = { harness in
+            sawRTFDData = harness.board.data(forType: .rtfd) != nil
+            sawHTMLData = harness.board.data(forType: .html) != nil
+        }
+
+        XCTAssertTrue(driver.expand(trigger: ";rtfdtele", timeout: 5.0))
+        let value = driver.harness.page.value(of: driver.harness.field) ?? ""
+        XCTAssertTrue(value.contains("Styled"), value)
+        XCTAssertTrue(value.contains("Payload ClipToken-7"), value)
+        XCTAssertTrue(sawRTFDData, "RTFD expansion must publish .rtfd binary attachment representation")
+        XCTAssertTrue(sawHTMLData, "RTFD expansion must publish self-contained .html representation")
+        XCTAssertTrue(PasteboardBroker.hasBinaryAttachmentRepresentation([(.rtfd, Data("rtfd".utf8))]))
+
+        let recorded = try XCTUnwrap(driver.harness.telemetry.recentStageLatencies().last)
+        XCTAssertEqual(recorded.bundleID, "com.example.rtfd-telemetry")
+        XCTAssertGreaterThan(recorded.durations.rtfCompile, 0)
+        XCTAssertGreaterThanOrEqual(recorded.durations.erase, 0)
+        XCTAssertGreaterThan(recorded.durations.pasteHold, 0)
+        XCTAssertGreaterThan(recorded.durations.total, 0)
+        XCTAssertEqual(
+            recorded.durations.componentSum,
+            recorded.durations.total,
+            accuracy: 0.001,
+            "Native RTFD expansion stage durations must reconcile with total elapsed time"
+        )
     }
 }
