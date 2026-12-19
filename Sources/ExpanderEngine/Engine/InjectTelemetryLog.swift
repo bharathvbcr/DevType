@@ -174,12 +174,16 @@ public final class InjectTelemetryLog {
         public var axGateP90Millis: Int { percentileMillis(0.9, stage: \.axGate) }
         public var macroRenderP50Millis: Int { percentileMillis(0.5, stage: \.macroRender) }
         public var macroRenderP90Millis: Int { percentileMillis(0.9, stage: \.macroRender) }
+        public var rtfdLoadP50Millis: Int { percentileMillis(0.5, stage: \.rtfdLoad) }
+        public var rtfdLoadP90Millis: Int { percentileMillis(0.9, stage: \.rtfdLoad) }
         public var rtfCompileP50Millis: Int { percentileMillis(0.5, stage: \.rtfCompile) }
         public var rtfCompileP90Millis: Int { percentileMillis(0.9, stage: \.rtfCompile) }
         public var eraseP50Millis: Int { percentileMillis(0.5, stage: \.erase) }
         public var eraseP90Millis: Int { percentileMillis(0.9, stage: \.erase) }
         public var pasteHoldP50Millis: Int { percentileMillis(0.5, stage: \.pasteHold) }
         public var pasteHoldP90Millis: Int { percentileMillis(0.9, stage: \.pasteHold) }
+        public var inlineKeyWaitP50Millis: Int { percentileMillis(0.5, stage: \.inlineKeyWait) }
+        public var inlineKeyWaitP90Millis: Int { percentileMillis(0.9, stage: \.inlineKeyWait) }
         public var totalP50Millis: Int { percentileMillis(0.5, stage: \.total) }
         public var totalP90Millis: Int { percentileMillis(0.9, stage: \.total) }
     }
@@ -583,9 +587,11 @@ public final class InjectTelemetryLog {
                         + "total=\(rollup.totalP50Millis)/\(rollup.totalP90Millis) "
                         + "ax=\(rollup.axGateP50Millis)/\(rollup.axGateP90Millis) "
                         + "macro=\(rollup.macroRenderP50Millis)/\(rollup.macroRenderP90Millis) "
+                        + "rtfdLoad=\(rollup.rtfdLoadP50Millis)/\(rollup.rtfdLoadP90Millis) "
                         + "rtf=\(rollup.rtfCompileP50Millis)/\(rollup.rtfCompileP90Millis) "
                         + "erase=\(rollup.eraseP50Millis)/\(rollup.eraseP90Millis) "
-                        + "paste=\(rollup.pasteHoldP50Millis)/\(rollup.pasteHoldP90Millis)"
+                        + "paste=\(rollup.pasteHoldP50Millis)/\(rollup.pasteHoldP90Millis) "
+                        + "inlineKeyWait=\(rollup.inlineKeyWaitP50Millis)/\(rollup.inlineKeyWaitP90Millis)"
                 )
             }
         }

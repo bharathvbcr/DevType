@@ -2690,9 +2690,10 @@ public final class TextInjectionPipeline {
         let clipboardArg = context.clipboardOverride
 
         if context.snippet.isRTFDFormatted {
-            context.trace?.beginRTFCompile()
-            guard let attributed = richTextStore.loadAttributedString(path: context.snippet.rtfdPath) else {
-                context.trace?.endRTFCompile()
+            context.trace?.beginRTFDLoad()
+            let loadedAttributed = richTextStore.loadAttributedString(path: context.snippet.rtfdPath)
+            context.trace?.endRTFDLoad()
+            guard let attributed = loadedAttributed else {
                 refuseInject(
                     "Rich-text attachment missing or unreadable",
                     path: "rtfdLoad",
@@ -2701,6 +2702,7 @@ public final class TextInjectionPipeline {
                 )
                 return nil
             }
+            context.trace?.beginRTFCompile()
             let compiled = RTFDRichTextCompiler.compile(
                 attributedString: attributed,
                 fillValues: context.fillValues,
@@ -2977,25 +2979,26 @@ public final class TextInjectionPipeline {
                     if context.replayKeptDelimiter, case .expansion = context.purpose {
                         _ = self.reinjectSwallowedKey(context.swallowed)
                     }
+                    let deliveryPath = context.purpose.deliveryPath(path)
                     PermissionCoordinator.shared.recordInjectOutcome(
                         outcome,
                         refuseContext: nil,
-                        path: context.purpose.deliveryPath(path)
+                        path: deliveryPath
                     )
                     if case .expansion = context.purpose,
                        outcome == .succeeded || outcome == .postedUnverified,
                        let durations = context.trace?.finishDelivery() {
                         self.telemetry.recordStageLatency(durations, bundleID: context.frontBundleID)
                         let safeBundle = DevTypeLog.boundedPublicIdentifier(context.frontBundleID, label: "bundleID")
-                        let deliveryPath = context.purpose.deliveryPath(path)
                         let totalMs = Int((durations.total * 1_000).rounded())
                         let axGateMs = Int((durations.axGate * 1_000).rounded())
                         let clipMs = Int((durations.clipboardRead * 1_000).rounded())
                         let macroMs = Int((durations.macroRender * 1_000).rounded())
                         let eraseMs = Int((durations.erase * 1_000).rounded())
                         let pasteHoldMs = Int((durations.pasteHold * 1_000).rounded())
+                        let inlineKeyWaitMs = Int((durations.inlineKeyWait * 1_000).rounded())
                         DevTypeLog.inject.info(
-                            "[Inject] latency app=\(safeBundle, privacy: .public) path=\(deliveryPath, privacy: .public) total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms clip=\(clipMs, privacy: .public)ms macro=\(macroMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
+                            "[Inject] latency app=\(safeBundle, privacy: .public) path=\(deliveryPath, privacy: .public) total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms clip=\(clipMs, privacy: .public)ms macro=\(macroMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms inlineKeyWait=\(inlineKeyWaitMs, privacy: .public)ms"
                         )
                     }
                     // Key-bearing expansions are never undoable (`ExpansionUndoPolicy.undoPointAllowed`).
@@ -3017,11 +3020,16 @@ public final class TextInjectionPipeline {
                     runSegment(at: next)
                     return
                 }
+                context.trace?.beginPostPaste()
                 self.postPasteCoordinator.continueAfterUnverifiedSegment(
                     bundleID: context.frontBundleID,
                     canContinue: segmentContinue,
-                    proceed: { runSegment(at: next) },
+                    proceed: {
+                        context.trace?.endPostPaste()
+                        runSegment(at: next)
+                    },
                     stop: {
+                        context.trace?.endPostPaste()
                         conclude(outcome: .failedSilent, path: "multiSegmentUnverifiedStop", abandoned: true)
                     }
                 )
@@ -3044,8 +3052,10 @@ public final class TextInjectionPipeline {
 
                 switch segments[index].kind {
                 case .key(let keyName):
+                    context.trace?.beginInlineKeyWait()
                     self.hid.postKeySpecAsync(keyName, shouldContinue: segmentContinue) { posted in
                         guard posted else {
+                            context.trace?.endInlineKeyWait()
                             conclude(outcome: .failedSilent, path: "multiSegmentKeyFailed", abandoned: true)
                             return
                         }
@@ -3056,9 +3066,11 @@ public final class TextInjectionPipeline {
                             : self.environment.inlineKeyPostDelay()
                         if delay > 0 {
                             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                                context.trace?.endInlineKeyWait()
                                 runSegment(at: index + 1)
                             }
                         } else {
+                            context.trace?.endInlineKeyWait()
                             runSegment(at: index + 1)
                         }
                     }
@@ -3133,6 +3145,7 @@ public final class TextInjectionPipeline {
                     }
 
                     let baseline = self.verifier.captureFocusedTextObservation(focus: liveFocus)
+                    context.trace?.beginPasteHold()
                     self.clipboard.pasteViaClipboard(
                         text: segText,
                         expectedText: segText,
@@ -3145,6 +3158,7 @@ public final class TextInjectionPipeline {
                         clipboardSession: session,
                         shouldContinue: segmentContinue
                     ) { result in
+                        context.trace?.endPasteHold()
                         switch result {
                         case .delivered:
                             advance(afterText: index, confirmed: true)
@@ -4111,11 +4125,12 @@ public final class TextInjectionPipeline {
             let clipMs = Int((durations.clipboardRead * 1_000).rounded())
             let macroMs = Int((durations.macroRender * 1_000).rounded())
             let holdOffMs = Int((durations.boardHoldOff * 1_000).rounded())
+            let rtfdLoadMs = Int((durations.rtfdLoad * 1_000).rounded())
             let rtfMs = Int((durations.rtfCompile * 1_000).rounded())
             let eraseMs = Int((durations.erase * 1_000).rounded())
             let pasteHoldMs = Int((durations.pasteHold * 1_000).rounded())
             DevTypeLog.inject.info(
-                "[Inject] latency app=\(safeBundle, privacy: .public) path=\(deliveryPath, privacy: .public) total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms clip=\(clipMs, privacy: .public)ms macro=\(macroMs, privacy: .public)ms holdOff=\(holdOffMs, privacy: .public)ms rtf=\(rtfMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
+                "[Inject] latency app=\(safeBundle, privacy: .public) path=\(deliveryPath, privacy: .public) total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms clip=\(clipMs, privacy: .public)ms macro=\(macroMs, privacy: .public)ms holdOff=\(holdOffMs, privacy: .public)ms rtfdLoad=\(rtfdLoadMs, privacy: .public)ms rtf=\(rtfMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
             )
         }
         completion(outcome)

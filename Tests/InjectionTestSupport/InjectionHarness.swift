@@ -319,7 +319,7 @@ final class InjectionHarness {
         try FileManager.default.createDirectory(at: imageStoreDirectory, withIntermediateDirectories: true)
         imageStore = ImageAttachmentStore(directory: imageStoreDirectory)
         richTextStoreDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("InjectionHarness-rtfd-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("InjectionHarness-richtext-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: richTextStoreDirectory, withIntermediateDirectories: true)
         richTextStore = RichTextDocumentStore(directory: richTextStoreDirectory)
         let box = Box()
