@@ -581,6 +581,153 @@ final class VoiceSpeechControllerTests: XCTestCase {
         )
     }
 
+    func testCancelActiveSpeechIfNeededCancelsPendingPlaybackBeforeStartupCompletes() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        var observedStates: [SpeechPlaybackState] = []
+        let token = speechController.addStateObserver { observedStates.append($0) }
+        defer { speechController.removeStateObserver(token) }
+
+        let handle = speechController.startPlayback("Cancel while pending")
+        XCTAssertEqual(handle.state, .pending)
+        XCTAssertFalse(speechController.isSpeaking)
+
+        XCTAssertTrue(
+            speechController.cancelActiveSpeechIfNeeded(),
+            "Escape during pending playback startup must cancel the pending handle and consume the key"
+        )
+        XCTAssertEqual(handle.state, .finished)
+        XCTAssertFalse(
+            speechController.cancelActiveSpeechIfNeeded(),
+            "Rapid second Escape after pending cancellation must pass through"
+        )
+
+        await handle.startupTask.value
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertFalse(speechController.isSpeaking)
+        let state = await coordinator.currentState
+        XCTAssertEqual(state, .idle)
+        XCTAssertEqual(backend.speakCount, 0)
+        XCTAssertTrue(
+            observedStates.isEmpty,
+            "Pending-only cancellation must not emit duplicate .idle notifications"
+        )
+        XCTAssertFalse(hud.isVisible)
+    }
+
+    func testCancelActiveSpeechIfNeededPreservesUnrelatedHUDDuringSuppressedPlayback() async {
+        _ = NSApplication.shared
+        DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController")
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        // Show an unrelated VoiceHUDPanel state before starting HUD-suppressed speech playback.
+        hud.updateState(.transcribing(modelName: "Whisper"))
+        XCTAssertTrue(hud.isVisible)
+
+        let handle = speechController.startPlayback("Preferences preview sample", suppressHUD: true)
+        await handle.startupTask.value
+        await yieldMainActor(for: 0.05)
+
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        XCTAssertTrue(speechController.cancelActiveSpeechIfNeeded())
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertEqual(handle.state, .finished)
+
+        await yieldMainActor(for: 0.1)
+
+        let state = await coordinator.currentState
+        XCTAssertEqual(state, .idle)
+        XCTAssertEqual(backend.stopCount, 1)
+        XCTAssertFalse(
+            DevTypeAccessibility.isSpeechPlaybackActive,
+            "Escape-cancelled HUD-suppressed playback must still clear VoiceOver suppression"
+        )
+        XCTAssertTrue(
+            hud.isVisible,
+            "Cancelling suppressHUD playback via Escape must not hide an unrelated visible VoiceHUDPanel"
+        )
+    }
+
+    func testCancelActiveSpeechIfNeededThenImmediateSpeakDoesNotStopNewUtterance() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let firstHandle = speechController.startPlayback("First Escape utterance")
+        await firstHandle.startupTask.value
+        await yieldMainActor(for: 0.05)
+        XCTAssertEqual(firstHandle.state, .speaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        XCTAssertTrue(speechController.cancelActiveSpeechIfNeeded())
+        XCTAssertFalse(speechController.isSpeaking)
+
+        // Immediately start a new utterance before Escape's async stop task runs.
+        let secondHandle = speechController.startPlayback("Second Escape utterance")
+        await secondHandle.startupTask.value
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertEqual(firstHandle.state, .finished)
+        XCTAssertEqual(secondHandle.state, .speaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertEqual(speechController.playbackState, .speaking)
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(hud.accessibilityValue() as? String, "Second Escape utterance")
+        let coordState = await coordinator.currentState
+        XCTAssertTrue(coordState.isActive)
+        XCTAssertEqual(backend.speakCount, 2)
+
+        await speechController.stopForDictationHandoff()
+    }
+
     func testSecretSnippetRefusalShowsErrorNoticeWithoutInvokingSynthesizer() async {
         _ = NSApplication.shared
         let backend = AppTestSpeechBackend()
