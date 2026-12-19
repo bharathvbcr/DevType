@@ -186,6 +186,25 @@ extension SnippetStore {
         return Int(exactly: status.st_size)
     }
 
+    /// The file's modification date as the filesystem reports it now (`stat`, following a
+    /// symlink as `contentModificationDate` does), or `nil` when the path cannot be stat'd.
+    ///
+    /// Same rule as the `fstat` size above: library, group, conflict and snapshot metadata the
+    /// store orders, compares or dedupes by is never read through `URL.resourceValues`. Those
+    /// values are cached on the `NSURL` object, and the store shares its library URL with
+    /// whoever handed it over, so a date read earlier through that object survives the file
+    /// changing.
+    static func currentModificationDate(at url: URL) -> Date? {
+        var status = stat()
+        let result = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return stat(path, &status)
+        }
+        guard result == 0 else { return nil }
+        let stamp = status.st_mtimespec
+        return Date(timeIntervalSince1970: TimeInterval(stamp.tv_sec) + TimeInterval(stamp.tv_nsec) / 1_000_000_000)
+    }
+
     static func loadFrom(
         _ location: Location,
         backups: LibraryBackupStore,

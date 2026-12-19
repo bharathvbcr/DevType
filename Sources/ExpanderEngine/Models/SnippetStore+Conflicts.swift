@@ -522,23 +522,31 @@ extension SnippetStore {
         return .adopted(recoveryURL: recoveryFolder)
     }
 
-    /// Sorts conflict versions deterministically by modification date (oldest first) and URL path,
-    /// strictly decodes every version (rejecting unreadable, corrupt, or future-schema files), and
-    /// folds them chronologically via `LibraryDiff.merge`.
+    /// The order conflict versions are folded in: oldest modification date first, a version with
+    /// no date before every dated one. Equal dates are ordered by the version's file path, then by
+    /// source and device name, so the order is total and never depends on the order a directory
+    /// listing, `NSFileVersion` or discovery returned them in.
+    static func chronologicalOrder(_ versions: [ConflictVersion]) -> [ConflictVersion] {
+        versions.sorted { lhs, rhs in
+            let lhsDate = lhs.modificationDate ?? .distantPast
+            let rhsDate = rhs.modificationDate ?? .distantPast
+            if lhsDate != rhsDate { return lhsDate < rhsDate }
+            if lhs.url.path != rhs.url.path { return lhs.url.path < rhs.url.path }
+            if lhs.source != rhs.source { return lhs.source.rawValue < rhs.source.rawValue }
+            return (lhs.deviceName ?? "") < (rhs.deviceName ?? "")
+        }
+    }
+
+    /// Orders conflict versions with `chronologicalOrder`, strictly decodes every version
+    /// (rejecting unreadable, corrupt, or future-schema files), and folds them chronologically via
+    /// `LibraryDiff.merge`.
     func foldConflictVersions(
         _ conflicts: [ConflictVersion],
         initial: SnippetDocument?,
         baseline: [SnippetGroup]
     ) throws -> SnippetDocument? {
-        let sorted = conflicts.sorted { lhs, rhs in
-            let lhsDate = lhs.modificationDate ?? .distantPast
-            let rhsDate = rhs.modificationDate ?? .distantPast
-            if lhsDate != rhsDate { return lhsDate < rhsDate }
-            return lhs.url.path < rhs.url.path
-        }
-
         var folded = initial
-        for conflict in sorted {
+        for conflict in Self.chronologicalOrder(conflicts) {
             let spliceBaseline = folded?.transactionGroups ?? baseline
             let remoteDoc = try decodeConflictCandidateDocumentStrict(
                 for: conflict,
@@ -702,7 +710,7 @@ extension SnippetStore {
                     continue
                 }
                 let copyURL = parent.appendingPathComponent(name)
-                let modDate = (try? copyURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                let modDate = currentModificationDate(at: copyURL)
                 results.append(ConflictVersion(
                     url: copyURL,
                     modificationDate: modDate,
@@ -716,7 +724,7 @@ extension SnippetStore {
 
         // Check for Git conflict markers inside the file.
         if hasGitConflictMarkers(at: url) {
-            let modDate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            let modDate = currentModificationDate(at: url)
             results.append(ConflictVersion(
                 url: url,
                 modificationDate: modDate,
@@ -748,7 +756,7 @@ extension SnippetStore {
                 guard name.hasSuffix(".json") else { continue }
                 let fileURL = groupsDir.appendingPathComponent(name)
                 if let source = LibraryDirectoryFormat.detectConflictSource(inFileName: name) {
-                    let modDate = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                    let modDate = currentModificationDate(at: fileURL)
                     let inferredGroup = inferredGroupName(from: fileURL)
                     results.append(ConflictVersion(
                         url: fileURL,
@@ -775,7 +783,7 @@ extension SnippetStore {
                       lowered.hasPrefix(manifestStem) || lowered.hasPrefix(secretsStem),
                       let source = LibraryDirectoryFormat.detectConflictSource(inFileName: name) else { continue }
                 let copyURL = root.appendingPathComponent(name)
-                let modDate = (try? copyURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                let modDate = currentModificationDate(at: copyURL)
                 results.append(ConflictVersion(
                     url: copyURL,
                     modificationDate: modDate,
@@ -803,7 +811,7 @@ extension SnippetStore {
                 })
             }
             if hasGitConflictMarkers(at: item.url) {
-                let modDate = (try? item.url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                let modDate = currentModificationDate(at: item.url)
                 results.append(ConflictVersion(
                     url: item.url,
                     modificationDate: modDate,
