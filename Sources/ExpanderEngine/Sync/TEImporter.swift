@@ -3,8 +3,9 @@
 import AppKit
 import Foundation
 
-/// Imports snippets from TextExpander 4/5 data folders
-/// (.textexpandersettings and .textexpanderbackup bundles).
+/// Imports snippets from TextExpander data folders
+/// (.textexpandersettings and .textexpanderbackup bundles)
+/// and standalone .textexpander group files.
 public enum TEImporter {
 
     // MARK: - TextExpander plist constants (§3.8)
@@ -234,6 +235,84 @@ public enum TEImporter {
         }
     }
 
+    internal struct GroupPlistInput {
+        let plist: [String: Any]
+        let uuidString: String?
+        let fallbackName: String?
+    }
+
+    public static func importFrom(
+        _ url: URL,
+        imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore? = nil,
+        limits: SnippetImporter.ResourceLimits = .production,
+        stageAttachments: Bool = false
+    ) throws -> ImportResult {
+        try importFrom(
+            url,
+            imageStore: imageStore,
+            richTextStore: richTextStore,
+            budget: SnippetImporter.ResourceBudget(limits: limits),
+            stageAttachments: stageAttachments,
+            stageRichTextDocuments: false
+        )
+    }
+
+    internal static func importFrom(
+        _ url: URL,
+        imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore? = nil,
+        budget: SnippetImporter.ResourceBudget,
+        stageAttachments: Bool = false,
+        stageRichTextDocuments: Bool = false
+    ) throws -> ImportResult {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+            throw ImportError.folderNotFound(url.path)
+        }
+        if isDir.boolValue {
+            return try importFolder(
+                url,
+                imageStore: imageStore,
+                richTextStore: richTextStore,
+                budget: budget,
+                stageAttachments: stageAttachments,
+                stageRichTextDocuments: stageRichTextDocuments
+            )
+        }
+
+        try budget.registerFile(url)
+        guard let data = try SnippetImporter.SnippetImportLimits.boundedSourceData(at: url) else {
+            throw SnippetImporter.ImportError.resourceLimitExceeded(.aggregateBytes)
+        }
+        try budget.consumeBytes(data.count, from: url)
+
+        let parsed: Any
+        do {
+            parsed = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+        } catch {
+            throw SnippetImporter.ImportError.malformedSource(url.path)
+        }
+        guard let plist = parsed as? [String: Any] else {
+            throw SnippetImporter.ImportError.malformedSource(url.path)
+        }
+
+        let input = GroupPlistInput(
+            plist: plist,
+            uuidString: groupUUIDString(in: plist),
+            fallbackName: url.deletingPathExtension().lastPathComponent
+        )
+        return try importGroupPlists(
+            [input],
+            sourcePath: url.path,
+            imageStore: imageStore,
+            richTextStore: richTextStore,
+            budget: budget,
+            stageAttachments: stageAttachments,
+            stageRichTextDocuments: stageRichTextDocuments
+        )
+    }
+
     public static func importFolder(
         _ folder: URL,
         imageStore: ImageAttachmentStore = .shared,
@@ -274,7 +353,8 @@ public enum TEImporter {
         var groupFiles: [URL] = []
         for case let url as URL in enumerator {
             try budget.registerFile(url)
-            if url.lastPathComponent.contains("group_") && url.pathExtension.lowercased() == "xml" {
+            let ext = url.pathExtension.lowercased()
+            if (url.lastPathComponent.contains("group_") && ext == "xml") || ext == "textexpander" {
                 groupFiles.append(url)
             }
         }
@@ -288,6 +368,7 @@ public enum TEImporter {
             let sequence: Int
             let plist: [String: Any]
             let uuid: String
+            let fallbackName: String?
         }
 
         var bestByUUID: [String: Candidate] = [:]
@@ -308,22 +389,73 @@ public enum TEImporter {
                 continue
             }
             try budget.consumeBytes(data.count, from: url)
-            guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-                  let uuid = plist["uuidString"] as? String
-            else { continue }
+            guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+                continue
+            }
+            let isStandaloneGroupFile = url.pathExtension.lowercased() == "textexpander"
+            let resolvedUUID: String
+            if let uuid = groupUUIDString(in: plist) {
+                resolvedUUID = uuid
+            } else if isStandaloneGroupFile {
+                resolvedUUID = UUID().uuidString
+            } else {
+                continue
+            }
             let name = url.lastPathComponent
-            let isConflict = !name.hasPrefix("group_")
-            let sequence = Int(name.split(separator: "_").last?.split(separator: ".").first ?? "0") ?? 0
-            let candidate = Candidate(url: url, isConflictCopy: isConflict, sequence: sequence, plist: plist, uuid: uuid)
-            if let existing = bestByUUID[uuid] {
+            let isConflict = !isStandaloneGroupFile && !name.hasPrefix("group_")
+            let sequence = isStandaloneGroupFile
+                ? 0
+                : (Int(name.split(separator: "_").last?.split(separator: ".").first ?? "0") ?? 0)
+            let candidate = Candidate(
+                url: url,
+                isConflictCopy: isConflict,
+                sequence: sequence,
+                plist: plist,
+                uuid: resolvedUUID,
+                fallbackName: isStandaloneGroupFile ? url.deletingPathExtension().lastPathComponent : nil
+            )
+            if let existing = bestByUUID[resolvedUUID] {
                 let existingScore = (existing.isConflictCopy ? 0 : 1, existing.sequence)
                 let newScore = (isConflict ? 0 : 1, sequence)
-                if newScore > existingScore { bestByUUID[uuid] = candidate }
+                if newScore > existingScore { bestByUUID[resolvedUUID] = candidate }
             } else {
-                bestByUUID[uuid] = candidate
+                bestByUUID[resolvedUUID] = candidate
             }
         }
 
+        let groupInputs = bestByUUID.values.map {
+            GroupPlistInput(
+                plist: $0.plist,
+                uuidString: $0.uuid,
+                fallbackName: $0.fallbackName
+            )
+        }
+        return try importGroupPlists(
+            groupInputs,
+            sourcePath: folder.path,
+            imageStore: imageStore,
+            richTextStore: richTextStore,
+            budget: budget,
+            stageAttachments: stageAttachments,
+            stageRichTextDocuments: stageRichTextDocuments,
+            initialSkippedOversized: skippedOversized,
+            initialDiagnostics: diagnostics
+        )
+    }
+
+    internal static func importGroupPlists(
+        _ groupInputs: [GroupPlistInput],
+        sourcePath: String,
+        imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore? = nil,
+        budget: SnippetImporter.ResourceBudget,
+        stageAttachments: Bool = false,
+        stageRichTextDocuments: Bool = false,
+        initialSkippedOversized: Int = 0,
+        initialDiagnostics: [SnippetImporter.ImportDiagnostic] = []
+    ) throws -> ImportResult {
+        var skippedOversized = initialSkippedOversized
+        var diagnostics = initialDiagnostics
         var groups: [SnippetGroup] = []
         var snippetCount = 0
         var imageCount = 0
@@ -336,10 +468,10 @@ public enum TEImporter {
         var stagedAttachments: [SnippetImporter.StagedAttachment] = []
         var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument] = []
 
-        for candidate in bestByUUID.values {
-            let plist = candidate.plist
-            let name = plist["name"] as? String ?? "Imported"
-            let groupID = UUID(uuidString: candidate.uuid) ?? UUID()
+        for input in groupInputs {
+            let plist = input.plist
+            let name = groupName(in: plist, fallbackName: input.fallbackName)
+            let groupID = input.uuidString.flatMap(UUID.init(uuidString:)) ?? UUID()
 
             // §3.8: group enablement is real user intent — importing a disabled TextExpander
             // group as enabled turns snippets back on behind the user's back.
@@ -364,7 +496,7 @@ public enum TEImporter {
             let groupSuffix = groupSuffixKeys.compactMap { plist[$0] as? String }.first ?? ""
 
             var snippets: [SnippetModel] = []
-            let rawSnippetEntries = plist["snippetPlists"] as? [Any] ?? []
+            let rawSnippetEntries = rawSnippetEntries(in: plist)
             try budget.consumeSnippets(rawSnippetEntries.count)
 
             for case let raw as [String: Any] in rawSnippetEntries {
@@ -630,7 +762,7 @@ public enum TEImporter {
             snippetCount: snippetCount,
             richTextCount: richTextCount,
             skippedEmptyAbbrev: skippedEmpty,
-            sourcePath: folder.path,
+            sourcePath: sourcePath,
             imageCount: imageCount,
             appScopedCount: appScopedCount,
             disabledGroupCount: disabledGroupCount,
@@ -643,10 +775,48 @@ public enum TEImporter {
         )
     }
 
-    /// Reads at most one byte beyond the per-file ceiling. A stat check alone is
-    /// insufficient because an untrusted source can grow between stat and read.
-
     // MARK: - Plist helpers
+
+    private static func rawSnippetEntries(in plist: [String: Any]) -> [Any] {
+        if let entries = plist["snippetPlists"] as? [Any], !entries.isEmpty {
+            return entries
+        }
+        if let entries = plist["snippetsTE2"] as? [Any], !entries.isEmpty {
+            return entries
+        }
+        return (plist["snippetPlists"] as? [Any]) ?? (plist["snippetsTE2"] as? [Any]) ?? []
+    }
+
+    private static func groupName(in plist: [String: Any], fallbackName: String?) -> String {
+        let groupInfo = plist["groupInfo"] as? [String: Any]
+        let candidates: [String?] = [
+            plist["name"] as? String,
+            plist["groupName"] as? String,
+            groupInfo?["groupName"] as? String,
+            groupInfo?["name"] as? String,
+            fallbackName
+        ]
+        for candidate in candidates {
+            if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return "Imported"
+    }
+
+    private static func groupUUIDString(in plist: [String: Any]) -> String? {
+        let groupInfo = plist["groupInfo"] as? [String: Any]
+        let candidates: [String?] = [
+            plist["uuidString"] as? String,
+            groupInfo?["uuidString"] as? String
+        ]
+        for candidate in candidates {
+            if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
+    }
 
     /// First integer found under any of `keys` (TextExpander renamed several across versions).
     private static func intValue(in plist: [String: Any], keys: [String]) -> Int? {
