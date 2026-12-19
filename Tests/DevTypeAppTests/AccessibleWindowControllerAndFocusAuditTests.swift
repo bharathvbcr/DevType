@@ -576,17 +576,11 @@ final class AccessibleWindowControllerAndFocusAuditTests: XCTestCase {
             prefsVC.contains("WindowFocusManager"),
             "PreferencesWindowController delegates focus ownership to PreferencesViewController.WindowFocusManager"
         )
-        let shortcutsSource = try SourceTree.text("Sources/DevTypeAppCore/ShortcutReferenceWindowController.swift")
-        XCTAssertTrue(
-            shortcutsSource.contains("KeyViewLoop.connect(") && shortcutsSource.contains("initialFirstResponder"),
-            "ShortcutReferenceWindowController must retain its KeyViewLoop.connect and initialFirstResponder wiring"
-        )
 
         let violations = Self.auditFocusWiring(
             in: files,
             verifiedDelegations: [
-                "Sources/DevTypeAppCore/PreferencesWindowController.swift",
-                "Sources/DevTypeAppCore/ShortcutReferenceWindowController.swift"
+                "Sources/DevTypeAppCore/PreferencesWindowController.swift"
             ]
         )
         XCTAssertEqual(
