@@ -25,7 +25,8 @@ extension SnippetStore {
     /// attachment before its library reference commits.
     private func importGroupsSerialized(
         _ imported: [SnippetGroup],
-        mode: ImportMode
+        mode: ImportMode,
+        groupCapabilities: [MergeFieldCapabilities]? = nil
     ) -> (summary: ImportSummary, notify: (() -> Void)?) {
         var current = loadGroups()
         var created: [String] = []
@@ -34,7 +35,14 @@ extension SnippetStore {
         var changed = 0
         var unchanged = 0
 
-        for group in imported {
+        for (groupIndex, group) in imported.enumerated() {
+            let capabilities: MergeFieldCapabilities
+            if let groupCapabilities, groupCapabilities.indices.contains(groupIndex) {
+                capabilities = groupCapabilities[groupIndex]
+            } else {
+                capabilities = .allNative
+            }
+
             switch mode {
             case .intoNewGroup:
                 var copy = group
@@ -69,7 +77,11 @@ extension SnippetStore {
             case .merge:
                 if let idx = Self.importTargetIndex(named: group.name, in: current) {
                     let scopeChanged = Self.mergeGroupScopes(from: group, into: &current[idx])
-                    let result = Self.mergeSnippets(incoming: group.snippets, into: current[idx].snippets)
+                    let result = Self.mergeSnippets(
+                        incoming: group.snippets,
+                        into: current[idx].snippets,
+                        capabilities: capabilities
+                    )
                     current[idx].snippets = result.snippets
                     added += result.added
                     changed += result.updated
@@ -172,7 +184,8 @@ extension SnippetStore {
         var items: [ImportPreview.Item] = []
         var createdGroupNames: [String] = []
 
-        for group in plan.groups {
+        for (groupIndex, group) in plan.groups.enumerated() {
+            let capabilities = plan.mergeCapabilities(forGroupAt: groupIndex)
             switch mode {
             case .intoNewGroup:
                 var copy = group
@@ -204,7 +217,11 @@ extension SnippetStore {
             case .merge:
                 if let index = importTargetIndex(named: group.name, in: projected) {
                     _ = mergeGroupScopes(from: group, into: &projected[index])
-                    let merge = mergeSnippets(incoming: group.snippets, into: projected[index].snippets)
+                    let merge = mergeSnippets(
+                        incoming: group.snippets,
+                        into: projected[index].snippets,
+                        capabilities: capabilities
+                    )
                     projected[index].snippets = merge.snippets
                     items.append(contentsOf: zip(group.snippets, merge.statuses).map { snippet, status in
                         ImportPreview.Item(snippet: snippet, groupName: group.name, status: status)
@@ -305,7 +322,8 @@ extension SnippetStore {
     static func mergeSnippets(
         incoming: [SnippetModel],
         into local: [SnippetModel],
-        updateMatches: Bool = true
+        updateMatches: Bool = true,
+        capabilities: MergeFieldCapabilities = .allNative
     ) -> MergeResult {
         var result = local
         var exactIndex: [String: Int] = [:]
@@ -345,102 +363,30 @@ extension SnippetStore {
             }
 
             let localSnippet = result[idx]
-            if !updateMatches || localSnippet.isSecret {
+            if !updateMatches {
                 statuses.append(.isSkipped)
                 unchanged += 1
                 continue
             }
-            statuses.append(
-                exactMatch != nil || localSnippet.id == candidate.id ? .isUpdate : .isConflict
+
+            var merged = mergedSnippet(
+                local: localSnippet,
+                incoming: candidate,
+                capabilities: capabilities
             )
-            var mergedTags = localSnippet.tags
-            for tag in candidate.tags where !mergedTags.contains(tag) {
-                mergedTags.append(tag)
-            }
 
-            // Copy localSnippet so local identity, enablement, usage stats, secret status,
-            // and local pins survive a re-import without hand-enumerating every field.
-            var merged = localSnippet
-            if !candidate.title.isEmpty {
-                merged.title = candidate.title
-            }
-            if !candidate.label.isEmpty {
-                merged.label = candidate.label
-            }
-            // Apply trigger-mode flags before aliases so SnippetModel invariants
-            // (mutually exclusive regex/parameterized modes and empty aliases for both) hold.
-            let resolvedParameterized = candidate.isRegexTrigger ? false : candidate.isParameterizedTrigger
-            merged.isRegexTrigger = candidate.isRegexTrigger
-            merged.isParameterizedTrigger = resolvedParameterized
-            merged.ignoreGroupAffixes = candidate.ignoreGroupAffixes
-            if merged.isRegexTrigger || merged.isParameterizedTrigger {
-                merged.triggerAliases = []
-            } else if !candidate.triggerAliases.isEmpty {
-                // A source that carries no aliases (most formats cannot) must not erase the ones
-                // the user added locally.
-                merged.triggerAliases = candidate.triggerAliases
-            }
-            if candidate.isPinned {
-                merged.isPinned = true
-            }
-
-            // Replace content payload fields as a cohesive unit so text updates clear stale
-            // image or RTFD attachments rather than retaining local paths.
-            merged.replacementText = candidate.replacementText
-            merged.isPlainText = candidate.isPlainText
-            merged.contentFormat = candidate.contentFormat
-            merged.imagePath = candidate.imagePath
-            merged.rtfdPath = (candidate.contentFormat == .rtfd && !candidate.rtfdPath.isEmpty)
-                ? candidate.rtfdPath
-                : ""
-
-            merged.isCaseSensitive = candidate.isCaseSensitive
-            merged.propagateCase = candidate.propagateCase
-            merged.delimiterModeOverride = candidate.delimiterModeOverride
-            merged.requireWordBoundary = candidate.delimiterModeOverride?.requiresDelimiter ?? candidate.requireWordBoundary
-            merged.tags = mergedTags
-            if !candidate.includeApps.isEmpty {
-                merged.includeApps = candidate.includeApps
-            }
-            if !candidate.excludeApps.isEmpty {
-                merged.excludeApps = candidate.excludeApps
-            }
-            if !candidate.includeWindowTitles.isEmpty {
-                merged.includeWindowTitles = candidate.includeWindowTitles
-            }
-            if !candidate.excludeWindowTitles.isEmpty {
-                merged.excludeWindowTitles = candidate.excludeWindowTitles
-            }
-            if !candidate.includeWindowTitleRegexes.isEmpty {
-                merged.includeWindowTitleRegexes = candidate.includeWindowTitleRegexes
-            }
-            if !candidate.excludeWindowTitleRegexes.isEmpty {
-                merged.excludeWindowTitleRegexes = candidate.excludeWindowTitleRegexes
-            }
-            if !candidate.includeURLs.isEmpty {
-                merged.includeURLs = candidate.includeURLs
-            }
-            if !candidate.excludeURLs.isEmpty {
-                merged.excludeURLs = candidate.excludeURLs
-            }
-            if !candidate.includeExecPatterns.isEmpty {
-                merged.includeExecPatterns = candidate.includeExecPatterns
-            }
-            if !candidate.excludeExecPatterns.isEmpty {
-                merged.excludeExecPatterns = candidate.excludeExecPatterns
-            }
-            if !candidate.aiTransform.isEmpty {
-                merged.aiTransform = candidate.aiTransform
-            }
-
-            // `merged.updatedAt` still equals `localSnippet.updatedAt`, so full SnippetModel
-            // equality detects any persisted field change while ignoring `updatedAt`.
+            // `merged` retains `localSnippet.updatedAt`, so full `SnippetModel`
+            // equality compares every persisted field while ignoring `updatedAt`.
             if merged == localSnippet {
                 unchanged += 1
+                statuses.append(.isSkipped)
             } else {
                 merged.updatedAt = Date()
                 result[idx] = merged
                 updated += 1
+                statuses.append(
+                    exactMatch != nil || localSnippet.id == candidate.id ? .isUpdate : .isConflict
+                )
             }
         }
 
@@ -451,6 +397,80 @@ extension SnippetStore {
             unchanged: unchanged,
             statuses: statuses
         )
+    }
+
+    /// Copies `localSnippet` (preserving local identity, enablement, timestamps, usage count,
+    /// and `isSecret`) and patches incoming fields according to `capabilities`.
+    private static func mergedSnippet(
+        local localSnippet: SnippetModel,
+        incoming candidate: SnippetModel,
+        capabilities: MergeFieldCapabilities
+    ) -> SnippetModel {
+        var merged = localSnippet
+
+        if !candidate.title.isEmpty { merged.title = candidate.title }
+        if !candidate.label.isEmpty { merged.label = candidate.label }
+
+        merged.isCaseSensitive = candidate.isCaseSensitive
+        merged.propagateCase = candidate.propagateCase
+        merged.delimiterModeOverride = candidate.delimiterModeOverride
+        merged.requireWordBoundary = candidate.delimiterModeOverride?.requiresDelimiter ?? candidate.requireWordBoundary
+
+        if capabilities.contains(.pinned) {
+            merged.isPinned = candidate.isPinned
+        }
+
+        for tag in candidate.tags where !merged.tags.contains(tag) {
+            merged.tags.append(tag)
+        }
+
+        if !candidate.includeApps.isEmpty { merged.includeApps = candidate.includeApps }
+        if !candidate.excludeApps.isEmpty { merged.excludeApps = candidate.excludeApps }
+        if !candidate.includeWindowTitles.isEmpty { merged.includeWindowTitles = candidate.includeWindowTitles }
+        if !candidate.excludeWindowTitles.isEmpty { merged.excludeWindowTitles = candidate.excludeWindowTitles }
+        if !candidate.includeWindowTitleRegexes.isEmpty { merged.includeWindowTitleRegexes = candidate.includeWindowTitleRegexes }
+        if !candidate.excludeWindowTitleRegexes.isEmpty { merged.excludeWindowTitleRegexes = candidate.excludeWindowTitleRegexes }
+        if !candidate.includeURLs.isEmpty { merged.includeURLs = candidate.includeURLs }
+        if !candidate.excludeURLs.isEmpty { merged.excludeURLs = candidate.excludeURLs }
+        if !candidate.includeExecPatterns.isEmpty { merged.includeExecPatterns = candidate.includeExecPatterns }
+        if !candidate.excludeExecPatterns.isEmpty { merged.excludeExecPatterns = candidate.excludeExecPatterns }
+
+        // Secret values live only in `SecretStore` and must never gain content,
+        // attachments, AI transforms, aliases, affixes, or regex/parameterized triggers.
+        if !merged.isSecret {
+            merged.replacementText = candidate.replacementText
+            merged.isPlainText = candidate.isPlainText
+            merged.contentFormat = candidate.contentFormat
+            // Always replace attachment paths cleanly so text updates clear stale local
+            // images or RTFD packages; clear `rtfdPath` whenever `contentFormat != .rtfd`.
+            merged.imagePath = candidate.imagePath
+            merged.rtfdPath = merged.contentFormat == .rtfd ? candidate.rtfdPath : ""
+
+            if !candidate.aiTransform.isEmpty {
+                merged.aiTransform = candidate.aiTransform
+            }
+
+            // Apply parameterized before regex so regex wins on mutual exclusivity,
+            // matching `SnippetModel.init`, and apply trigger aliases afterward so
+            // `SnippetModel`'s property observers keep aliases valid.
+            if capabilities.contains(.parameterizedTrigger) {
+                merged.isParameterizedTrigger = candidate.isParameterizedTrigger
+            }
+            if capabilities.contains(.regexTrigger) {
+                merged.isRegexTrigger = candidate.isRegexTrigger
+            }
+            if capabilities.contains(.ignoreGroupAffixes) {
+                merged.ignoreGroupAffixes = candidate.ignoreGroupAffixes
+            }
+
+            // A source that carries no aliases (most formats cannot) must not erase the ones
+            // the user added locally.
+            if !candidate.triggerAliases.isEmpty {
+                merged.triggerAliases = candidate.triggerAliases
+            }
+        }
+
+        return merged
     }
 
     private static func uniqueGroupName(base: String, existing: [String]) -> String {
@@ -509,7 +529,11 @@ extension SnippetStore {
                 )
             }
 
-            let imported = importGroupsSerialized(materialized.result.groups, mode: mode)
+            let imported = importGroupsSerialized(
+                materialized.result.groups,
+                mode: mode,
+                groupCapabilities: plan.groupCapabilities
+            )
             let summary = imported.summary
             guard summary.outcome.didSave else {
                 materialized.rollbackAll()
