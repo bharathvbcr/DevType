@@ -537,6 +537,26 @@ final class TextExpanderDateTokenTranslationTests: XCTestCase {
         })
     }
 
+    /// #463 diagnosed these TextExpander directives as unsupported; with #467's translator as the
+    /// only importer emitter they must still be flagged, left literal, and not translated.
+    func testDirectivesOutsideTheTextExpanderTableAreFlaggedUnsupportedAndLeftLiteral() {
+        let text = "a %1M b %1S c %1h d %D e %F f %T g %R h %h i %k j %l k %P"
+        let result = TextExpanderDateTokenTranslator.translate(text)
+        XCTAssertEqual(result.text, text)
+        XCTAssertFalse(result.didTranslate)
+        XCTAssertEqual(
+            Set(result.unsupportedTokens),
+            ["%1M", "%1S", "%1h", "%D", "%F", "%T", "%R", "%h", "%k", "%l", "%P"]
+        )
+
+        // Supported 3-character tokens and URL-encoded hex bytes are unaffected.
+        let supported = TextExpanderDateTokenTranslator.translate("%1m/%1d %1H:%M")
+        XCTAssertTrue(supported.unsupportedTokens.isEmpty)
+        XCTAssertTrue(supported.didTranslate)
+        let encoded = TextExpanderDateTokenTranslator.translate("https://example.com/%DE%AD/%FF%1A")
+        XCTAssertTrue(encoded.unsupportedTokens.isEmpty, "\(encoded.unsupportedTokens)")
+    }
+
     func testSharedStrftimeConverterSupportsEspansoAndTextExpanderTokens() {
         XCTAssertEqual(EspansoImporter.convertStrftimeToDateFormat("%Y-%m-%d"), "yyyy-MM-dd")
         XCTAssertEqual(EspansoImporter.convertStrftimeToDateFormat("%1m/%1d/%Y"), "M/d/yyyy")

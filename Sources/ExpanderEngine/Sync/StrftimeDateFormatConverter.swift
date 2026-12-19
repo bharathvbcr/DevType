@@ -205,10 +205,17 @@ enum TextExpanderDateTokenTranslator {
     ]
 
     /// Unsupported `strftime` / TextExpander date directives that remain literal and emit a
-    /// `.downgraded` (`.unsupportedPlaceholder`) diagnostic.
+    /// `.downgraded` (`.unsupportedPlaceholder`) diagnostic. TextExpander itself has no
+    /// `%D`/`%F`/`%T`/`%R`/`%h`/`%k`/`%l`/`%P` (Espanso does; see `extraStrftimeOneCharCodes`),
+    /// so in a TextExpander body they are reported rather than translated.
     private static let unsupportedStrftimeDirectives: Set<Character> = [
-        "c", "x", "X", "U", "W", "V", "w", "u", "G", "g", "C", "s", "Q", "r"
+        "c", "x", "X", "U", "W", "V", "w", "u", "G", "g", "C", "s", "Q", "r",
+        "D", "F", "T", "R", "h", "k", "l", "P"
     ]
+
+    /// Unsupported TextExpander 3-character directives (`%1M`, `%1S`, `%1h`); the supported
+    /// ones (`%1m`, `%1d`, `%1H`, `%1I`) are matched earlier as date tokens.
+    private static let unsupportedOnePrefixedDirectives: Set<Character> = ["M", "S", "h"]
 
     /// Characters allowed inside a POSIX/GNU strftime flag prefix (`%-m`, `%_d`, `%0m`).
     private static let strftimeFlagModifiers: Set<Character> = ["-", "_", "0"]
@@ -569,6 +576,14 @@ enum TextExpanderDateTokenTranslator {
                 if letter.isASCII && letter.isLetter {
                     return text.index(after: second)
                 }
+            }
+            return nil
+        }
+
+        if firstChar == "1" {
+            let second = text.index(after: first)
+            if second < text.endIndex, unsupportedOnePrefixedDirectives.contains(text[second]) {
+                return text.index(after: second)
             }
             return nil
         }
