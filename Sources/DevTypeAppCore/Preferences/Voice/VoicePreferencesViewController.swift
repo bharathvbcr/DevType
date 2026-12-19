@@ -154,6 +154,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         wrapping: true
     )
     let voiceSpeechVoicePopup = DevTypeTheme.makePopUpButton()
+    let voiceSpeechScopeControl = DevTypeTheme.makeSegmentedControl()
     let voiceSpeechUnavailableContainer = NSStackView()
     let voiceSpeechUnavailableLabel = DevTypeTheme.makeLabel(
         "",
@@ -164,6 +165,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     )
     var voiceSpeechUseLocalDefaultButton: CapsuleButton?
     var voiceSpeechSwitchAllMacsDefaultButton: CapsuleButton?
+    var voiceSpeechUnavailableFollowSyncedButton: CapsuleButton?
     var voiceSpeechUnavailableButtonBar: AdaptiveButtonBar?
     var voiceSpeechUnavailableButtonBarForTesting: AdaptiveButtonBar? { voiceSpeechUnavailableButtonBar }
     let voiceSpeechLocalOverrideContainer = NSStackView()
