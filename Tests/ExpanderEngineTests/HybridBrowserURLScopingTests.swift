@@ -292,27 +292,44 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         XCTAssertLessThan(elapsed, 0.3, "Strict timeout must prevent stalled browser from blocking")
     }
 
-    func testBrowserURLBridgeDegradesCleanlyOnPermissionDenialAndFirefox() {
-        var queryCount = 0
+    func testBrowserURLBridgeDegradesCleanlyOnPermissionDenialAndUnsupportedApp() {
+        var appleEventCount = 0
+        var axFallbackCount = 0
         let bridge = BrowserURLBridge(
             queryExecutor: { _ in
-                queryCount += 1
+                appleEventCount += 1
                 return .permissionDenied
             },
-            permissionProbe: { _ in .denied }
+            permissionProbe: { _ in .denied },
+            axURLResolver: { pid, _ in
+                axFallbackCount += 1
+                return .url("https://mozilla.org/tab/\(pid)")
+            }
         )
 
-        // Firefox is unsupported: never queries Apple Events.
-        XCTAssertFalse(bridge.canResolveURL(for: "org.mozilla.firefox"))
+        // Non-browser app is unsupported: never queries Apple Events or AX fallback.
+        XCTAssertFalse(bridge.canResolveURL(for: "com.apple.TextEdit"))
+        let unsupportedResult = bridge.resolveBlocking(
+            key: BrowserURLCacheKey(processID: 299, windowTitle: "Notes"),
+            bundleID: "com.apple.TextEdit",
+            timeout: 0.1
+        )
+        XCTAssertEqual(unsupportedResult, .unsupported)
+        XCTAssertEqual(appleEventCount, 0)
+        XCTAssertEqual(axFallbackCount, 0)
+
+        // Firefox uses bounded AX fallback without running Apple Events.
+        XCTAssertTrue(bridge.canResolveURL(for: "org.mozilla.firefox"))
         let firefoxResult = bridge.resolveBlocking(
             key: BrowserURLCacheKey(processID: 300, windowTitle: "Mozilla"),
             bundleID: "org.mozilla.firefox",
             timeout: 0.1
         )
-        XCTAssertEqual(firefoxResult, .unsupported)
-        XCTAssertEqual(queryCount, 0)
+        XCTAssertEqual(firefoxResult, .url("https://mozilla.org/tab/300"))
+        XCTAssertEqual(appleEventCount, 0)
+        XCTAssertEqual(axFallbackCount, 1)
 
-        // Denied browser stops querying after first denial.
+        // Denied Apple Events browser stops querying after first denial.
         XCTAssertTrue(bridge.canResolveURL(for: "com.apple.Safari"))
         let first = bridge.resolveBlocking(
             key: BrowserURLCacheKey(processID: 301, windowTitle: "Docs"),
@@ -328,7 +345,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
             timeout: 0.1
         )
         XCTAssertEqual(second, .permissionDenied)
-        XCTAssertEqual(queryCount, 1, "Subsequent queries after denial must short-circuit")
+        XCTAssertEqual(appleEventCount, 1, "Subsequent queries after denial must short-circuit")
     }
 
     // MARK: - EventTapEngine Conditional Refresh & Deferred Cold-Miss Verification

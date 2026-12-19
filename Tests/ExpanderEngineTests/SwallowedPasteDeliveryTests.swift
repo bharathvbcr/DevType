@@ -23,7 +23,11 @@ final class SwallowedPasteDeliveryTests: XCTestCase {
             "com.microsoft.VSCodeInsiders",
             "COM.MICROSOFT.VSCODE",
             "com.visualstudio.code",
-            "com.visualstudio.code.oss"
+            "com.visualstudio.code.oss",
+            "com.exafunction.windsurf",
+            "com.vscodium",
+            "com.vscodium.VSCodium",
+            "com.google.antigravity"
         ]
         for bundle in typed {
             XCTAssertTrue(
@@ -42,7 +46,6 @@ final class SwallowedPasteDeliveryTests: XCTestCase {
             "com.google.Chrome",
             "com.apple.Safari",
             "com.anthropic.claudefordesktop",
-            "com.google.antigravity",
             "com.microsoft.Word",
             "com.google.Chrome.app.mjoklplbddabcmpepnokjaffbmgbkkgg",
             "",

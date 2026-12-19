@@ -68,44 +68,6 @@ public final class AXContextChecker {
         }
     }
 
-    private let terminalBundleIDs: Set<String> = [
-        "com.apple.Terminal",
-        "com.googlecode.iterm2",
-        "com.mitchellh.ghostty",
-        "net.kovidgoyal.kitty",
-        "io.alacritty",
-        "com.github.wez.wezterm",
-        "dev.warp.Warp-Stable",
-        "dev.warp.Warp",
-        "co.zeit.hyper",
-        "org.tabby",
-        "com.raphaelamorim.rio",
-        "org.contourterminal.Contour",
-        "com.cmuxterm.app",
-    ]
-
-    /// Editors that host integrated terminals (treat as shell-like when AX role looks terminal-ish).
-    private let ideBundleIDPrefixes: [String] = [
-        "com.todesktop.",           // Cursor
-        "com.microsoft.VSCode",
-        "com.microsoft.VSCodeInsiders",
-        "com.visualstudio.code",
-        "com.apple.dt.Xcode",
-        "com.jetbrains.",
-        "com.google.android.studio",
-        "dev.zed.Zed",
-        "com.sublimetext.",
-        "com.panic.Nova",
-        "org.rstudio.",
-        "com.rstudio.",
-        // Waylode (formerly GitPulse): agent terminals are xterm.js in a WKWebView, whose input
-        // textarea is labelled "Terminal input", next to ordinary text fields (task editor, prompt
-        // composer). The prefix also covers the Labs build, `dev.vbcr.waylode.labs`.
-        "dev.vbcr.waylode",
-        "dev.vbcr.gitpulse",
-        "com.gitpulse.desktop"
-    ]
-
     /// §8.3: the settle-and-retry policy, shared with `EraseExecutor`.
     private let settle: AXSettleRetry
     /// One focus-query attempt at a given AX messaging budget. Injected in tests so the retry
@@ -948,6 +910,18 @@ public final class AXContextChecker {
         !axTrusted || !focusedElementAvailable
     }
 
+    /// Pure check for whether a focused element's role or subrole identifies a password or secure
+    /// text entry field (`AXSecureTextField` or `AXSecureTextArea`).
+    public static func isSecureFieldRole(role: String?, subrole: String?) -> Bool {
+        if let role, secureFieldRoles.contains(role) {
+            return true
+        }
+        if let subrole, secureFieldRoles.contains(subrole) {
+            return true
+        }
+        return false
+    }
+
     /// True when expand must be refused for password/secure context (fail-closed).
     public func isFocusedElementSecure(element: AXUIElement? = nil) -> Bool {
         let axElement: AXUIElement
@@ -959,20 +933,20 @@ public final class AXContextChecker {
         }
 
         var roleRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(axElement, kAXRoleAttribute as CFString, &roleRef) == .success,
-           let role = roleRef as? String,
-           role == "AXSecureTextField" {
+        var role: String?
+        if AXUIElementCopyAttributeValue(axElement, kAXRoleAttribute as CFString, &roleRef) == .success {
+            role = roleRef as? String
+        }
+        if let role, Self.secureFieldRoles.contains(role) {
             return true
         }
 
         var subroleRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(axElement, kAXSubroleAttribute as CFString, &subroleRef) == .success,
-           let subrole = subroleRef as? String,
-           subrole == "AXSecureTextField" {
-            return true
+        var subrole: String?
+        if AXUIElementCopyAttributeValue(axElement, kAXSubroleAttribute as CFString, &subroleRef) == .success {
+            subrole = subroleRef as? String
         }
-
-        return false
+        return Self.isSecureFieldRole(role: role, subrole: subrole)
     }
 
     /// Accessibility roles and subroles that identify a focused password or secure text field.
@@ -1260,7 +1234,7 @@ public final class AXContextChecker {
     }
 
     public func isTerminalBundleID(_ bundleID: String) -> Bool {
-        terminalBundleIDs.contains(bundleID)
+        HostCompatibilityRegistry.isTerminalBundleID(bundleID)
     }
 
     /// True for dedicated terminal apps.
@@ -1282,13 +1256,7 @@ public final class AXContextChecker {
     }
 
     public func isIDEBundleID(_ bundleID: String) -> Bool {
-        if terminalBundleIDs.contains(bundleID) { return false }
-        for prefix in ideBundleIDPrefixes {
-            if bundleID == prefix || bundleID.hasPrefix(prefix) {
-                return true
-            }
-        }
-        return false
+        HostCompatibilityRegistry.isIDEBundleID(bundleID)
     }
 
     /// §3.10: AX roles an integrated terminal can plausibly expose for its focused element.
