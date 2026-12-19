@@ -36,9 +36,7 @@ EXPECTED_RESOURCE_SOAK="resource-soak-report.json"
 EXPECTED_AI_EVAL_SCORECARD="ai-eval-scorecard.json"
 DIST_DIR="$(dirname "${LOCAL_DMG}")"
 LOCAL_CHECKSUM="${DIST_DIR}/${EXPECTED_CHECKSUM}"
-SOURCE_CLAIMS="${ROOT}/docs/benchmarks/${EXPECTED_CLAIMS}"
 SOURCE_CAPABILITIES="${ROOT}/docs/capabilities.json"
-SOURCE_BENCHMARK_REPORT="${ROOT}/docs/benchmarks/${EXPECTED_BENCHMARK_REPORT}"
 LOCAL_CLAIMS="${DIST_DIR}/${EXPECTED_CLAIMS}"
 LOCAL_CLAIMS_CHECKSUM="${DIST_DIR}/${EXPECTED_CLAIMS_CHECKSUM}"
 LOCAL_CAPABILITIES="${DIST_DIR}/${EXPECTED_CAPABILITIES}"
@@ -48,6 +46,8 @@ LOCAL_BENCHMARK_REPORT_CHECKSUM="${DIST_DIR}/${EXPECTED_BENCHMARK_REPORT_CHECKSU
 LOCAL_BENCHMARK="${DIST_DIR}/${EXPECTED_BENCHMARK}"
 LOCAL_RESOURCE_SOAK="${DIST_DIR}/${EXPECTED_RESOURCE_SOAK}"
 LOCAL_AI_EVAL_SCORECARD="${DIST_DIR}/${EXPECTED_AI_EVAL_SCORECARD}"
+[[ -s "${LOCAL_BENCHMARK_REPORT}" ]] || die "required benchmark report is missing or empty: ${LOCAL_BENCHMARK_REPORT}"
+[[ -s "${LOCAL_CLAIMS}" ]] || die "required release-generated claims contract is missing or empty: ${LOCAL_CLAIMS}"
 HAS_BENCHMARK=0
 if [[ -f "${LOCAL_BENCHMARK}" ]]; then
   [[ -s "${LOCAL_BENCHMARK}" ]] || die "benchmark file is empty: ${LOCAL_BENCHMARK}"
@@ -65,9 +65,15 @@ if [[ -f "${LOCAL_AI_EVAL_SCORECARD}" ]]; then
 fi
 NOTES="${ROOT}/docs/releases/${TAG}.md"
 HEAD_COMMIT="$(git -C "${ROOT}" rev-parse HEAD)"
-[[ -s "${SOURCE_CLAIMS}" ]] || die "claims contract is missing or empty: ${SOURCE_CLAIMS}"
 [[ -s "${SOURCE_CAPABILITIES}" ]] || die "capabilities manifest is missing or empty: ${SOURCE_CAPABILITIES}"
-[[ -s "${SOURCE_BENCHMARK_REPORT}" ]] || die "benchmark report is missing or empty: ${SOURCE_BENCHMARK_REPORT}"
+
+python3 "${ROOT}/Scripts/verify-doc-claims.py" \
+  --repo-root "${ROOT}" \
+  --release-tag "${TAG}" \
+  --claims-path "${LOCAL_CLAIMS}" \
+  --report-path "${LOCAL_BENCHMARK_REPORT}" \
+  --expected-commit "${HEAD_COMMIT}" \
+  || die "staged ${EXPECTED_CLAIMS} failed release verification against ${EXPECTED_BENCHMARK_REPORT} and ${HEAD_COMMIT}"
 
 stage_contract_asset() {
   local src="$1"
@@ -84,9 +90,13 @@ stage_contract_asset() {
   fi
 }
 
-stage_contract_asset "${SOURCE_CLAIMS}" "${EXPECTED_CLAIMS}"
+if [[ ! -f "${LOCAL_CLAIMS_CHECKSUM}" ]]; then
+  (cd "${DIST_DIR}" && shasum -a 256 "${EXPECTED_CLAIMS}" > "${EXPECTED_CLAIMS_CHECKSUM}")
+fi
 stage_contract_asset "${SOURCE_CAPABILITIES}" "${EXPECTED_CAPABILITIES}"
-stage_contract_asset "${SOURCE_BENCHMARK_REPORT}" "${EXPECTED_BENCHMARK_REPORT}"
+if [[ ! -f "${LOCAL_BENCHMARK_REPORT_CHECKSUM}" ]]; then
+  (cd "${DIST_DIR}" && shasum -a 256 "${EXPECTED_BENCHMARK_REPORT}" > "${EXPECTED_BENCHMARK_REPORT_CHECKSUM}")
+fi
 
 verify_checksum_pair() {
   local dir="$1"

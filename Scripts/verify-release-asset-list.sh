@@ -3,8 +3,9 @@
 # its companion SHA-256 checksum file, checksummed contract and benchmark assets
 # (devtype-claims.json + .sha256, devtype-capabilities.json + .sha256,
 # benchmark-report.json + .sha256), and any optional verified release artifacts
-# (--with-benchmark for macos-text-replacement-baseline.json, --with-resource-soak
-# for resource-soak-report.json, --with-ai-eval-scorecard for ai-eval-scorecard.json).
+# (--with-benchmark for macos-text-replacement-baseline.json,
+# --with-resource-soak for resource-soak-report.json,
+# --with-ai-eval-scorecard for ai-eval-scorecard.json).
 # Asset names are read one per line from stdin (the shape emitted by gh --jq).
 set -euo pipefail
 
@@ -14,7 +15,7 @@ WITH_BENCHMARK=0
 WITH_RESOURCE_SOAK=0
 WITH_AI_EVAL_SCORECARD=0
 if [[ $# -lt 1 ]]; then
-  echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-benchmark-report] [--with-resource-soak] [--with-ai-eval-scorecard]" >&2
+  echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-resource-soak] [--with-ai-eval-scorecard]" >&2
   exit 64
 fi
 
@@ -27,7 +28,7 @@ while (( $# > 0 )); do
       shift
       ;;
     --with-benchmark-report)
-      # benchmark-report.json + .sha256 are always required; kept as a no-op for compatibility.
+      # Accepted for backward compatibility; benchmark-report.json + .sha256 are always required.
       shift
       ;;
     --with-resource-soak)
@@ -39,7 +40,7 @@ while (( $# > 0 )); do
       shift
       ;;
     *)
-      echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-benchmark-report] [--with-resource-soak] [--with-ai-eval-scorecard]" >&2
+      echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-resource-soak] [--with-ai-eval-scorecard]" >&2
       exit 64
       ;;
   esac

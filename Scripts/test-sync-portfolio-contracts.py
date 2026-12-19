@@ -194,14 +194,85 @@ class SyncPortfolioContractsTests(unittest.TestCase):
         self.assertTrue(any("src/data/devtypeClaims.json" in p for p in put_paths))
         self.assertTrue(any("src/data/devtypeCapabilities.json" in p for p in put_paths))
 
+    def test_release_generated_claims_and_report_validation(self):
+        with tempfile.TemporaryDirectory(prefix="devtype-sync-release-") as tmp:
+            tmp_dir = Path(tmp)
+            live_claims = json.loads((ROOT / "docs/benchmarks/devtype-claims.json").read_text(encoding="utf-8"))
+            new_sha = "e" * 40
+            report_bytes = (
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "generated_at": "2026-12-16T00:00:00Z",
+                        "git_sha": new_sha,
+                        "configuration": "release",
+                        "executed_tests": 48,
+                        "suites": ["AuditBenchmarkTests"],
+                        "metrics": {"audit.p3_matcher_20k": {"suite": "AuditBenchmarkTests", "measured_ms": 1.5}},
+                    },
+                    indent=2,
+                )
+                + "\n"
+            ).encode("utf-8")
+            report_path = tmp_dir / "benchmark-report.json"
+            report_path.write_bytes(report_bytes)
+            report_sha = hashlib.sha256(report_bytes).hexdigest()
+
+            live_claims["commit"] = new_sha
+            live_claims["benchmarks"]["provenance"]["gitSha"] = new_sha
+            live_claims["benchmarks"]["provenance"]["reportSha256"] = report_sha
+            claims_path = tmp_dir / "devtype-claims.json"
+            claims_path.write_text(json.dumps(live_claims, indent=2) + "\n", encoding="utf-8")
+
+            payload = SYNC.build_sync_payload(
+                ROOT,
+                release_tag=live_claims["tag"],
+                claims_path=claims_path,
+                report_path=report_path,
+                expected_commit=new_sha,
+            )
+            self.assertEqual(payload["commit"], new_sha)
+            synced_claims = json.loads(payload["files"][0]["content"])
+            self.assertEqual(synced_claims["commit"], new_sha)
+            self.assertEqual(synced_claims["benchmarks"]["provenance"]["reportSha256"], report_sha)
+
+            # Wrong expected_commit is rejected.
+            with self.assertRaisesRegex(ValueError, "expected commit"):
+                SYNC.build_sync_payload(
+                    ROOT,
+                    release_tag=live_claims["tag"],
+                    claims_path=claims_path,
+                    report_path=report_path,
+                    expected_commit="f" * 40,
+                )
+
+            # Tampered benchmark-report.json is rejected.
+            report_path.write_bytes(report_bytes + b"\n")
+            with self.assertRaisesRegex(ValueError, "reportSha256"):
+                SYNC.build_sync_payload(
+                    ROOT,
+                    release_tag=live_claims["tag"],
+                    claims_path=claims_path,
+                    report_path=report_path,
+                    expected_commit=new_sha,
+                )
+
     def test_release_workflow_declares_post_release_sync_job(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("\n  sync-portfolio-contracts:\n", workflow)
+        release_job = workflow.split("\n  release:\n", 1)[1].split("\n  sync-portfolio-contracts:\n", 1)[0]
+        self.assertIn("name: release-contracts", release_job)
+        self.assertIn("dist/devtype-claims.json", release_job)
+        self.assertIn("dist/benchmark-report.json", release_job)
         sync_job = workflow.split("\n  sync-portfolio-contracts:\n", 1)[1]
         self.assertIn("needs: [release]", sync_job)
         self.assertIn("contents: read", sync_job)
         self.assertIn("PORTFOLIO_SYNC_TOKEN", sync_job)
+        self.assertIn("name: release-contracts", sync_job)
         self.assertIn("Scripts/sync-portfolio-contracts.py", sync_job)
+        self.assertIn("--claims-path release-contracts/devtype-claims.json", sync_job)
+        self.assertIn("--report-path release-contracts/benchmark-report.json", sync_job)
+        self.assertIn('--expected-commit "${GITHUB_SHA}"', sync_job)
         self.assertIn("--dry-run", sync_job)
         self.assertNotIn("git push", sync_job)
 
