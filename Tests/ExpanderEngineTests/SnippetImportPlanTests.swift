@@ -481,7 +481,7 @@ final class SnippetImportPlanTests: XCTestCase {
         XCTAssertEqual(summary.snippetsUpdated, 1)
     }
 
-    func testMergePreservesLocalPinAndForwardsTriggerAndAffixFlags() throws {
+    func testNativeMergeAppliesIncomingPinAndForwardsTriggerAndAffixFlags() throws {
         let directory = try makeTemporaryDirectory("merge-flags")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = makeIsolatedStore(in: directory, name: "merge-flags")
@@ -553,14 +553,16 @@ final class SnippetImportPlanTests: XCTestCase {
         let reloadedStore = makeIsolatedStore(in: directory, name: "merge-flags")
         let snippets = reloadedStore.loadSnippetGroups().flatMap(\.snippets)
 
+        // Direct `importGroups` merges with `.allNative` capabilities (PR #418), so the incoming
+        // `isPinned: false` is authoritative; lossy sources keep the local pin (checked below).
         let pinned = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":pin" })
         XCTAssertEqual(pinned.replacementText, "new pin")
-        XCTAssertTrue(pinned.isPinned)
+        XCTAssertFalse(pinned.isPinned)
         XCTAssertEqual(pinned.triggerAliases, [":favorite"])
 
         let regex = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":num\\d+" })
         XCTAssertEqual(regex.replacementText, "new regex")
-        XCTAssertTrue(regex.isPinned)
+        XCTAssertFalse(regex.isPinned)
         XCTAssertTrue(regex.isRegexTrigger)
         XCTAssertFalse(regex.isParameterizedTrigger)
         XCTAssertTrue(regex.triggerAliases.isEmpty)
@@ -575,6 +577,22 @@ final class SnippetImportPlanTests: XCTestCase {
         XCTAssertEqual(affix.replacementText, "new affix")
         XCTAssertTrue(affix.ignoreGroupAffixes)
         XCTAssertEqual(affix.triggerAliases, [":rawalias"])
+
+        // A source that cannot carry pins (CSV) leaves an unpinned incoming row from unpinning
+        // the local snippets while still applying the new text.
+        let lossy = SnippetStore.mergeSnippets(
+            incoming: incomingGroup.snippets,
+            into: localGroup.snippets,
+            capabilities: SnippetImporter.SourceKind.csv.mergeFieldCapabilities
+        )
+        XCTAssertEqual(lossy.updated, 4)
+        let lossyPinned = try XCTUnwrap(lossy.snippets.first { $0.triggerKeyword == ":pin" })
+        XCTAssertEqual(lossyPinned.replacementText, "new pin")
+        XCTAssertTrue(lossyPinned.isPinned)
+        XCTAssertEqual(lossyPinned.triggerAliases, [":favorite"])
+        let lossyRegex = try XCTUnwrap(lossy.snippets.first { $0.triggerKeyword == ":num\\d+" })
+        XCTAssertTrue(lossyRegex.isPinned)
+        XCTAssertTrue(lossyRegex.isRegexTrigger)
     }
 
     func testMergeClearsAliasesWhenRegexOrParameterizedTriggerBecomesActive() throws {
@@ -669,16 +687,18 @@ final class SnippetImportPlanTests: XCTestCase {
         XCTAssertEqual(store.backups.entries().first?.kind, .preMergeImport)
         XCTAssertTrue(try XCTUnwrap(store.loadSnippetGroups().flatMap(\.snippets).first).isPinned)
 
-        // 2. Incoming isPinned: false preserves local pin and reports unchanged.
-        let keepPinSummary = store.importGroups([
+        // 2. Flag-only isPinned true -> false is also detected: direct `importGroups` merges
+        // with `.allNative` capabilities (PR #418), which are authoritative for pins.
+        let unpinSummary = store.importGroups([
             SnippetGroup(name: "Team", snippets: [
                 SnippetModel(title: "Item", triggerKeyword: ":flag", replacementText: "same body", isPinned: false)
             ])
         ], mode: .merge)
-        XCTAssertEqual(keepPinSummary.outcome, .saved)
-        XCTAssertEqual(keepPinSummary.snippetsUpdated, 0)
-        XCTAssertEqual(keepPinSummary.snippetsUnchanged, 1)
-        XCTAssertTrue(try XCTUnwrap(store.loadSnippetGroups().flatMap(\.snippets).first).isPinned)
+        XCTAssertEqual(unpinSummary.outcome, .saved)
+        XCTAssertEqual(unpinSummary.snippetsUpdated, 1)
+        XCTAssertEqual(unpinSummary.snippetsUnchanged, 0)
+        XCTAssertEqual(store.backups.entries().first?.kind, .preMergeImport)
+        XCTAssertFalse(try XCTUnwrap(store.loadSnippetGroups().flatMap(\.snippets).first).isPinned)
 
         // 3. Flag-only isRegexTrigger change.
         let regexSummary = store.importGroups([
@@ -724,7 +744,7 @@ final class SnippetImportPlanTests: XCTestCase {
         XCTAssertEqual(affixSummary.snippetsUpdated, 1)
         let afterAffix = try XCTUnwrap(store.loadSnippetGroups().flatMap(\.snippets).first)
         XCTAssertTrue(afterAffix.ignoreGroupAffixes)
-        XCTAssertTrue(afterAffix.isPinned)
+        XCTAssertFalse(afterAffix.isPinned)
     }
 
     func testMergeProtectsLocalSecretSnippetsFromNonSecretUpdates() throws {
@@ -751,22 +771,29 @@ final class SnippetImportPlanTests: XCTestCase {
             ignoreGroupAffixes: true
         )
 
+        // PR #418's merge seam still applies metadata (title, and the pin under `.allNative`)
+        // to a local secret, but never content, attachments, AI transforms or trigger modes.
         let mergeResult = SnippetStore.mergeSnippets(incoming: [incomingNonSecret], into: [localSecret])
-        XCTAssertEqual(mergeResult.updated, 0)
-        XCTAssertEqual(mergeResult.unchanged, 1)
-        XCTAssertEqual(mergeResult.statuses, [.isSkipped])
+        XCTAssertEqual(mergeResult.updated, 1)
+        XCTAssertEqual(mergeResult.unchanged, 0)
+        XCTAssertEqual(mergeResult.statuses, [.isUpdate])
 
         let preserved = try XCTUnwrap(mergeResult.snippets.first)
-        XCTAssertEqual(preserved, localSecret)
+        XCTAssertEqual(preserved.id, localSecret.id)
+        XCTAssertEqual(preserved.title, "Overwritten")
         XCTAssertTrue(preserved.isSecret)
         XCTAssertTrue(preserved.replacementText.isEmpty)
+        XCTAssertTrue(preserved.isPlainText)
+        XCTAssertNil(preserved.contentFormat)
         XCTAssertTrue(preserved.imagePath.isEmpty)
         XCTAssertTrue(preserved.rtfdPath.isEmpty)
+        XCTAssertTrue(preserved.aiTransform.isEmpty)
         XCTAssertFalse(preserved.isRegexTrigger)
         XCTAssertFalse(preserved.ignoreGroupAffixes)
-        XCTAssertTrue(preserved.isPinned)
+        XCTAssertFalse(preserved.isPinned)
 
-        // Preview uses the same mergeSnippets seam and reports the secret match as skipped.
+        // Preview uses the same mergeSnippets seam (with the source's capabilities), so its
+        // status for the secret match is the one a commit would produce, and no payload lands.
         let source = try writeEspanso(
             [(trigger: ":secret", replacement: "incoming")],
             named: "Vault",
@@ -779,9 +806,15 @@ final class SnippetImportPlanTests: XCTestCase {
             against: [SnippetGroup(name: importedGroupName, snippets: [localSecret])],
             mode: .merge
         )
-        XCTAssertEqual(preview.items.map(\.status), [.isSkipped])
-        XCTAssertEqual(preview.skippedCount, 1)
-        XCTAssertEqual(preview.updateCount, 0)
+        let seam = SnippetStore.mergeSnippets(
+            incoming: try XCTUnwrap(plan.groups.first).snippets,
+            into: [localSecret],
+            capabilities: plan.mergeCapabilities(forGroupAt: 0)
+        )
+        XCTAssertEqual(preview.items.map(\.status), seam.statuses)
+        let previewedSecret = try XCTUnwrap(seam.snippets.first)
+        XCTAssertTrue(previewedSecret.isSecret)
+        XCTAssertTrue(previewedSecret.replacementText.isEmpty)
     }
 
     func testMergeTextUpdateClearsStaleImagePathBeforeAndAfterReload() throws {

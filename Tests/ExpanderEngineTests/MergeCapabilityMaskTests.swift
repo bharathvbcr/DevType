@@ -506,9 +506,12 @@ final class MergeCapabilityMaskTests: XCTestCase {
             isSecret: true,
             isPinned: false
         )
+        // A saved secret moves out of its group into the store's secret projection, so a store
+        // round trip can never put one in front of the merge; the secret half of this test drives
+        // the same `mergeSnippets` seam with the `.allNative` default `importGroups` uses.
         let store = makeStore(in: dir, name: "direct-import")
         XCTAssertEqual(
-            store.saveGroups([SnippetGroup(name: "Direct", snippets: [localNormal, localSecret])]),
+            store.saveGroups([SnippetGroup(name: "Direct", snippets: [localNormal])]),
             .saved
         )
 
@@ -531,11 +534,11 @@ final class MergeCapabilityMaskTests: XCTestCase {
         )
 
         let summary = store.importGroups(
-            [SnippetGroup(name: "Direct", snippets: [incomingNormal, incomingOverSecret])],
+            [SnippetGroup(name: "Direct", snippets: [incomingNormal])],
             mode: .merge
         )
         XCTAssertEqual(summary.outcome, .saved)
-        XCTAssertEqual(summary.snippetsUpdated, 2)
+        XCTAssertEqual(summary.snippetsUpdated, 1)
 
         let byTrigger = Dictionary(
             uniqueKeysWithValues: store.loadGroups().flatMap(\.snippets).map { ($0.triggerKeyword, $0) }
@@ -543,7 +546,9 @@ final class MergeCapabilityMaskTests: XCTestCase {
         XCTAssertEqual(byTrigger[":norm"]?.isPinned, true)
         XCTAssertEqual(byTrigger[":norm"]?.ignoreGroupAffixes, true)
 
-        let secret = try XCTUnwrap(byTrigger[":secret"])
+        let secretMerge = SnippetStore.mergeSnippets(incoming: [incomingOverSecret], into: [localSecret])
+        XCTAssertEqual(secretMerge.updated, 1)
+        let secret = try XCTUnwrap(secretMerge.snippets.first)
         XCTAssertTrue(secret.isSecret)
         XCTAssertEqual(secret.replacementText, "")
         XCTAssertEqual(secret.imagePath, "")
