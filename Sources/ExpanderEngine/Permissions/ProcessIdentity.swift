@@ -875,6 +875,36 @@ public final class ProcessIdentity {
         return true
     }
 
+    /// Promotes a deferred onboarding state to `.completedFull` once both Accessibility and Input
+    /// Monitoring are granted and binary identity loading has finished. Returns `true` when
+    /// promotion occurred.
+    @discardableResult
+    public static func promoteDeferredOnboardingIfReady(
+        canUseAX: Bool,
+        canListenTap: Bool = true,
+        cdHash: String?,
+        path: String,
+        designatedRequirement: String? = nil,
+        cdHashLoadFinished: Bool,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        guard isOnboardingDeferred(defaults: defaults),
+              !isOnboardingCompleted(defaults: defaults),
+              canUseAX,
+              canListenTap,
+              cdHashLoadFinished else {
+            return false
+        }
+        markOnboardingCompleted(
+            cdHash: cdHash,
+            path: path,
+            designatedRequirement: designatedRequirement,
+            posture: .completedFull,
+            defaults: defaults
+        )
+        return true
+    }
+
     /// After Recovery re-grant for a new binary identity, update stored onboarding CDHash/path
     /// so the next launch does not re-open Recovery in a loop.
     public static func updateOnboardingIdentity(

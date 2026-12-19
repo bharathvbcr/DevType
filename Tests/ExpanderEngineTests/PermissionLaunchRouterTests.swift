@@ -275,37 +275,47 @@ final class PermissionLaunchRouterTests: XCTestCase {
         XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .completedFull)
     }
 
-    func testDeferredPostureStaysDeferredUntilExplicitCompletion() throws {
-        let suite = "devtype.tests.onboarding.deferred.router.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+    func testPromoteDeferredOnboardingRequiresBothAXAndInputMonitoring() throws {
+        let axSuite = "devtype.tests.onboarding.promote.axOnly.\(UUID().uuidString)"
+        let axDefaults = try XCTUnwrap(UserDefaults(suiteName: axSuite))
+        defer { axDefaults.removePersistentDomain(forName: axSuite) }
 
-        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
-        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .deferred)
+        ProcessIdentity.markOnboardingDeferred(defaults: axDefaults)
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: axDefaults), .deferred)
 
-        // External grants do not auto-promote `.deferred`, and launch routing stays `.none`.
-        XCTAssertFalse(ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: true, defaults: defaults))
-        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .deferred)
-        let fullSnapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
-        XCTAssertEqual(
-            PermissionLaunchRouter.decide(
-                snapshot: fullSnapshot,
-                posture: ProcessIdentity.onboardingPosture(defaults: defaults),
-                identityChanged: false,
-                versionChanged: false,
-                onboardingDismissedThisLaunch: false
-            ),
-            .none
+        // External Accessibility-only grant leaves onboarding deferred so Home banner and menu stay visible.
+        XCTAssertFalse(
+            ProcessIdentity.promoteDeferredOnboardingIfReady(
+                canUseAX: true,
+                canListenTap: false,
+                cdHash: "hash-ax",
+                path: "/Applications/DevType.app",
+                cdHashLoadFinished: true,
+                defaults: axDefaults
+            )
         )
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: axDefaults), .deferred)
+        XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: axDefaults))
+        XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: axDefaults))
 
-        // Only explicit completion transitions `.deferred` to a completed posture.
-        ProcessIdentity.markOnboardingCompleted(
-            cdHash: "hash-full",
-            path: "/Applications/DevType.app",
-            posture: .completedFull,
-            defaults: defaults
+        let fullSuite = "devtype.tests.onboarding.promote.full.\(UUID().uuidString)"
+        let fullDefaults = try XCTUnwrap(UserDefaults(suiteName: fullSuite))
+        defer { fullDefaults.removePersistentDomain(forName: fullSuite) }
+
+        ProcessIdentity.markOnboardingDeferred(defaults: fullDefaults)
+        XCTAssertTrue(
+            ProcessIdentity.promoteDeferredOnboardingIfReady(
+                canUseAX: true,
+                canListenTap: true,
+                cdHash: "hash-full",
+                path: "/Applications/DevType.app",
+                cdHashLoadFinished: true,
+                defaults: fullDefaults
+            )
         )
-        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .completedFull)
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: fullDefaults), .completedFull)
+        XCTAssertFalse(ProcessIdentity.isOnboardingDeferred(defaults: fullDefaults))
+        XCTAssertTrue(ProcessIdentity.isOnboardingCompleted(defaults: fullDefaults))
     }
 
     func testAccessibilityOnlyPostureUpgradesToFullOnceInputMonitoringIsGranted() throws {
@@ -345,5 +355,38 @@ final class PermissionLaunchRouterTests: XCTestCase {
             ),
             .openRecovery
         )
+    }
+
+    func testDeferredPostureStaysDeferredUntilExplicitCompletion() throws {
+        let suite = "devtype.tests.onboarding.deferred.router.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .deferred)
+
+        // External grants do not auto-promote `.deferred`, and launch routing stays `.none`.
+        XCTAssertFalse(ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: true, defaults: defaults))
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .deferred)
+        let fullSnapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        XCTAssertEqual(
+            PermissionLaunchRouter.decide(
+                snapshot: fullSnapshot,
+                posture: ProcessIdentity.onboardingPosture(defaults: defaults),
+                identityChanged: false,
+                versionChanged: false,
+                onboardingDismissedThisLaunch: false
+            ),
+            .none
+        )
+
+        // Only explicit completion transitions `.deferred` to a completed posture.
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "hash-full",
+            path: "/Applications/DevType.app",
+            posture: .completedFull,
+            defaults: defaults
+        )
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .completedFull)
     }
 }

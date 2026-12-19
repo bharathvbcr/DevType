@@ -80,8 +80,8 @@
 "status.injectIssue" = "Inject Issue";
 "status.tooltip.needsPermissions.generic" = "Grant Input Monitoring and Accessibility in Permission Recovery (⌘⇧P) so the typing monitor can start.";
 "status.tooltip.needsPermissions" = "%@. Open Permission Recovery (⌘⇧P).";
-"status.tooltip.setupIncomplete.generic" = "Setup is incomplete. Open Complete Setup… from the menu bar to finish.";
-"status.tooltip.setupIncomplete" = "%@. Open Complete Setup… from the menu bar to finish.";
+"status.tooltip.setupIncomplete.generic" = "Setup is incomplete. Open Complete Setup… from the DevType menu to finish granting Input Monitoring and Accessibility.";
+"status.tooltip.setupIncomplete" = "Setup is incomplete — %@. Open Complete Setup… from the DevType menu.";
 "status.tooltip.eventTapRequirements" = "Input Monitoring and Accessibility are both required for the typing monitor.";
 "status.tooltip.paused" = "DevType is paused.";
 "status.tooltip.muted" = "DevType is muted in the frontmost app.";

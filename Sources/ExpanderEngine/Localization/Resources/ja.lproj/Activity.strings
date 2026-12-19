@@ -78,8 +78,8 @@
 "status.injectIssue" = "挿入の問題";
 "status.tooltip.needsPermissions.generic" = "入力監視を開始するには、権限の復旧（⌘⇧P）で入力監視とアクセシビリティを許可してください。";
 "status.tooltip.needsPermissions" = "%@。権限の復旧（⌘⇧P）を開いてください。";
-"status.tooltip.setupIncomplete.generic" = "セットアップが未完了です。メニューバーから「セットアップを完了…」を開いて完了してください。";
-"status.tooltip.setupIncomplete" = "%@。メニューバーから「セットアップを完了…」を開いて完了してください。";
+"status.tooltip.setupIncomplete.generic" = "セットアップが未完了です。DevType メニューから「セットアップを完了…」を開き、入力監視とアクセシビリティの許可を完了してください。";
+"status.tooltip.setupIncomplete" = "セットアップが未完了です — %@。DevType メニューから「セットアップを完了…」を開いてください。";
 "status.tooltip.eventTapRequirements" = "入力監視には、入力監視とアクセシビリティの両方が必要です。";
 "status.tooltip.paused" = "DevType は一時停止中です。";
 "status.tooltip.muted" = "最前面のアプリで DevType はミュートされています。";

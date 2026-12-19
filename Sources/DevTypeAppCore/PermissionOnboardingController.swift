@@ -1,25 +1,61 @@
 import AppKit
 import ExpanderEngine
 
-/// First-run guided wizard: Input Monitoring → Accessibility+Post → Done.
+/// First-run guided wizard: Welcome → Input Monitoring → Accessibility+Post → Done, where Welcome
+/// is only part of the flow for relocated or unpackaged bundles and running sibling copies.
 final class PermissionOnboardingController: NSViewController, NSTextFieldDelegate, NSWindowDelegate {
     enum Step: Int, CaseIterable {
+        case welcome
         case inputMonitoring
         case accessibilityAndPost
         case done
     }
 
+    /// Returns `true` when the Welcome step should be shown before permission requests:
+    /// whenever the bundle is relocated or unpackaged, or sibling copies are running.
+    static func shouldIncludeWelcomeStep(
+        bundleInstallState: BundleInstallState,
+        hasSiblings: Bool
+    ) -> Bool {
+        bundleInstallState != .installedAtPreferredPath || hasSiblings
+    }
+
+    /// Returns the ordered steps active for the current installation state:
+    /// 3 steps on clean `/Applications` installs with no siblings, 4 steps otherwise.
+    static func activeSteps(
+        bundleInstallState: BundleInstallState,
+        hasSiblings: Bool
+    ) -> [Step] {
+        if shouldIncludeWelcomeStep(bundleInstallState: bundleInstallState, hasSiblings: hasSiblings) {
+            return Step.allCases
+        }
+        return [.inputMonitoring, .accessibilityAndPost, .done]
+    }
+
     /// Deterministic step router that skips already-granted permission steps.
     ///
-    /// Passing `after: nil` resolves the initial step on presentation: missing Input Monitoring
-    /// opens on `.inputMonitoring`, missing Accessibility with Input Monitoring already granted
-    /// opens on `.accessibilityAndPost`, and having both already granted opens directly on `.done`.
+    /// Passing `after: nil` resolves the initial step on presentation: a launch with both
+    /// Accessibility and Input Monitoring already granted opens directly on `.done`, while
+    /// missing grants start on `.welcome` when `includeWelcome` is true or jump directly to
+    /// the first missing permission step on clean `/Applications` installs.
     static func nextActionableStep(
         after currentStep: Step?,
-        snapshot: PermissionSnapshot
+        snapshot: PermissionSnapshot,
+        includeWelcome: Bool = true
     ) -> Step {
         switch currentStep {
         case nil:
+            if snapshot.canListenTap && snapshot.canUseAX {
+                return .done
+            }
+            if includeWelcome {
+                return .welcome
+            }
+            if !snapshot.canListenTap {
+                return .inputMonitoring
+            }
+            return .accessibilityAndPost
+        case .welcome:
             if !snapshot.canListenTap {
                 return .inputMonitoring
             }
@@ -87,7 +123,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private var allowProgrammaticWindowClose = false
     private var isPresentingCloseSheet = false
     private var isRelocatingBundle = false
-    private var step: Step = .inputMonitoring
+    private var showRevealInFinderOnWelcome = false
+    private var step: Step = .welcome
     private var lastObservedSnapshot: PermissionSnapshot
     /// Set when the user navigates backwards with `backAction()` so live refresh / app activation
     /// does not push them forward while they are inspecting an earlier step.
@@ -309,12 +346,22 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             requestSettleInterval: requestSettleInterval
         )
         let initialSnapshot = permissionSnapshotProvider()
-        self.lastObservedSnapshot = initialSnapshot
-        let initialStep = Self.nextActionableStep(after: nil, snapshot: initialSnapshot)
-        self.step = initialStep
-        self.skippedInputMonitoringAutomatically = (
-            initialStep == .accessibilityAndPost && initialSnapshot.canListenTap
+        let initialInstallState = bundleInstallStateProvider?()
+            ?? ProcessIdentity.classifyBundleInstallState(bundlePath: bundleURLProvider().path)
+        let includeWelcome = Self.shouldIncludeWelcomeStep(
+            bundleInstallState: initialInstallState,
+            hasSiblings: !siblingPathsProvider().isEmpty
         )
+        let initialStep = Self.nextActionableStep(
+            after: nil,
+            snapshot: initialSnapshot,
+            includeWelcome: includeWelcome
+        )
+        self.lastObservedSnapshot = initialSnapshot
+        self.step = initialStep
+        self.skippedInputMonitoringAutomatically = !includeWelcome
+            && initialStep == .accessibilityAndPost
+            && initialSnapshot.canListenTap
         self.defaults = defaults
         self.onDeferred = onDeferred
         self.onFinished = onFinished
@@ -720,13 +767,22 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         transientHint = nil
         didAttemptInputMonitoringRequest = false
         didAttemptAccessibilityRequest = false
+        showRevealInFinderOnWelcome = false
         let snapshot = permissionSnapshotProvider()
-        lastObservedSnapshot = snapshot
-        let initialStep = Self.nextActionableStep(after: nil, snapshot: snapshot)
-        step = initialStep
-        skippedInputMonitoringAutomatically = (
-            initialStep == .accessibilityAndPost && snapshot.canListenTap
+        let includeWelcome = Self.shouldIncludeWelcomeStep(
+            bundleInstallState: currentBundleInstallState(),
+            hasSiblings: !siblingPathsProvider().isEmpty
         )
+        let initialStep = Self.nextActionableStep(
+            after: nil,
+            snapshot: snapshot,
+            includeWelcome: includeWelcome
+        )
+        lastObservedSnapshot = snapshot
+        step = initialStep
+        skippedInputMonitoringAutomatically = !includeWelcome
+            && initialStep == .accessibilityAndPost
+            && snapshot.canListenTap
         if isViewLoaded {
             render()
         }
@@ -813,7 +869,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             didTransitionToGranted = !lastObservedSnapshot.canListenTap && snapshot.canListenTap
         case .accessibilityAndPost:
             didTransitionToGranted = !lastObservedSnapshot.canUseAX && snapshot.canUseAX
-        case .done:
+        case .welcome, .done:
             didTransitionToGranted = false
         }
         guard didTransitionToGranted else { return false }
@@ -851,7 +907,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             String(requestInFlight),
             String(didAttemptInputMonitoringRequest),
             String(didAttemptAccessibilityRequest),
-            String(isRelocatingBundle)
+            String(isRelocatingBundle),
+            String(showRevealInFinderOnWelcome)
         ].joined(separator: "|")
     }
 
@@ -878,13 +935,29 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         render()
     }
 
+    private var currentActiveSteps: [Step] {
+        let steps = Self.activeSteps(
+            bundleInstallState: currentBundleInstallState(),
+            hasSiblings: !siblingPathsProvider().isEmpty
+        )
+        if step == .welcome && !steps.contains(.welcome) {
+            return Step.allCases
+        }
+        return steps
+    }
+
     private func updateStepIndicator() {
+        let activeSteps = currentActiveSteps
+        let currentIndex = activeSteps.firstIndex(of: step) ?? 0
         stepPill?.update(
-            text: loc.s("onboarding.step", step.rawValue + 1, Step.allCases.count),
+            text: loc.s("onboarding.step", currentIndex + 1, activeSteps.count),
             tint: DevTypeTheme.accent
         )
         for (index, segment) in progressSegments.enumerated() {
-            let isCompletedOrActive = index <= step.rawValue
+            let isInActiveFlow = index < activeSteps.count
+            segment.isHidden = !isInActiveFlow
+            guard isInActiveFlow else { continue }
+            let isCompletedOrActive = index <= currentIndex
             // §5.3: dynamic overlay — the white track vanished in Light Mode.
             segment.backgroundColorProvider = {
                 isCompletedOrActive
@@ -995,10 +1068,13 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             || duplicateWarning != nil
             || !siblings.isEmpty
             || staleLegacyWarning != nil
-        anomalyBanner.isHidden = !hasInstallAnomaly
+        // The Welcome step states the install state and owns its own Move / Reveal actions, so the
+        // banner (and a second Move to Applications control) only appears from Step 1 on.
+        let showsAnomalyBanner = hasInstallAnomaly && step != .welcome
+        anomalyBanner.isHidden = !showsAnomalyBanner
         anomalyMoveButton.isHidden = true
         anomalyRevealButton.isHidden = true
-        if hasInstallAnomaly {
+        if showsAnomalyBanner {
             switch bundleInstallState {
             case .relocatedAppBundle:
                 anomalyLabel.stringValue = loc.s("onboarding.welcome.relocated")
@@ -1051,8 +1127,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         cancelButton.keyEquivalent = "\u{1b}"
         backButton?.title = loc.s("onboarding.back")
         primaryButton.isEnabled = !isRelocatingBundle
-        // Input Monitoring is the first step; `.done` refines visibility below once live listening is known.
-        backButton?.isHidden = (step == .inputMonitoring)
+        let activeSteps = currentActiveSteps
+        // Hide Back on the first active step; `.done` refines visibility below once live listening is known.
+        backButton?.isHidden = (step == activeSteps.first)
         limitedModeBanner.isHidden = true
         limitedModeActionButton.isHidden = true
         limitedModeActionButton.title = loc.s("onboarding.openHomeLimitedMode")
@@ -1061,6 +1138,42 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         statusLabel.isHidden = false
 
         switch step {
+        case .welcome:
+            DevTypeLog.permission.debug("[Permission] onboarding step=welcome")
+            titleLabel.stringValue = loc.s("onboarding.welcome.title")
+            bodyLabel.stringValue = loc.s("onboarding.welcome.body")
+            switch bundleInstallState {
+            case .installedAtPreferredPath:
+                if siblings.isEmpty {
+                    statusLabel.stringValue = loc.s("onboarding.welcome.ok")
+                    statusLabel.textColor = DevTypeTheme.greenStatus
+                } else {
+                    statusLabel.stringValue = loc.s("onboarding.welcome.siblings")
+                    statusLabel.textColor = DevTypeTheme.statusOrange
+                }
+                secondaryButton.isHidden = true
+            case .relocatedAppBundle:
+                statusLabel.stringValue = loc.s("onboarding.welcome.relocated")
+                statusLabel.textColor = DevTypeTheme.statusOrange
+                secondaryButton.title = isRelocatingBundle
+                    ? loc.s("onboarding.welcome.movingToApplications")
+                    : loc.s("onboarding.welcome.moveToApplications")
+                secondaryButton.isHidden = !isMoveToApplicationsOffered(bundleInstallState)
+                secondaryButton.isEnabled = !isRelocatingBundle
+                if showRevealInFinderOnWelcome {
+                    utilityButton.title = loc.s("permission.dragCompanion.revealInFinder")
+                    utilityButton.isHidden = false
+                    utilityButton.isEnabled = !isRelocatingBundle
+                }
+            case .unpackaged:
+                statusLabel.stringValue = loc.s("onboarding.welcome.unpackaged")
+                statusLabel.textColor = DevTypeTheme.redBright
+                secondaryButton.isHidden = true
+            }
+            lastStatusSummaryForVoiceOver = statusLabel.stringValue
+            primaryButton.title = loc.s("onboarding.continue")
+            primaryButton.isEnabled = !isRelocatingBundle
+
         case .inputMonitoring:
             DevTypeLog.permission.debug("[Permission] onboarding step=inputMonitoring")
             titleLabel.stringValue = loc.s("onboarding.im.title")
@@ -1263,7 +1376,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     }
 
     @objc private func backAction() {
-        guard let previous = Step(rawValue: step.rawValue - 1) else { return }
+        let activeSteps = currentActiveSteps
+        guard let currentIndex = activeSteps.firstIndex(of: step),
+              currentIndex > 0 else { return }
+        let previous = activeSteps[currentIndex - 1]
         DevTypeLog.permission.info(
             "[Permission] onboarding back \(String(describing: self.step), privacy: .public) → \(String(describing: previous), privacy: .public)"
         )
@@ -1406,6 +1522,11 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         let snapshot = permissionSnapshotProvider()
         autoAdvancePausedStep = nil
         switch step {
+        case .welcome:
+            let next = Self.nextActionableStep(after: .welcome, snapshot: snapshot)
+            skippedInputMonitoringAutomatically = (next == .accessibilityAndPost && snapshot.canListenTap)
+            step = next
+            lastObservedSnapshot = snapshot
         case .inputMonitoring:
             if snapshot.canListenTap {
                 skippedInputMonitoringAutomatically = false
@@ -1487,7 +1608,13 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         case .done:
             runTestExpansion()
             return
+        case .welcome:
+            if isMoveToApplicationsOffered(currentBundleInstallState()) {
+                moveToApplicationsAndRelaunch()
+                return
+            }
         }
+        render()
     }
 
     /// In-app Test Expansion: real inject into a controlled NSTextView lab.
@@ -1668,6 +1795,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             }
             if !snapshot.canUseAX || !snapshot.canListenTap || !tap {
                 relaunchApp()
+            }
+        case .welcome:
+            if currentBundleInstallState() == .relocatedAppBundle && showRevealInFinderOnWelcome {
+                revealInFinderHandler(bundleURLProvider())
             }
         }
     }
@@ -2250,8 +2381,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                 case .relaunched:
                     break
                 case .cancelled(let message):
+                    self.showRevealInFinderOnWelcome = true
                     self.setTransientHint(message, color: DevTypeTheme.statusOrange)
                 case .relaunchFailed(_, let message), .failed(let message):
+                    self.showRevealInFinderOnWelcome = true
                     self.setTransientHint(message, color: DevTypeTheme.redBright)
                 }
             }
@@ -2261,6 +2394,12 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     // MARK: - Testing hooks
 
     var currentStepForTesting: Step { step }
+    var stepIndicatorTextForTesting: String {
+        stepPill?.subviews.compactMap { $0 as? NSTextField }.first?.stringValue ?? ""
+    }
+    var visibleProgressSegmentCountForTesting: Int {
+        progressSegments.filter { !$0.isHidden }.count
+    }
     var isAutoAdvancePausedForTesting: Bool { autoAdvancePausedStep == step }
     var cancelButtonForTesting: NSButton { cancelButton }
     var utilityButtonForTesting: NSButton? { utilityButton }

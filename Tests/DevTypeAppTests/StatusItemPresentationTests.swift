@@ -834,6 +834,57 @@ final class StatusItemPresentationTests: XCTestCase {
         XCTAssertNil(row.accessibilityCustomActions())
     }
 
+    func testDeferredSetupShowsDistinctSetupIncompleteLabelAndTooltipAcrossLanguages() {
+        let saved = LanguageDefaultsFixture.current()
+        let savedShared = LocalizationManager.shared.language
+        defer {
+            LocalizationManager.shared.language = savedShared
+            LanguageDefaultsFixture.restore(saved)
+        }
+
+        let missingSnapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            let loc = LocalizationManager.shared
+
+            let deferred = StatusItemPresentation(
+                display: .needsPermissions,
+                snapshot: missingSnapshot,
+                isSecureInputActive: false,
+                urgentInject: false,
+                libraryUnhealthy: false,
+                differentiateWithoutColor: false,
+                highlighted: false,
+                onboardingPosture: .deferred,
+                loc: loc
+            )
+            XCTAssertEqual(deferred.statusName, loc.s("status.setupIncomplete"))
+            XCTAssertEqual(deferred.headerStatusName, loc.s("status.setupIncomplete"))
+            XCTAssertEqual(deferred.title, " \(loc.s("status.setupIncomplete"))")
+            XCTAssertEqual(deferred.accessibilityValue, loc.s("status.setupIncomplete"))
+            XCTAssertTrue(deferred.needsAttention)
+            XCTAssertTrue(
+                deferred.toolTip.contains(loc.s("menu.completeSetup")),
+                "[\(language.rawValue)] deferred tooltip should reference Complete Setup…"
+            )
+
+            let completed = StatusItemPresentation(
+                display: .needsPermissions,
+                snapshot: missingSnapshot,
+                isSecureInputActive: false,
+                urgentInject: false,
+                libraryUnhealthy: false,
+                differentiateWithoutColor: false,
+                highlighted: false,
+                onboardingPosture: .completedFull,
+                loc: loc
+            )
+            XCTAssertEqual(completed.statusName, loc.s("status.needsPermissions"))
+            XCTAssertNotEqual(deferred.statusName, completed.statusName)
+            XCTAssertNotEqual(deferred.toolTip, completed.toolTip)
+        }
+    }
+
     func testDeferredOnboardingPostureRendersSetupIncompleteState() {
         let loc = LocalizationManager.shared
         let missingSnapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)

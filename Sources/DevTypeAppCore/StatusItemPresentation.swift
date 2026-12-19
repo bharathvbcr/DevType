@@ -41,10 +41,14 @@ struct EngineDisplayPresentation: Equatable {
                 if missing.isEmpty {
                     toolTip = loc.s("status.tooltip.setupIncomplete.generic")
                 } else {
-                    toolTip = loc.s(
+                    var text = loc.s(
                         "status.tooltip.setupIncomplete",
                         permissionCopy.missingCapabilitiesSummary(snapshot)
                     )
+                    if !snapshot.canListenTap || !snapshot.canUseAX {
+                        text += " " + loc.s("status.tooltip.eventTapRequirements")
+                    }
+                    toolTip = text
                 }
             } else if missing.isEmpty {
                 toolTip = loc.s("status.tooltip.needsPermissions.generic")
