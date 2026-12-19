@@ -220,14 +220,33 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
     }
 
     func testMergeImportOverOversizedLibraryWritesPreMergeImportBackupInsteadOfSavedWithoutBackup() throws {
-        let store = makeStore()
-        let oversizedSnippet = SnippetModel(
-            title: ":big",
-            triggerKeyword: ":big",
-            replacementText: String(repeating: "x", count: LibraryBackupStore.maximumBackupBytes)
+        // A single library file over the read bound is refused before it is written (see
+        // SnippetStoreWriteBoundTests), and the rolling-backup bound is that same read bound. The
+        // library whose backup is still too big for a rolling copy is a per-group directory: each
+        // group file is under the per-file bound, while the whole-library backup envelope is not.
+        let seed = makeStore()
+        XCTAssertEqual(seed.saveGroups([SnippetGroup(name: "Team", snippets: [])]), .saved)
+        let directory = support.appendingPathComponent("Library", isDirectory: true)
+        let migration = seed.migrateToDirectoryLibrary(at: directory)
+        guard migration.success else { return XCTFail(migration.message ?? "migration failed") }
+        let store = SnippetStore(
+            location: .init(fileURL: directory, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: support,
+            watcherFactory: { _ in nil }
         )
-        XCTAssertEqual(store.saveGroups([SnippetGroup(name: "Team", snippets: [oversizedSnippet])]), .saved)
-        let bytesBefore = try Data(contentsOf: file)
+
+        let half = LibraryBackupStore.maximumBackupBytes / 2 + 1024
+        let groups = [
+            SnippetGroup(name: "Team", snippets: [
+                SnippetModel(title: ":big", triggerKeyword: ":big", replacementText: String(repeating: "x", count: half))
+            ]),
+            SnippetGroup(name: "Other", snippets: [
+                SnippetModel(title: ":other", triggerKeyword: ":other", replacementText: String(repeating: "y", count: half))
+            ]),
+        ]
+        XCTAssertEqual(store.saveGroups(groups), .saved)
+        let bytesBefore = try SnippetStore.encodeLibrary(store.loadGroups())
         XCTAssertGreaterThan(bytesBefore.count, LibraryBackupStore.maximumBackupBytes)
 
         let incoming = [
@@ -243,7 +262,14 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         XCTAssertEqual(committed.snippetsUpdated, 1)
         let newest = try XCTUnwrap(store.backups.entries().first)
         XCTAssertEqual(newest.kind, .preMergeImport)
-        XCTAssertEqual(try Data(contentsOf: newest.url), bytesBefore)
+        let backup = try Data(contentsOf: newest.url)
+        XCTAssertGreaterThan(backup.count, LibraryBackupStore.maximumBackupBytes)
+        let restored = try SnippetStore.decodeDocument(from: backup)
+        XCTAssertEqual(restored.groups.map(\.name), ["Team", "Other"])
+        XCTAssertEqual(
+            restored.groups.first?.snippets.first?.replacementText.count, half,
+            "the safety backup must hold the library as it was before the merge"
+        )
         XCTAssertEqual(store.loadSnippets().first { $0.triggerKeyword == ":big" }?.replacementText, "updated-big")
     }
 
