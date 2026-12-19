@@ -28,13 +28,16 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     static var isOpen: Bool { presenter.isOpen }
     static var activeControllerForTesting: AISandboxSheet? { activeController }
     var hasActiveTransformSessionForTesting: Bool { hasActiveTransformSession }
-    var statusSymbolNameForTesting: String { isAIEnabled ? "checkmark.seal" : "exclamationmark.triangle.fill" }
+    var statusSymbolNameForTesting: String {
+        showsPreferencesWarning ? "exclamationmark.triangle.fill" : "checkmark.seal"
+    }
 
     static func present(
         from hostWindow: NSWindow?,
         initialText: String,
         readinessText: String,
         isAIEnabled: Bool = true,
+        aiAvailability: AIModelAvailability = .available,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
         clipboardWriter: @escaping (String) -> Bool = {
@@ -58,6 +61,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
             initialText: initialText,
             readinessText: readinessText,
             isAIEnabled: isAIEnabled,
+            aiAvailability: aiAvailability,
             loc: loc,
             checklistStore: checklistStore,
             clipboardWriter: clipboardWriter,
@@ -130,6 +134,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     private let initialText: String
     private let readinessText: String
     private let isAIEnabled: Bool
+    private let aiAvailability: AIModelAvailability
     private let loc: LocalizationManager
     private let checklistStore: OnboardingChecklistStore
     private let clipboardWriter: (String) -> Bool
@@ -137,6 +142,10 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     private let onOpenAIPreferences: (() -> Void)?
     private let onTransformCompleted: (() -> Void)?
     private let onRequestDismiss: ((() -> Void)?) -> Void
+
+    private var showsPreferencesWarning: Bool {
+        !isAIEnabled || aiAvailability != .available
+    }
 
     private let keyViewLoop = KeyViewLoopCoordinator()
     private var copyFeedbackResetWorkItem: DispatchWorkItem?
@@ -170,6 +179,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         initialText: String,
         readinessText: String,
         isAIEnabled: Bool = true,
+        aiAvailability: AIModelAvailability = .available,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
         clipboardWriter: @escaping (String) -> Bool = {
@@ -185,6 +195,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         self.initialText = initialText
         self.readinessText = readinessText
         self.isAIEnabled = isAIEnabled
+        self.aiAvailability = aiAvailability
         self.loc = loc
         self.checklistStore = checklistStore
         self.clipboardWriter = clipboardWriter
@@ -261,10 +272,10 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
 
         let statusIcon = NSImageView(
             image: DevTypeTheme.tintedSymbol(
-                isAIEnabled ? "checkmark.seal" : "exclamationmark.triangle.fill",
+                showsPreferencesWarning ? "exclamationmark.triangle.fill" : "checkmark.seal",
                 size: 13,
                 weight: .medium,
-                color: isAIEnabled ? DevTypeTheme.accent : DevTypeTheme.statusOrange
+                color: showsPreferencesWarning ? DevTypeTheme.statusOrange : DevTypeTheme.accent
             ) ?? NSImage()
         )
         statusIcon.translatesAutoresizingMaskIntoConstraints = false
@@ -295,7 +306,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         )
         openPreferencesButton.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.openPreferences")
         openPreferencesButton.controlSize = .small
-        openPreferencesButton.isHidden = isAIEnabled
+        openPreferencesButton.isHidden = !showsPreferencesWarning
         openPreferencesButton.setContentHuggingPriority(.required, for: .horizontal)
         openPreferencesButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -450,7 +461,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         let hasText = !editorTextView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         tryTransformButton?.isEnabled = isAIEnabled && hasText
         copyButton?.isEnabled = hasText
-        openPreferencesButton?.isHidden = isAIEnabled
+        openPreferencesButton?.isHidden = !showsPreferencesWarning
         keyViewLoop.apply(
             to: view.window as? FormKeyablePanel,
             preferredInitialFirstResponder: editorTextView

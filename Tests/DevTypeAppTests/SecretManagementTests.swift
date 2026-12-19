@@ -962,6 +962,110 @@ final class SecretManagementTests: XCTestCase {
         )
     }
 
+    func testReopeningConfiguredVaultWithHighlightSetupClearsHighlightAndHidesSetupBanner() throws {
+        let suite = "SecretManagementTests.reopenConfigured.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: SecretPreferences.requireBiometryKey)
+
+        let center = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
+        checklistStore.markSecretVaultConfigured()
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let store = try store(secrets: [SecretModel(title: "Saved Token")])
+
+        let manager = SecretManagerViewController(
+            store: store,
+            checklistStore: checklistStore,
+            biometricGate: gate,
+            defaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            highlightSetup: true,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 740, height: 500),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = manager
+        _ = manager.view
+        manager.viewDidAppear()
+
+        XCTAssertFalse(manager.isSetupBannerVisibleForTesting)
+        XCTAssertFalse(manager.isHighlightSetupForTesting)
+        XCTAssertTrue(window.firstResponder === manager.tableViewForTesting)
+
+        manager.setHighlightSetup(true)
+        XCTAssertFalse(manager.isSetupBannerVisibleForTesting)
+        XCTAssertFalse(manager.isHighlightSetupForTesting)
+    }
+
+    func testEmptyVaultViewDidAppearFocusesActiveSetupButtonInsteadOfEmptyTable() throws {
+        let suite = "SecretManagementTests.emptyVaultFocus.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: SecretPreferences.requireBiometryKey)
+
+        let center = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+
+        let managerOff = SecretManagerViewController(
+            store: try store(),
+            checklistStore: checklistStore,
+            biometricGate: gate,
+            defaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            highlightSetup: true,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        let windowOff = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 740, height: 500),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        windowOff.contentViewController = managerOff
+        _ = managerOff.view
+        managerOff.viewDidAppear()
+
+        XCTAssertTrue(managerOff.isSetupBannerVisibleForTesting)
+        XCTAssertTrue(windowOff.firstResponder === managerOff.enableProtectionButtonForTesting)
+
+        defaults.set(true, forKey: SecretPreferences.requireBiometryKey)
+        let managerProtectionDone = SecretManagerViewController(
+            store: try store(),
+            checklistStore: checklistStore,
+            biometricGate: gate,
+            defaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            highlightSetup: true,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        let windowProtectionDone = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 740, height: 500),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        windowProtectionDone.contentViewController = managerProtectionDone
+        _ = managerProtectionDone.view
+        managerProtectionDone.viewDidAppear()
+
+        XCTAssertTrue(managerProtectionDone.isSetupBannerVisibleForTesting)
+        XCTAssertTrue(windowProtectionDone.firstResponder === managerProtectionDone.bannerAddSecretButtonForTesting)
+    }
+
     func testUnavailableBiometryCompletesMilestoneAndHidesBannerOnceSecretExists() throws {
         let suite = "SecretManagementTests.unavailable.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

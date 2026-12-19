@@ -411,6 +411,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var isCountdownTimerActiveForTesting: Bool { countdownTimer != nil }
     var isClearClipboardButtonVisibleForTesting: Bool { !clearClipboardButton.isHidden }
     var isSetupBannerVisibleForTesting: Bool { !setupBanner.isHidden }
+    var isHighlightSetupForTesting: Bool { highlightSetup }
     var isProtectionPopoverShownForTesting: Bool { protectionPopoverPresenter.isShown }
     var protectionPopoverControllerForTesting: SecretProtectionPopoverController? {
         activeProtectionPopoverController
@@ -509,7 +510,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             accessibilityCoordinator: self.vaultAccessibilityCoordinator
         )
         self.clock = clock
-        self.highlightSetup = highlightSetup
+        self.highlightSetup = highlightSetup && !checklistStore.isSecretVaultConfigured
         self.onCopy = onCopy
         self.onRepair = onRepair
         self.onOpenPreferences = onOpenPreferences
@@ -916,6 +917,16 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         refreshClipboardAction()
         refreshVaultHealthBanner()
         refreshVaultSyncStatus()
+        if !setupBanner.isHidden && secrets.isEmpty {
+            if !enableProtectionButton.isHidden && enableProtectionButton.isEnabled {
+                view.window?.makeFirstResponder(enableProtectionButton)
+                return
+            }
+            if !bannerAddSecretButton.isHidden && bannerAddSecretButton.isEnabled {
+                view.window?.makeFirstResponder(bannerAddSecretButton)
+                return
+            }
+        }
         // The list is what this window is for; typing should filter, but arrowing should work
         // without a click first.
         view.window?.makeFirstResponder(table)
@@ -948,7 +959,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     func setHighlightSetup(_ highlight: Bool) {
-        highlightSetup = highlight
+        highlightSetup = highlight && !checklistStore.isSecretVaultConfigured
         if isViewLoaded {
             refreshSetupBanner()
         }
@@ -1054,6 +1065,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     func refreshSetupBanner(hasSecrets overrideHasSecrets: Bool? = nil) {
+        if checklistStore.isSecretVaultConfigured {
+            highlightSetup = false
+        }
         // One banner slot above the search field: vault health / recovery outranks setup.
         let shouldShow = (!checklistStore.isSecretVaultConfigured || highlightSetup) && vaultBanner.isHidden && keyEpochBanner.isHidden
         setupBanner.isHidden = !shouldShow
@@ -1120,7 +1134,6 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     private func reconcileSecretVaultMilestone(hasSecrets: Bool) {
-        let wasConfigured = checklistStore.isSecretVaultConfigured
         let availability = biometricGate.availability()
         let requireBiometry = SecretPreferences.requireBiometry(
             defaults: defaults,
@@ -1132,9 +1145,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             requireBiometry: requireBiometry
         ) {
             checklistStore.markSecretVaultConfigured()
-            if !wasConfigured {
-                highlightSetup = false
-            }
+        }
+        if checklistStore.isSecretVaultConfigured {
+            highlightSetup = false
         }
     }
 

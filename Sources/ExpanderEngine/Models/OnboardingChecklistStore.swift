@@ -84,8 +84,20 @@ public final class OnboardingChecklistStore {
         return count
     }
 
+    public var isAllCompleted: Bool {
+        completedCount >= Self.totalMilestoneCount
+    }
+
     public var shouldShowChecklist: Bool {
         !isDismissed
+    }
+
+    public var shouldCollapseCompletedChecklist: Bool {
+        shouldShowChecklist && isAllCompleted
+    }
+
+    public func shouldShowChecklistRows(expandedWhenCompleted: Bool = false) -> Bool {
+        shouldShowChecklist && (!isAllCompleted || expandedWhenCompleted)
     }
 
     public func markLiveExpansionCompleted(inSetup: Bool = false) {

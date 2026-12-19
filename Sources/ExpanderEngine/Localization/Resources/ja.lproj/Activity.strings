@@ -212,6 +212,9 @@
 "home.checklist.title" = "はじめに";
 "home.checklist.progress" = "%d / %d 完了";
 "home.checklist.dismiss" = "閉じる";
+"home.checklist.completedSummary" = "はじめにのステップがすべて完了しました。";
+"home.checklist.action.showSteps" = "ステップを表示";
+"home.checklist.action.hideSteps" = "ステップを隠す";
 "home.checklist.step.expand" = "ライブ展開を試す";
 "home.checklist.completedInSetup" = "（セットアップで完了）";
 "home.checklist.action.tryNow" = "今すぐ試す";

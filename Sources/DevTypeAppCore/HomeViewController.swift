@@ -99,6 +99,7 @@ final class HomeViewController: NSViewController {
     private var scratchTextObserver: NSObjectProtocol?
     private var checklistObserver: NSObjectProtocol?
     private var isRefreshingChecklist = false
+    private var isShowingCompletedChecklistSteps = false
     private var liveStatusRefreshScheduled = false
     /// Counting seam for tests verifying live-status coalescing and hidden-view skipping.
     private(set) var refreshCount = 0
@@ -986,6 +987,15 @@ final class HomeViewController: NSViewController {
         DevTypeAccessibility.announce(loc.s("home.checklist.dismiss"))
     }
 
+    @objc private func toggleCompletedChecklistStepsTapped() {
+        isShowingCompletedChecklistSteps.toggle()
+        refreshChecklist()
+        let announcement = isShowingCompletedChecklistSteps
+            ? loc.s("home.checklist.action.showSteps")
+            : loc.s("home.checklist.action.hideSteps")
+        DevTypeAccessibility.announce(announcement)
+    }
+
     @objc private func focusScratchpadMilestoneTapped() {
         if isLiveExpansionReady {
             view.window?.makeFirstResponder(scratchField)
@@ -1030,6 +1040,10 @@ final class HomeViewController: NSViewController {
     }
 
     @objc private func tryAISandboxTapped() {
+        guard aiEnabledProvider() else {
+            openAIPreferences()
+            return
+        }
         let scratchTrimmed = scratchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let initialText = (isLiveExpansionReady && !scratchTrimmed.isEmpty)
             ? scratchField.stringValue
@@ -1039,7 +1053,8 @@ final class HomeViewController: NSViewController {
             from: view.window,
             initialText: initialText,
             readinessText: aiReadinessSubtitle(),
-            isAIEnabled: aiEnabledProvider(),
+            isAIEnabled: true,
+            aiAvailability: aiAvailabilityProvider(),
             loc: loc,
             checklistStore: checklistStore,
             launchTransform: launchAISandbox,
@@ -1055,7 +1070,11 @@ final class HomeViewController: NSViewController {
     }
 
     @objc private func openSecretVaultMilestoneTapped() {
-        openSecretManagerForSetup()
+        if checklistStore.isSecretVaultConfigured {
+            openSecretManager()
+        } else {
+            openSecretManagerForSetup()
+        }
     }
 
     private func showStarterChipFeedback(
@@ -1382,10 +1401,34 @@ final class HomeViewController: NSViewController {
         let total = OnboardingChecklistStore.totalMilestoneCount
         checklistProgressPill.update(
             text: loc.s("home.checklist.progress", completed, total),
-            tint: completed >= total ? DevTypeTheme.statusGreen : DevTypeTheme.accent
+            tint: checklistStore.isAllCompleted ? DevTypeTheme.statusGreen : DevTypeTheme.accent
         )
 
+        if !checklistStore.isAllCompleted {
+            isShowingCompletedChecklistSteps = false
+        }
+
         checklistRowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+
+        let isCollapsedSummary = checklistStore.shouldCollapseCompletedChecklist
+        if isCollapsedSummary {
+            let summaryRow = makeCompletedChecklistSummaryRow(isExpanded: isShowingCompletedChecklistSteps)
+            checklistRowsStack.addArrangedSubview(summaryRow)
+            summaryRow.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor).isActive = true
+        }
+
+        guard checklistStore.shouldShowChecklistRows(expandedWhenCompleted: isShowingCompletedChecklistSteps) else {
+            onViewHierarchyDidChange?()
+            return
+        }
+
+        if isCollapsedSummary {
+            let divider = HairlineView()
+            checklistRowsStack.addArrangedSubview(divider)
+            NSLayoutConstraint.activate([
+                divider.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor)
+            ])
+        }
 
         let expansionDone = checklistStore.isLiveExpansionCompleted
         let expansionSubtitle = (expansionDone && checklistStore.isLiveExpansionCompletedInSetup)
@@ -1452,9 +1495,9 @@ final class HomeViewController: NSViewController {
             actionBadgeTint: aiEnabled ? DevTypeTheme.textSecondary : DevTypeTheme.accent,
             actionBadgeStyle: .caption,
             actionBadgeWeight: aiEnabled ? .medium : .semibold,
-            rowAction: (!aiDone && !aiEnabled)
-                ? #selector(openAIPreferencesTapped)
-                : #selector(tryAISandboxTapped)
+            rowAction: aiEnabled
+                ? #selector(tryAISandboxTapped)
+                : #selector(openAIPreferencesTapped)
         )
         aiRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
 
@@ -1468,7 +1511,9 @@ final class HomeViewController: NSViewController {
             actionBadgeTint: DevTypeTheme.accent,
             actionBadgeStyle: .caption,
             actionBadgeWeight: .semibold,
-            rowAction: #selector(openSecretVaultMilestoneTapped)
+            rowAction: vaultDone
+                ? #selector(openSecretVaultTapped)
+                : #selector(openSecretVaultMilestoneTapped)
         )
         vaultRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.secretVault")
 
@@ -1485,6 +1530,63 @@ final class HomeViewController: NSViewController {
             row.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor).isActive = true
         }
         onViewHierarchyDidChange?()
+    }
+
+    private func makeCompletedChecklistSummaryRow(isExpanded: Bool) -> NSView {
+        let icon = NSImageView(
+            image: DevTypeTheme.tintedSymbol(
+                "checkmark.circle.fill",
+                size: 14,
+                weight: .semibold,
+                color: DevTypeTheme.statusGreen
+            ) ?? NSImage()
+        )
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.imageScaling = .scaleProportionallyDown
+        icon.dtSetAccessibilityElement(false)
+
+        let summaryLabel = DevTypeTheme.makeLabel(
+            loc.s("home.checklist.completedSummary"),
+            style: .callout,
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
+        )
+        summaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let toggleTitle = loc.s(
+            isExpanded ? "home.checklist.action.hideSteps" : "home.checklist.action.showSteps"
+        )
+        let toggleButton = DevTypeTheme.makeButton(
+            title: toggleTitle,
+            target: self,
+            action: #selector(toggleCompletedChecklistStepsTapped),
+            style: .caption,
+            weight: .medium
+        )
+        toggleButton.isBordered = false
+        toggleButton.contentTintColor = DevTypeTheme.accent
+        toggleButton.translatesAutoresizingMaskIntoConstraints = false
+        toggleButton.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.toggleCompletedSteps")
+        toggleButton.setAccessibilityRole(.button)
+        toggleButton.setAccessibilityLabel(toggleTitle)
+        toggleButton.setContentHuggingPriority(.required, for: .horizontal)
+        toggleButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let row = NSStackView(views: [icon, summaryLabel, spacer, toggleButton])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        row.edgeInsets = NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 16),
+            icon.heightAnchor.constraint(equalToConstant: 16)
+        ])
+        return row
     }
 
     private func aiReadinessSubtitle() -> String {
