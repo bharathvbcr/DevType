@@ -920,7 +920,7 @@ final class UnifiedImportersTests: XCTestCase {
         try Data("""
         {
           "alfredsnippet": {
-            "snippet": "No keyword here",
+            "snippet": "",
             "uid": "nk1",
             "name": "Missing Keyword",
             "keyword": "   "
