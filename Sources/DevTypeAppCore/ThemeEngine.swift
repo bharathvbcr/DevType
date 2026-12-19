@@ -458,10 +458,10 @@ class ThemedTextField: NSTextField, ThemeReactive {
 
 // MARK: - Theme-Aware Text View
 
-/// `NSTextView` bound to a semantic `DevTypeTextStyle`, weight, and `DevTypeFontFamily`
+/// `FormMultilineTextView` bound to a semantic `DevTypeTextStyle`, weight, and `DevTypeFontFamily`
 /// that rescales its font live whenever `ThemeEngine` publishes a new `ThemeSnapshot`
 /// without recording undo actions or clearing temporary layout-manager attributes.
-class ThemedTextView: NSTextView, ThemeReactive {
+class ThemedTextView: FormMultilineTextView, ThemeReactive {
     private var textStyle: DevTypeTextStyle = .body
     private var fontWeight: NSFont.Weight = .regular
     private var fontFamily: DevTypeFontFamily = .system

@@ -968,10 +968,14 @@ extension SnippetManagerViewController {
     @discardableResult
     func flushPendingInspectorEditIfValid() -> Bool {
         guard inspectorController.hasUnsavedChanges else { return true }
-        guard let (original, updated) = inspectorController.pendingValidCommit() else {
+        guard let commit = inspectorController.pendingValidCommit() else {
             return false
         }
-        commitInlineInspectorEdit(original: original, updated: updated)
+        commitInlineInspectorEdit(
+            original: commit.original,
+            updated: commit.updated,
+            pendingRTFDDocument: commit.pendingRTFDDocument
+        )
         return true
     }
 

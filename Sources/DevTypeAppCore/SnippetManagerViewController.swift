@@ -72,6 +72,9 @@ final class SnippetManagerViewController:
     /// duplication is rejected, refused or fails. Without it, compensation would look for the
     /// staged name in the process-global attachment directory the override deliberately avoids.
     var deleteStagedImageOverride: ((String) -> Bool)?
+    /// Test seam for injecting deterministic `SnippetEditResourceAccess` into inline inspector
+    /// RTFD transactions without touching process-global storage. Production leaves this nil.
+    var inlineEditResourcesOverride: SnippetEditResourceAccess?
     /// Test seam for intercepting `Add Subgroup` (`⇧⌘N`) without presenting a modal sheet.
     var presentAddSubgroupOverrideForTesting: ((UUID) -> Void)?
     /// Test seam for intercepting `Move to Group` (`⌃⌘M`) menu pop-up without blocking the run loop.
@@ -610,8 +613,12 @@ final class SnippetManagerViewController:
         mainView.addSubview(inspectorCard)
 
         inspectorController.groupsProvider = { [weak self] in self?.groups ?? [] }
-        inspectorController.onRequestSave = { [weak self] original, updated, done in
-            self?.commitInlineInspectorEdit(original: original, updated: updated) { _ in
+        inspectorController.onRequestSave = { [weak self] commit, done in
+            self?.commitInlineInspectorEdit(
+                original: commit.original,
+                updated: commit.updated,
+                pendingRTFDDocument: commit.pendingRTFDDocument
+            ) { _ in
                 done?()
             }
         }
