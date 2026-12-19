@@ -600,3 +600,15 @@
 "prefs.general.deliveryRules.forcePlainText.on" = "プレーンテキストを強制";
 "prefs.general.deliveryRules.inheritForcePlainText" = "デフォルトを使用";
 "prefs.general.deliveryRules.forcePlainText.help" = "Markdown 書式付きスニペットを RTF や HTML のクリップボード書式なしでプレーンテキストとして展開し、アクセシビリティや Unicode 入力による配信を可能にします。";
+"prefs.general.deliveryRules.keystrokeDelay" = "キー入力間隔 (ms)";
+"prefs.general.deliveryRules.backspaceDelay" = "Backspace 間隔 (ms)";
+"prefs.general.deliveryRules.appKeystrokeDelay" = "アプリのキー入力間隔（ミリ秒）";
+"prefs.general.deliveryRules.appBackspaceDelay" = "アプリの Backspace 間隔（ミリ秒）";
+"prefs.general.deliveryRules.keystrokeDelay.help" = "このアプリで Unicode キー入力を行う際の間隔（0〜50 ms）。空欄にすると組み込みプリセットまたは 0 ms を使用します。リモートプリセットを無効にするには 0 を入力します。";
+"prefs.general.deliveryRules.backspaceDelay.help" = "このアプリでトリガー消去の Backspace を行う際の間隔（0〜50 ms）。空欄にすると組み込みプリセットまたは 0 ms を使用します。リモートプリセットを無効にするには 0 を入力します。";
+"prefs.general.deliveryRules.delayDefaultPlaceholder" = "自動 (0–50)";
+"prefs.general.deliveryRules.delayPresetPlaceholder" = "プリセット (%d)";
+"prefs.general.deliveryRules.keystrokeDelayValue" = "キー %d ms";
+"prefs.general.deliveryRules.backspaceDelayValue" = "Backspace %d ms";
+"prefs.general.deliveryRules.error.invalidKeystrokeDelay" = "キー入力間隔には 0〜50 ms の整数を入力するか、自動にする場合は空欄にしてください。";
+"prefs.general.deliveryRules.error.invalidBackspaceDelay" = "Backspace 間隔には 0〜50 ms の整数を入力するか、自動にする場合は空欄にしてください。";
