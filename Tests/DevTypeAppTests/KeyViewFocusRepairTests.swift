@@ -384,7 +384,7 @@ final class KeyViewFocusRepairTests: XCTestCase {
         let defaults = try makeDefaults()
         let stubAuth = StubAuthenticator(availability: .biometry("Touch ID"))
         let gate = BiometricGate(authenticator: stubAuth, defaults: defaults)
-        var pendingCompletion: ((Bool) -> Void)?
+        var pendingCompletion: ((SecretPreferences.BiometryChangeResult) -> Void)?
         let coordinator = SecretVaultOperationCoordinator(
             store: store,
             biometricGate: gate,
@@ -428,7 +428,7 @@ final class KeyViewFocusRepairTests: XCTestCase {
             controller.keyViewLoopCoordinator.activeViews.contains(where: { $0 === focused })
         )
 
-        pendingCompletion?(true)
+        pendingCompletion?(SecretPreferences.BiometryChangeResult(inForce: true, outcome: .authorized))
     }
 
     // MARK: - Surface 3: AIPreviewPanel
