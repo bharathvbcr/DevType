@@ -366,4 +366,66 @@ final class SourceAppDeliveryTests: XCTestCase {
         XCTAssertEqual(h.deliveries, 0)
         XCTAssertEqual(h.causes, [.replacedByAnotherApp])
     }
+
+    func testExpandFromSearchSecretToleratesInitialThirdAppAndAbortsOnFourthApp() {
+        let secret = SecretModel(title: "Deploy token").snippetAdapter
+
+        // 1. Tolerates the dismissing authentication agent (initial third-app PID 30) until source app 20 returns.
+        let deliverDelegate = AppDelegate()
+        let deliverHarness = Harness()
+        deliverHarness.frontmost = 30
+        var observedAllowInitialThirdApp: Bool?
+        deliverDelegate.secretAccessCoordinator = SecretAccessCoordinator(
+            gate: BiometricGate(
+                authenticator: StubBiometricAuthenticator(
+                    availability: .biometry("Touch ID"),
+                    outcomes: [.authorized]
+                )
+            ),
+            resolver: { _, _, _, _, _, completion in
+                completion(.success(.secret("s3cr3t")))
+            }
+        )
+        deliverDelegate.searchExpansionDeliveryPerformer = { _, allowInitialThirdApp, _, _ in
+            observedAllowInitialThirdApp = allowInitialThirdApp
+            deliverHarness.start(allowInitialThirdApp: allowInitialThirdApp)
+        }
+
+        deliverDelegate.expandFromSearch(secret, sourceApp: nil)
+        XCTAssertEqual(observedAllowInitialThirdApp, true)
+        XCTAssertEqual(deliverHarness.activations, 1)
+        XCTAssertEqual(deliverHarness.failures, 0)
+        XCTAssertEqual(deliverHarness.deliveries, 0)
+        XCTAssertEqual(deliverHarness.pending.count, 1)
+
+        deliverHarness.frontmost = 20
+        deliverHarness.drain()
+        XCTAssertEqual(deliverHarness.deliveries, 1)
+        XCTAssertEqual(deliverHarness.failures, 0)
+
+        // 2. Switching to a different app (PID 40) mid-activation still aborts with .replacedByAnotherApp.
+        let abortDelegate = AppDelegate()
+        let abortHarness = Harness()
+        abortHarness.frontmost = 30
+        abortDelegate.secretAccessCoordinator = SecretAccessCoordinator(
+            gate: BiometricGate(
+                authenticator: StubBiometricAuthenticator(
+                    availability: .biometry("Touch ID"),
+                    outcomes: [.authorized]
+                )
+            ),
+            resolver: { _, _, _, _, _, completion in
+                completion(.success(.secret("s3cr3t")))
+            }
+        )
+        abortDelegate.searchExpansionDeliveryPerformer = { _, allowInitialThirdApp, _, _ in
+            abortHarness.start(allowInitialThirdApp: allowInitialThirdApp)
+        }
+
+        abortDelegate.expandFromSearch(secret, sourceApp: nil)
+        abortHarness.frontmost = 40
+        abortHarness.drain()
+        XCTAssertEqual(abortHarness.deliveries, 0)
+        XCTAssertEqual(abortHarness.causes, [.replacedByAnotherApp])
+    }
 }

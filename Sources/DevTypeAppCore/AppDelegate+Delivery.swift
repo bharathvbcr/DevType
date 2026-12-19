@@ -141,7 +141,8 @@ extension AppDelegate {
                             fillFields: [],
                             needsFillIn: false
                         ),
-                        sourceApp: sourceApp
+                        sourceApp: sourceApp,
+                        allowInitialThirdApp: true
                     )
                 case .success(.plainText):
                     // Only reachable under `snippet.isSecret`: a resolver that hands back plain
@@ -404,13 +405,13 @@ extension AppDelegate {
         if !authorizeSearchExpansionDelivery(for: snippet, sourceApp: sourceApp) {
             return
         }
-        SourceAppDelivery.perform(
-            sourceApp: sourceApp,
-            allowInitialThirdApp: allowInitialThirdApp,
-            onUnavailable: { [self] cause in
+        searchExpansionDeliveryPerformer(
+            sourceApp,
+            allowInitialThirdApp,
+            { [self] cause in
                 reportDeliveryTargetUnavailable(cause, path: "searchExpansionDelivery")
             },
-            operation: { [self] shouldContinue in
+            { [self] shouldContinue in
                 let snapshot = PermissionCoordinator.shared.cachedSnapshot
                 let needsCursor = InjectionPlanner.needsCursorHID(
                     cursorOffset: resolved.cursorOffset,

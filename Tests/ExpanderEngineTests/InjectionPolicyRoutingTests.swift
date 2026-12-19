@@ -518,4 +518,275 @@ final class InjectionPolicyRoutingTests: XCTestCase {
         XCTAssertNotNil(harness.board.data(forType: .rtf))
         XCTAssertNotNil(harness.board.data(forType: .html))
     }
+
+    func testSecureClipboardPasteRoutesSwallowsSyntheticPasteAppsAndUnicodePolicyViaUnicode() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let customUnicodeBundle = "com.example.UnicodeEditor"
+        store.setPolicy(AppInjectionPolicy(backend: .unicode), for: customUnicodeBundle)
+
+        let unicodeBundles = [
+            "com.todesktop.230313mzl4w4u92",
+            "com.microsoft.VSCode",
+            "com.visualstudio.code.oss",
+            customUnicodeBundle
+        ]
+
+        for bundleID in unicodeBundles {
+            let harness = try InjectionHarness(policyStore: store)
+            harness.frontmostBundleID = bundleID
+            harness.landUnicodeKeys = true
+            harness.seed("")
+            harness.seedUserClipboard("keep-me")
+
+            let snippet = SnippetModel(
+                title: "IDE Insert",
+                triggerKeyword: "",
+                replacementText: "hello IDE"
+            )
+            var outcome: PermissionCoordinator.InjectOutcome?
+            var finished = false
+            harness.pipeline.injectSecureClipboardPasteOnMain(
+                snippet: snippet,
+                clipboardOverride: nil,
+                swallowed: .notSwallowed,
+                preResolvedText: "hello IDE",
+                trailingKeys: [],
+                snippetLookup: nil,
+                focus: .resolved(harness.field),
+                replacesSelection: false,
+                shouldContinue: { true },
+                operationIsCurrent: { true },
+                completion: { outcome = $0; finished = true }
+            )
+            harness.pump(in: self, timeout: 10, "secure unicode paste for \(bundleID)") { finished }
+
+            XCTAssertEqual(outcome, .postedUnverified, "bundle \(bundleID)")
+            XCTAssertEqual(harness.chords, 0, "bundle \(bundleID) must use Unicode instead of ⌘V")
+            XCTAssertEqual(harness.page.value(of: harness.field), "hello IDE", "bundle \(bundleID)")
+            XCTAssertEqual(harness.board.string(forType: .string), "keep-me", "bundle \(bundleID)")
+        }
+    }
+
+    func testSecureClipboardPasteFallsBackToClipboardWhenUnicodePostingFails() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let harness = try InjectionHarness(policyStore: store)
+        harness.frontmostBundleID = "com.todesktop.230313mzl4w4u92"
+        harness.landUnicodeKeys = true
+        harness.failTheNextPost = true
+        harness.seed("")
+        harness.seedUserClipboard("keep-me")
+
+        let snippet = SnippetModel(
+            title: "Fallback Insert",
+            triggerKeyword: "",
+            replacementText: "fallback text"
+        )
+        var outcome: PermissionCoordinator.InjectOutcome?
+        var finished = false
+        harness.pipeline.injectSecureClipboardPasteOnMain(
+            snippet: snippet,
+            clipboardOverride: nil,
+            swallowed: .notSwallowed,
+            preResolvedText: "fallback text",
+            trailingKeys: [],
+            snippetLookup: nil,
+            focus: .resolved(harness.field),
+            replacesSelection: false,
+            shouldContinue: { true },
+            operationIsCurrent: { true },
+            completion: { outcome = $0; finished = true }
+        )
+        harness.pump(in: self, timeout: 10, "secure unicode failure fallback") { finished }
+
+        XCTAssertEqual(outcome, .postedUnverified)
+        XCTAssertEqual(harness.chords, 1, "when Unicode posting fails, secure delivery must fall back to clipboard")
+        XCTAssertEqual(harness.page.value(of: harness.field), "fallback text")
+    }
+
+    func testSecureClipboardPasteKeepsClipboardUnderSecureInputAndForRichContent() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Secure Input active: must keep clipboard paste and skip cursor arrows even in Cursor.
+        let secureHarness = try InjectionHarness(secureInput: true, policyStore: store)
+        secureHarness.frontmostBundleID = "com.todesktop.230313mzl4w4u92"
+        secureHarness.landUnicodeKeys = true
+        secureHarness.seed("")
+        secureHarness.seedUserClipboard("keep-me")
+
+        let secretSnippet = SnippetModel(
+            title: "Secret",
+            triggerKeyword: "",
+            replacementText: "s3cr3t"
+        )
+        var secureDone = false
+        secureHarness.pipeline.injectSecureClipboardPasteOnMain(
+            snippet: secretSnippet,
+            clipboardOverride: nil,
+            swallowed: .notSwallowed,
+            preResolvedText: "s3cr3t",
+            preResolvedCursorOffset: 2,
+            trailingKeys: [],
+            snippetLookup: nil,
+            focus: .resolved(secureHarness.field),
+            replacesSelection: false,
+            shouldContinue: { true },
+            operationIsCurrent: { true },
+            completion: { _ in secureDone = true }
+        )
+        secureHarness.pump(in: self, timeout: 10, "secure input clipboard paste") { secureDone }
+
+        XCTAssertEqual(secureHarness.chords, 1, "Secure Input must keep clipboard paste active")
+        XCTAssertEqual(secureHarness.page.value(of: secureHarness.field), "s3cr3t")
+        XCTAssertTrue(
+            secureHarness.log.filter { $0 == .key(kVK_LeftArrow) }.isEmpty,
+            "Secure Input must not post cursor arrows"
+        )
+
+        // 2. Non-empty richRepresentations: must keep clipboard paste even in Cursor.
+        let richHarness = try InjectionHarness(policyStore: store)
+        richHarness.frontmostBundleID = "com.todesktop.230313mzl4w4u92"
+        richHarness.landUnicodeKeys = true
+        richHarness.seed("")
+        richHarness.seedUserClipboard("keep-me")
+
+        let richSnippet = SnippetModel(
+            title: "Rich Markdown",
+            triggerKeyword: "",
+            replacementText: "**Hello** World",
+            isPlainText: false,
+            contentFormat: .markdown
+        )
+        var richDone = false
+        richHarness.pipeline.injectSecureClipboardPasteOnMain(
+            snippet: richSnippet,
+            clipboardOverride: nil,
+            swallowed: .notSwallowed,
+            preResolvedText: nil,
+            trailingKeys: [],
+            snippetLookup: nil,
+            focus: .resolved(richHarness.field),
+            replacesSelection: false,
+            shouldContinue: { true },
+            operationIsCurrent: { true },
+            completion: { _ in richDone = true }
+        )
+        richHarness.pump(in: self, timeout: 10, "rich markdown secure clipboard paste") { richDone }
+
+        XCTAssertEqual(richHarness.chords, 1, "non-empty richRepresentations must stay on clipboard paste")
+        XCTAssertNotNil(richHarness.board.data(forType: .rtf))
+        XCTAssertNotNil(richHarness.board.data(forType: .html))
+    }
+
+    func testSecureDeliveryHonorsPreResolvedCursorOffsetOnUnicodeAndClipboardPaths() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let snippet = SnippetModel(
+            title: "Cursor Snippet",
+            triggerKeyword: "",
+            replacementText: "Hello {{cursor}}World"
+        )
+
+        // 1. Unicode secure-delivery path via inject() -> injectOnMain -> injectSecureClipboardPasteOnMain.
+        let unicodeHarness = try InjectionHarness(policyStore: store)
+        unicodeHarness.frontmostBundleID = "com.todesktop.230313mzl4w4u92"
+        unicodeHarness.landUnicodeKeys = true
+        unicodeHarness.seed("")
+        unicodeHarness.seedUserClipboard("keep-me")
+
+        var unicodeDone = false
+        unicodeHarness.pipeline.inject(
+            snippet: snippet,
+            triggerLength: 0,
+            swallowed: .notSwallowed,
+            erasePlan: .empty,
+            preResolvedText: "Hello World",
+            preResolvedCursorOffset: 6,
+            trailingKeys: ["tab"],
+            secureClipboardPaste: true,
+            targetFocus: .resolved(unicodeHarness.field),
+            completion: { _ in unicodeDone = true }
+        )
+        unicodeHarness.pump(in: self, timeout: 10, "secure unicode cursor placement") { unicodeDone }
+
+        XCTAssertEqual(unicodeHarness.chords, 0)
+        XCTAssertEqual(unicodeHarness.page.value(of: unicodeHarness.field), "Hello World")
+        XCTAssertEqual(
+            unicodeHarness.log.filter { $0 == .key(kVK_LeftArrow) }.count,
+            5,
+            "Unicode secure delivery must move caret left past 'World'"
+        )
+        let unicodeLastArrow = try XCTUnwrap(unicodeHarness.log.lastIndex(of: .key(kVK_LeftArrow)))
+        let unicodeTab = try XCTUnwrap(unicodeHarness.log.firstIndex(of: .key(kVK_Tab)))
+        XCTAssertLessThan(unicodeLastArrow, unicodeTab, "cursor positioning must run before trailing keys")
+
+        // 2. Clipboard secure-delivery path with replacesSelection == false (.unavailable completion).
+        let clipboardHarness = try InjectionHarness(policyStore: store)
+        clipboardHarness.frontmostBundleID = "com.apple.TextEdit"
+        clipboardHarness.seed("")
+        clipboardHarness.seedUserClipboard("keep-me")
+
+        var clipboardDone = false
+        clipboardHarness.pipeline.inject(
+            snippet: snippet,
+            triggerLength: 0,
+            swallowed: .notSwallowed,
+            erasePlan: .empty,
+            preResolvedText: "Hello World",
+            preResolvedCursorOffset: 6,
+            secureClipboardPaste: true,
+            targetFocus: .resolved(clipboardHarness.field),
+            completion: { _ in clipboardDone = true }
+        )
+        clipboardHarness.pump(in: self, timeout: 10, "secure clipboard cursor placement") { clipboardDone }
+
+        XCTAssertEqual(clipboardHarness.chords, 1)
+        XCTAssertEqual(clipboardHarness.page.value(of: clipboardHarness.field), "Hello World")
+        XCTAssertEqual(
+            clipboardHarness.log.filter { $0 == .key(kVK_LeftArrow) }.count,
+            5,
+            "Clipboard secure delivery must move caret left past 'World'"
+        )
+
+        // 3. Clipboard secure-delivery path with replacesSelection == true (.delivered completion).
+        let replaceHarness = try InjectionHarness(policyStore: store)
+        replaceHarness.frontmostBundleID = "com.apple.TextEdit"
+        replaceHarness.seed("old", caret: 0, selection: 3)
+        replaceHarness.seedUserClipboard("keep-me")
+
+        var replaceOutcome: PermissionCoordinator.InjectOutcome?
+        var replaceDone = false
+        replaceHarness.pipeline.injectSecureClipboardPasteOnMain(
+            snippet: snippet,
+            clipboardOverride: nil,
+            swallowed: .notSwallowed,
+            preResolvedText: "Hello World",
+            preResolvedCursorOffset: 6,
+            trailingKeys: ["tab"],
+            snippetLookup: nil,
+            focus: .resolved(replaceHarness.field),
+            replacesSelection: true,
+            shouldContinue: { true },
+            operationIsCurrent: { true },
+            completion: { replaceOutcome = $0; replaceDone = true }
+        )
+        replaceHarness.pump(in: self, timeout: 10, "secure clipboard delivered cursor placement") { replaceDone }
+
+        XCTAssertEqual(replaceOutcome, .succeeded)
+        XCTAssertEqual(replaceHarness.chords, 1)
+        XCTAssertEqual(replaceHarness.page.value(of: replaceHarness.field), "Hello World")
+        XCTAssertEqual(
+            replaceHarness.log.filter { $0 == .key(kVK_LeftArrow) }.count,
+            5,
+            "Delivered clipboard secure delivery must move caret left past 'World'"
+        )
+        let replaceLastArrow = try XCTUnwrap(replaceHarness.log.lastIndex(of: .key(kVK_LeftArrow)))
+        let replaceTab = try XCTUnwrap(replaceHarness.log.firstIndex(of: .key(kVK_Tab)))
+        XCTAssertLessThan(replaceLastArrow, replaceTab, "cursor positioning must run before trailing keys")
+    }
 }

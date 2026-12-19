@@ -162,6 +162,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var frontmostPIDProvider: () -> pid_t? = {
         NSWorkspace.shared.frontmostApplication?.processIdentifier
     }
+    /// Delivery coordinator used by Inline Search expansions (injectable for tests).
+    var searchExpansionDeliveryPerformer: (
+        _ sourceApp: NSRunningApplication?,
+        _ allowInitialThirdApp: Bool,
+        _ onUnavailable: @escaping (SelectionReader.SourceUnavailability) -> Void,
+        _ operation: @escaping (@escaping @Sendable () -> Bool) -> Void
+    ) -> Void = { sourceApp, allowInitialThirdApp, onUnavailable, operation in
+        SourceAppDelivery.perform(
+            sourceApp: sourceApp,
+            allowInitialThirdApp: allowInitialThirdApp,
+            onUnavailable: onUnavailable,
+            operation: operation
+        )
+    }
     /// Single-flight: launch + CDHash callback must not open Setup twice.
     var onboardingPresentationInFlight = false
     /// Set when the user dismisses Setup without completing it (Skip, or closing the window).

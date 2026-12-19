@@ -1567,6 +1567,7 @@ public final class TextInjectionPipeline {
                 clipboardOverride: request.clipboardOverride,
                 swallowed: swallowed,
                 preResolvedText: request.preResolvedText,
+                preResolvedCursorOffset: request.preResolvedCursorOffset,
                 preResolvedLiteralRanges: request.preResolvedLiteralRanges,
                 preResolvedSegments: request.preResolvedSegments,
                 trailingKeys: request.trailingKeys,
@@ -3339,6 +3340,7 @@ public final class TextInjectionPipeline {
         clipboardOverride: String?,
         swallowed: SwallowedKey,
         preResolvedText: String?,
+        preResolvedCursorOffset: Int? = nil,
         preResolvedLiteralRanges: [NSRange] = [],
         preResolvedSegments: [ExpansionSegment]? = nil,
         trailingKeys: [String],
@@ -3368,11 +3370,13 @@ public final class TextInjectionPipeline {
         // counter or random value in an RTFD snippet is reserved once, not once per render.
         let operationContext = renderContext ?? MacroRenderContext(clipboardText: clipboardArg ?? "")
         let rawTextToInject: String
+        let rawCursorOffset: Int?
         let keysToPress: [String]
         let literalRanges: [NSRange]
         let rawSegments: [ExpansionSegment]
         if let preResolvedText {
             rawTextToInject = preResolvedText
+            rawCursorOffset = preResolvedCursorOffset
             keysToPress = trailingKeys
             literalRanges = preResolvedLiteralRanges
             if let preResolvedSegments {
@@ -3410,6 +3414,7 @@ public final class TextInjectionPipeline {
                 return
             }
             rawTextToInject = expanded.text
+            rawCursorOffset = expanded.cursorOffset
             keysToPress = expanded.trailingKeys
             literalRanges = expanded.literalRanges
             rawSegments = expanded.segments
@@ -3443,7 +3448,9 @@ public final class TextInjectionPipeline {
         let frontBundle = frontBundleID ?? "nil"
 
         let textToInject: String
+        let cursorOffset: Int?
         let richRepresentations: [(NSPasteboard.PasteboardType, Data)]
+        let resolvedPolicy = policyStore.resolvedPolicy(for: frontBundleID)
         if snippet.isRTFDFormatted {
             guard let attributed = richTextStore.loadAttributedString(path: snippet.rtfdPath) else {
                 refuseInject(
@@ -3486,15 +3493,18 @@ public final class TextInjectionPipeline {
                 return
             }
             textToInject = compiled.plainText
-            richRepresentations = policyStore.resolvedPolicy(for: frontBundleID).forcePlainText
+            cursorOffset = compiled.cursorOffset
+            richRepresentations = resolvedPolicy.forcePlainText
                 ? []
                 : compiled.richRepresentations
         } else if snippet.isMarkdownFormatted {
-            if policyStore.resolvedPolicy(for: frontBundleID).forcePlainText {
-                textToInject = MarkdownRichTextCompiler.compilePlainText(
+            if resolvedPolicy.forcePlainText {
+                let compiled = MarkdownRichTextCompiler.compilePlainTextWithOffsetMap(
                     rawTextToInject,
                     literalRanges: literalRanges
                 )
+                textToInject = compiled.plainText
+                cursorOffset = rawCursorOffset.map { compiled.projectCursorOffset($0) }
                 richRepresentations = []
             } else {
                 let compiled = MarkdownRichTextCompiler.compile(
@@ -3502,10 +3512,12 @@ public final class TextInjectionPipeline {
                     literalRanges: literalRanges
                 )
                 textToInject = compiled.plainText
+                cursorOffset = rawCursorOffset.map { compiled.projectCursorOffset($0) }
                 richRepresentations = compiled.richRepresentations
             }
         } else {
             textToInject = rawTextToInject
+            cursorOffset = rawCursorOffset
             richRepresentations = []
         }
         // #region agent log
@@ -3536,15 +3548,68 @@ public final class TextInjectionPipeline {
         // given is the field's own so the after-mutation gate treats a combo box as the unstable
         // node it is. Under Secure Input, or over a field that cannot be read, the call is the one
         // it always was: the fields that need this path are the ones AX cannot read.
+        var pasteText = textToInject
+        var typedUnicodePrefix = false
+        if !underSecureInput, richRepresentations.isEmpty {
+            let shellLike = environment.isFrontmostShellLikeContext(focus: focus)
+            let insertAction = InjectionPlanner.insertAfterErase(
+                bundleID: frontBundleID,
+                text: textToInject,
+                shellLike: shellLike,
+                isRichPaste: false,
+                policy: resolvedPolicy.backend
+            )
+            if insertAction == .unicode,
+               let events = HIDKeyPoster.unicodeInsertEvents(for: textToInject) {
+                let posted = hid.postUnicodeInsert(
+                    events,
+                    shouldContinue: shouldContinue
+                )
+                if posted == events.count, posted > 0 {
+                    positionCursorIfNeeded(
+                        text: textToInject,
+                        cursorOffset: cursorOffset,
+                        totalUTF16Length: textToInject.utf16.count,
+                        allowHID: true,
+                        focus: focus,
+                        shouldContinue: shouldContinue,
+                        completion: { _ in
+                            self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
+                            PermissionCoordinator.shared.recordInjectOutcome(
+                                .postedUnverified,
+                                refuseContext: nil,
+                                path: "unicodeInsert"
+                            )
+                            completion(.postedUnverified)
+                        }
+                    )
+                    return
+                }
+                if posted > 0 {
+                    guard let suffix = Self.unpostedUnicodeText(events, posted: posted) else {
+                        PermissionCoordinator.shared.recordInjectOutcome(
+                            .failedSilent,
+                            refuseContext: nil,
+                            path: "unicodeInsert"
+                        )
+                        completion(.failedSilent)
+                        return
+                    }
+                    pasteText = suffix
+                    typedUnicodePrefix = true
+                }
+            }
+        }
+
         let focusedRole = focus.element.flatMap { environment.focusedRole($0) }
-        let replaceBaseline = replacesSelection && !underSecureInput
+        let replaceBaseline = replacesSelection && !underSecureInput && !typedUnicodePrefix
             ? verifier.captureFocusedTextObservation(focus: focus).flatMap { observed in
                 observed.target != nil && observed.value != nil && observed.selectedRange != nil ? observed : nil
             }
             : nil
         clipboard.pasteViaClipboard(
-            text: textToInject,
-            expectedText: replaceBaseline == nil ? nil : textToInject,
+            text: pasteText,
+            expectedText: replaceBaseline == nil ? nil : pasteText,
             baseline: replaceBaseline,
             focus: focus,
             bundleID: frontBundleID,
@@ -3569,7 +3634,7 @@ public final class TextInjectionPipeline {
                 // lands nowhere has. Whether it did is a question for the field, not for this gate.
                 if let replaceBaseline, result != .notPosted, operationIsCurrent() {
                     self.witnessReplacement(
-                        payload: textToInject, baseline: replaceBaseline, role: focusedRole,
+                        payload: pasteText, baseline: replaceBaseline, role: focusedRole,
                         bundleID: frontBundleID, trailingKeys: keysToPress,
                         shouldContinue: shouldContinue, operationIsCurrent: operationIsCurrent,
                         completion: completion
@@ -3581,18 +3646,33 @@ public final class TextInjectionPipeline {
             }
             switch result {
             case .delivered:
-                self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
-                PermissionCoordinator.shared.recordInjectOutcome(
-                    .succeeded,
-                    refuseContext: nil,
-                    path: "secureClipboardPaste"
-                )
-                completion(.succeeded)
+                let finishDelivered = {
+                    self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
+                    PermissionCoordinator.shared.recordInjectOutcome(
+                        .succeeded,
+                        refuseContext: nil,
+                        path: "secureClipboardPaste"
+                    )
+                    completion(.succeeded)
+                }
+                if cursorOffset != nil, !underSecureInput {
+                    self.positionCursorIfNeeded(
+                        text: textToInject,
+                        cursorOffset: cursorOffset,
+                        totalUTF16Length: textToInject.utf16.count,
+                        allowHID: true,
+                        focus: focus,
+                        shouldContinue: shouldContinue,
+                        completion: { _ in finishDelivered() }
+                    )
+                } else {
+                    finishDelivered()
+                }
 
             case .unavailable:
                 if let replaceBaseline {
                     self.witnessReplacement(
-                        payload: textToInject, baseline: replaceBaseline, role: focusedRole,
+                        payload: pasteText, baseline: replaceBaseline, role: focusedRole,
                         bundleID: frontBundleID, trailingKeys: keysToPress,
                         shouldContinue: shouldContinue, operationIsCurrent: operationIsCurrent,
                         completion: completion
@@ -3601,12 +3681,27 @@ public final class TextInjectionPipeline {
                 }
                 // Cmd+V posted; password fields usually cannot confirm via AX.
                 if underSecureInput { self.notifySecureClipboardManualPaste() }
-                PermissionCoordinator.shared.recordInjectOutcome(
-                    .postedUnverified,
-                    refuseContext: nil,
-                    path: "secureClipboardPaste"
-                )
-                completion(.postedUnverified)
+                let finishUnverified = {
+                    PermissionCoordinator.shared.recordInjectOutcome(
+                        .postedUnverified,
+                        refuseContext: nil,
+                        path: "secureClipboardPaste"
+                    )
+                    completion(.postedUnverified)
+                }
+                if cursorOffset != nil, !underSecureInput {
+                    self.positionCursorIfNeeded(
+                        text: textToInject,
+                        cursorOffset: cursorOffset,
+                        totalUTF16Length: textToInject.utf16.count,
+                        allowHID: true,
+                        focus: focus,
+                        shouldContinue: shouldContinue,
+                        completion: { _ in finishUnverified() }
+                    )
+                } else {
+                    finishUnverified()
+                }
 
             case .notPosted, .failed:
                 // No ⌘V went out, so the broker has restored the user's clipboard and the result
