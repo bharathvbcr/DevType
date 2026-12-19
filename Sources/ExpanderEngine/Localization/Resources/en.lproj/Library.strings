@@ -520,6 +520,8 @@
 "library.diff.row.groupHeader.other" = "%@, %d changes";
 "library.diff.restore.selected" = "Restore Selected";
 "library.diff.restore.selected.count" = "Restore Selected (%d)";
+"library.diff.selection.announcement.one" = "%d snippet selected for restore";
+"library.diff.selection.announcement.other" = "%d snippets selected for restore";
 "library.diff.selectGroup.accessibility" = "Select group %@";
 "library.diff.selectSnippet.accessibility" = "Select snippet %@";
 "library.banner.details" = "Details…";
