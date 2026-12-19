@@ -1169,8 +1169,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         await VoiceSessionCoordinator.shared.setOnTerminalDiagnostic { diagnostic in
             ActivityHistoryStore.publish(.voiceTerminal(diagnostic))
         }
-        await VoiceSessionCoordinator.shared.setOnRecoverableSessionSaved {
-            [weak self] sessionID, characterCount, recordedAt in
+        await VoiceSessionCoordinator.shared.setOnRecoverableSessionSaved { [weak self] sessionID, characterCount, recordedAt in
             let metadata = RecoveredVoiceActivityMetadata(
                 sessionID: sessionID,
                 timestamp: recordedAt,
