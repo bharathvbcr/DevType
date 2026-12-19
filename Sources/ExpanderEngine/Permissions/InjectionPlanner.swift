@@ -113,11 +113,11 @@ extension InjectionPlanner {
         isRichPaste: Bool = false,
         policy: InjectionBackendMode = .auto
     ) -> AfterEraseInsert {
-        if text.isEmpty { return .nothing }
         // Rich content (RTF, HTML, images) exists only on the pasteboard. Typing it as Unicode
         // would drop the formatting and lose an image-only snippet entirely, so a rich paste
         // takes the clipboard under every policy.
         if isRichPaste { return .clipboard }
+        if text.isEmpty { return .nothing }
         switch policy {
         case .unicode:
             // Keep the control-scalar safety gate: unsafe scalars still fall back to clipboard.

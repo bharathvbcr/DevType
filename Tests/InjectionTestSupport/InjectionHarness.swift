@@ -189,6 +189,7 @@ final class InjectionHarness {
     var trusted = true
     var secureInput = false
     var canPostEvents = true
+    var shellLike = false
     var frontmostPID: pid_t? = InjectionHarness.hostPID
     var frontmostBundleID: String? = InjectionHarness.makeHostBundleID()
 
@@ -403,7 +404,7 @@ final class InjectionHarness {
         }
         environment.acceptsTextMutation = { _ in nil }
         environment.imeMarkedText = { _ in false }
-        environment.shellLikeContext = { _ in false }
+        environment.shellLikeContext = { _ in box.harness?.shellLike ?? false }
         environment.expandGate = { canUseAX, _, focus in
             let allowed = canUseAX && box.harness?.trusted == true
             let reason = allowed ? "ok" : "AXIsProcessTrusted false — expand blocked (fail-closed)"

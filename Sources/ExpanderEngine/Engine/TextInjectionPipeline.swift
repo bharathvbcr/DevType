@@ -1971,7 +1971,22 @@ public final class TextInjectionPipeline {
             }
         }
 
+        let shellLike = environment.isFrontmostShellLikeContext(focus: initialFocus)
+        let forcePlainText = policyStore.resolvedPolicy(for: context.frontBundleID).forcePlainText
+
         if context.snippet.isImageSnippet {
+            if shellLike || forcePlainText {
+                let reason = shellLike
+                    ? "Image snippets are unsupported in terminal or shell-like contexts"
+                    : "Image snippets are disabled when force plain text is enabled"
+                refuseInject(
+                    reason,
+                    path: "imagePaste",
+                    swallowed: swallowed,
+                    completion: completion
+                )
+                return
+            }
             performImageInject(
                 context: context, focus: initialFocus, beforeMutation: canProceed,
                 afterMutation: canProceedAfterMutation, duringPost: postingContinue,
@@ -1980,7 +1995,6 @@ public final class TextInjectionPipeline {
             return
         }
 
-        let shellLike = environment.isFrontmostShellLikeContext(focus: initialFocus)
         guard let resolved = resolveText(context: context, completion: completion) else { return }
         let textToInject = resolved.text
         let cursorOffset = resolved.cursorOffset
