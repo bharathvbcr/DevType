@@ -745,6 +745,7 @@ extension SnippetManagerViewController {
         isTransitioningInspectorHost = true
         defer { isTransitioningInspectorHost = wasTransitioning }
         inspectorPopoverFocusManager.detach()
+        inspectorController.detachPopoverFocusManager()
         if inspectorPopover.isShown {
             inspectorPopover.close()
         }

@@ -99,16 +99,13 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     var onRequestToggleInspector: (() -> Void)?
     var groupsProvider: (() -> [SnippetGroup])?
 
-    private struct WeakView {
-        weak var view: NSView?
-    }
-
     private let loc: LocalizationManager
     private let accessibilityCoordinator: SnippetManagerAccessibilityCoordinator
+    let popoverFocusManager = WindowFocusManager()
+    var popoverFocusManagerForTesting: WindowFocusManager { popoverFocusManager }
     private(set) var baselineContext: Context?
     private(set) var editability: SnippetInspectorEditability = .editable
     private(set) var hasExternalConflict = false
-    private var previousPopoverKeyLoop: [WeakView] = []
     private var isApplyingModel = false
     private var currentImagePath: String = ""
 
@@ -261,53 +258,21 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     }
 
     @discardableResult
-    func configurePopoverKeyViewLoop(moveFocus: Bool = false) -> [NSView] {
-        let active = KeyViewLoop.connect(keyLoopControls)
-        let activeIDs = Set(active.map(ObjectIdentifier.init))
-        for entry in previousPopoverKeyLoop {
-            if let staleView = entry.view, !activeIDs.contains(ObjectIdentifier(staleView)) {
-                staleView.nextKeyView = nil
+    func configurePopoverKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return popoverFocusManager.configure(
+            window: targetWindow,
+            rootView: isViewLoaded ? view : nil,
+            preferredInitialFirstResponder: { [weak self] in self?.keyLoopControls.first },
+            sectionsProvider: { [weak self] in
+                guard let self else { return [] }
+                return [self.keyLoopControls]
             }
-        }
-        previousPopoverKeyLoop = active.map { WeakView(view: $0) }
-
-        guard let popoverWindow = view.window else { return active }
-        popoverWindow.autorecalculatesKeyViewLoop = false
-        popoverWindow.initialFirstResponder = active.first
-
-        if moveFocus {
-            _ = popoverWindow.makeFirstResponder(active.first)
-            return active
-        }
-
-        repairInvalidPopoverFirstResponderIfNeeded(in: popoverWindow, active: active)
-        return active
+        )
     }
 
-    private func repairInvalidPopoverFirstResponderIfNeeded(
-        in popoverWindow: NSWindow,
-        active: [NSView]
-    ) {
-        guard let responder = popoverWindow.firstResponder as? NSView,
-              responder !== popoverWindow.contentView,
-              responder.isDescendant(of: view) else {
-            return
-        }
-
-        let effectiveView: NSView
-        if let textView = responder as? NSTextView,
-           textView.isFieldEditor,
-           let delegateField = textView.delegate as? NSView {
-            effectiveView = delegateField
-        } else {
-            effectiveView = responder
-        }
-
-        let isStillActive = active.contains(where: { $0 === effectiveView })
-            && KeyViewLoopCoordinator.isEligible(effectiveView)
-        guard !isStillActive else { return }
-
-        _ = popoverWindow.makeFirstResponder(active.first)
+    func detachPopoverFocusManager() {
+        popoverFocusManager.detach()
     }
 
     init(
@@ -373,6 +338,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     override func viewWillDisappear() {
         super.viewWillDisappear()
         stopSpeechPlayback()
+        detachPopoverFocusManager()
     }
 
     private func setupEmptyState(in root: NSView) {
