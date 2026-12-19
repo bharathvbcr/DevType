@@ -168,6 +168,16 @@ final class KeyViewLoopCoordinator {
         return window.firstResponder as? NSView
     }
 
+    /// Whether `window`'s resolved focus has to be rescued: the focused control was detached
+    /// (no window) or is still in `window` but no longer eligible. A control that is live in
+    /// another window (a popover or child window whose field editor `window` reports, as an
+    /// inspector popover above the manager window does) belongs to that window; moving `window`'s
+    /// focus would end that control's editing session.
+    static func focusNeedsRescue(_ focused: NSView, in window: NSWindow) -> Bool {
+        guard let focusedWindow = focused.window else { return true }
+        return focusedWindow === window && !isEligible(focused)
+    }
+
     /// Returns `true` when `view` is visible and interactive enough to participate
     /// in keyboard traversal.
     static func isEligible(_ view: NSView) -> Bool {
@@ -256,7 +266,7 @@ final class KeyViewLoopCoordinator {
             if let rescueTarget = initialTarget {
                 let needsRescue: Bool
                 if let focused = Self.resolvedFocusedView(in: window), focused !== window.contentView {
-                    needsRescue = focused.window !== window || !Self.isEligible(focused)
+                    needsRescue = Self.focusNeedsRescue(focused, in: window)
                 } else if window.firstResponder == nil
                     || window.firstResponder === window
                     || window.firstResponder === window.contentView {
@@ -428,7 +438,7 @@ final class FloatingPanelAccessibilityCoordinator {
         let resolved = KeyViewLoopCoordinator.resolvedFocusedView(in: window)
         if let fallback, current === fallback || resolved === fallback { return true }
         if let currentView = resolved,
-           currentView.window !== window || !KeyViewLoopCoordinator.isEligible(currentView) {
+           KeyViewLoopCoordinator.focusNeedsRescue(currentView, in: window) {
             return true
         }
         return false

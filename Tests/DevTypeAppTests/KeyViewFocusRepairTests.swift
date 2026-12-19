@@ -224,6 +224,32 @@ final class KeyViewFocusRepairTests: XCTestCase {
         XCTAssertTrue(KeyViewLoopCoordinator.resolvedFocusedView(in: window) === preferred)
     }
 
+    func testFocusRescueLeavesControlsLiveInAnotherWindowAlone() {
+        let hostRoot = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 220))
+        let hostButton = NSButton(title: "Host", target: nil, action: nil)
+        hostRoot.addSubview(hostButton)
+        let host = makeWindow(contentView: hostRoot)
+        defer { host.close() }
+
+        let popoverRoot = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 120))
+        let popoverField = NSTextField(string: "Title")
+        popoverRoot.addSubview(popoverField)
+        let popover = makeWindow(contentView: popoverRoot)
+        defer { popover.close() }
+
+        // A control that is live and eligible in another window (an inspector popover's field)
+        // belongs to that window; rescuing the host's focus would end its editing session.
+        XCTAssertFalse(KeyViewLoopCoordinator.focusNeedsRescue(popoverField, in: host))
+
+        // Detached controls and ineligible controls in the window itself still need rescue.
+        let detached = NSButton(title: "Detached", target: nil, action: nil)
+        XCTAssertTrue(KeyViewLoopCoordinator.focusNeedsRescue(detached, in: host))
+        hostButton.isEnabled = false
+        XCTAssertTrue(KeyViewLoopCoordinator.focusNeedsRescue(hostButton, in: host))
+        hostButton.isEnabled = true
+        XCTAssertFalse(KeyViewLoopCoordinator.focusNeedsRescue(hostButton, in: host))
+    }
+
     func testKeyViewLoopCoordinatorUnwrapsSharedFieldEditorOnFocusRescue() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 180))
         let textField = NSTextField(frame: NSRect(x: 16, y: 80, width: 200, height: 24))
