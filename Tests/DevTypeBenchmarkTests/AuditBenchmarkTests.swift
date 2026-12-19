@@ -472,8 +472,8 @@ final class AuditBenchmarkTests: XCTestCase {
             location: .init(fileURL: seedFile, expectsExistingLibrary: false),
             deviceDefaults: defaults,
             localSupportDirectory: directory,
-            secretStore: SecretStore(backing: InMemorySecretBackingStore()),
-            watcherFactory: { _ in nil }
+            watcherFactory: { _ in nil },
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
         )
         let allSnippets = library(2_000)[0].snippets
         var groups: [SnippetGroup] = (0..<10).map { groupIndex in
@@ -492,8 +492,8 @@ final class AuditBenchmarkTests: XCTestCase {
             location: .init(fileURL: packageURL, expectsExistingLibrary: true),
             deviceDefaults: defaults,
             localSupportDirectory: directory,
-            secretStore: SecretStore(backing: InMemorySecretBackingStore()),
-            watcherFactory: { _ in nil }
+            watcherFactory: { _ in nil },
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
         )
         groups = dirStore.loadGroups()
         XCTAssertEqual(groups.count, 10)
