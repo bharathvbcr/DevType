@@ -322,7 +322,8 @@ public final class SecureInputMonitor {
     }
 
     private static func executablePath(for pid: pid_t) -> String? {
-        let bufferSize = Int(PROC_PIDPATHINFO_MAXSIZE)
+        // libproc's PROC_PIDPATHINFO_MAXSIZE is `(4*MAXPATHLEN)`, a macro Swift does not import.
+        let bufferSize = 4 * Int(MAXPATHLEN)
         guard bufferSize > 0 else { return nil }
         var buffer = [UInt8](repeating: 0, count: bufferSize)
         let length = proc_pidpath(pid, &buffer, UInt32(bufferSize))
