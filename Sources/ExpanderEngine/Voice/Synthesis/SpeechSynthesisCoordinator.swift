@@ -74,8 +74,10 @@ public actor SpeechSynthesisCoordinator {
     private var activeOutputLease: VoiceAudioArbitrator.OutputLease?
     private var pendingLeaseTask: Task<VoiceAudioArbitrator.OutputLease, Error>?
     private var routeRecoveryTask: Task<Void, Never>?
+    private var routeRecoveryToken: UInt64 = 0
     private var pendingRouteChange: AudioDeviceRoute?
     private var idleRouteResetTask: Task<Void, Never>?
+    private var idleRouteResetToken: UInt64 = 0
     private var pendingIdleRouteChange: AudioDeviceRoute?
     private var needsBackendResetBeforeNextSpeak = false
     private var outputRouteObserverID: UUID?
@@ -400,9 +402,11 @@ public actor SpeechSynthesisCoordinator {
 
         pendingLeaseTask?.cancel()
         pendingLeaseTask = nil
+        routeRecoveryToken &+= 1
         routeRecoveryTask?.cancel()
         routeRecoveryTask = nil
         pendingRouteChange = nil
+        idleRouteResetToken &+= 1
         idleRouteResetTask?.cancel()
         idleRouteResetTask = nil
         pendingIdleRouteChange = nil
@@ -902,21 +906,39 @@ public actor SpeechSynthesisCoordinator {
         }
     }
 
-    private func handleOutputRouteChange(_ route: AudioDeviceRoute) {
+    private func handleOutputRouteChange(_ route: AudioDeviceRoute) async {
         if state == .idle {
             diagnosticsRecorder.record(
                 "synthesis.idleRouteChangeReceived",
                 note: "transport=\(route.transportLabel) hasDevice=\(route.deviceID != nil)"
             )
-            idleRouteResetTask?.cancel()
-            guard route.deviceID != nil else {
-                idleRouteResetTask = nil
-                pendingIdleRouteChange = nil
-                needsBackendResetBeforeNextSpeak = false
-                return
+            let effectiveRoute: AudioDeviceRoute
+            if route.deviceID == nil {
+                let expectedGeneration = generation
+                let expectedIdleToken = idleRouteResetToken
+                let liveRoute = await audioArbitrator.currentOutputRoute()
+                guard state == .idle,
+                      generation == expectedGeneration,
+                      idleRouteResetToken == expectedIdleToken else {
+                    return
+                }
+                guard liveRoute.deviceID != nil else {
+                    idleRouteResetToken &+= 1
+                    idleRouteResetTask?.cancel()
+                    idleRouteResetTask = nil
+                    pendingIdleRouteChange = nil
+                    needsBackendResetBeforeNextSpeak = false
+                    return
+                }
+                effectiveRoute = liveRoute
+            } else {
+                effectiveRoute = route
             }
 
-            pendingIdleRouteChange = route
+            idleRouteResetToken &+= 1
+            let resetToken = idleRouteResetToken
+            idleRouteResetTask?.cancel()
+            pendingIdleRouteChange = effectiveRoute
             needsBackendResetBeforeNextSpeak = true
             let debounceNanos = routeRecoveryDebounceNanoseconds
             idleRouteResetTask = Task { [weak self] in
@@ -924,7 +946,7 @@ public actor SpeechSynthesisCoordinator {
                     try? await Task.sleep(nanoseconds: debounceNanos)
                 }
                 guard !Task.isCancelled else { return }
-                await self?.performIdleRouteReset()
+                await self?.performIdleRouteReset(token: resetToken)
             }
             return
         }
@@ -936,6 +958,8 @@ public actor SpeechSynthesisCoordinator {
 
         guard state.isActive, activeUtterance != nil, activeOutputLease != nil else { return }
         pendingRouteChange = route
+        routeRecoveryToken &+= 1
+        let recoveryToken = routeRecoveryToken
         routeRecoveryTask?.cancel()
 
         diagnosticsRecorder.record(
@@ -949,11 +973,12 @@ public actor SpeechSynthesisCoordinator {
                 try? await Task.sleep(nanoseconds: debounceNanos)
             }
             guard !Task.isCancelled else { return }
-            await self?.performRouteRecovery()
+            await self?.performRouteRecovery(token: recoveryToken)
         }
     }
 
-    private func performIdleRouteReset() {
+    private func performIdleRouteReset(token: UInt64) {
+        guard idleRouteResetToken == token else { return }
         idleRouteResetTask = nil
         guard let route = pendingIdleRouteChange else { return }
         pendingIdleRouteChange = nil
@@ -973,30 +998,51 @@ public actor SpeechSynthesisCoordinator {
         )
     }
 
-    private func performRouteRecovery() async {
+    private func performRouteRecovery(token: UInt64) async {
+        guard routeRecoveryToken == token else { return }
         routeRecoveryTask = nil
         guard isEnabledProvider() else {
             pendingRouteChange = nil
             await stop()
             return
         }
-        guard let route = pendingRouteChange,
-              var utterance = activeUtterance,
+        guard pendingRouteChange != nil,
+              activeUtterance != nil,
               state.isActive,
               activeOutputLease != nil else {
             pendingRouteChange = nil
             return
         }
         pendingRouteChange = nil
+        let expectedGeneration = generation
 
-        guard route.deviceID != nil else {
+        let liveRoute = await audioArbitrator.currentOutputRoute()
+
+        guard routeRecoveryToken == token,
+              routeRecoveryTask == nil,
+              generation == expectedGeneration else {
+            return
+        }
+        guard isEnabledProvider() else {
+            await stop()
+            return
+        }
+        guard var utterance = activeUtterance,
+              state.isActive,
+              activeOutputLease != nil else {
+            return
+        }
+
+        guard liveRoute.deviceID != nil else {
             diagnosticsRecorder.record(
                 "synthesis.outputDeviceMissing",
-                note: "transport=\(route.transportLabel)"
+                note: "transport=\(liveRoute.transportLabel)"
             )
             await abortForRouteFailure(.outputDeviceUnavailable)
             return
         }
+
+        let route = liveRoute
 
         cancelTransitionWatchdog()
         let deferredIntent = pendingControlIntent
@@ -1231,6 +1277,7 @@ public actor SpeechSynthesisCoordinator {
     }
 
     private func clearVolatileState() {
+        routeRecoveryToken &+= 1
         routeRecoveryTask?.cancel()
         routeRecoveryTask = nil
         pendingRouteChange = nil
