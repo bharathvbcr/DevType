@@ -299,6 +299,7 @@ extension EventTapEngine {
         ringBuffer.removeAll()
         layoutBuffer.clear()
         lastEventUTF16Count = 1
+        deadKeyComposition.reset()
         lock.unlock()
     }
 }

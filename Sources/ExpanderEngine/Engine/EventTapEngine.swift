@@ -87,6 +87,59 @@ public final class EventTapEngine {
     /// UTF-16 length of the most recent keyDown that appended to the buffer (for AX erase math).
     var lastEventUTF16Count: Int = 1
 
+    /// Lightweight tap-thread tracker for dead-key composition (`length == 0` on a real `.literal`
+    /// key). Preserves `ringBuffer` across a single dead key while disarming blind undo, and flags
+    /// a buffer reset if composition times out or a second dead key chains before text commits.
+    struct DeadKeyCompositionState: Equatable {
+        static let defaultTimeout: TimeInterval = 2.0
+
+        private(set) var deadline: Date?
+
+        var isPending: Bool { deadline != nil }
+
+        enum DeadKeyOutcome: Equatable {
+            /// First dead key armed a composition deadline; keep `ringBuffer` intact.
+            case armed
+            /// A second dead key arrived before composition finished; clear `ringBuffer`.
+            case clearBuffer
+        }
+
+        enum CommitOutcome: Equatable {
+            /// No pending dead key, or a valid non-empty character committed before the deadline.
+            case keepBuffer
+            /// A pending dead key timed out or was cancelled by delete; clear `ringBuffer`.
+            case clearBuffer
+        }
+
+        mutating func recordDeadKey(at now: Date, timeout: TimeInterval = Self.defaultTimeout) -> DeadKeyOutcome {
+            if deadline != nil {
+                deadline = nil
+                return .clearBuffer
+            }
+            deadline = now.addingTimeInterval(timeout)
+            return .armed
+        }
+
+        mutating func recordCommittedText(at now: Date) -> CommitOutcome {
+            guard let activeDeadline = deadline else { return .keepBuffer }
+            deadline = nil
+            return now <= activeDeadline ? .keepBuffer : .clearBuffer
+        }
+
+        mutating func recordDelete() -> CommitOutcome {
+            guard deadline != nil else { return .keepBuffer }
+            deadline = nil
+            return .clearBuffer
+        }
+
+        mutating func reset() {
+            deadline = nil
+        }
+    }
+
+    /// Pending dead-key composition state. Guarded by `lock`.
+    var deadKeyComposition = DeadKeyCompositionState()
+
     var _isEnabled: Bool = true
     var _isTapRunning: Bool = false
     /// Latched by the first `start()`, never cleared: the question it answers is "has this
@@ -422,7 +475,11 @@ public final class EventTapEngine {
     /// Keycodes that desync the ring buffer. Return/Tab intentionally omitted — DevType may
     /// treat them as terminators and swallow (unlike SnipKey listenOnly clearBuffer).
     public static let bufferResetKeyCodes: Set<Int64> = [
-        53, 115, 116, 117, 119, 121, 123, 124, 125, 126
+        53, 115, 116, 117, 119, 121, 123, 124, 125, 126,
+        Int64(kVK_F1), Int64(kVK_F2), Int64(kVK_F3), Int64(kVK_F4), Int64(kVK_F5),
+        Int64(kVK_F6), Int64(kVK_F7), Int64(kVK_F8), Int64(kVK_F9), Int64(kVK_F10),
+        Int64(kVK_F11), Int64(kVK_F12), Int64(kVK_F13), Int64(kVK_F14), Int64(kVK_F15),
+        Int64(kVK_F16), Int64(kVK_F17), Int64(kVK_F18), Int64(kVK_F19), Int64(kVK_F20)
     ]
 
     static let mouseDownTypes: Set<CGEventType> = [
