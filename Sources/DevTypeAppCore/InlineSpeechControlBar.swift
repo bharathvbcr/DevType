@@ -178,6 +178,22 @@ final class SpokenWordRangeHighlighter: ThemeReactive {
     }
 }
 
+private final class InlineBarHUDRegistration: @unchecked Sendable {
+    let utteranceID: UUID
+    private let token: UUID
+    private weak var controller: VoiceSpeechController?
+
+    init(controller: VoiceSpeechController, utteranceID: UUID) {
+        self.controller = controller
+        self.utteranceID = utteranceID
+        self.token = controller.registerInlinePresenter(for: utteranceID)
+    }
+
+    deinit {
+        controller?.unregisterInlinePresenter(token, for: utteranceID)
+    }
+}
+
 /// Reusable inline transport bar for on-device speech playback with Play/Pause, Stop,
 /// a compact progress track, and a localized status label.
 @MainActor
@@ -194,7 +210,10 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
 
     private let compact: Bool
     private let loc: LocalizationManager
+    private weak var speechController: VoiceSpeechController?
+    private var hudRegistration: InlineBarHUDRegistration?
     private var lastThemeSnapshot: ThemeSnapshot
+    private var presentedUtteranceID: UUID?
 
     private let containerCard: ThemedSurfaceView
     let playPauseButton: ThemedButton
@@ -218,8 +237,11 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
     // `dynamic` so Swift call sites go through the Objective-C setter that KVO wraps; without it
     // observers (WindowFocusManager's key-view-loop rebuilds) never hear the change.
     override dynamic var isHidden: Bool {
-        get { super.isHidden }
-        set { super.isHidden = newValue }
+        didSet {
+            if oldValue != isHidden {
+                syncHUDVisibilitySuppression()
+            }
+        }
     }
 
     var keyLoopControls: [NSView] {
@@ -241,7 +263,7 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
     ) {
         self.compact = compact
         self.loc = loc
-        _ = speechController
+        self.speechController = speechController
         self.lastThemeSnapshot = ThemeEngine.shared.snapshot
 
         self.containerCard = ThemedSurfaceView(
@@ -286,6 +308,31 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if let oldWindow = window {
+            stopObservingWindowVisibility(oldWindow)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let window {
+            observeWindowVisibility(window)
+        }
+        syncHUDVisibilitySuppression()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        syncHUDVisibilitySuppression()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        syncHUDVisibilitySuppression()
+    }
 
     func update(
         state: SpeechPlaybackState,
@@ -455,6 +502,58 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         setAccessibilityLabel(loc.s("voice.inline.bar.ax"))
     }
 
+    /// Window events that change whether this bar is on screen. `orderOut` and `orderFront` post
+    /// an occlusion change; closing and miniaturizing have their own notifications.
+    private static let windowVisibilityNotifications: [Notification.Name] = [
+        NSWindow.didChangeOcclusionStateNotification,
+        NSWindow.willCloseNotification,
+        NSWindow.didMiniaturizeNotification,
+        NSWindow.didDeminiaturizeNotification
+    ]
+
+    private func observeWindowVisibility(_ window: NSWindow) {
+        for name in Self.windowVisibilityNotifications {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(windowVisibilityMayHaveChanged(_:)),
+                name: name,
+                object: window
+            )
+        }
+    }
+
+    private func stopObservingWindowVisibility(_ window: NSWindow) {
+        for name in Self.windowVisibilityNotifications {
+            NotificationCenter.default.removeObserver(self, name: name, object: window)
+        }
+    }
+
+    @objc private func windowVisibilityMayHaveChanged(_ notification: Notification) {
+        // willClose fires while the window is still visible; it is about to stop being so.
+        syncHUDVisibilitySuppression(windowIsClosing: notification.name == NSWindow.willCloseNotification)
+    }
+
+    func setPresentedUtteranceID(_ utteranceID: UUID?) {
+        guard presentedUtteranceID != utteranceID else { return }
+        presentedUtteranceID = utteranceID
+        syncHUDVisibilitySuppression()
+    }
+
+    /// The bar holds a handle-scoped presenter token only while it owns an active utterance AND
+    /// is actually on screen: shown, in a window, and that window visible and not miniaturized.
+    /// An idle bar or a bar in an ordered-out, miniaturized, or closed window holds zero tokens.
+    private func syncHUDVisibilitySuppression(windowIsClosing: Bool = false) {
+        let windowIsOnScreen = window.map { $0.isVisible && !$0.isMiniaturized } ?? false
+        let isOnScreen = !isHiddenOrHasHiddenAncestor && windowIsOnScreen && !windowIsClosing
+        guard isOnScreen, let utteranceID = presentedUtteranceID, let controller = speechController else {
+            hudRegistration = nil
+            return
+        }
+        if hudRegistration?.utteranceID != utteranceID {
+            hudRegistration = InlineBarHUDRegistration(controller: controller, utteranceID: utteranceID)
+        }
+    }
+
     @objc private func playPauseTapped() {
         switch playbackState {
         case .idle:
@@ -554,11 +653,12 @@ final class InlineSpeechSessionController {
     func setContentEligibility(isVisible: Bool, isPlayable: Bool) {
         let enabled = isVisible && speechController.isSpeechSynthesisEnabled
         isContentEligible = enabled && isPlayable
-        controlBar.isHidden = !enabled
         if !enabled {
             stop()
+            controlBar.isHidden = true
             return
         }
+        controlBar.isHidden = false
         if !currentPlaybackState.isActive {
             controlBar.reset(isEnabled: isPlayable)
         }
@@ -572,7 +672,7 @@ final class InlineSpeechSessionController {
             return nil
         }
         stop()
-        let handle = speechController.startPlayback(snippet: snippet, suppressHUD: true)
+        let handle = speechController.startPlayback(snippet: snippet, suppressHUD: false)
         bind(handle: handle)
         return handle
     }
@@ -584,7 +684,7 @@ final class InlineSpeechSessionController {
             return nil
         }
         stop()
-        let handle = speechController.startPlayback(trimmed, suppressHUD: true)
+        let handle = speechController.startPlayback(trimmed, suppressHUD: false)
         bind(handle: handle)
         return handle
     }
@@ -596,6 +696,7 @@ final class InlineSpeechSessionController {
         activeSpokenText = ""
         currentPlaybackState = .idle
         cleaner?.detach(stopPlayback: true)
+        controlBar.setPresentedUtteranceID(nil)
         highlighter.clear()
         controlBar.reset(isEnabled: isContentEligible)
         if previousState != .idle {
@@ -612,6 +713,7 @@ final class InlineSpeechSessionController {
         activeCleaner = cleaner
         activeSpokenText = handle.displayText
         currentPlaybackState = .speaking
+        controlBar.setPresentedUtteranceID(handle.id)
         controlBar.update(state: .speaking, progress: handle.progress, isEnabled: isContentEligible)
         onPlaybackStateChanged?(.speaking)
 
@@ -646,6 +748,7 @@ final class InlineSpeechSessionController {
             activeSpokenText = ""
             currentPlaybackState = .idle
             cleaner?.detach(stopPlayback: false)
+            controlBar.setPresentedUtteranceID(nil)
             highlighter.clear()
             controlBar.reset(isEnabled: isContentEligible)
             onPlaybackStateChanged?(.idle)

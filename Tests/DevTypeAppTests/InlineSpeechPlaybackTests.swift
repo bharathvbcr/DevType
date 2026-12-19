@@ -11,6 +11,7 @@ private final class InlineSpeechTestBackend: SpeechSynthesizingBackend, @uncheck
     private var spokenTextsStorage: [String] = []
     private var stopCountStorage = 0
     private var speakShouldSucceedStorage = true
+    private var autoEmitsPauseResumeStorage = false
 
     var spokenGenerations: [SessionGeneration] { lock.withLock { spokenGenerationsStorage } }
     var spokenTexts: [String] { lock.withLock { spokenTextsStorage } }
@@ -18,6 +19,12 @@ private final class InlineSpeechTestBackend: SpeechSynthesizingBackend, @uncheck
     var speakShouldSucceed: Bool {
         get { lock.withLock { speakShouldSucceedStorage } }
         set { lock.withLock { speakShouldSucceedStorage = newValue } }
+    }
+    /// When true, `pause()`/`resume()` emit `.didPause`/`.didContinue` for the latest generation
+    /// (the #452 tests rely on this); otherwise tests emit delegate events themselves (#458).
+    var autoEmitsPauseResume: Bool {
+        get { lock.withLock { autoEmitsPauseResumeStorage } }
+        set { lock.withLock { autoEmitsPauseResumeStorage = newValue } }
     }
 
     func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) {
@@ -43,22 +50,23 @@ private final class InlineSpeechTestBackend: SpeechSynthesizingBackend, @uncheck
         generation: SessionGeneration
     ) -> Bool {
         _ = (voiceIdentifier, rate, pitchMultiplier, volume)
-        return lock.withLock {
+        return lock.withLock { () -> Bool in
+            guard speakShouldSucceedStorage else { return false }
             spokenTextsStorage.append(text)
             spokenGenerationsStorage.append(generation)
-            return speakShouldSucceedStorage
+            return true
         }
     }
 
     func pause() -> Bool {
-        if let generation = lock.withLock({ spokenGenerationsStorage.last }) {
+        if let generation = lock.withLock({ autoEmitsPauseResumeStorage ? spokenGenerationsStorage.last : nil }) {
             emit(.didPause, generation: generation)
         }
         return true
     }
 
     func resume() -> Bool {
-        if let generation = lock.withLock({ spokenGenerationsStorage.last }) {
+        if let generation = lock.withLock({ autoEmitsPauseResumeStorage ? spokenGenerationsStorage.last : nil }) {
             emit(.didContinue, generation: generation)
         }
         return true
@@ -243,6 +251,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         _ = NSApplication.shared
         let loc = LocalizationManager.shared
         let backend = InlineSpeechTestBackend()
+        backend.autoEmitsPauseResume = true
         let hud = VoiceHUDPanel()
         defer { hud.hide() }
 
@@ -312,6 +321,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
     func testInlineSessionSuppressesHUDAcrossSpeakingPausedAndFailureStates() {
         _ = NSApplication.shared
         let backend = InlineSpeechTestBackend()
+        backend.autoEmitsPauseResume = true
         let hud = VoiceHUDPanel()
         defer { hud.hide() }
 
@@ -355,6 +365,202 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         XCTAssertFalse(hud.isVisible, "Inline playback failure must keep VoiceHUDPanel hidden")
         XCTAssertFalse(session.isActive)
+    }
+
+    // MARK: - Handle-scoped inline presenter registry
+
+    private func makeVisibleWindow(hosting bar: InlineSpeechControlBar) -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(bar)
+        window.orderFront(nil)
+        waitForCondition { window.isVisible }
+        return window
+    }
+
+    func testIdleVisibleInlineBarHoldsZeroTokensAndDoesNotSuppressHUDForUnrelatedPlayback() {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let controller = makeSpeechController(backend: backend, hud: hud)
+        let bar = InlineSpeechControlBar(speechController: controller)
+        let window = makeVisibleWindow(hosting: bar)
+        defer { window.orderOut(nil) }
+
+        XCTAssertFalse(
+            controller.hasAnyInlinePresenter,
+            "An idle visible inline bar must hold zero presenter tokens"
+        )
+
+        let unrelated = controller.startPlayback("Speak Selection text", suppressHUD: false)
+        waitForCondition { backend.spokenGenerations.count == 1 }
+        guard let generation = backend.spokenGenerations.first else {
+            return XCTFail("Expected backend to start unrelated playback")
+        }
+
+        backend.emit(.willSpeak(utf16Location: 0, utf16Length: 5), generation: generation)
+        waitForCondition { hud.isVisible && hud.isShowingSpeakingUtterance("Speak Selection text") }
+
+        XCTAssertFalse(controller.hasInlinePresenter(for: unrelated.id))
+        XCTAssertTrue(
+            hud.isVisible,
+            "An idle visible inline bar must not suppress VoiceHUDPanel for unrelated playback"
+        )
+
+        controller.stop()
+        waitForCondition { !controller.isSpeaking && !hud.isVisible }
+
+        // Unrelated startup failure must also surface in VoiceHUDPanel while an idle inline bar is visible.
+        backend.speakShouldSucceed = false
+        let failed = controller.startPlayback("Failing unrelated playback", suppressHUD: false)
+        waitForCondition { failed.state == .failed(.synthesizerUnavailable) && hud.isVisible }
+        XCTAssertTrue(
+            hud.isVisible,
+            "An idle visible inline bar must not suppress error notices for unrelated playback"
+        )
+    }
+
+    func testActiveInlineBarRegistersScopedTokenAndSuppressesHUDAcrossStatesAndFailures() {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let controller = makeSpeechController(backend: backend, hud: hud)
+        let bar = InlineSpeechControlBar(speechController: controller)
+        let window = makeVisibleWindow(hosting: bar)
+        defer { window.orderOut(nil) }
+
+        let session = InlineSpeechSessionController(controlBar: bar, speechController: controller)
+        session.setContentEligibility(isVisible: true, isPlayable: true)
+
+        guard let handle = session.play(text: "Inline snippet playback") else {
+            return XCTFail("Expected inline session to start playback")
+        }
+        XCTAssertFalse(handle.suppressHUD, "Inline playback handles keep suppressHUD false for dynamic HUD promotion")
+        XCTAssertTrue(controller.hasInlinePresenter(for: handle.id))
+
+        waitForCondition { backend.spokenGenerations.count == 1 }
+        guard let generation = backend.spokenGenerations.first else {
+            return XCTFail("Expected backend to start inline playback")
+        }
+
+        backend.emit(.willSpeak(utf16Location: 0, utf16Length: 6), generation: generation)
+        waitForCondition { handle.progress?.utf16Length == 6 }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(hud.isVisible, "Active visible inline bar must suppress VoiceHUDPanel while speaking")
+
+        controller.pause()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        backend.emit(.didPause, generation: generation)
+        waitForCondition { controller.isPaused }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(hud.isVisible, "Active visible inline bar must suppress VoiceHUDPanel while paused")
+
+        controller.resume()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        backend.emit(.didContinue, generation: generation)
+        waitForCondition { controller.isSpeaking && !controller.isPaused }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(hud.isVisible, "Active visible inline bar must keep suppressing VoiceHUDPanel after resume")
+
+        // Normal stop must unregister cleanly without flashing VoiceHUDPanel.
+        session.stop()
+        waitForCondition { !controller.isSpeaking }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(controller.hasInlinePresenter(for: handle.id))
+        XCTAssertFalse(controller.hasAnyInlinePresenter)
+        XCTAssertFalse(hud.isVisible, "Normal inline stop must not flash VoiceHUDPanel")
+
+        // Startup failure for an active inline handle must also stay suppressed on VoiceHUDPanel.
+        backend.speakShouldSucceed = false
+        guard let failedHandle = session.play(text: "Failing inline playback") else {
+            return XCTFail("Expected inline session to issue handle")
+        }
+        waitForCondition { failedHandle.state == .failed(.synthesizerUnavailable) && !controller.hasAnyInlinePresenter }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(hud.isVisible, "Active visible inline bar must suppress VoiceHUDPanel on handle failure")
+    }
+
+    func testHidingOrOrderingOutActiveInlineBarPromotesUtteranceToHUDWithoutFlickerOnClose() {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let controller = makeSpeechController(backend: backend, hud: hud)
+        let bar = InlineSpeechControlBar(speechController: controller)
+        let window = makeVisibleWindow(hosting: bar)
+        defer { window.orderOut(nil) }
+
+        let session = InlineSpeechSessionController(controlBar: bar, speechController: controller)
+        session.setContentEligibility(isVisible: true, isPlayable: true)
+
+        guard let handle = session.play(text: "Promoted inline playback") else {
+            return XCTFail("Expected inline session to start playback")
+        }
+        waitForCondition { backend.spokenGenerations.count == 1 }
+        guard let generation = backend.spokenGenerations.first else {
+            return XCTFail("Expected backend to start playback")
+        }
+
+        backend.emit(.willSpeak(utf16Location: 0, utf16Length: 8), generation: generation)
+        waitForCondition { handle.progress?.utf16Length == 8 }
+        XCTAssertTrue(controller.hasInlinePresenter(for: handle.id))
+        XCTAssertFalse(hud.isVisible)
+
+        // Hiding the bar mid-playback unregisters its token and promotes VoiceHUDPanel.
+        bar.isHidden = true
+        XCTAssertFalse(controller.hasInlinePresenter(for: handle.id))
+        waitForCondition { hud.isVisible && hud.isShowingSpeakingUtterance("Promoted inline playback") }
+        XCTAssertTrue(hud.isVisible, "Hiding the owning inline bar mid-utterance must promote VoiceHUDPanel")
+
+        // Returning the bar to screen re-registers the token and hides VoiceHUDPanel.
+        bar.isHidden = false
+        XCTAssertTrue(controller.hasInlinePresenter(for: handle.id))
+        waitForCondition { !hud.isVisible }
+        XCTAssertFalse(hud.isVisible)
+
+        // Ordering out the hosting window mid-playback also promotes VoiceHUDPanel.
+        window.orderOut(nil)
+        waitForCondition { !controller.hasInlinePresenter(for: handle.id) && hud.isVisible }
+        XCTAssertTrue(hud.isVisible, "Ordering out the hosting window mid-utterance must promote VoiceHUDPanel")
+
+        window.orderFront(nil)
+        waitForCondition { controller.hasInlinePresenter(for: handle.id) && !hud.isVisible }
+        XCTAssertFalse(hud.isVisible)
+
+        // Losing visibility while paused must also promote VoiceHUDPanel.
+        controller.pause()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        backend.emit(.didPause, generation: generation)
+        waitForCondition { controller.isPaused }
+        bar.isHidden = true
+        waitForCondition { !controller.hasInlinePresenter(for: handle.id) && hud.isVisible }
+        XCTAssertTrue(hud.isVisible, "Hiding the owning inline bar while paused must promote VoiceHUDPanel")
+
+        controller.stop()
+        waitForCondition { !controller.isSpeaking && !hud.isVisible }
+
+        // Stopping before closing the window must not flash VoiceHUDPanel.
+        bar.isHidden = false
+        guard let secondHandle = session.play(text: "Closing cleanly") else {
+            return XCTFail("Expected second inline session handle")
+        }
+        waitForCondition { backend.spokenGenerations.count == 2 }
+        XCTAssertTrue(controller.hasInlinePresenter(for: secondHandle.id))
+        session.stop()
+        window.close()
+        waitForCondition { !controller.isSpeaking && !controller.hasAnyInlinePresenter }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(hud.isVisible, "Stopping and closing an inline bar window must not flash VoiceHUDPanel")
     }
 
     // MARK: - SpokenWordRangeHighlighter
