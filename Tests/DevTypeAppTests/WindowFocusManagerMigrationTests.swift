@@ -86,16 +86,20 @@ final class WindowFocusManagerMigrationTests: XCTestCase {
     }
 
     private func makeSecretStore(secrets: [SecretModel]) throws -> SnippetStore {
+        // `SnippetStore` has no `saveSecrets`; seed the library document with the secrets and
+        // back the store with an in-memory `SecretStore`, as `KeyViewFocusRepairTests` does.
         let dir = try makeTempDir(prefix: "secret-focus-store")
         let file = dir.appendingPathComponent("snippets.json")
+        try JSONEncoder().encode(
+            SnippetDocument(groups: [SnippetGroup(name: "General", snippets: [])], secrets: secrets)
+        ).write(to: file)
         let defaults = try makeDefaults()
         let store = SnippetStore(
-            location: SnippetStore.Location(fileURL: file, expectsExistingLibrary: false),
+            location: SnippetStore.Location(fileURL: file, expectsExistingLibrary: true),
             deviceDefaults: defaults,
-            localSupportDirectory: dir
+            localSupportDirectory: dir,
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
         )
-        let outcome = store.saveSecrets(secrets)
-        XCTAssertTrue(outcome.didSave)
         return store
     }
 
