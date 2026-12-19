@@ -236,14 +236,14 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
             watcherFactory: { _ in nil }
         )
 
-        let half = LibraryBackupStore.maximumBackupBytes / 2 + 1024
+        let half = LibraryBackupStore.maximumBackupBytes / 2 + 1_024
         let groups = [
             SnippetGroup(name: "Team", snippets: [
                 SnippetModel(title: ":big", triggerKeyword: ":big", replacementText: String(repeating: "x", count: half))
             ]),
             SnippetGroup(name: "Other", snippets: [
                 SnippetModel(title: ":other", triggerKeyword: ":other", replacementText: String(repeating: "y", count: half))
-            ]),
+            ])
         ]
         XCTAssertEqual(store.saveGroups(groups), .saved)
         let bytesBefore = try SnippetStore.encodeLibrary(store.loadGroups())

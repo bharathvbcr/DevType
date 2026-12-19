@@ -55,7 +55,7 @@ final class ConflictVersionOrderingTests: XCTestCase {
         )
     }
 
-    func testEqualDatesOrderByPathWhateverOrderDiscoveryReturns() throws {
+    func testEqualDatesOrderByPathWhateverOrderDiscoveryReturns() {
         let date = Date(timeIntervalSince1970: 1_780_000_000)
         func version(
             _ name: String,
