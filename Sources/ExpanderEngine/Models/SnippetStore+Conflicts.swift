@@ -560,6 +560,20 @@ extension SnippetStore {
             payload = raw
         }
 
+        // A conflict version of a per-group file (discovery sets `groupName` only for files in a
+        // directory library's groups folder) holds one `SnippetGroup`, never a whole library. It
+        // must not reach `decodeDocument`: a group's `{id, name, snippets}` object also decodes as
+        // a legacy schema-1 flat library, which yields a single "General" group holding only this
+        // group's snippets. Folded as the remote side, that reads as every other group deleted
+        // remotely, so Merge, Remote and per-item resolution dropped or regrouped the library.
+        if conflict.groupName != nil,
+           libraryLocation.isDirectory || LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) {
+            guard let remoteGroup = try? JSONDecoder().decode(SnippetGroup.self, from: payload) else {
+                throw ConflictFoldError.invalidFormat(fileName: fileName)
+            }
+            return Self.splice(remoteGroup, into: baseline)
+        }
+
         if let document = try? Self.decodeDocument(from: payload) {
             guard document.schemaVersion <= SnippetDocument.currentSchemaVersion else {
                 throw ConflictFoldError.unsupportedSchemaVersion(
@@ -571,19 +585,25 @@ extension SnippetStore {
             return document
         }
 
-        // Per-group conflict file: splice the remote group into a copy of the baseline document.
+        // A bare group object outside a groups folder: splice it into a copy of the baseline.
         if let remoteGroup = try? JSONDecoder().decode(SnippetGroup.self, from: payload) {
-            let baseDoc = SnippetDocument(groups: baseline)
-            var groups = baseDoc.groups
-            if let idx = groups.firstIndex(where: { $0.id == remoteGroup.id })
-                ?? groups.firstIndex(where: { $0.name == remoteGroup.name }) {
-                groups[idx] = remoteGroup
-            } else {
-                groups.append(remoteGroup)
-            }
-            return SnippetDocument(groups: groups, secrets: baseDoc.secrets)
+            return Self.splice(remoteGroup, into: baseline)
         }
         throw ConflictFoldError.invalidFormat(fileName: fileName)
+    }
+
+    /// The baseline document with `remoteGroup` replacing the group it matches by ID, then by
+    /// name, or appended when neither matches. Every other baseline group is kept as it is.
+    private static func splice(_ remoteGroup: SnippetGroup, into baseline: [SnippetGroup]) -> SnippetDocument {
+        let baseDoc = SnippetDocument(groups: baseline)
+        var groups = baseDoc.groups
+        if let idx = groups.firstIndex(where: { $0.id == remoteGroup.id })
+            ?? groups.firstIndex(where: { $0.name == remoteGroup.name }) {
+            groups[idx] = remoteGroup
+        } else {
+            groups.append(remoteGroup)
+        }
+        return SnippetDocument(groups: groups, secrets: baseDoc.secrets)
     }
 
     /// Launch-time housekeeping for everything the store keeps for recovery: rolling library
