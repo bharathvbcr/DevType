@@ -851,6 +851,7 @@
 "import.preview.sidecars.mutedApps.other" = "음소거된 앱 %d개 복원";
 "import.preview.sidecars.preferences" = "휴대용 환경설정 복원";
 "import.preview.sidecars.injectionPolicies" = "앱별 입력 방식 규칙 바꾸기";
+"import.preview.sidecars.appRules" = "앱 규칙 바꾸기";
 "editor.script.badge.unapproved" = "미승인 스크립트";
 "editor.script.badge.approved" = "승인된 스크립트";
 "editor.script.trust.unapproved.title" = "스크립트 승인 필요";

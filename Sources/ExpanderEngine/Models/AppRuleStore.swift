@@ -1,0 +1,1015 @@
+import Foundation
+
+/// Global filtering mode controlling whether expansion runs everywhere except disabled apps
+/// (`.allExcept`) or only in explicitly enabled listed apps (`.onlyListed`).
+public enum AppFilterMode: String, Codable, CaseIterable, Equatable, Sendable {
+    /// Expand in all apps except those whose rule sets `enabled == false`.
+    case allExcept
+    /// Expand only in listed apps whose rule sets `enabled == true`.
+    case onlyListed
+}
+
+/// Consolidated per-application rule combining enablement, optional trigger/delimiter override,
+/// and optional text-injection delivery override.
+public struct AppRule: Codable, Equatable, Sendable {
+    /// Whether expansion is enabled in this application.
+    /// In `.allExcept` mode, `false` mutes/blocks the app.
+    /// In `.onlyListed` mode, `true` allows the app.
+    public var enabled: Bool
+    /// Optional per-app trigger/delimiter policy overriding group and snippet defaults.
+    /// `nil` inherits each snippet/group's own `ExpansionPolicy`.
+    public var expansionPolicy: ExpansionPolicy?
+    /// Optional per-app delivery override. `nil` inherits the global `AppInjectionPolicy`.
+    public var injectionPolicy: AppInjectionPolicy?
+
+    public init(
+        enabled: Bool = true,
+        expansionPolicy: ExpansionPolicy? = nil,
+        injectionPolicy: AppInjectionPolicy? = nil
+    ) {
+        self.enabled = enabled
+        self.expansionPolicy = expansionPolicy
+        self.injectionPolicy = injectionPolicy?.sanitized()
+    }
+
+    func sanitized() -> AppRule {
+        AppRule(
+            enabled: enabled,
+            expansionPolicy: expansionPolicy,
+            injectionPolicy: injectionPolicy?.sanitized()
+        )
+    }
+}
+
+/// Portable per-app rules snapshot persisted as `app-rules.json` inside a `.devtype` package
+/// or local Application Support directory.
+public struct AppRuleSnapshot: Codable, Equatable, Sendable {
+    public var version: Int
+    public var filterMode: AppFilterMode
+    public var globalInjectionPolicy: AppInjectionPolicy
+    public var rules: [String: AppRule]
+
+    public init(
+        version: Int = AppRuleStore.persistenceSchemaVersion,
+        filterMode: AppFilterMode = .allExcept,
+        globalInjectionPolicy: AppInjectionPolicy = .default,
+        rules: [String: AppRule] = [:]
+    ) {
+        self.version = version
+        self.filterMode = filterMode
+        self.globalInjectionPolicy = globalInjectionPolicy.sanitized()
+        self.rules = rules
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version
+        case filterMode
+        case globalInjectionPolicy
+        case rules
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decodeIfPresent(Int.self, forKey: .version)
+            ?? AppRuleStore.persistenceSchemaVersion
+        filterMode = try container.decodeIfPresent(AppFilterMode.self, forKey: .filterMode) ?? .allExcept
+        globalInjectionPolicy = (
+            try container.decodeIfPresent(AppInjectionPolicy.self, forKey: .globalInjectionPolicy)
+                ?? .default
+        ).sanitized()
+        rules = try container.decodeIfPresent([String: AppRule].self, forKey: .rules) ?? [:]
+    }
+}
+
+/// Unified store for global app filtering mode, global delivery defaults, per-app enablement,
+/// per-app trigger (`ExpansionPolicy`) overrides, and per-app delivery (`AppInjectionPolicy`)
+/// overrides, persisted as `app-rules.json`.
+public final class AppRuleStore {
+    public static let shared = AppRuleStore()
+    public static let persistenceFileName = LibraryPackage.appRulesFileName
+    public static let persistenceSchemaVersion = 1
+
+    private let explicitFileURL: URL?
+    /// Where `app-rules.json` lives whenever the library is not a `.devtype` package.
+    private let localDirectory: URL
+    private var adoptedDirectory: URL?
+    private let lock = NSLock()
+    /// Serializes disk persistence so write order equals mutation order.
+    private let persistenceQueue = DispatchQueue(label: "devtype.apprulestore.persist", qos: .utility)
+    private var document: AppRuleSnapshot
+    private var listeners: [() -> Void] = []
+    private var watcher: StoreWatching?
+
+    /// Test seam: replaces the disk persistence step so ordering properties can be observed.
+    var persistOverride: ((_ data: Data, _ fileURL: URL) -> Void)?
+
+    /// Test seam: supplies DevType's own bundle identifier for self-exclusion checks.
+    var selfBundleIdentifierProvider: () -> String? = { Bundle.main.bundleIdentifier }
+
+    /// Ceiling on the synchronous wait for a rule write (mirrors `AppMuteStore.persistTimeout`).
+    static let persistTimeout: TimeInterval = 2.0
+
+    public init(
+        fileURL: URL? = nil,
+        localDirectory: URL = SupportDirectory.devType,
+        selfBundleIdentifierProvider: (() -> String?)? = nil
+    ) {
+        self.localDirectory = localDirectory
+        if let selfBundleIdentifierProvider {
+            self.selfBundleIdentifierProvider = selfBundleIdentifierProvider
+        }
+        if let fileURL {
+            let parent = fileURL.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            self.explicitFileURL = fileURL
+        } else {
+            self.explicitFileURL = nil
+        }
+
+        let initialURL = explicitFileURL
+            ?? Self.defaultDirectory(localDirectory: localDirectory)
+            .appendingPathComponent(LibraryPackage.appRulesFileName)
+        if explicitFileURL == nil {
+            try? FileManager.default.createDirectory(
+                at: initialURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+        }
+
+        if let existing = Self.loadSnapshotFromDisk(fileURL: initialURL) {
+            document = Self.sanitizeSnapshot(existing, excludingSelf: self.selfBundleIdentifierProvider)
+        } else if let migrated = Self.migrateLegacySidecarsIfPresent(
+            targetFileURL: initialURL,
+            fallbackLocalDirectory: explicitFileURL == nil ? localDirectory : nil,
+            selfBundleIdentifierProvider: self.selfBundleIdentifierProvider
+        ) {
+            document = migrated
+        } else {
+            document = AppRuleSnapshot()
+        }
+    }
+
+    deinit {
+        watcher?.stop()
+    }
+
+    public var activeFileURL: URL {
+        resolvedFileURL()
+    }
+
+    private func defaultDirectory() -> URL {
+        Self.defaultDirectory(localDirectory: localDirectory)
+    }
+
+    private static func defaultDirectory(localDirectory: URL) -> URL {
+        if let active = SnippetStore.activeLibraryDirectory, LibraryPackage.isPackageURL(active) {
+            return active
+        }
+        return localDirectory
+    }
+
+    /// True while app rules are read from and written to a `.devtype` package.
+    public var isFollowingLibraryPackage: Bool {
+        explicitFileURL == nil && LibraryPackage.isPackageURL(resolvedFileURL().deletingLastPathComponent())
+    }
+
+    private func resolvedFileURL() -> URL {
+        lock.lock()
+        let pinned = explicitFileURL
+        let adopted = adoptedDirectory
+        lock.unlock()
+
+        if let pinned { return pinned }
+        if let adopted {
+            return adopted.appendingPathComponent(LibraryPackage.appRulesFileName)
+        }
+        return defaultDirectory().appendingPathComponent(LibraryPackage.appRulesFileName)
+    }
+
+    /// Returns app rules to `localDirectory` when leaving a `.devtype` package.
+    public func releaseLibraryPackage() {
+        guard isFollowingLibraryPackage else { return }
+        adoptLibraryDirectory(localDirectory, migrateExisting: true)
+    }
+
+    /// Switches the active rule store to `directory` (a `.devtype` package or local support dir).
+    public func adoptLibraryDirectory(_ directory: URL, migrateExisting: Bool = true) {
+        lock.lock()
+        guard explicitFileURL == nil else {
+            lock.unlock()
+            return
+        }
+        let targetURL = directory.appendingPathComponent(LibraryPackage.appRulesFileName)
+        adoptedDirectory = directory
+        let currentSnapshot = document
+        let currentListeners = listeners
+        let override = persistOverride
+        let selfProvider = selfBundleIdentifierProvider
+        lock.unlock()
+
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        if migrateExisting {
+            let written = DispatchSemaphore(value: 0)
+            persistenceQueue.async {
+                Self.saveToDisk(currentSnapshot, fileURL: targetURL, override: override)
+                written.signal()
+            }
+            _ = written.wait(timeout: .now() + Self.persistTimeout)
+        } else if let loaded = Self.loadSnapshotFromDisk(fileURL: targetURL) {
+            let sanitized = Self.sanitizeSnapshot(loaded, excludingSelf: selfProvider)
+            lock.lock()
+            document = sanitized
+            lock.unlock()
+        } else if let migrated = Self.migrateLegacySidecarsIfPresent(
+            targetFileURL: targetURL,
+            fallbackLocalDirectory: nil,
+            selfBundleIdentifierProvider: selfProvider
+        ) {
+            lock.lock()
+            document = migrated
+            lock.unlock()
+        } else if LibraryPackage.isPackageURL(directory) {
+            // Package created before app-rules.json existed and without legacy sidecars:
+            // preserve current rules and write them into the package once.
+            let written = DispatchSemaphore(value: 0)
+            persistenceQueue.async {
+                Self.saveToDisk(currentSnapshot, fileURL: targetURL, override: override)
+                written.signal()
+            }
+            _ = written.wait(timeout: .now() + Self.persistTimeout)
+        } else {
+            lock.lock()
+            document = AppRuleSnapshot()
+            lock.unlock()
+        }
+
+        restartWatcherIfNeeded(for: directory)
+        currentListeners.forEach { $0() }
+    }
+
+    /// Reloads `app-rules.json` from disk through `NSFileCoordinator` and `O_NOFOLLOW`, notifying
+    /// listeners on the main thread when the snapshot changed.
+    public func reloadFromDisk() {
+        let url = resolvedFileURL()
+        guard let loaded = Self.loadSnapshotFromDisk(fileURL: url) else {
+            return
+        }
+        let sanitized = sanitizeExcludingSelf(loaded)
+        lock.lock()
+        let changed = sanitized != document
+        if changed {
+            document = sanitized
+        }
+        let currentListeners = listeners
+        lock.unlock()
+        if changed {
+            if Thread.isMainThread {
+                currentListeners.forEach { $0() }
+            } else {
+                DispatchQueue.main.async {
+                    currentListeners.forEach { $0() }
+                }
+            }
+        }
+    }
+
+    private func restartWatcherIfNeeded(for directory: URL) {
+        lock.lock()
+        watcher?.stop()
+        if LibraryPackage.isPackageURL(directory) {
+            let newWatcher = DirectoryWatcher(directoryURL: directory)
+            newWatcher.onChange = { [weak self] in
+                self?.reloadFromDisk()
+            }
+            newWatcher.start()
+            watcher = newWatcher
+        } else {
+            watcher = nil
+        }
+        lock.unlock()
+    }
+
+    public func addListener(_ listener: @escaping () -> Void) {
+        lock.lock()
+        listeners.append(listener)
+        lock.unlock()
+    }
+
+    public static func normalizeBundleID(_ bundleID: String) -> String? {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return AXWriteCapabilityStore.canonicalBundleID(trimmed)
+    }
+
+    public func isSelfBundleIdentifier(_ bundleID: String) -> Bool {
+        Self.isSelfBundleIdentifier(bundleID, provider: selfBundleIdentifierProvider)
+    }
+
+    private static func isSelfBundleIdentifier(
+        _ bundleID: String,
+        provider: () -> String?
+    ) -> Bool {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let selfID = provider()?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !selfID.isEmpty else {
+            return false
+        }
+        return trimmed.caseInsensitiveCompare(selfID) == .orderedSame
+    }
+
+    // MARK: - Queries
+
+    public func currentSnapshot() -> AppRuleSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return document
+    }
+
+    public func filterMode() -> AppFilterMode {
+        lock.lock()
+        defer { lock.unlock() }
+        return document.filterMode
+    }
+
+    public func globalInjectionPolicy() -> AppInjectionPolicy {
+        lock.lock()
+        defer { lock.unlock() }
+        return document.globalInjectionPolicy
+    }
+
+    public func rule(for bundleID: String) -> AppRule? {
+        guard !isSelfBundleIdentifier(bundleID),
+              let canonical = Self.normalizeBundleID(bundleID) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return lockedRule(forCanonical: canonical)
+    }
+
+    public func allRules() -> [(bundleID: String, rule: AppRule)] {
+        lock.lock()
+        let snapshot = document.rules
+        lock.unlock()
+        return snapshot
+            .map { (bundleID: $0.key, rule: $0.value) }
+            .sorted { $0.bundleID.localizedCaseInsensitiveCompare($1.bundleID) == .orderedAscending }
+    }
+
+    /// True when expansion is blocked in `bundleID` under the active `AppFilterMode`.
+    /// DevType's own bundle ID is never blocked.
+    public func isBlocked(_ bundleID: String) -> Bool {
+        guard !bundleID.isEmpty,
+              !isSelfBundleIdentifier(bundleID),
+              let canonical = Self.normalizeBundleID(bundleID) else {
+            return false
+        }
+        lock.lock()
+        let mode = document.filterMode
+        let matched = lockedRule(forCanonical: canonical)
+        lock.unlock()
+
+        switch mode {
+        case .allExcept:
+            return matched?.enabled == false
+        case .onlyListed:
+            return matched?.enabled != true
+        }
+    }
+
+    /// True when expansion is allowed in `bundleID` under the active `AppFilterMode`.
+    public func isExpansionAllowed(for bundleID: String) -> Bool {
+        !isBlocked(bundleID)
+    }
+
+    /// Returns the per-app `ExpansionPolicy` trigger override for `bundleID`, or `nil` to inherit
+    /// group and snippet defaults. Never returns an override for DevType's own bundle ID.
+    public func expansionPolicy(for bundleID: String?) -> ExpansionPolicy? {
+        guard let bundleID,
+              !bundleID.isEmpty,
+              !isSelfBundleIdentifier(bundleID),
+              let canonical = Self.normalizeBundleID(bundleID) else {
+            return nil
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return lockedRule(forCanonical: canonical)?.expansionPolicy
+    }
+
+    /// Returns the per-app `AppInjectionPolicy` override for `bundleID`, if set.
+    public func injectionPolicy(for bundleID: String) -> AppInjectionPolicy? {
+        rule(for: bundleID)?.injectionPolicy
+    }
+
+    /// Returns all per-app rules that define a delivery policy override.
+    public func allInjectionPolicies() -> [(bundleID: String, policy: AppInjectionPolicy)] {
+        lock.lock()
+        let snapshot = document.rules
+        lock.unlock()
+        return snapshot
+            .compactMap { key, rule in
+                rule.injectionPolicy.map { (bundleID: key, policy: $0) }
+            }
+            .sorted { $0.bundleID.localizedCaseInsensitiveCompare($1.bundleID) == .orderedAscending }
+    }
+
+    /// Resolves the effective injection policy for `bundleID` after merging per-app and global defaults.
+    public func resolvedInjectionPolicy(for bundleID: String?) -> ResolvedInjectionPolicy {
+        lock.lock()
+        let global = document.globalInjectionPolicy
+        let appPolicy: AppInjectionPolicy?
+        if let bundleID,
+           !isSelfBundleIdentifier(bundleID),
+           let canonical = Self.normalizeBundleID(bundleID) {
+            appPolicy = lockedRule(forCanonical: canonical)?.injectionPolicy
+        } else {
+            appPolicy = nil
+        }
+        lock.unlock()
+
+        let globalPostPaste = global.postPasteActions ?? .disabled
+        let globalForcePlainText = global.forcePlainText ?? false
+        if let appPolicy {
+            return ResolvedInjectionPolicy(
+                backend: appPolicy.backend,
+                pasteShortcut: appPolicy.pasteShortcut ?? global.pasteShortcut,
+                postPasteActions: appPolicy.postPasteActions ?? globalPostPaste,
+                forcePlainText: appPolicy.forcePlainText ?? globalForcePlainText
+            )
+        }
+        return ResolvedInjectionPolicy(
+            backend: global.backend,
+            pasteShortcut: global.pasteShortcut,
+            postPasteActions: globalPostPaste,
+            forcePlainText: globalForcePlainText
+        )
+    }
+
+    /// Legacy compatibility projection of disabled bundle IDs.
+    public func mutedBundleIDs() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return document.rules
+            .compactMap { key, rule in rule.enabled ? nil : key }
+            .sorted()
+    }
+
+    /// Bounded diagnostic projection of disabled bundle IDs.
+    func mutedIdentifierProjection(limit: Int) -> (identifiers: [String], observedCount: Int) {
+        let resolvedLimit = max(0, limit)
+        var retained: [String] = []
+        retained.reserveCapacity(min(resolvedLimit, 64))
+        var observedCount = 0
+
+        lock.lock()
+        for (identifier, rule) in document.rules where !rule.enabled {
+            if observedCount < Int.max { observedCount += 1 }
+            guard resolvedLimit > 0 else { continue }
+            if retained.count < resolvedLimit {
+                retained.append(identifier)
+                continue
+            }
+            guard let greatestIndex = retained.indices.max(by: {
+                retained[$0] < retained[$1]
+            }), identifier < retained[greatestIndex] else { continue }
+            retained[greatestIndex] = identifier
+        }
+        lock.unlock()
+
+        retained.sort()
+        return (retained, observedCount)
+    }
+
+    /// Legacy compatibility snapshot for `AppInjectionPolicyStore`.
+    public func injectionPolicySnapshot() -> AppInjectionPolicySnapshot {
+        lock.lock()
+        let global = document.globalInjectionPolicy
+        let appPolicies = document.rules.reduce(into: [String: AppInjectionPolicy]()) { result, pair in
+            if let policy = pair.value.injectionPolicy {
+                result[pair.key] = policy
+            }
+        }
+        lock.unlock()
+        return AppInjectionPolicySnapshot(
+            version: AppInjectionPolicyStore.persistenceSchemaVersion,
+            globalPolicy: global,
+            appPolicies: appPolicies
+        )
+    }
+
+    private func lockedRule(forCanonical canonical: String) -> AppRule? {
+        if let exact = document.rules[canonical] {
+            return exact
+        }
+        return document.rules.first {
+            $0.key.caseInsensitiveCompare(canonical) == .orderedSame
+        }?.value
+    }
+
+    // MARK: - Mutations
+
+    public func setFilterMode(_ mode: AppFilterMode) {
+        persistSynchronized { doc in
+            doc.filterMode = mode
+        }
+    }
+
+    public func setGlobalInjectionPolicy(_ policy: AppInjectionPolicy) {
+        let clean = policy.sanitized()
+        persistSynchronized { doc in
+            doc.globalInjectionPolicy = clean
+        }
+    }
+
+    public func setRule(_ rule: AppRule, for bundleID: String) {
+        guard let canonical = Self.normalizeBundleID(bundleID),
+              !isSelfBundleIdentifier(canonical) else {
+            return
+        }
+        let clean = rule.sanitized()
+        persistSynchronized { doc in
+            Self.removeCaseInsensitiveAliases(of: canonical, in: &doc.rules)
+            doc.rules[canonical] = clean
+        }
+    }
+
+    public func removeRule(for bundleID: String) {
+        guard let canonical = Self.normalizeBundleID(bundleID) else { return }
+        persistSynchronized { doc in
+            Self.removeAllMatching(canonical, in: &doc.rules)
+        }
+    }
+
+    /// Updates enablement for `bundleID` while preserving any trigger or delivery overrides.
+    /// In `.allExcept` mode, re-enabling a rule with no overrides removes the redundant entry.
+    /// In `.onlyListed` mode, disabling a rule with no overrides removes the redundant entry.
+    public func setEnabled(_ enabled: Bool, for bundleID: String) {
+        guard let canonical = Self.normalizeBundleID(bundleID),
+              !isSelfBundleIdentifier(canonical) else {
+            return
+        }
+        persistSynchronized { doc in
+            let existing = Self.popMatching(canonical, in: &doc.rules)
+            let updated = AppRule(
+                enabled: enabled,
+                expansionPolicy: existing?.expansionPolicy,
+                injectionPolicy: existing?.injectionPolicy
+            )
+            let isRedundantDefault: Bool
+            switch doc.filterMode {
+            case .allExcept:
+                isRedundantDefault = updated.enabled
+                    && updated.expansionPolicy == nil
+                    && updated.injectionPolicy == nil
+            case .onlyListed:
+                isRedundantDefault = !updated.enabled
+                    && updated.expansionPolicy == nil
+                    && updated.injectionPolicy == nil
+            }
+            if !isRedundantDefault {
+                doc.rules[canonical] = updated
+            }
+        }
+    }
+
+    /// Toggles expansion enablement for `bundleID` and returns the new `isBlocked` state.
+    @discardableResult
+    public func toggleEnabled(for bundleID: String) -> Bool {
+        let currentlyBlocked = isBlocked(bundleID)
+        setEnabled(currentlyBlocked, for: bundleID)
+        return isBlocked(bundleID)
+    }
+
+    public func setInjectionPolicy(_ policy: AppInjectionPolicy, for bundleID: String) {
+        guard let canonical = Self.normalizeBundleID(bundleID),
+              !isSelfBundleIdentifier(canonical) else {
+            return
+        }
+        let clean = policy.sanitized()
+        persistSynchronized { doc in
+            let existing = Self.popMatching(canonical, in: &doc.rules)
+            doc.rules[canonical] = AppRule(
+                enabled: existing?.enabled ?? true,
+                expansionPolicy: existing?.expansionPolicy,
+                injectionPolicy: clean
+            )
+        }
+    }
+
+    public func removeInjectionPolicy(for bundleID: String) {
+        guard let canonical = Self.normalizeBundleID(bundleID) else { return }
+        persistSynchronized { doc in
+            guard var existing = Self.popMatching(canonical, in: &doc.rules) else { return }
+            existing.injectionPolicy = nil
+            let isRedundantDefault = doc.filterMode == .allExcept
+                && existing.enabled
+                && existing.expansionPolicy == nil
+            if !isRedundantDefault {
+                doc.rules[canonical] = existing
+            }
+        }
+    }
+
+    public func replaceMutedApps(_ bundleIDs: [String]) {
+        let sanitizedIDs = Set(
+            bundleIDs.compactMap { raw -> String? in
+                guard let canonical = Self.normalizeBundleID(raw),
+                      !isSelfBundleIdentifier(canonical) else {
+                    return nil
+                }
+                return canonical
+            }
+        )
+        persistSynchronized { doc in
+            // Re-enable rules that are no longer muted; prune if redundant in .allExcept mode.
+            for key in Array(doc.rules.keys) {
+                guard var rule = doc.rules[key] else { continue }
+                let stillMuted = sanitizedIDs.contains { $0.caseInsensitiveCompare(key) == .orderedSame }
+                if !stillMuted, !rule.enabled {
+                    rule.enabled = true
+                    if doc.filterMode == .allExcept,
+                       rule.expansionPolicy == nil,
+                       rule.injectionPolicy == nil {
+                        doc.rules.removeValue(forKey: key)
+                    } else {
+                        doc.rules[key] = rule
+                    }
+                }
+            }
+            for canonical in sanitizedIDs.sorted() {
+                let existing = Self.popMatching(canonical, in: &doc.rules)
+                doc.rules[canonical] = AppRule(
+                    enabled: false,
+                    expansionPolicy: existing?.expansionPolicy,
+                    injectionPolicy: existing?.injectionPolicy
+                )
+            }
+        }
+    }
+
+    @discardableResult
+    public func mergeMutedApps(_ bundleIDs: [String]) -> Int {
+        let sanitizedIDs = bundleIDs.compactMap { raw -> String? in
+            guard let canonical = Self.normalizeBundleID(raw),
+                  !isSelfBundleIdentifier(canonical) else {
+                return nil
+            }
+            return canonical
+        }
+        guard !sanitizedIDs.isEmpty else { return 0 }
+
+        var addedCount = 0
+        persistSynchronized { doc in
+            for canonical in sanitizedIDs {
+                let existing = Self.popMatching(canonical, in: &doc.rules)
+                if existing?.enabled != false {
+                    addedCount += 1
+                }
+                doc.rules[canonical] = AppRule(
+                    enabled: false,
+                    expansionPolicy: existing?.expansionPolicy,
+                    injectionPolicy: existing?.injectionPolicy
+                )
+            }
+        }
+        return addedCount
+    }
+
+    public func replaceInjectionPolicies(_ snapshot: AppInjectionPolicySnapshot) {
+        persistSynchronized { doc in
+            doc.globalInjectionPolicy = snapshot.globalPolicy.sanitized()
+            // Clear existing delivery overrides while preserving enablement and trigger overrides.
+            for key in Array(doc.rules.keys) {
+                guard var rule = doc.rules[key] else { continue }
+                rule.injectionPolicy = nil
+                if doc.filterMode == .allExcept,
+                   rule.enabled,
+                   rule.expansionPolicy == nil {
+                    doc.rules.removeValue(forKey: key)
+                } else {
+                    doc.rules[key] = rule
+                }
+            }
+            for rawKey in snapshot.appPolicies.keys.sorted() {
+                guard let rawPolicy = snapshot.appPolicies[rawKey],
+                      let canonical = Self.normalizeBundleID(rawKey),
+                      !isSelfBundleIdentifier(canonical) else {
+                    continue
+                }
+                let existing = Self.popMatching(canonical, in: &doc.rules)
+                doc.rules[canonical] = AppRule(
+                    enabled: existing?.enabled ?? true,
+                    expansionPolicy: existing?.expansionPolicy,
+                    injectionPolicy: rawPolicy.sanitized()
+                )
+            }
+        }
+    }
+
+    public func resetInjectionPolicies() {
+        replaceInjectionPolicies(AppInjectionPolicySnapshot())
+    }
+
+    /// Replaces the entire app rules snapshot (used when importing a `.devtype` package backup).
+    public func replaceAll(_ snapshot: AppRuleSnapshot) {
+        let sanitized = sanitizeExcludingSelf(snapshot)
+        persistSynchronized { doc in
+            doc = sanitized
+        }
+    }
+
+    public func reset() {
+        persistSynchronized { doc in
+            doc = AppRuleSnapshot()
+        }
+    }
+
+    private static func removeCaseInsensitiveAliases(of canonical: String, in rules: inout [String: AppRule]) {
+        let staleKeys = rules.keys.filter {
+            $0 != canonical && $0.caseInsensitiveCompare(canonical) == .orderedSame
+        }
+        for key in staleKeys {
+            rules.removeValue(forKey: key)
+        }
+    }
+
+    private static func removeAllMatching(_ canonical: String, in rules: inout [String: AppRule]) {
+        let matchingKeys = rules.keys.filter {
+            $0.caseInsensitiveCompare(canonical) == .orderedSame
+        }
+        for key in matchingKeys {
+            rules.removeValue(forKey: key)
+        }
+    }
+
+    private static func popMatching(_ canonical: String, in rules: inout [String: AppRule]) -> AppRule? {
+        let matchingKeys = rules.keys.filter {
+            $0.caseInsensitiveCompare(canonical) == .orderedSame
+        }
+        var found: AppRule?
+        for key in matchingKeys {
+            if let value = rules.removeValue(forKey: key), found == nil {
+                found = value
+            }
+        }
+        return found
+    }
+
+    // MARK: - Migration
+
+    /// Builds a unified `AppRuleSnapshot` from legacy `muted-apps.json` and
+    /// `injection-policies.json` payloads without losing or duplicating any rule.
+    public static func migratedSnapshot(
+        mutedApps: [String]?,
+        injectionPolicies: AppInjectionPolicySnapshot?
+    ) -> AppRuleSnapshot {
+        var rules: [String: AppRule] = [:]
+        if let injectionPolicies {
+            for rawKey in injectionPolicies.appPolicies.keys.sorted() {
+                guard let policy = injectionPolicies.appPolicies[rawKey],
+                      let canonical = normalizeBundleID(rawKey) else {
+                    continue
+                }
+                removeCaseInsensitiveAliases(of: canonical, in: &rules)
+                rules[canonical] = AppRule(
+                    enabled: true,
+                    expansionPolicy: nil,
+                    injectionPolicy: policy.sanitized()
+                )
+            }
+        }
+        if let mutedApps {
+            for rawID in mutedApps {
+                guard let canonical = normalizeBundleID(rawID) else { continue }
+                let existing = popMatching(canonical, in: &rules)
+                rules[canonical] = AppRule(
+                    enabled: false,
+                    expansionPolicy: existing?.expansionPolicy,
+                    injectionPolicy: existing?.injectionPolicy
+                )
+            }
+        }
+        return AppRuleSnapshot(
+            version: persistenceSchemaVersion,
+            filterMode: .allExcept,
+            globalInjectionPolicy: injectionPolicies?.globalPolicy.sanitized() ?? .default,
+            rules: rules
+        )
+    }
+
+    /// One-time idempotent migration when `app-rules.json` is absent.
+    /// Reads legacy `muted-apps.json` and `injection-policies.json` from the target directory
+    /// (and falls back to `localDirectory` when seeding a `.devtype` package), writes
+    /// `app-rules.json`, and leaves legacy files intact on disk for rollback safety.
+    private static func migrateLegacySidecarsIfPresent(
+        targetFileURL: URL,
+        fallbackLocalDirectory: URL?,
+        selfBundleIdentifierProvider: () -> String?
+    ) -> AppRuleSnapshot? {
+        guard !FileManager.default.fileExists(atPath: targetFileURL.path) else {
+            return nil
+        }
+        let targetDirectory = targetFileURL.deletingLastPathComponent()
+        let directLegacy = readLegacySidecars(in: targetDirectory)
+        let resolvedLegacy: (mutedApps: [String]?, injectionPolicies: AppInjectionPolicySnapshot?)
+        if directLegacy.mutedApps != nil || directLegacy.injectionPolicies != nil {
+            resolvedLegacy = directLegacy
+        } else if let fallbackLocalDirectory,
+                  LibraryPackage.isPackageURL(targetDirectory),
+                  targetDirectory.standardizedFileURL != fallbackLocalDirectory.standardizedFileURL {
+            // Check if localDirectory already has app-rules.json first.
+            let localRulesURL = fallbackLocalDirectory.appendingPathComponent(LibraryPackage.appRulesFileName)
+            if let localRules = loadSnapshotFromDisk(fileURL: localRulesURL) {
+                let sanitized = sanitizeSnapshot(localRules, excludingSelf: selfBundleIdentifierProvider)
+                saveToDisk(sanitized, fileURL: targetFileURL, override: nil)
+                DevTypeLog.store.info("[Store] Seeded package app-rules.json from local app-rules.json")
+                return sanitized
+            }
+            resolvedLegacy = readLegacySidecars(in: fallbackLocalDirectory)
+        } else {
+            return nil
+        }
+
+        guard resolvedLegacy.mutedApps != nil || resolvedLegacy.injectionPolicies != nil else {
+            return nil
+        }
+
+        let migrated = sanitizeSnapshot(
+            migratedSnapshot(
+                mutedApps: resolvedLegacy.mutedApps,
+                injectionPolicies: resolvedLegacy.injectionPolicies
+            ),
+            excludingSelf: selfBundleIdentifierProvider
+        )
+        saveToDisk(migrated, fileURL: targetFileURL, override: nil)
+        DevTypeLog.store.info(
+            "[Store] Migrated legacy muted-apps.json / injection-policies.json into app-rules.json (\(migrated.rules.count, privacy: .public) rules)"
+        )
+        return migrated
+    }
+
+    private static func readLegacySidecars(
+        in directory: URL
+    ) -> (mutedApps: [String]?, injectionPolicies: AppInjectionPolicySnapshot?) {
+        let mutedURL = directory.appendingPathComponent(LibraryPackage.mutedAppsFileName)
+        let mutedApps: [String]?
+        if FileManager.default.fileExists(atPath: mutedURL.path),
+           let data = try? LibraryPackage.coordinatedReadMember(
+               at: mutedURL,
+               maxBytes: LibraryPackage.maxSidecarBytes
+           ),
+           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            mutedApps = decoded.filter { !$0.isEmpty }
+        } else {
+            mutedApps = nil
+        }
+
+        let policiesURL = directory.appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+        let injectionPolicies: AppInjectionPolicySnapshot?
+        if FileManager.default.fileExists(atPath: policiesURL.path),
+           let data = try? LibraryPackage.coordinatedReadMember(
+               at: policiesURL,
+               maxBytes: LibraryPackage.maxSidecarBytes
+           ),
+           !data.isEmpty,
+           let decoded = try? AppInjectionPolicyStore.decodeSnapshot(from: data) {
+            injectionPolicies = decoded
+        } else {
+            injectionPolicies = nil
+        }
+
+        return (mutedApps, injectionPolicies)
+    }
+
+    // MARK: - Persistence
+
+    private func sanitizeExcludingSelf(_ snapshot: AppRuleSnapshot) -> AppRuleSnapshot {
+        Self.sanitizeSnapshot(snapshot, excludingSelf: selfBundleIdentifierProvider)
+    }
+
+    private static func sanitizeSnapshot(
+        _ snapshot: AppRuleSnapshot,
+        excludingSelf selfProvider: () -> String?
+    ) -> AppRuleSnapshot {
+        var canonicalRules: [String: AppRule] = [:]
+        for rawKey in snapshot.rules.keys.sorted() {
+            guard let rawRule = snapshot.rules[rawKey],
+                  let canonical = normalizeBundleID(rawKey),
+                  !isSelfBundleIdentifier(canonical, provider: selfProvider) else {
+                continue
+            }
+            removeCaseInsensitiveAliases(of: canonical, in: &canonicalRules)
+            canonicalRules[canonical] = rawRule.sanitized()
+        }
+        return AppRuleSnapshot(
+            version: persistenceSchemaVersion,
+            filterMode: snapshot.filterMode,
+            globalInjectionPolicy: snapshot.globalInjectionPolicy.sanitized(),
+            rules: canonicalRules
+        )
+    }
+
+    private func persistSynchronized(_ mutate: (inout AppRuleSnapshot) -> Void) {
+        let written = DispatchSemaphore(value: 0)
+        lock.lock()
+        mutate(&document)
+        let snapshot = document
+        let currentListeners = listeners
+        let override = persistOverride
+        let url: URL
+        if let pinned = explicitFileURL {
+            url = pinned
+        } else if let adopted = adoptedDirectory {
+            url = adopted.appendingPathComponent(LibraryPackage.appRulesFileName)
+        } else {
+            url = defaultDirectory().appendingPathComponent(LibraryPackage.appRulesFileName)
+        }
+        persistenceQueue.async {
+            Self.saveToDisk(snapshot, fileURL: url, override: override)
+            written.signal()
+        }
+        lock.unlock()
+
+        if written.wait(timeout: .now() + Self.persistTimeout) == .timedOut {
+            DevTypeLog.app.error(
+                "[AppRules] persist did not land within \(Self.persistTimeout, privacy: .public)s — the in-memory change stands, the file is behind"
+            )
+        }
+        currentListeners.forEach { $0() }
+    }
+
+    public static func encodeSnapshot(_ snapshot: AppRuleSnapshot) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(snapshot)
+    }
+
+    public static func decodeSnapshot(from data: Data) throws -> AppRuleSnapshot {
+        let decoded = try JSONDecoder().decode(AppRuleSnapshot.self, from: data)
+        guard decoded.version <= persistenceSchemaVersion else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+        }
+        var canonicalRules: [String: AppRule] = [:]
+        for rawKey in decoded.rules.keys.sorted() {
+            guard let rawRule = decoded.rules[rawKey],
+                  let canonical = normalizeBundleID(rawKey) else {
+                continue
+            }
+            removeCaseInsensitiveAliases(of: canonical, in: &canonicalRules)
+            canonicalRules[canonical] = rawRule.sanitized()
+        }
+        return AppRuleSnapshot(
+            version: persistenceSchemaVersion,
+            filterMode: decoded.filterMode,
+            globalInjectionPolicy: decoded.globalInjectionPolicy.sanitized(),
+            rules: canonicalRules
+        )
+    }
+
+    private static func loadSnapshotFromDisk(fileURL: URL) -> AppRuleSnapshot? {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            return nil
+        }
+        do {
+            let data = try LibraryPackage.coordinatedReadMember(
+                at: fileURL,
+                maxBytes: LibraryPackage.maxSidecarBytes
+            )
+            guard !data.isEmpty else { return nil }
+            return try decodeSnapshot(from: data)
+        } catch {
+            DevTypeLog.store.error(
+                "[Store] Failed to read app rules \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return nil
+        }
+    }
+
+    private static func saveToDisk(
+        _ document: AppRuleSnapshot,
+        fileURL: URL,
+        override: ((_ data: Data, _ fileURL: URL) -> Void)?
+    ) {
+        let data: Data
+        do {
+            data = try encodeSnapshot(document)
+        } catch {
+            DevTypeLog.store.error(
+                "[Store] Failed to encode app rules \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return
+        }
+        if let override {
+            override(data, fileURL)
+            return
+        }
+        guard PersistedFileLoader.permitWrite(store: "AppRuleStore", fileURL: fileURL) else { return }
+        do {
+            try LibraryPackage.coordinatedWriteMember(data, to: fileURL)
+        } catch {
+            DevTypeLog.store.error(
+                "[Store] Failed to save app rules \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+        }
+    }
+}

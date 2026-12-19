@@ -149,8 +149,13 @@ public final class EventTapEngine {
         public var windowTitle: String?
         /// Cached active browser tab URL resolved via `BrowserURLBridge`, if applicable.
         public var browserURL: String?
-        /// `AppMuteStore` verdict for `bundleID`; refreshed on app switch and mute-list change.
+        /// `AppRuleStore` block verdict for `bundleID`; refreshed on app switch and rule changes.
         public var isMuted: Bool
+        /// True when `AppRuleStore` allows expansion for `bundleID`.
+        public var isExpansionAllowed: Bool { !isMuted }
+        /// Optional per-app `ExpansionPolicy` override from `AppRuleStore`; refreshed on app switch
+        /// and rule changes so the tap thread never hits locks or disk.
+        public var expansionPolicyOverride: ExpansionPolicy?
         /// Dedicated terminal app — a pure bundle-ID set lookup, no AX and no NSWorkspace.
         public var isTerminal: Bool
 
@@ -168,7 +173,8 @@ public final class EventTapEngine {
             windowTitle: String? = nil,
             browserURL: String? = nil,
             isMuted: Bool = false,
-            isTerminal: Bool = false
+            isTerminal: Bool = false,
+            expansionPolicyOverride: ExpansionPolicy? = nil
         ) {
             self.bundleID = bundleID
             self.canonicalBundleID = canonicalBundleID
@@ -179,6 +185,7 @@ public final class EventTapEngine {
             self.browserURL = browserURL
             self.isMuted = isMuted
             self.isTerminal = isTerminal
+            self.expansionPolicyOverride = expansionPolicyOverride
         }
     }
 

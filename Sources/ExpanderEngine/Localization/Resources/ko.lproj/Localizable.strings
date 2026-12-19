@@ -114,6 +114,8 @@
 "alert.import.note.encryptedSyncVaultNotRestored" = "암호화된 비밀 보관함(secrets.syncvault)은 복원되지 않았습니다. 비밀 스니펫을 복원하려면 패키지를 연결하거나 보관함 잠금을 별도로 해제하세요.";
 "alert.import.note.injectionPoliciesRestored" = "앱별 입력 방식 규칙을 패키지의 규칙으로 바꿨습니다.";
 "alert.import.note.injectionPoliciesUnreadable" = "패키지의 앱별 입력 방식 규칙(injection-policies.json)을 읽을 수 없어 가져오지 않았습니다.";
+"alert.import.note.appRulesRestored" = "앱 규칙을 패키지의 규칙으로 바꿨습니다.";
+"alert.import.note.appRulesUnreadable" = "패키지의 앱 규칙(app-rules.json)을 읽을 수 없어 가져오지 않았습니다.";
 "alert.import.saveFailed.title" = "가져오기가 저장되지 않음";
 "alert.import.saveFailed.remote" = "가져오기를 저장하기 전에 스니펫 라이브러리가 다른 곳에서 변경되었습니다. 라이브러리를 다시 불러와 변경 사항을 검토한 후 다시 가져오세요.";
 "alert.import.saveFailed.schema" = "이 스니펫 라이브러리는 더 새로운 DevType 버전에서 생성되었습니다. 가져오기 전에 DevType을 업데이트하세요.";

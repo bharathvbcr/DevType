@@ -271,6 +271,7 @@ public struct ParameterizedTriggerMatcher {
     private let compiledScopeRules: [UUID: CompiledScopeRules]
     private let hasCustomDelimiterSets: Bool
     public let count: Int
+    // swiftlint:disable:next empty_count
     public var isEmpty: Bool { count == 0 }
 
     public static let empty = ParameterizedTriggerMatcher(snippets: [])
@@ -369,7 +370,16 @@ public struct ParameterizedTriggerMatcher {
         guard !isEmpty, n >= 4 else { return nil }
 
         let trailingChar = chars[n - 1]
-        if !hasCustomDelimiterSets && AbbreviationMatcher.isWordCharacter(trailingChar) {
+        let compiledOverrideDelimiterSet = scopeContext.expansionPolicyOverride.map {
+            CompiledDelimiterSet($0.delimiterSet)
+        }
+        let overrideHasCustomDelimiters: Bool
+        if case .custom? = scopeContext.expansionPolicyOverride?.delimiterSet {
+            overrideHasCustomDelimiters = true
+        } else {
+            overrideHasCustomDelimiters = false
+        }
+        if !hasCustomDelimiterSets && !overrideHasCustomDelimiters && AbbreviationMatcher.isWordCharacter(trailingChar) {
             return nil
         }
 
@@ -395,7 +405,13 @@ public struct ParameterizedTriggerMatcher {
                             context: scopeContext,
                             compiledScope: compiledScopeRules[compiled.snippet.id]
                         ) else { continue }
-                        guard Self.isDelimiter(trailingChar, for: compiled) else { continue }
+                        let delimiterOK: Bool
+                        if let compiledOverrideDelimiterSet {
+                            delimiterOK = compiledOverrideDelimiterSet.contains(trailingChar)
+                        } else {
+                            delimiterOK = Self.isDelimiter(trailingChar, for: compiled)
+                        }
+                        guard delimiterOK else { continue }
                         if let captured = Self.evaluate(compiled, in: chars, start: start, end: abbrevEnd) {
                             let matchedText = String(chars[start..<abbrevEnd])
                             let terminator = String(trailingChar)
@@ -458,10 +474,8 @@ public struct ParameterizedTriggerMatcher {
         let slots = compiled.template.slots
         if slots.count == 1 {
             let slot = slots[0]
-            for index in slotRegionStart..<slotRegionEnd {
-                if !slot.kind.matches(chars[index]) {
-                    return nil
-                }
+            for index in slotRegionStart..<slotRegionEnd where !slot.kind.matches(chars[index]) {
+                return nil
             }
             return [slot.name: String(chars[slotRegionStart..<slotRegionEnd])]
         }

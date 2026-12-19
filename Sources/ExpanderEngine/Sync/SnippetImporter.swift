@@ -154,6 +154,8 @@ public enum SnippetImporter {
         case encryptedSyncVaultNotRestored
         case injectionPoliciesRestored
         case injectionPoliciesUnreadable
+        case appRulesRestored
+        case appRulesUnreadable
 
         public func localizedDescription(using loc: LocalizationManager = .shared) -> String {
             switch self {
@@ -199,6 +201,10 @@ public enum SnippetImporter {
                 return loc.s("alert.import.note.injectionPoliciesRestored")
             case .injectionPoliciesUnreadable:
                 return loc.s("alert.import.note.injectionPoliciesUnreadable")
+            case .appRulesRestored:
+                return loc.s("alert.import.note.appRulesRestored")
+            case .appRulesUnreadable:
+                return loc.s("alert.import.note.appRulesUnreadable")
             case .encryptedSyncVaultNotRestored:
                 return loc.s("alert.import.note.encryptedSyncVaultNotRestored")
             }
@@ -386,6 +392,9 @@ public enum SnippetImporter {
         /// Decoded `injection-policies.json` (per-app delivery rules) sidecar from a `.devtype`
         /// or `.devtype.zip` package. Never applied unless the user opts in at preview.
         public let injectionPolicies: AppInjectionPolicySnapshot?
+        /// Decoded `app-rules.json` (unified app rules) sidecar from a `.devtype`
+        /// or `.devtype.zip` package. Never applied unless the user opts in at preview.
+        public let appRules: AppRuleSnapshot?
         /// True when the imported package also contained `secrets.syncvault` (never auto-restored).
         public let hasEncryptedSyncVault: Bool
         /// Structured app-specific configuration rules parsed from Espanso `config/*.yml`.
@@ -423,6 +432,7 @@ public enum SnippetImporter {
             mutedApps: [String]? = nil,
             preferences: SyncedPreferencesSnapshot? = nil,
             injectionPolicies: AppInjectionPolicySnapshot? = nil,
+            appRules: AppRuleSnapshot? = nil,
             hasEncryptedSyncVault: Bool = false,
             appRuleProposals: [AppRuleProposal] = []
         ) {
@@ -437,6 +447,7 @@ public enum SnippetImporter {
             self.mutedApps = mutedApps
             self.preferences = preferences
             self.injectionPolicies = injectionPolicies
+            self.appRules = appRules
             self.hasEncryptedSyncVault = hasEncryptedSyncVault
             self.appRuleProposals = appRuleProposals
         }
@@ -456,6 +467,7 @@ public enum SnippetImporter {
                 mutedApps: mutedApps,
                 preferences: preferences,
                 injectionPolicies: injectionPolicies,
+                appRules: appRules,
                 hasEncryptedSyncVault: hasEncryptedSyncVault,
                 appRuleProposals: appRuleProposals
             )
@@ -475,6 +487,9 @@ public enum SnippetImporter {
         /// Explicit opt-in flag indicating whether bundled per-app delivery rules
         /// (`injection-policies.json`) replace the local ones on commit. Never on by default.
         public let restoreInjectionPolicies: Bool
+        /// Explicit opt-in flag indicating whether bundled unified app rules
+        /// (`app-rules.json`) replace the local ones on commit. Never on by default.
+        public let restoreAppRules: Bool
         /// True when this plan was assembled from multiple selected import sources.
         public let isBatchImport: Bool
         /// Per-group field capability masks aligned with `result.groups` so batch
@@ -497,6 +512,7 @@ public enum SnippetImporter {
         public var mutedApps: [String]? { result.mutedApps }
         public var preferences: SyncedPreferencesSnapshot? { result.preferences }
         public var injectionPolicies: AppInjectionPolicySnapshot? { result.injectionPolicies }
+        public var appRules: AppRuleSnapshot? { result.appRules }
         public var hasEncryptedSyncVault: Bool { result.hasEncryptedSyncVault }
 
         /// Number of non-empty muted app bundle IDs bundled in the package sidecar.
@@ -510,8 +526,9 @@ public enum SnippetImporter {
         public var hasMutedAppsSidecar: Bool { restorableMutedAppCount > 0 }
         public var hasPreferencesSidecar: Bool { result.preferences != nil }
         public var hasInjectionPoliciesSidecar: Bool { result.injectionPolicies != nil }
+        public var hasAppRulesSidecar: Bool { result.appRules != nil }
         public var hasRestorableSidecars: Bool {
-            hasMutedAppsSidecar || hasPreferencesSidecar || hasInjectionPoliciesSidecar
+            hasAppRulesSidecar || hasMutedAppsSidecar || hasPreferencesSidecar || hasInjectionPoliciesSidecar
         }
         public var appRuleProposals: [AppRuleProposal] { result.appRuleProposals }
         public var approvedGlobalMuteBundleIDs: [String] { result.approvedGlobalMuteBundleIDs }
@@ -534,6 +551,7 @@ public enum SnippetImporter {
             restoreMutedApps: Bool = false,
             restorePreferences: Bool = false,
             restoreInjectionPolicies: Bool = false,
+            restoreAppRules: Bool = false,
             isBatchImport: Bool = false
         ) {
             // Groups are the payload commit actually consumes, so their count is
@@ -551,6 +569,7 @@ public enum SnippetImporter {
                 mutedApps: result.mutedApps,
                 preferences: result.preferences,
                 injectionPolicies: result.injectionPolicies,
+                appRules: result.appRules,
                 hasEncryptedSyncVault: result.hasEncryptedSyncVault,
                 appRuleProposals: result.appRuleProposals
             )
@@ -569,6 +588,7 @@ public enum SnippetImporter {
             self.restoreMutedApps = restoreMutedApps
             self.restorePreferences = restorePreferences
             self.restoreInjectionPolicies = restoreInjectionPolicies
+            self.restoreAppRules = restoreAppRules
             self.isBatchImport = isBatchImport
             self.stagedAttachments = stagedAttachments
             self.stagedRichTextDocuments = stagedRichTextDocuments
@@ -582,6 +602,7 @@ public enum SnippetImporter {
                 && lhs.restoreMutedApps == rhs.restoreMutedApps
                 && lhs.restorePreferences == rhs.restorePreferences
                 && lhs.restoreInjectionPolicies == rhs.restoreInjectionPolicies
+                && lhs.restoreAppRules == rhs.restoreAppRules
                 && lhs.isBatchImport == rhs.isBatchImport
                 && lhs.stagedAttachments == rhs.stagedAttachments
                 && lhs.stagedRichTextDocuments == rhs.stagedRichTextDocuments
@@ -591,7 +612,8 @@ public enum SnippetImporter {
         public func withSidecarRestoration(
             mutedApps: Bool,
             preferences: Bool,
-            injectionPolicies: Bool = false
+            injectionPolicies: Bool = false,
+            appRules: Bool = false
         ) -> ImportPlan {
             ImportPlan(
                 result: result,
@@ -603,6 +625,7 @@ public enum SnippetImporter {
                 restoreMutedApps: mutedApps && hasMutedAppsSidecar,
                 restorePreferences: preferences && hasPreferencesSidecar,
                 restoreInjectionPolicies: injectionPolicies && hasInjectionPoliciesSidecar,
+                restoreAppRules: appRules && hasAppRulesSidecar,
                 isBatchImport: isBatchImport
             )
         }
@@ -654,17 +677,21 @@ public enum SnippetImporter {
             appRuleRemediations: [UUID: AppRuleRemediation] = [:],
             restoreMutedApps: Bool? = nil,
             restorePreferences: Bool? = nil,
-            restoreInjectionPolicies: Bool? = nil
+            restoreInjectionPolicies: Bool? = nil,
+            restoreAppRules: Bool? = nil
         ) -> ImportPlan {
             let nextRestoreMutedApps = (restoreMutedApps ?? self.restoreMutedApps) && hasMutedAppsSidecar
             let nextRestorePreferences = (restorePreferences ?? self.restorePreferences) && hasPreferencesSidecar
             let nextRestoreInjectionPolicies = (restoreInjectionPolicies ?? self.restoreInjectionPolicies)
                 && hasInjectionPoliciesSidecar
+            let nextRestoreAppRules = (restoreAppRules ?? self.restoreAppRules)
+                && hasAppRulesSidecar
 
             guard !excludedSnippetIDs.isEmpty || !tokenRemediations.isEmpty || !appRuleRemediations.isEmpty else {
                 if nextRestoreMutedApps == self.restoreMutedApps
                     && nextRestorePreferences == self.restorePreferences
-                    && nextRestoreInjectionPolicies == self.restoreInjectionPolicies {
+                    && nextRestoreInjectionPolicies == self.restoreInjectionPolicies
+                    && nextRestoreAppRules == self.restoreAppRules {
                     return self
                 }
                 return ImportPlan(
@@ -677,6 +704,7 @@ public enum SnippetImporter {
                     restoreMutedApps: nextRestoreMutedApps,
                     restorePreferences: nextRestorePreferences,
                     restoreInjectionPolicies: nextRestoreInjectionPolicies,
+                    restoreAppRules: nextRestoreAppRules,
                     isBatchImport: isBatchImport
                 )
             }
@@ -858,6 +886,7 @@ public enum SnippetImporter {
                 mutedApps: result.mutedApps,
                 preferences: result.preferences,
                 injectionPolicies: result.injectionPolicies,
+                appRules: result.appRules,
                 hasEncryptedSyncVault: result.hasEncryptedSyncVault,
                 appRuleProposals: updatedProposals
             )
@@ -871,6 +900,7 @@ public enum SnippetImporter {
                 restoreMutedApps: nextRestoreMutedApps,
                 restorePreferences: nextRestorePreferences,
                 restoreInjectionPolicies: nextRestoreInjectionPolicies,
+                restoreAppRules: nextRestoreAppRules,
                 isBatchImport: isBatchImport
             )
         }
@@ -920,6 +950,7 @@ public enum SnippetImporter {
                 mutedApps: result.mutedApps,
                 preferences: result.preferences,
                 injectionPolicies: result.injectionPolicies,
+                appRules: result.appRules,
                 hasEncryptedSyncVault: result.hasEncryptedSyncVault,
                 appRuleProposals: result.appRuleProposals
             )
@@ -1562,6 +1593,7 @@ public enum SnippetImporter {
         var sawMutedApps = false
         var combinedPreferences: SyncedPreferencesSnapshot?
         var combinedInjectionPolicies: AppInjectionPolicySnapshot?
+        var combinedAppRules: AppRuleSnapshot?
         var combinedHasEncryptedSyncVault = false
         var detectedKinds: [SourceKind] = []
         var firstValidSourcePath = ""
@@ -1609,6 +1641,9 @@ public enum SnippetImporter {
                 if let injectionPolicies = parsed.result.injectionPolicies {
                     combinedInjectionPolicies = injectionPolicies
                 }
+                if let appRules = parsed.result.appRules {
+                    combinedAppRules = appRules
+                }
                 if parsed.result.hasEncryptedSyncVault {
                     combinedHasEncryptedSyncVault = true
                 }
@@ -1641,6 +1676,7 @@ public enum SnippetImporter {
             mutedApps: sawMutedApps ? combinedMutedApps : nil,
             preferences: combinedPreferences,
             injectionPolicies: combinedInjectionPolicies,
+            appRules: combinedAppRules,
             hasEncryptedSyncVault: combinedHasEncryptedSyncVault,
             appRuleProposals: combinedAppRuleProposals
         )
@@ -1719,6 +1755,7 @@ public enum SnippetImporter {
             mutedApps: result.mutedApps,
             preferences: result.preferences,
             injectionPolicies: result.injectionPolicies,
+            appRules: result.appRules,
             hasEncryptedSyncVault: result.hasEncryptedSyncVault,
             appRuleProposals: result.appRuleProposals
         )
@@ -1818,6 +1855,8 @@ public enum SnippetImporter {
         var encryptedSyncVaultNotRestored = false
         var injectionPoliciesRestored = false
         var injectionPoliciesUnreadable = false
+        var appRulesRestored = false
+        var appRulesUnreadable = false
 
         for note in notes {
             switch note {
@@ -1843,6 +1882,8 @@ public enum SnippetImporter {
             case .encryptedSyncVaultNotRestored: encryptedSyncVaultNotRestored = true
             case .injectionPoliciesRestored: injectionPoliciesRestored = true
             case .injectionPoliciesUnreadable: injectionPoliciesUnreadable = true
+            case .appRulesRestored: appRulesRestored = true
+            case .appRulesUnreadable: appRulesUnreadable = true
             }
         }
 
@@ -1869,6 +1910,8 @@ public enum SnippetImporter {
         if encryptedSyncVaultNotRestored { aggregated.append(.encryptedSyncVaultNotRestored) }
         if injectionPoliciesRestored { aggregated.append(.injectionPoliciesRestored) }
         if injectionPoliciesUnreadable { aggregated.append(.injectionPoliciesUnreadable) }
+        if appRulesRestored { aggregated.append(.appRulesRestored) }
+        if appRulesUnreadable { aggregated.append(.appRulesUnreadable) }
         return aggregated
     }
 
@@ -1975,6 +2018,7 @@ public enum SnippetImporter {
             mutedApps: result.mutedApps,
             preferences: result.preferences,
             injectionPolicies: result.injectionPolicies,
+            appRules: result.appRules,
             hasEncryptedSyncVault: result.hasEncryptedSyncVault,
             appRuleProposals: result.appRuleProposals
         )
@@ -2095,7 +2139,9 @@ public enum SnippetImporter {
                  .sidecarsSkipped,
                  .encryptedSyncVaultNotRestored,
                  .injectionPoliciesRestored,
-                 .injectionPoliciesUnreadable:
+                 .injectionPoliciesUnreadable,
+                 .appRulesRestored,
+                 .appRulesUnreadable:
                 return total
             }
         }
@@ -2308,6 +2354,9 @@ public enum SnippetImporter {
             if result.injectionPoliciesUnreadable {
                 notes.append(.injectionPoliciesUnreadable)
             }
+            if result.appRulesUnreadable {
+                notes.append(.appRulesUnreadable)
+            }
             return (ImportResult(
                 kind: .devTypePackage,
                 groups: result.groups,
@@ -2320,6 +2369,7 @@ public enum SnippetImporter {
                 mutedApps: result.mutedApps,
                 preferences: result.preferences,
                 injectionPolicies: result.injectionPolicies,
+                appRules: result.appRules,
                 hasEncryptedSyncVault: hasEncryptedSyncVault
             ), result.stagedAttachments, result.stagedRichTextDocuments)
 

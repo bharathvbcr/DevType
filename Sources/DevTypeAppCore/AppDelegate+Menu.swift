@@ -1043,6 +1043,7 @@ extension AppDelegate {
             isFrontmostAppMuted = true
             muteToastPresenter(loc.s("toast.appMuted", target.displayName), "speaker.slash.fill")
         }
+        EventTapEngine.shared.refreshAppRuleContext()
         refreshMuteFrontmostMenuItem()
         refreshStatusItemUI()
     }
