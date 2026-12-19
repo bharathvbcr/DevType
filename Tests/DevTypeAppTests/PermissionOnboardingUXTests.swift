@@ -239,8 +239,14 @@ final class PermissionOnboardingUXTests: XCTestCase {
     }
 
     func testWizardHasThreeFocusedStepsWithoutWelcomeOrVerify() {
+        // #475 keeps Welcome in the enum for anomalous installs; a clean /Applications install runs
+        // the three focused steps without Welcome or Verify.
         XCTAssertEqual(
             PermissionOnboardingController.Step.allCases,
+            [.welcome, .inputMonitoring, .accessibilityAndPost, .done]
+        )
+        XCTAssertEqual(
+            PermissionOnboardingController.activeSteps(bundleInstallState: .installedAtPreferredPath, hasSiblings: false),
             [.inputMonitoring, .accessibilityAndPost, .done]
         )
     }
@@ -251,9 +257,11 @@ final class PermissionOnboardingUXTests: XCTestCase {
         let axOnly = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
         let bothGranted = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
 
-        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: noneGranted), .inputMonitoring)
-        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: listenOnly), .accessibilityAndPost)
-        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: axOnly), .inputMonitoring)
+        // Default (`includeWelcome: true`, anomalous installs) opens on Welcome (#475); the clean
+        // install path without Welcome is asserted with `includeWelcome: false` below.
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: noneGranted), .welcome)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: listenOnly), .welcome)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: axOnly), .welcome)
         XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: bothGranted), .done)
 
         XCTAssertEqual(
@@ -293,9 +301,30 @@ final class PermissionOnboardingUXTests: XCTestCase {
     }
 
     func testInitialPresentationSkipsGrantedInputMonitoringToAccessibility() {
+        // A clean /Applications install skips Welcome (#475), so presentation lands on the first
+        // missing permission step.
+        _ = NSApplication.shared
+        let listenOnly = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { listenOnly },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app", isDirectory: true) },
+            bundleInstallStateProvider: { .installedAtPreferredPath },
+            siblingPathsProvider: { [] },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.renderForTesting()
+
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
+    }
+
+    func testWelcomeAdvancesPastGrantedInputMonitoringToAccessibility() {
         let listenOnly = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
         let (controller, _) = makeControllerInWindow(snapshotProvider: { listenOnly })
 
+        XCTAssertEqual(controller.currentStepForTesting, .welcome)
+        controller.primaryButtonForTesting?.performClick(nil)
         XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
     }
 
@@ -1158,10 +1187,12 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertTrue(controller.didAttemptAccessibilityRequestForTesting)
 
         controller.prepareForPresentation()
-        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+        // The test bundle is not a clean /Applications install, so restart lands on Welcome (#475).
+        XCTAssertEqual(controller.currentStepForTesting, .welcome)
         XCTAssertFalse(controller.isAutoAdvancePausedForTesting)
         XCTAssertFalse(controller.didAttemptInputMonitoringRequestForTesting)
         XCTAssertFalse(controller.didAttemptAccessibilityRequestForTesting)
+        controller.setStepForTesting(.inputMonitoring)
         XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
         XCTAssertTrue(controller.limitedModeActionButtonForTesting.isHidden)
 
@@ -1847,6 +1878,11 @@ final class PermissionOnboardingUXTests: XCTestCase {
         let controller = PermissionOnboardingController(
             permissionSnapshotProvider: { snapshot },
             isTapRunningProvider: { false },
+            // A clean /Applications install skips Welcome (#475), so the first announcement is
+            // Step 1 rather than the Welcome screen this test does not exercise.
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app", isDirectory: true) },
+            bundleInstallStateProvider: { .installedAtPreferredPath },
+            siblingPathsProvider: { [] },
             isApplicationActiveProvider: { isAppActive },
             refreshCoordinator: { _ in },
             accessibilityAnnouncementPoster: { _, announcement in

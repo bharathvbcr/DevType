@@ -1068,13 +1068,16 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             || duplicateWarning != nil
             || !siblings.isEmpty
             || staleLegacyWarning != nil
-        // The Welcome step states the install state and owns its own Move / Reveal actions, so the
-        // banner (and a second Move to Applications control) only appears from Step 1 on.
-        let showsAnomalyBanner = hasInstallAnomaly && step != .welcome
-        anomalyBanner.isHidden = !showsAnomalyBanner
+        anomalyBanner.isHidden = !hasInstallAnomaly
         anomalyMoveButton.isHidden = true
         anomalyRevealButton.isHidden = true
-        if showsAnomalyBanner {
+        if hasInstallAnomaly && step == .welcome {
+            // Welcome already states the install state in its status line and owns the Move /
+            // Reveal actions (secondary / utility buttons), so the banner keeps the concise notice
+            // without a second set of remediation controls.
+            anomalyLabel.stringValue = loc.s("onboarding.anomaly.notice")
+            anomalyLabel.textColor = DevTypeTheme.statusOrange
+        } else if hasInstallAnomaly {
             switch bundleInstallState {
             case .relocatedAppBundle:
                 anomalyLabel.stringValue = loc.s("onboarding.welcome.relocated")

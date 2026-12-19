@@ -336,6 +336,15 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         controller.renderForTesting()
 
         let loc = LocalizationManager.shared
+        // Anomalous installs open on Welcome (#475), whose secondary / utility buttons own Move and
+        // Reveal; the banner keeps only the concise notice there.
+        XCTAssertEqual(controller.currentStepForTesting, .welcome)
+        XCTAssertFalse(controller.anomalyBannerForTesting.isHidden)
+        XCTAssertEqual(controller.anomalyLabelTextForTesting, loc.s("onboarding.anomaly.notice"))
+        XCTAssertTrue(controller.anomalyMoveButtonForTesting.isHidden)
+        XCTAssertTrue(controller.anomalyRevealButtonForTesting.isHidden)
+        controller.primaryButtonForTesting?.performClick(nil)
+
         XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
         XCTAssertFalse(controller.anomalyBannerForTesting.isHidden)
         XCTAssertEqual(controller.anomalyLabelTextForTesting, loc.s("onboarding.welcome.relocated"))
@@ -391,6 +400,10 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         let window = NSWindow(contentViewController: controller)
         window.setContentSize(NSSize(width: 620, height: 640))
         controller.renderForTesting()
+        // Anomalous installs open on Welcome (#475); Continue reaches Step 1 and its banner.
+        XCTAssertEqual(controller.currentStepForTesting, .welcome)
+        controller.primaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
 
         let loc = LocalizationManager.shared
         // The relocated warning still shows in the banner (TCC grants do not stick to a dev package)...
@@ -447,6 +460,9 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         let unpackagedWindow = NSWindow(contentViewController: unpackagedController)
         unpackagedWindow.setContentSize(NSSize(width: 620, height: 640))
         unpackagedController.renderForTesting()
+        // Anomalous installs open on Welcome (#475); Continue reaches Step 1 and its banner.
+        XCTAssertEqual(unpackagedController.currentStepForTesting, .welcome)
+        unpackagedController.primaryButtonForTesting?.performClick(nil)
 
         XCTAssertEqual(unpackagedController.currentStepForTesting, .inputMonitoring)
         XCTAssertFalse(unpackagedController.anomalyBannerForTesting.isHidden)
@@ -471,6 +487,8 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         let siblingWindow = NSWindow(contentViewController: siblingController)
         siblingWindow.setContentSize(NSSize(width: 620, height: 640))
         siblingController.renderForTesting()
+        XCTAssertEqual(siblingController.currentStepForTesting, .welcome)
+        siblingController.primaryButtonForTesting?.performClick(nil)
 
         XCTAssertEqual(siblingController.currentStepForTesting, .inputMonitoring)
         XCTAssertFalse(siblingController.anomalyBannerForTesting.isHidden)
@@ -515,6 +533,10 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         let window = NSWindow(contentViewController: controller)
         window.setContentSize(NSSize(width: 620, height: 640))
         controller.renderForTesting()
+        // Anomalous installs open on Welcome (#475); Continue reaches Step 1 and its banner.
+        XCTAssertEqual(controller.currentStepForTesting, .welcome)
+        controller.primaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
 
         controller.anomalyMoveButtonForTesting.performClick(nil)
         XCTAssertTrue(controller.isRelocatingBundleForTesting)
