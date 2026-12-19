@@ -264,6 +264,7 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         XCTAssertEqual(newest.kind, .preMergeImport)
         let backup = try Data(contentsOf: newest.url)
         XCTAssertGreaterThan(backup.count, LibraryBackupStore.maximumBackupBytes)
+        XCTAssertEqual(backup, bytesBefore, "the safety backup must be the pre-merge library, byte for byte")
         let restored = try SnippetStore.decodeDocument(from: backup)
         XCTAssertEqual(restored.groups.map(\.name), ["Team", "Other"])
         XCTAssertEqual(
