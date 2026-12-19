@@ -1764,78 +1764,7 @@ public enum EspansoImporter {
 
     /// Converts common Espanso/chrono `strftime` format strings into UTS #35 `DateFormatter` patterns.
     static func convertStrftimeToDateFormat(_ strftime: String) -> String {
-        var result = ""
-        var literalBuffer = ""
-
-        func flushLiteral() {
-            guard !literalBuffer.isEmpty else { return }
-            let needsQuoting = literalBuffer.contains { ($0 >= "A" && $0 <= "Z") || ($0 >= "a" && $0 <= "z") }
-            if needsQuoting {
-                let escaped = literalBuffer.replacingOccurrences(of: "'", with: "''")
-                result += "'\(escaped)'"
-            } else {
-                result += literalBuffer
-            }
-            literalBuffer = ""
-        }
-
-        var index = strftime.startIndex
-        while index < strftime.endIndex {
-            let ch = strftime[index]
-            if ch == "%" {
-                let next = strftime.index(after: index)
-                guard next < strftime.endIndex else {
-                    literalBuffer.append(ch)
-                    break
-                }
-                let code = strftime[next]
-                let mapped: String?
-                switch code {
-                case "Y": mapped = "yyyy"
-                case "y": mapped = "yy"
-                case "m": mapped = "MM"
-                case "d": mapped = "dd"
-                case "e": mapped = "d"
-                case "B": mapped = "MMMM"
-                case "b", "h": mapped = "MMM"
-                case "A": mapped = "EEEE"
-                case "a": mapped = "EEE"
-                case "H": mapped = "HH"
-                case "k": mapped = "H"
-                case "I": mapped = "hh"
-                case "l": mapped = "h"
-                case "M": mapped = "mm"
-                case "S": mapped = "ss"
-                case "p", "P": mapped = "a"
-                case "Z": mapped = "zzz"
-                case "z": mapped = "Z"
-                case "j": mapped = "DDD"
-                case "F": mapped = "yyyy-MM-dd"
-                case "T": mapped = "HH:mm:ss"
-                case "R": mapped = "HH:mm"
-                case "D": mapped = "MM/dd/yy"
-                case "%":
-                    literalBuffer.append("%")
-                    index = strftime.index(after: next)
-                    continue
-                default:
-                    mapped = nil
-                }
-                if let mapped {
-                    flushLiteral()
-                    result += mapped
-                } else {
-                    literalBuffer.append("%")
-                    literalBuffer.append(code)
-                }
-                index = strftime.index(after: next)
-                continue
-            }
-            literalBuffer.append(ch)
-            index = strftime.index(after: index)
-        }
-        flushLiteral()
-        return result
+        StrftimeDateFormatConverter.convertStrftimeToDateFormat(strftime)
     }
 
     private static func translateRandomMacro(choices: [String]) -> String {

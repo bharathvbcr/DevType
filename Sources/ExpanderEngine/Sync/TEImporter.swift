@@ -535,6 +535,7 @@ public enum TEImporter {
                 var rtfdPath = ""
                 var pendingPreparedRTFD: RichTextDocumentStore.PreparedDocument?
                 var downgradedRichText = false
+                var dateTranslation: TextExpanderDateTokenTranslator.TranslationResult?
                 // TextExpander pictures that carry raw image bytes import as image
                 // attachments; RTFD/RTF payloads take the rich-text path instead.
                 var preparedPicture: ImageAttachmentStore.PreparedImage?
@@ -550,7 +551,9 @@ public enum TEImporter {
 
                 switch snippetType {
                 case .plainText:
-                    replacementText = plainText
+                    let translated = TextExpanderDateTokenTranslator.translate(plainText)
+                    replacementText = translated.text
+                    dateTranslation = translated
                     isPlainText = true
                     contentFormat = nil
                 case .script:
@@ -574,32 +577,52 @@ public enum TEImporter {
                     if let richData,
                        let decoded = decodeRichTextPayload(richData),
                        decoded.isRTFD || decoded.hasAttachments || richTextStore != nil || stageRichTextDocuments {
+                        let (translatedAttributed, rtfdTranslation) =
+                            TextExpanderDateTokenTranslator.translate(decoded.attributed)
                         do {
-                            let prepared = try RichTextDocumentStore.prepareDocument(from: decoded.attributed)
+                            let prepared = try RichTextDocumentStore.prepareDocument(from: translatedAttributed)
                             pendingPreparedRTFD = prepared
-                            replacementText = prepared.plainTextFallback.isEmpty
-                                ? plainText
-                                : prepared.plainTextFallback
+                            if prepared.plainTextFallback.isEmpty {
+                                let fallbackTranslation = TextExpanderDateTokenTranslator.translate(plainText)
+                                replacementText = fallbackTranslation.text
+                                dateTranslation = rtfdTranslation.didTranslate || !rtfdTranslation.unsupportedTokens.isEmpty
+                                    ? rtfdTranslation
+                                    : fallbackTranslation
+                            } else {
+                                replacementText = prepared.plainTextFallback
+                                dateTranslation = rtfdTranslation
+                            }
                             isPlainText = false
                             contentFormat = .rtfd
                         } catch {
                             if snippetType == .richText,
                                let markdown = MarkdownImportConverter.rtfToMarkdown(richData) {
-                                replacementText = markdown
+                                let translated = TextExpanderDateTokenTranslator.translate(markdown)
+                                replacementText = translated.text
+                                dateTranslation = translated
+                                contentFormat = .markdown
+                            } else if snippetType == .richText {
+                                let translated = TextExpanderDateTokenTranslator.translate(plainText)
+                                replacementText = translated.text
+                                dateTranslation = translated
                                 contentFormat = .markdown
                             } else {
                                 replacementText = plainText
-                                contentFormat = snippetType == .richText ? .markdown : nil
+                                contentFormat = nil
                             }
                             isPlainText = false
                             downgradedRichText = true
                         }
                     } else if snippetType == .richText {
+                        let rawRichText: String
                         if let richData, let markdown = MarkdownImportConverter.rtfToMarkdown(richData) {
-                            replacementText = markdown
+                            rawRichText = markdown
                         } else {
-                            replacementText = plainText
+                            rawRichText = plainText
                         }
+                        let translated = TextExpanderDateTokenTranslator.translate(rawRichText)
+                        replacementText = translated.text
+                        dateTranslation = translated
                         isPlainText = false
                         contentFormat = .markdown
                         downgradedRichText = true
@@ -659,6 +682,25 @@ public enum TEImporter {
 
                 if snippetExpandAfter { wordBoundaryCount += 1 }
 
+                let snippet = SnippetModel(
+                    title: title,
+                    label: label,
+                    triggerKeyword: abbreviation,
+                    replacementText: replacementText,
+                    // §3.8: was `mode == 0` with no explanation — see `TEAbbreviationMode`.
+                    isCaseSensitive: mode.isCaseSensitive,
+                    propagateCase: mode == .adaptToCase,
+                    requireWordBoundary: snippetExpandAfter,
+                    delimiterModeOverride: snippetModeOverride,
+                    isPlainText: isPlainText,
+                    contentFormat: contentFormat,
+                    enabled: true,
+                    imagePath: imagePath,
+                    rtfdPath: rtfdPath,
+                    createdAt: created,
+                    updatedAt: modified
+                )
+
                 switch snippetType {
                 case .plainText:
                     break
@@ -709,38 +751,42 @@ public enum TEImporter {
                     ))
                 }
 
+                if let dateTranslation {
+                    var seenUnsupportedTokens: Set<String> = []
+                    for token in dateTranslation.unsupportedTokens where seenUnsupportedTokens.insert(token).inserted {
+                        diagnostics.append(SnippetImporter.ImportDiagnostic(
+                            trigger: abbreviation,
+                            title: title,
+                            groupName: name,
+                            severity: .downgraded,
+                            reason: .unsupportedPlaceholder,
+                            snippetID: snippet.id,
+                            sourceToken: token,
+                            beforePreview: dateTranslation.originalText,
+                            afterPreview: dateTranslation.text
+                        ))
+                    }
+
+                    if dateTranslation.didTranslate {
+                        diagnostics.append(SnippetImporter.ImportDiagnostic(
+                            trigger: abbreviation,
+                            title: title,
+                            groupName: name,
+                            severity: .translated,
+                            reason: .placeholderTranslated,
+                            snippetID: snippet.id,
+                            beforePreview: dateTranslation.originalText,
+                            afterPreview: dateTranslation.text
+                        ))
+                    }
+                }
+
                 diagnostics.append(contentsOf: SnippetImporter.keyMacroDiagnostics(
-                    for: SnippetModel(title: title, triggerKeyword: abbreviation, replacementText: replacementText),
+                    for: snippet,
                     groupName: name
                 ))
 
-                if snippetType != .script, snippetType != .appleScript {
-                    diagnostics.append(contentsOf: unsupportedDateDirectiveDiagnostics(
-                        in: replacementText,
-                        trigger: abbreviation,
-                        title: title,
-                        groupName: name
-                    ))
-                }
-
-                snippets.append(SnippetModel(
-                    title: title,
-                    label: label,
-                    triggerKeyword: abbreviation,
-                    replacementText: replacementText,
-                    // §3.8: was `mode == 0` with no explanation — see `TEAbbreviationMode`.
-                    isCaseSensitive: mode.isCaseSensitive,
-                    propagateCase: mode == .adaptToCase,
-                    requireWordBoundary: snippetExpandAfter,
-                    delimiterModeOverride: snippetModeOverride,
-                    isPlainText: isPlainText,
-                    contentFormat: contentFormat,
-                    enabled: true,
-                    imagePath: imagePath,
-                    rtfdPath: rtfdPath,
-                    createdAt: created,
-                    updatedAt: modified
-                ))
+                snippets.append(snippet)
                 snippetCount += 1
             }
             groups.append(SnippetGroup(
@@ -988,126 +1034,5 @@ public enum TEImporter {
             }
         }
         return found
-    }
-
-    // MARK: - Unsupported TextExpander date directive diagnostics
-
-    /// Known TextExpander / strftime date & time directives that `MacroParser` does not support.
-    private static let unsupportedThreeCharDateDirectives: Set<String> = [
-        "%1M", "%1S", "%1h"
-    ]
-
-    private static let unsupportedTwoCharDateDirectives: Set<String> = [
-        "%x", "%X", "%c", "%C", "%D", "%F", "%T", "%R", "%r",
-        "%W", "%U", "%V", "%w", "%u", "%G", "%g", "%h", "%k", "%l", "%P", "%s"
-    ]
-
-    /// Inspects literal `.text` runs left behind by `MacroParser.parse(_:)` for unrecognized
-    /// TextExpander date directives (such as `%W`, `%x`, `%F`, or invalid `%@<offset>%` math)
-    /// and returns `.downgraded` / `.unsupportedPlaceholder` diagnostics without failing import.
-    static func unsupportedDateDirectiveDiagnostics(
-        in replacementText: String,
-        trigger: String,
-        title: String,
-        groupName: String
-    ) -> [SnippetImporter.ImportDiagnostic] {
-        guard replacementText.contains("%") else { return [] }
-        let tokens = MacroParser.parse(replacementText)
-        var seenTokens: Set<String> = []
-        var results: [SnippetImporter.ImportDiagnostic] = []
-
-        func record(_ directive: String) {
-            guard seenTokens.insert(directive).inserted else { return }
-            results.append(SnippetImporter.ImportDiagnostic(
-                trigger: trigger,
-                title: title,
-                groupName: groupName,
-                severity: .downgraded,
-                reason: .unsupportedPlaceholder,
-                sourceToken: directive
-            ))
-        }
-
-        for token in tokens {
-            guard case .text(let literal) = token, literal.contains("%") else { continue }
-            var index = literal.startIndex
-            while index < literal.endIndex {
-                guard literal[index] == "%" else {
-                    index = literal.index(after: index)
-                    continue
-                }
-                let next1 = literal.index(after: index)
-                guard next1 < literal.endIndex else { break }
-
-                // Unrecognized `%@<...>%` date-math directive (valid ones were parsed by MacroParser).
-                if literal[next1] == "@" {
-                    if let (directive, endIndex) = matchUnrecognizedDateMathDirective(in: literal, from: index) {
-                        record(directive)
-                        index = endIndex
-                        continue
-                    }
-                }
-
-                // 3-char unsupported TextExpander date directives (`%1M`, `%1S`, `%1h`).
-                if literal[next1] == "1" {
-                    let next2 = literal.index(after: next1)
-                    if next2 < literal.endIndex {
-                        let next3 = literal.index(after: next2)
-                        let candidate = String(literal[index..<next3])
-                        if unsupportedThreeCharDateDirectives.contains(candidate),
-                           !isFollowedByASCIIAlphanumeric(in: literal, at: next3) {
-                            record(candidate)
-                            index = next3
-                            continue
-                        }
-                    }
-                }
-
-                // 2-char unsupported strftime/TextExpander date directives.
-                // Requiring a non-alphanumeric boundary avoids false positives on URL-encoded
-                // bytes (`%C3`, `%D0`, `%F0`) and prose (`100%cash`).
-                let next2 = literal.index(after: next1)
-                let candidate = String(literal[index..<next2])
-                if unsupportedTwoCharDateDirectives.contains(candidate),
-                   !isFollowedByASCIIAlphanumeric(in: literal, at: next2) {
-                    record(candidate)
-                    index = next2
-                    continue
-                }
-
-                index = next1
-            }
-        }
-        return results
-    }
-
-    private static func matchUnrecognizedDateMathDirective(
-        in text: String,
-        from start: String.Index
-    ) -> (directive: String, endIndex: String.Index)? {
-        let bodyStart = text.index(start, offsetBy: 2)
-        var cursor = bodyStart
-        var length = 0
-        while cursor < text.endIndex, length < 32 {
-            let ch = text[cursor]
-            if ch == "%" {
-                guard length > 0 else { return nil }
-                let endIndex = text.index(after: cursor)
-                return (String(text[start..<endIndex]), endIndex)
-            }
-            if ch.isNewline || ch.isWhitespace {
-                return nil
-            }
-            cursor = text.index(after: cursor)
-            length += 1
-        }
-        return nil
-    }
-
-    private static func isFollowedByASCIIAlphanumeric(in text: String, at index: String.Index) -> Bool {
-        guard index < text.endIndex else { return false }
-        let ch = text[index]
-        guard ch.isASCII else { return false }
-        return ch.isLetter || ch.isNumber
     }
 }
