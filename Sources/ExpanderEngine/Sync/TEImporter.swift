@@ -714,6 +714,15 @@ public enum TEImporter {
                     groupName: name
                 ))
 
+                if snippetType != .script, snippetType != .appleScript {
+                    diagnostics.append(contentsOf: unsupportedDateDirectiveDiagnostics(
+                        in: replacementText,
+                        trigger: abbreviation,
+                        title: title,
+                        groupName: name
+                    ))
+                }
+
                 snippets.append(SnippetModel(
                     title: title,
                     label: label,
@@ -979,5 +988,126 @@ public enum TEImporter {
             }
         }
         return found
+    }
+
+    // MARK: - Unsupported TextExpander date directive diagnostics
+
+    /// Known TextExpander / strftime date & time directives that `MacroParser` does not support.
+    private static let unsupportedThreeCharDateDirectives: Set<String> = [
+        "%1M", "%1S", "%1h"
+    ]
+
+    private static let unsupportedTwoCharDateDirectives: Set<String> = [
+        "%x", "%X", "%c", "%C", "%D", "%F", "%T", "%R", "%r",
+        "%W", "%U", "%V", "%w", "%u", "%G", "%g", "%h", "%k", "%l", "%P", "%s"
+    ]
+
+    /// Inspects literal `.text` runs left behind by `MacroParser.parse(_:)` for unrecognized
+    /// TextExpander date directives (such as `%W`, `%x`, `%F`, or invalid `%@<offset>%` math)
+    /// and returns `.downgraded` / `.unsupportedPlaceholder` diagnostics without failing import.
+    static func unsupportedDateDirectiveDiagnostics(
+        in replacementText: String,
+        trigger: String,
+        title: String,
+        groupName: String
+    ) -> [SnippetImporter.ImportDiagnostic] {
+        guard replacementText.contains("%") else { return [] }
+        let tokens = MacroParser.parse(replacementText)
+        var seenTokens: Set<String> = []
+        var results: [SnippetImporter.ImportDiagnostic] = []
+
+        func record(_ directive: String) {
+            guard seenTokens.insert(directive).inserted else { return }
+            results.append(SnippetImporter.ImportDiagnostic(
+                trigger: trigger,
+                title: title,
+                groupName: groupName,
+                severity: .downgraded,
+                reason: .unsupportedPlaceholder,
+                sourceToken: directive
+            ))
+        }
+
+        for token in tokens {
+            guard case .text(let literal) = token, literal.contains("%") else { continue }
+            var index = literal.startIndex
+            while index < literal.endIndex {
+                guard literal[index] == "%" else {
+                    index = literal.index(after: index)
+                    continue
+                }
+                let next1 = literal.index(after: index)
+                guard next1 < literal.endIndex else { break }
+
+                // Unrecognized `%@<...>%` date-math directive (valid ones were parsed by MacroParser).
+                if literal[next1] == "@" {
+                    if let (directive, endIndex) = matchUnrecognizedDateMathDirective(in: literal, from: index) {
+                        record(directive)
+                        index = endIndex
+                        continue
+                    }
+                }
+
+                // 3-char unsupported TextExpander date directives (`%1M`, `%1S`, `%1h`).
+                if literal[next1] == "1" {
+                    let next2 = literal.index(after: next1)
+                    if next2 < literal.endIndex {
+                        let next3 = literal.index(after: next2)
+                        let candidate = String(literal[index..<next3])
+                        if unsupportedThreeCharDateDirectives.contains(candidate),
+                           !isFollowedByASCIIAlphanumeric(in: literal, at: next3) {
+                            record(candidate)
+                            index = next3
+                            continue
+                        }
+                    }
+                }
+
+                // 2-char unsupported strftime/TextExpander date directives.
+                // Requiring a non-alphanumeric boundary avoids false positives on URL-encoded
+                // bytes (`%C3`, `%D0`, `%F0`) and prose (`100%cash`).
+                let next2 = literal.index(after: next1)
+                let candidate = String(literal[index..<next2])
+                if unsupportedTwoCharDateDirectives.contains(candidate),
+                   !isFollowedByASCIIAlphanumeric(in: literal, at: next2) {
+                    record(candidate)
+                    index = next2
+                    continue
+                }
+
+                index = next1
+            }
+        }
+        return results
+    }
+
+    private static func matchUnrecognizedDateMathDirective(
+        in text: String,
+        from start: String.Index
+    ) -> (directive: String, endIndex: String.Index)? {
+        let bodyStart = text.index(start, offsetBy: 2)
+        var cursor = bodyStart
+        var length = 0
+        while cursor < text.endIndex, length < 32 {
+            let ch = text[cursor]
+            if ch == "%" {
+                guard length > 0 else { return nil }
+                let endIndex = text.index(after: cursor)
+                return (String(text[start..<endIndex]), endIndex)
+            }
+            if ch.isNewline || ch.isWhitespace {
+                return nil
+            }
+            cursor = text.index(after: cursor)
+            length += 1
+        }
+        return nil
+    }
+
+    private static func isFollowedByASCIIAlphanumeric(in text: String, at index: String.Index) -> Bool {
+        guard index < text.endIndex else { return false }
+        let ch = text[index]
+        guard ch.isASCII else { return false }
+        return ch.isLetter || ch.isNumber
     }
 }

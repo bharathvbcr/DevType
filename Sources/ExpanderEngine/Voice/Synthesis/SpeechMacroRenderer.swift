@@ -116,14 +116,15 @@ public struct SpeechMacroRenderer: Sendable {
                     condEndsByStart[start] = index
                 }
             case .text, .fillText, .fillArea, .fillPopup, .snippet, .clipboard, .selection,
-                 .key, .cursor, .date, .uuid, .random, .counter, .caseStart, .caseEnd,
-                 .shell, .script:
+                 .key, .cursor, .date, .textExpanderDateToken, .dateOffset, .uuid, .random,
+                 .counter, .caseStart, .caseEnd, .shell, .script:
                 break
             }
         }
 
         var document = MacroDocument()
         var i = 0
+        var effectiveDate = now
         var caseStack: [(transform: TextCaseTransform, start: Int)] = []
         var condStack: [(selectedBranch: String, branchActive: Bool)] = []
 
@@ -228,6 +229,22 @@ public struct SpeechMacroRenderer: Sendable {
 
             case .date(let format):
                 document.append(formattedDate(format, now: now), literal: true)
+
+            case .textExpanderDateToken(_, let pattern):
+                let formatted = DateFormatLibrary.formatter(
+                    pattern: pattern,
+                    locale: locale,
+                    timeZone: timeZone
+                ).string(from: effectiveDate)
+                document.append(formatted, literal: true)
+
+            case .dateOffset(let spec):
+                if let offset = DateOffset.parse(spec) {
+                    effectiveDate = offset.apply(
+                        to: effectiveDate,
+                        calendar: DateFormatLibrary.arithmeticCalendar(locale: locale, timeZone: timeZone)
+                    )
+                }
 
             case .uuid:
                 document.append(labels.uuid, literal: true)
