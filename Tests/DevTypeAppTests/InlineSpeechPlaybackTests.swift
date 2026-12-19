@@ -370,13 +370,13 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         XCTAssertFalse(hud.isVisible)
         XCTAssertEqual(hudHandle.state, .finished)
 
-        // Preemption by an inline playback handle (suppressHUD: true) hides the HUD.
+        // Preemption by an inline playback handle (a visible bar's presenter token) hides the HUD.
         let secondHandle = controller.startPlayback("Snippet Editor Listen text", suppressHUD: false)
         waitForCondition { backend.spokenGenerations.count == 2 && hud.isVisible }
         XCTAssertTrue(hud.isVisible)
 
         let inlineHandle = session.play(text: "Inline preview text")
-        XCTAssertEqual(inlineHandle?.suppressHUD, true)
+        XCTAssertEqual(inlineHandle.map { controller.hasInlinePresenter(for: $0.id) }, true)
         waitForCondition { backend.spokenGenerations.count == 3 && !hud.isVisible }
         XCTAssertFalse(hud.isVisible, "Preempting HUD-backed playback with inline playback must hide VoiceHUDPanel")
         XCTAssertEqual(secondHandle.state, .preempted)
@@ -419,7 +419,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         guard let handle = session.play(text: "Inline preview playback") else {
             return XCTFail("Expected InlineSpeechSessionController to start playback")
         }
-        XCTAssertTrue(handle.suppressHUD)
+        XCTAssertTrue(controller.hasInlinePresenter(for: handle.id))
         waitForCondition { backend.spokenGenerations.count == 1 && controller.playbackState == .speaking }
         XCTAssertFalse(hud.isVisible, "Inline playback must keep VoiceHUDPanel hidden while speaking")
 
@@ -435,7 +435,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         guard let failedHandle = session.play(text: "Inline failure playback") else {
             return XCTFail("Expected InlineSpeechSessionController to issue a handle")
         }
-        XCTAssertTrue(failedHandle.suppressHUD)
+        XCTAssertTrue(controller.hasInlinePresenter(for: failedHandle.id))
         waitForCondition { failedHandle.state.isTerminal }
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         XCTAssertFalse(hud.isVisible, "Inline playback failure must keep VoiceHUDPanel hidden")
@@ -444,7 +444,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
 
     // MARK: - Handle-scoped inline presenter registry
 
-    private func makeVisibleWindow(hosting bar: InlineSpeechControlBar) -> NSWindow {
+    private func makeVisibleWindow(hosting view: NSView) -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
             styleMask: [.titled, .closable],
@@ -452,7 +452,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
             defer: false
         )
         window.isReleasedWhenClosed = false
-        window.contentView?.addSubview(bar)
+        window.contentView?.addSubview(view)
         window.orderFront(nil)
         waitForCondition { window.isVisible }
         return window
@@ -916,6 +916,9 @@ final class InlineSpeechPlaybackTests: XCTestCase {
                 admissionGate: testCase.gate
             )
             let bar = InlineSpeechControlBar(compact: false, loc: loc, speechController: controller)
+            // #458: an inline bar suppresses VoiceHUDPanel only while it is on screen, so host it in a visible window.
+            let window = makeVisibleWindow(hosting: bar)
+            defer { window.orderOut(nil) }
             let session = InlineSpeechSessionController(controlBar: bar, speechController: controller)
             session.setContentEligibility(isVisible: true, isPlayable: true)
 
@@ -975,6 +978,9 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         textView.string = "Hello DevType world"
 
         let bar = InlineSpeechControlBar(compact: false, loc: loc, speechController: controller)
+        // #458: an inline bar suppresses VoiceHUDPanel only while it is on screen, so host it in a visible window.
+        let window = makeVisibleWindow(hosting: bar)
+        defer { window.orderOut(nil) }
         let session = InlineSpeechSessionController(controlBar: bar, textView: textView, speechController: controller)
         session.setContentEligibility(isVisible: true, isPlayable: true)
 
@@ -1029,6 +1035,9 @@ final class InlineSpeechPlaybackTests: XCTestCase {
             maximumRouteRecoveryAttempts: 1
         )
         let bar = InlineSpeechControlBar(compact: false, loc: loc, speechController: controller)
+        // #458: an inline bar suppresses VoiceHUDPanel only while it is on screen, so host it in a visible window.
+        let window = makeVisibleWindow(hosting: bar)
+        defer { window.orderOut(nil) }
         let session = InlineSpeechSessionController(controlBar: bar, speechController: controller)
         session.setContentEligibility(isVisible: true, isPlayable: true)
 
@@ -1064,6 +1073,9 @@ final class InlineSpeechPlaybackTests: XCTestCase {
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true })
         )
         let pane = PalettePreviewPaneView(frame: NSRect(x: 0, y: 0, width: 240, height: 320), speechController: controller)
+        // #458: an inline bar suppresses VoiceHUDPanel only while it is on screen, so host it in a visible window.
+        let window = makeVisibleWindow(hosting: pane)
+        defer { window.orderOut(nil) }
 
         let snippetA = SnippetModel(title: "Greeting", triggerKeyword: ";hi", replacementText: "Hello DevType world")
         let hitA = SearchHit(snippet: snippetA, groupID: UUID(), groupName: "General", score: 100)
@@ -1116,6 +1128,9 @@ final class InlineSpeechPlaybackTests: XCTestCase {
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { flag.isSecure })
         )
         let bar = InlineSpeechControlBar(compact: false, loc: loc, speechController: controller)
+        // #458: an inline bar suppresses VoiceHUDPanel only while it is on screen, so host it in a visible window.
+        let window = makeVisibleWindow(hosting: bar)
+        defer { window.orderOut(nil) }
         let session = InlineSpeechSessionController(controlBar: bar, speechController: controller)
         session.setContentEligibility(isVisible: true, isPlayable: true)
         let expectedError = loc.s(SpeechSynthesisFailure.secureInputActive.localizationKey)
@@ -1189,7 +1204,8 @@ final class InlineSpeechPlaybackTests: XCTestCase {
 
         // Starting playback enables stopButton; WindowFocusManager must add it to the loop via KVO.
         bar.playPauseButton.performClick(nil)
-        waitForCondition { backend.spokenGenerations.count == 1 }
+        // #459: the bar enters Speaking on the handle's `.speaking` lifecycle, not at bind time.
+        waitForCondition { backend.spokenGenerations.count == 1 && session.isActive }
         XCTAssertTrue(bar.stopButton.isEnabled)
         flushMainQueue()
         XCTAssertTrue(
@@ -1252,7 +1268,8 @@ final class InlineSpeechPlaybackTests: XCTestCase {
 
         // Starting playback enables stopButton; KVO rebuild adds it to the popover key-view loop.
         XCTAssertTrue(inspector.startSpeechPlaybackIfEligible())
-        waitForCondition { backend.spokenGenerations.count == 1 }
+        // #459: the bar enters Speaking on the handle's `.speaking` lifecycle, not at bind time.
+        waitForCondition { backend.spokenGenerations.count == 1 && inspector.speechSession.isActive }
         XCTAssertTrue(inspector.speechControlBar.stopButton.isEnabled)
         flushMainQueue()
         XCTAssertTrue(
