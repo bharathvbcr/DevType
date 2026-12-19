@@ -491,11 +491,14 @@ final class SearchHitCellView: NSView, ThemeReactive {
         case snippet(SearchHit, jumpNumber: Int?, copiesOnReturn: Bool)
     }
 
-    private let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .caption, weight: .bold, family: .monospaced, truncates: true)
+    let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .caption, weight: .bold, family: .monospaced, truncates: true)
+    let aliasBadge = PillBadgeView(text: "", tint: DevTypeTheme.textSecondary, style: .micro, weight: .semibold, family: .monospaced, truncates: false)
     let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
     let previewLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary)
     let groupLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
     let jumpCap = KeyCapView("")
+    private var titleLeadingToTriggerConstraint: NSLayoutConstraint?
+    private var titleLeadingToAliasBadgeConstraint: NSLayoutConstraint?
     private var trailingToGroupConstraints: [NSLayoutConstraint] = []
     private var trailingToJumpCapConstraints: [NSLayoutConstraint] = []
     private var lastConfiguredContent: ConfiguredContent?
@@ -511,9 +514,13 @@ final class SearchHitCellView: NSView, ThemeReactive {
         groupLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         previewLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        aliasBadge.setContentHuggingPriority(.required, for: .horizontal)
+        aliasBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        aliasBadge.isHidden = true
         jumpCap.isHidden = true
 
         addSubview(triggerPill)
+        addSubview(aliasBadge)
         addSubview(titleLabel)
         addSubview(previewLabel)
         addSubview(groupLabel)
@@ -537,11 +544,19 @@ final class SearchHitCellView: NSView, ThemeReactive {
             )
         ]
 
+        let titleLeadingToTrigger = titleLabel.leadingAnchor.constraint(equalTo: triggerPill.trailingAnchor, constant: 12)
+        let titleLeadingToAliasBadge = titleLabel.leadingAnchor.constraint(equalTo: aliasBadge.trailingAnchor, constant: 8)
+        titleLeadingToTriggerConstraint = titleLeadingToTrigger
+        titleLeadingToAliasBadgeConstraint = titleLeadingToAliasBadge
+
         NSLayoutConstraint.activate([
             triggerPill.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             triggerPill.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            titleLabel.leadingAnchor.constraint(equalTo: triggerPill.trailingAnchor, constant: 12),
+            aliasBadge.leadingAnchor.constraint(equalTo: triggerPill.trailingAnchor, constant: 4),
+            aliasBadge.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            titleLeadingToTrigger,
             titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 7),
 
             previewLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
@@ -600,6 +615,8 @@ final class SearchHitCellView: NSView, ThemeReactive {
         let triggerText = hit.command.trigger.isEmpty ? "·" : hit.command.trigger
         triggerPill.update(text: triggerText, tint: hit.isEnabled ? tint : DevTypeTheme.textTertiary)
         triggerPill.toolTip = hit.command.trigger
+        setAliasBadgeVisible(false)
+        aliasBadge.toolTip = nil
 
         titleLabel.textColor = hit.isEnabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
         titleLabel.stringValue = loc.s(hit.command.titleKey)
@@ -667,7 +684,29 @@ final class SearchHitCellView: NSView, ThemeReactive {
         } else {
             triggerPill.update(text: triggerText, tint: tint)
         }
-        triggerPill.toolTip = resolvedTrigger.isEmpty ? nil : resolvedTrigger
+
+        let allTriggers = Self.deduplicatedTriggers(for: hit)
+        let otherTriggerCount = max(0, allTriggers.count - 1)
+        let allTriggersText = allTriggers.joined(separator: ", ")
+        if !resolvedTrigger.isEmpty, otherTriggerCount > 0 {
+            let matchedAlias = allTriggers.first != resolvedTrigger
+            let badgeTint: NSColor
+            if isDimmed {
+                badgeTint = DevTypeTheme.statusGray
+            } else if matchedAlias {
+                badgeTint = DevTypeTheme.accent
+            } else {
+                badgeTint = DevTypeTheme.textSecondary
+            }
+            aliasBadge.update(text: "+\(otherTriggerCount)", tint: badgeTint)
+            aliasBadge.toolTip = allTriggersText
+            setAliasBadgeVisible(true)
+            triggerPill.toolTip = allTriggersText
+        } else {
+            setAliasBadgeVisible(false)
+            aliasBadge.toolTip = nil
+            triggerPill.toolTip = resolvedTrigger.isEmpty ? nil : resolvedTrigger
+        }
 
         let titleColor = isDimmed ? DevTypeTheme.textTertiary : DevTypeTheme.textPrimary
         titleLabel.textColor = titleColor
@@ -735,9 +774,14 @@ final class SearchHitCellView: NSView, ThemeReactive {
 
         installJumpCap(jumpNumber)
 
-        let spokenTrigger = resolvedTrigger.isEmpty
-            ? loc.s("ax.noTrigger")
-            : resolvedTrigger
+        let spokenTrigger: String
+        if resolvedTrigger.isEmpty {
+            spokenTrigger = loc.s("ax.noTrigger")
+        } else if allTriggers.count > 1 {
+            spokenTrigger = allTriggersText
+        } else {
+            spokenTrigger = resolvedTrigger
+        }
         let spokenDetail = hit.snippet.isImageSnippet ? loc.s("ax.searchRow.image") : previewText
         let labelKey = hit.snippet.enabled ? "ax.searchRow" : "ax.searchRow.disabled"
         let effectiveCopyMode = copiesOnReturn || hit.isOutOfScope
@@ -758,6 +802,31 @@ final class SearchHitCellView: NSView, ThemeReactive {
                 isEnabled: true
             )
         )
+    }
+
+    private func setAliasBadgeVisible(_ visible: Bool) {
+        aliasBadge.isHidden = !visible
+        titleLeadingToTriggerConstraint?.isActive = !visible
+        titleLeadingToAliasBadgeConstraint?.isActive = visible
+    }
+
+    private static func deduplicatedTriggers(for hit: SearchHit) -> [String] {
+        guard !hit.effectiveTrigger.isEmpty, !hit.snippet.isSecret, hit.snippet.isLiteralTrigger else {
+            return hit.effectiveTrigger.isEmpty ? [] : [hit.effectiveTrigger]
+        }
+        var result: [String] = []
+        var seen: Set<String> = []
+        let candidates = hit.effectiveTriggers.isEmpty ? [hit.effectiveTrigger] : hit.effectiveTriggers
+        for trigger in candidates {
+            let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        let trimmedMatched = hit.effectiveTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedMatched.isEmpty, seen.insert(trimmedMatched).inserted {
+            result.append(trimmedMatched)
+        }
+        return result
     }
 
     private func installJumpCap(_ jumpNumber: Int?) {

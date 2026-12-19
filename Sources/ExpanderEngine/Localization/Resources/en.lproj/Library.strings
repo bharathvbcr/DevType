@@ -959,3 +959,4 @@
 "ax.announce.editor.aliasAdded" = "Added trigger alias %@.";
 "ax.announce.editor.aliasRejected" = "Enter a non-empty trigger alias.";
 "ax.announce.editor.aliasRemoved" = "Removed trigger alias %@.";
+"palette.preview.matchedAlias" = "%@ (matched)";

@@ -923,3 +923,4 @@
 "ax.announce.editor.aliasAdded" = "トリガーエイリアス「%@」を追加しました。";
 "ax.announce.editor.aliasRejected" = "空でないトリガーエイリアスを入力してください。";
 "ax.announce.editor.aliasRemoved" = "トリガーエイリアス「%@」を削除しました。";
+"palette.preview.matchedAlias" = "%@ (一致)";
