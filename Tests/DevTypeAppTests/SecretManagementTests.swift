@@ -997,12 +997,10 @@ final class SecretManagementTests: XCTestCase {
         manager.viewDidAppear()
 
         XCTAssertFalse(manager.isSetupBannerVisibleForTesting)
-        XCTAssertFalse(manager.isHighlightSetupForTesting)
         XCTAssertTrue(window.firstResponder === manager.tableViewForTesting)
 
         manager.setHighlightSetup(true)
         XCTAssertFalse(manager.isSetupBannerVisibleForTesting)
-        XCTAssertFalse(manager.isHighlightSetupForTesting)
     }
 
     func testEmptyVaultViewDidAppearFocusesActiveSetupButtonInsteadOfEmptyTable() throws {
@@ -2322,6 +2320,122 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertTrue(copyButton.isEnabled)
         XCTAssertTrue(manager.validateMenuItem(editCopyItem))
         XCTAssertTrue(window.firstResponder === manager.tableViewForTesting)
+    }
+
+    func testReopeningConfiguredVaultWithHighlightSetupKeepsSetupBannerHiddenAndFocusesTable() throws {
+        _ = NSApplication.shared
+        let suite = "SecretManagementTests.reopenConfigured.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: SecretPreferences.requireBiometryKey)
+
+        let center = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
+        checklistStore.markSecretVaultConfigured()
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let secretStore = try store(secrets: [SecretModel(title: "Deploy Key")])
+
+        let manager = SecretManagerViewController(
+            store: secretStore,
+            checklistStore: checklistStore,
+            biometricGate: gate,
+            defaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            highlightSetup: true,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        let window = NSWindow(contentViewController: manager)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        manager.viewDidAppear()
+
+        XCTAssertFalse(
+            manager.isSetupBannerVisibleForTesting,
+            "Reopening an already-configured vault with highlightSetup must keep setupBanner hidden"
+        )
+        XCTAssertTrue(window.firstResponder === manager.tableViewForTesting)
+
+        // Calling setHighlightSetup(true) on an existing window must not re-open the banner.
+        manager.setHighlightSetup(true)
+        XCTAssertFalse(manager.isSetupBannerVisibleForTesting)
+    }
+
+    func testUnconfiguredEmptyVaultFocusesActiveSetupButtonOnAppearAndRespectsHigherPriorityBanners() throws {
+        _ = NSApplication.shared
+        let suite = "SecretManagementTests.initialFocus.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 1. Unconfigured, zero secrets, Touch ID off -> focuses enableProtectionButton.
+        defaults.set(false, forKey: SecretPreferences.requireBiometryKey)
+        let center1 = NotificationCenter()
+        let checklist1 = OnboardingChecklistStore(defaults: defaults, notificationCenter: center1)
+        let gate1 = BiometricGate(
+            authenticator: StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: []),
+            defaults: defaults
+        )
+        let manager1 = SecretManagerViewController(
+            store: try store(),
+            checklistStore: checklist1,
+            biometricGate: gate1,
+            defaults: defaults,
+            notificationCenter: center1,
+            secretClipboard: SecretClipboard(),
+            highlightSetup: true,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        let window1 = NSWindow(contentViewController: manager1)
+        window1.makeKeyAndOrderFront(nil)
+        defer { window1.close() }
+        manager1.viewDidAppear()
+
+        XCTAssertTrue(manager1.isSetupBannerVisibleForTesting)
+        XCTAssertTrue(
+            window1.firstResponder === manager1.enableProtectionButtonForTesting,
+            "Empty unconfigured vault with Touch ID off must focus enableProtectionButton on appear"
+        )
+
+        // 2. Unconfigured, zero secrets, Touch ID already on -> focuses bannerAddSecretButton.
+        defaults.set(true, forKey: SecretPreferences.requireBiometryKey)
+        let center2 = NotificationCenter()
+        let checklist2 = OnboardingChecklistStore(defaults: defaults, notificationCenter: center2)
+        let gate2 = BiometricGate(
+            authenticator: StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: []),
+            defaults: defaults
+        )
+        let manager2 = SecretManagerViewController(
+            store: try store(),
+            checklistStore: checklist2,
+            biometricGate: gate2,
+            defaults: defaults,
+            notificationCenter: center2,
+            secretClipboard: SecretClipboard(),
+            highlightSetup: true,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        let window2 = NSWindow(contentViewController: manager2)
+        window2.makeKeyAndOrderFront(nil)
+        defer { window2.close() }
+        manager2.viewDidAppear()
+
+        XCTAssertTrue(manager2.isSetupBannerVisibleForTesting)
+        XCTAssertTrue(
+            window2.firstResponder === manager2.bannerAddSecretButtonForTesting,
+            "Empty unconfigured vault with protection satisfied must focus bannerAddSecretButton on appear"
+        )
+
+        // 3. Higher-priority keyEpochBanner suppresses setupBanner and leaves table focus intact.
+        manager2.refreshVaultHealthBanner(health: .vaultKeyMissing(sealedCount: 1))
+        XCTAssertTrue(manager2.isKeyEpochBannerVisibleForTesting)
+        XCTAssertFalse(
+            manager2.isSetupBannerVisibleForTesting,
+            "keyEpochBanner must outrank setupBanner"
+        )
     }
 
 }

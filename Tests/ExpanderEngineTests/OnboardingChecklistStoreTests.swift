@@ -35,9 +35,9 @@ final class OnboardingChecklistStoreTests: XCTestCase {
         XCTAssertFalse(store.isSecretVaultConfigured)
         XCTAssertEqual(OnboardingChecklistStore.totalMilestoneCount, 5)
         XCTAssertEqual(store.completedCount, 0)
-        XCTAssertFalse(store.isAllCompleted)
-        XCTAssertFalse(store.shouldCollapseCompletedChecklist)
-        XCTAssertTrue(store.shouldShowChecklistRows())
+        XCTAssertFalse(store.isComplete)
+        XCTAssertNotEqual(store.presentationState, .completedSummary)
+        XCTAssertEqual(store.presentationState, .inProgress)
     }
 
     func testMilestonesAndDismissalPersistAcrossStoreInstances() {
@@ -59,10 +59,10 @@ final class OnboardingChecklistStoreTests: XCTestCase {
         store.markAITransformCompleted() // idempotent
         store.markSecretVaultConfigured()
         store.markSecretVaultConfigured() // idempotent
-        XCTAssertTrue(store.isAllCompleted)
-        XCTAssertTrue(store.shouldCollapseCompletedChecklist)
-        XCTAssertFalse(store.shouldShowChecklistRows())
-        XCTAssertTrue(store.shouldShowChecklistRows(expandedWhenCompleted: true))
+        XCTAssertTrue(store.isComplete)
+        XCTAssertEqual(store.presentationState, .completedSummary)
+        XCTAssertNotEqual(store.presentationState, .inProgress)
+        XCTAssertNotEqual(store.presentationState, .hidden)
         store.dismiss()
 
         XCTAssertEqual(notifications, 6)
@@ -76,18 +76,18 @@ final class OnboardingChecklistStoreTests: XCTestCase {
         XCTAssertTrue(reloaded.isSecretVaultConfigured)
         XCTAssertEqual(reloaded.completedCount, OnboardingChecklistStore.totalMilestoneCount)
         XCTAssertEqual(reloaded.completedCount, 5)
-        XCTAssertTrue(reloaded.isAllCompleted)
+        XCTAssertTrue(reloaded.isComplete)
         XCTAssertTrue(reloaded.isDismissed)
         XCTAssertFalse(reloaded.shouldShowChecklist)
-        XCTAssertFalse(reloaded.shouldCollapseCompletedChecklist)
-        XCTAssertFalse(reloaded.shouldShowChecklistRows(expandedWhenCompleted: true))
+        XCTAssertNotEqual(reloaded.presentationState, .completedSummary)
+        XCTAssertEqual(reloaded.presentationState, .hidden)
 
         reloaded.reset()
         XCTAssertFalse(reloaded.isDismissed)
         XCTAssertTrue(reloaded.shouldShowChecklist)
-        XCTAssertFalse(reloaded.isAllCompleted)
-        XCTAssertFalse(reloaded.shouldCollapseCompletedChecklist)
-        XCTAssertTrue(reloaded.shouldShowChecklistRows())
+        XCTAssertFalse(reloaded.isComplete)
+        XCTAssertNotEqual(reloaded.presentationState, .completedSummary)
+        XCTAssertEqual(reloaded.presentationState, .inProgress)
         XCTAssertFalse(reloaded.isLiveExpansionCompleted)
         XCTAssertFalse(reloaded.isCustomSnippetCreated)
         XCTAssertFalse(reloaded.isSearchPaletteOpened)

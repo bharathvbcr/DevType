@@ -330,6 +330,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var keyViewLoopCoordinator: KeyViewLoopCoordinator { focusManager.coordinator }
     private let vaultMonitor: VaultHealthMonitor
     private let vaultCoordinator: SecretVaultOperationCoordinator
+    private let readinessCoordinator: OnboardingReadinessCoordinator
     private let clock: () -> Date
     private let onCopy: (SecretModel) -> Void
     private let onRepair: () -> Void
@@ -338,7 +339,6 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let onClearClipboard: (() -> Void)?
     private let onOpenVaultRecovery: (() -> Void)?
     private let loc: LocalizationManager
-    private var highlightSetup: Bool
     private let vaultBanner = VaultHealthBannerView()
     private let search = DevTypeTheme.makeSearchField()
     private var searchFieldHandoff: SearchFieldTableHandoffDelegate?
@@ -377,8 +377,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var biometricObserver: UUID?
     private var clipboardObserver: UUID?
     private var preferencesObserver: NSObjectProtocol?
-    private var checklistObserver: NSObjectProtocol?
+    private var readinessObserver: UUID?
     private var windowCloseObserver: NSObjectProtocol?
+    private var isRefreshingSetupBanner = false
     private var vaultHealthObserver: UUID?
     private var vaultCoordinatorObserver: UUID?
     private var secretAccessResolvingObserver: UUID?
@@ -411,7 +412,6 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var isCountdownTimerActiveForTesting: Bool { countdownTimer != nil }
     var isClearClipboardButtonVisibleForTesting: Bool { !clearClipboardButton.isHidden }
     var isSetupBannerVisibleForTesting: Bool { !setupBanner.isHidden }
-    var isHighlightSetupForTesting: Bool { highlightSetup }
     var isProtectionPopoverShownForTesting: Bool { protectionPopoverPresenter.isShown }
     var protectionPopoverControllerForTesting: SecretProtectionPopoverController? {
         activeProtectionPopoverController
@@ -456,6 +456,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
          listErgonomics: ManagerListErgonomics? = nil,
          vaultMonitor: VaultHealthMonitor? = nil,
          vaultCoordinator: SecretVaultOperationCoordinator? = nil,
+         readinessCoordinator: OnboardingReadinessCoordinator? = nil,
          clock: @escaping () -> Date = Date.init,
          highlightSetup: Bool = false,
          onCopy: @escaping (SecretModel) -> Void, onRepair: @escaping () -> Void,
@@ -509,8 +510,20 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             loc: loc,
             accessibilityCoordinator: self.vaultAccessibilityCoordinator
         )
+        let resolvedReadinessCoordinator = readinessCoordinator ?? OnboardingReadinessCoordinator(
+            checklistStore: checklistStore,
+            store: store,
+            biometricGate: biometricGate,
+            notificationCenter: notificationCenter,
+            requireBiometryProvider: { availability in
+                SecretPreferences.requireBiometry(defaults: defaults, availability: availability)
+            },
+            secretCountProvider: {
+                store.loadSecrets().count
+            }
+        )
+        self.readinessCoordinator = resolvedReadinessCoordinator
         self.clock = clock
-        self.highlightSetup = highlightSetup && !checklistStore.isSecretVaultConfigured
         self.onCopy = onCopy
         self.onRepair = onRepair
         self.onOpenPreferences = onOpenPreferences
@@ -861,17 +874,13 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            self.reconcileSecretVaultMilestone(hasSecrets: !self.store.loadSecrets().isEmpty)
+            let readiness = self.readinessCoordinator.refresh()
             self.refreshLockStatus()
-            self.refreshSetupBanner()
+            self.refreshSetupBanner(snapshot: readiness)
             self.activeProtectionPopoverController?.refreshState()
         }
-        checklistObserver = notificationCenter.addObserver(
-            forName: OnboardingChecklistStore.didChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.refreshSetupBanner()
+        readinessObserver = readinessCoordinator.addObserver { [weak self] snapshot in
+            self?.refreshSetupBanner(snapshot: snapshot)
         }
         vaultHealthObserver = vaultMonitor.addObserver { [weak self] condition in
             self?.applyVaultHealthBanner(condition)
@@ -912,24 +921,13 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         if let window = view.window {
             attachFocusManager(to: window)
         }
+        let readiness = readinessCoordinator.refresh()
         refreshLockStatus()
-        refreshSetupBanner()
+        refreshSetupBanner(snapshot: readiness)
         refreshClipboardAction()
         refreshVaultHealthBanner()
         refreshVaultSyncStatus()
-        if !setupBanner.isHidden && secrets.isEmpty {
-            if !enableProtectionButton.isHidden && enableProtectionButton.isEnabled {
-                view.window?.makeFirstResponder(enableProtectionButton)
-                return
-            }
-            if !bannerAddSecretButton.isHidden && bannerAddSecretButton.isEnabled {
-                view.window?.makeFirstResponder(bannerAddSecretButton)
-                return
-            }
-        }
-        // The list is what this window is for; typing should filter, but arrowing should work
-        // without a click first.
-        view.window?.makeFirstResponder(table)
+        applyInitialFocus(for: readiness.vault)
     }
 
     override func viewWillDisappear() {
@@ -949,7 +947,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         if let biometricObserver { biometricGate.removeStateObserver(biometricObserver) }
         if let clipboardObserver { secretClipboard.removeObserver(clipboardObserver) }
         if let preferencesObserver { notificationCenter.removeObserver(preferencesObserver) }
-        if let checklistObserver { notificationCenter.removeObserver(checklistObserver) }
+        if let readinessObserver { readinessCoordinator.removeObserver(readinessObserver) }
         if let windowCloseObserver { notificationCenter.removeObserver(windowCloseObserver) }
         if let vaultHealthObserver { vaultMonitor.removeObserver(vaultHealthObserver) }
         if let vaultCoordinatorObserver { vaultCoordinator.removeStateObserver(vaultCoordinatorObserver) }
@@ -959,9 +957,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     func setHighlightSetup(_ highlight: Bool) {
-        highlightSetup = highlight && !checklistStore.isSecretVaultConfigured
+        let readiness = readinessCoordinator.refresh()
         if isViewLoaded {
-            refreshSetupBanner()
+            refreshSetupBanner(snapshot: readiness)
         }
     }
 
@@ -1064,12 +1062,30 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         }
     }
 
-    func refreshSetupBanner(hasSecrets overrideHasSecrets: Bool? = nil) {
-        if checklistStore.isSecretVaultConfigured {
-            highlightSetup = false
+    func refreshSetupBanner(
+        hasSecrets overrideHasSecrets: Bool? = nil,
+        snapshot overrideSnapshot: OnboardingReadinessSnapshot? = nil
+    ) {
+        guard !isRefreshingSetupBanner else { return }
+        isRefreshingSetupBanner = true
+        defer { isRefreshingSetupBanner = false }
+
+        let readiness: OnboardingReadinessSnapshot
+        if let overrideSnapshot {
+            readiness = overrideSnapshot
+        } else if let overrideHasSecrets {
+            readiness = readinessCoordinator.refresh(
+                reconcileVault: false,
+                secretCountOverride: overrideHasSecrets ? 1 : 0
+            )
+        } else {
+            readiness = readinessCoordinator.snapshot
         }
+
+        let vault = readiness.vault
+
         // One banner slot above the search field: vault health / recovery outranks setup.
-        let shouldShow = (!checklistStore.isSecretVaultConfigured || highlightSetup) && vaultBanner.isHidden && keyEpochBanner.isHidden
+        let shouldShow = vault.shouldShowSetupBanner && vaultBanner.isHidden && keyEpochBanner.isHidden
         setupBanner.isHidden = !shouldShow
         guard shouldShow else {
             enableProtectionButton.isHidden = true
@@ -1080,13 +1096,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             return
         }
 
-        let availability = biometricGate.availability()
-        let requireBiometry = SecretPreferences.requireBiometry(
-            defaults: defaults,
-            availability: availability
-        )
-        let protectionDone = !availability.canGate || requireBiometry
-        let hasSecrets = overrideHasSecrets ?? !store.loadSecrets().isEmpty
+        let availability = vault.availability
+        let protectionDone = vault.isProtectionSatisfied
+        let hasSecrets = vault.hasSecrets
 
         protectionStepIcon.image = DevTypeTheme.tintedSymbol(
             protectionDone ? "checkmark.circle.fill" : "circle",
@@ -1133,29 +1145,26 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         rebuildKeyViewLoop()
     }
 
-    private func reconcileSecretVaultMilestone(hasSecrets: Bool) {
-        let availability = biometricGate.availability()
-        let requireBiometry = SecretPreferences.requireBiometry(
-            defaults: defaults,
-            availability: availability
-        )
-        if OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
-            hasSecrets: hasSecrets,
-            availability: availability,
-            requireBiometry: requireBiometry
-        ) {
-            checklistStore.markSecretVaultConfigured()
+    private func applyInitialFocus(for vault: OnboardingReadinessSnapshot.VaultReadiness) {
+        guard !setupBanner.isHidden else {
+            view.window?.makeFirstResponder(table)
+            return
         }
-        if checklistStore.isSecretVaultConfigured {
-            highlightSetup = false
+        switch vault.initialFocusTarget {
+        case .enableProtection where !enableProtectionButton.isHidden && enableProtectionButton.isEnabled:
+            view.window?.makeFirstResponder(enableProtectionButton)
+        case .addSecret where !bannerAddSecretButton.isHidden && bannerAddSecretButton.isEnabled:
+            view.window?.makeFirstResponder(bannerAddSecretButton)
+        case .enableProtection, .addSecret, .secretsTable:
+            view.window?.makeFirstResponder(table)
         }
     }
 
     private func handleBiometryPreferenceUpdated() {
-        let hasSecrets = !store.loadSecrets().isEmpty
-        reconcileSecretVaultMilestone(hasSecrets: hasSecrets)
+        let secretCount = store.loadSecrets().count
+        let readiness = readinessCoordinator.refresh(secretCountOverride: secretCount)
         refreshLockStatus()
-        refreshSetupBanner(hasSecrets: hasSecrets)
+        refreshSetupBanner(snapshot: readiness)
         activeProtectionPopoverController?.refreshState()
         onBiometryPreferenceChanged?()
         notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
@@ -1587,8 +1596,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         }
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let all = store.loadSecrets()
-        reconcileSecretVaultMilestone(hasSecrets: !all.isEmpty)
-        refreshSetupBanner(hasSecrets: !all.isEmpty)
+        let readiness = readinessCoordinator.refresh(secretCountOverride: all.count)
+        refreshSetupBanner(snapshot: readiness)
         secrets = all.filter {
             query.isEmpty || ([$0.title, $0.label] + $0.tags).contains { $0.localizedCaseInsensitiveContains(query) }
         }.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }

@@ -84,20 +84,28 @@ public final class OnboardingChecklistStore {
         return count
     }
 
-    public var isAllCompleted: Bool {
+    public enum PresentationState: Equatable, Sendable {
+        case hidden
+        case inProgress
+        case completedSummary
+    }
+
+    public var isComplete: Bool {
         completedCount >= Self.totalMilestoneCount
+    }
+
+    public var presentationState: PresentationState {
+        if isDismissed {
+            return .hidden
+        }
+        if completedCount >= Self.totalMilestoneCount {
+            return .completedSummary
+        }
+        return .inProgress
     }
 
     public var shouldShowChecklist: Bool {
         !isDismissed
-    }
-
-    public var shouldCollapseCompletedChecklist: Bool {
-        shouldShowChecklist && isAllCompleted
-    }
-
-    public func shouldShowChecklistRows(expandedWhenCompleted: Bool = false) -> Bool {
-        shouldShowChecklist && (!isAllCompleted || expandedWhenCompleted)
     }
 
     public func markLiveExpansionCompleted(inSetup: Bool = false) {

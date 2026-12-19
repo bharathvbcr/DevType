@@ -269,7 +269,7 @@ final class AppStringKeyCoverageTests: XCTestCase {
             "home.aiSandbox.status.reset",
             "home.aiSandbox.editor.axLabel",
             "ai.preview.diff.splitAccessibilityLabel",
-            "home.checklist.completedSummary",
+            "home.checklist.completed.summary",
             "home.checklist.action.showSteps",
             "home.checklist.action.hideSteps",
             "home.checklist.action.setUp",
