@@ -2536,7 +2536,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
     }
 
     public func value(account: String) -> String? {
-        let result: String? = withArchiveLock { self.readHoldingArchiveLock(account: account) }
+        let result: String? = withArchiveLock { self.readHoldingArchiveLock(account: account) }.flatMap { $0 }
         diagnostics.recordRetrieval(succeeded: result != nil)
         return result
     }

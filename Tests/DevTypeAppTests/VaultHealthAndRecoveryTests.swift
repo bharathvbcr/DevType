@@ -94,7 +94,7 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
         XCTAssertFalse(backing.probeThreadsWereMain.isEmpty)
         XCTAssertTrue(backing.probeThreadsWereMain.allSatisfy { !$0 })
         XCTAssertEqual(monitor.snapshot.masterKeyACLMismatch, true)
-        XCTAssertNotNil(observed.last)
+        XCTAssertNotNil(observed.last.flatMap { $0 })
     }
 
     func testSecretMenuFlowRoutesUnfilteredMasterKeyMismatchToMigrationRequired() throws {

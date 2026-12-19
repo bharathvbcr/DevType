@@ -271,7 +271,7 @@ public struct ParameterizedTriggerMatcher {
     private let compiledScopeRules: [UUID: CompiledScopeRules]
     private let hasCustomDelimiterSets: Bool
     public let count: Int
-    // swiftlint:disable:next empty_count
+    // swiftlint:disable:next empty_count - `count` is a stored Int here, not a collection with `isEmpty`.
     public var isEmpty: Bool { count == 0 }
 
     public static let empty = ParameterizedTriggerMatcher(snippets: [])

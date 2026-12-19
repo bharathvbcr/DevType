@@ -723,7 +723,7 @@ public final class PasteboardBroker {
         defer { nativeImageCacheLock.unlock() }
         nativeImageCache.removeAll { $0.path == path }
         let cap = ImageAttachmentStore.maxImportedImageBytes
-        guard data.isEmpty, cap >= 0, data.count <= cap else { return }
+        guard cap >= 0, data.count <= cap else { return }
         while nativeImageCache.count >= Self.nativeImageCacheEntryLimit
             || Self.nativeImageCacheExceeds(nativeImageCache, adding: data.count, cap: cap) {
             guard !nativeImageCache.isEmpty else { break }
@@ -747,7 +747,7 @@ public final class PasteboardBroker {
     ) -> Bool {
         var used = 0
         for entry in entries {
-            if !entry.data.isEmpty || used > cap - entry.data.count { return true }
+            if used > cap - entry.data.count { return true }
             used += entry.data.count
         }
         return adding > cap - used

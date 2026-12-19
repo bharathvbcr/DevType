@@ -707,7 +707,9 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
             return
         }
         guard escapeKeyMonitor == nil else { return }
-        escapeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] _ in
+        // SwiftFormat 0.64.8 misreads `event` as unused here; it is read in the guard and returned below.
+        // swiftformat:disable:next unusedArguments
+        escapeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self,
                   Self.isPlainEscapeKey(event),
                   Self.mayConsumeEscape(keyWindow: NSApp.keyWindow),

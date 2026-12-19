@@ -180,6 +180,19 @@ final class ParameterizedTriggerTests: XCTestCase {
         XCTAssertNil(matcher.match(buffer: ":ghapple/abc "))
     }
 
+    func testParameterizedMatcherIsEmptyTracksCompiledTriggerCount() {
+        XCTAssertTrue(ParameterizedTriggerMatcher.empty.isEmpty)
+        let snippet = SnippetModel(
+            title: "GitHub PR",
+            triggerKeyword: ":gh{org:word}/{num:digits}",
+            replacementText: "https://github.com/{{org}}/repo/pull/{{num}}",
+            isParameterizedTrigger: true
+        )
+        let matcher = ParameterizedTriggerMatcher(snippets: [snippet])
+        XCTAssertEqual(matcher.count, 1)
+        XCTAssertFalse(matcher.isEmpty)
+    }
+
     func testParameterizedTriggerHonorsDelimiterSetAndAppScopeAndImmediateGuardrail() {
         var whitespaceSnippet = SnippetModel(
             title: "Ticket",
