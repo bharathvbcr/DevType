@@ -549,6 +549,7 @@
 "export.notice.espansoYAML" = "Espanso YAML ではリッチテキストの書式、画像ファイル、AI 変換やグループポリシーなど DevType 独自の設定が省略されます。劣化なく書き出すには DevType アーカイブ (.devtypelib) を使用してください。";
 "export.notice.espansoDirectory" = "Espanso フォルダではリッチテキストの書式と、AI 変換やグループポリシーなど DevType 独自の設定が省略されます。劣化なく書き出すには DevType アーカイブ (.devtypelib) を使用してください。";
 "export.notice.csv" = "CSV ではリッチテキストの書式、画像ファイル、AI 変換・Markdown 書式・大文字小文字の引き継ぎ・グループポリシーなど DevType 独自の設定が省略されます。劣化なく書き出すには DevType アーカイブ (.devtypelib) を使用してください。";
+"export.notice.macOSTextReplacement" = "macOS テキスト置換では画像・リッチテキスト書式と、AI 変換・大文字小文字の引き継ぎ・グループポリシーなど DevType 独自の設定が省略されます。";
 "export.notice.encryptedSyncVault" = "このエクスポートには暗号化されたシークレットボールト (secrets.syncvault) が含まれます。同期パスフレーズがなければ開けませんが、ファイルを共有した相手には暗号化されたコピーが渡ります。意図しない場合は、共有する前にパッケージから secrets.syncvault を削除してください。";
 "manager.snippet.new" = "新しいスニペット";
 "manager.context.duplicate" = "複製";

@@ -15,11 +15,15 @@ public enum SnippetExporter {
         case espansoYAML
         /// RFC 4180 CSV, one row per snippet.
         case csv
+        /// Apple macOS Text Replacements XML `.plist` (`shortcut` + `phrase` array).
+        /// Round-trips through `MacOSTextReplacementImporter` and can be dragged into System Settings.
+        case macOSTextReplacement
 
         public var fileExtension: String {
             switch self {
             case .espansoYAML: return "yml"
             case .csv: return "csv"
+            case .macOSTextReplacement: return "plist"
             }
         }
 
@@ -27,6 +31,7 @@ public enum SnippetExporter {
             switch self {
             case .espansoYAML: return "Espanso YAML"
             case .csv: return "CSV"
+            case .macOSTextReplacement: return "macOS Text Replacements"
             }
         }
 
@@ -35,6 +40,7 @@ public enum SnippetExporter {
             switch self {
             case .espansoYAML: return "devtype-espanso.\(fileExtension)"
             case .csv: return "devtype-snippets.\(fileExtension)"
+            case .macOSTextReplacement: return "Text Substitutions.\(fileExtension)"
             }
         }
     }
@@ -101,13 +107,18 @@ public enum SnippetExporter {
         format: Format,
         options: Options = .default
     ) throws -> Data {
-        let text: String
         switch format {
-        case .espansoYAML: text = try espansoYAML(from: groups, options: options)
-        case .csv: text = csv(from: groups, options: options)
+        case .espansoYAML:
+            let text = try espansoYAML(from: groups, options: options)
+            guard let data = text.data(using: .utf8) else { throw ExportError.encodingFailed }
+            return data
+        case .csv:
+            let text = csv(from: groups, options: options)
+            guard let data = text.data(using: .utf8) else { throw ExportError.encodingFailed }
+            return data
+        case .macOSTextReplacement:
+            return try macOSTextReplacementData(from: groups, options: options)
         }
-        guard let data = text.data(using: .utf8) else { throw ExportError.encodingFailed }
-        return data
     }
 
     // MARK: - DevType Archive (.devtypelib)
@@ -868,5 +879,49 @@ public enum SnippetExporter {
             || field.contains("\n") || field.contains("\r")
         guard needsQuoting else { return field }
         return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+
+    // MARK: - macOS Text Replacements (.plist)
+
+    /// Builds an XML property list containing an array of `{ shortcut, phrase }` dictionaries
+    /// compatible with macOS System Settings Text Replacements and `MacOSTextReplacementImporter`.
+    ///
+    /// Secret snippets, empty triggers, and image-only snippets with empty `replacementText` are
+    /// skipped. Repeated effective shortcuts are deduplicated in deterministic first-seen order.
+    public static func macOSTextReplacementData(
+        from groups: [SnippetGroup],
+        options: Options = .default
+    ) throws -> Data {
+        let tree = SnippetGroupTree(groups: groups)
+        var entries: [[String: String]] = []
+        var seenShortcuts: Set<String> = []
+
+        for group in groups {
+            if !options.includeDisabled && !group.enabled { continue }
+            for snippet in group.snippets {
+                if !options.includeDisabled && !snippet.enabled { continue }
+                if snippet.isSecret { continue }
+                if snippet.isImageSnippet && snippet.replacementText.isEmpty { continue }
+
+                for trigger in tree.effectiveTriggers(for: snippet, in: group.id) {
+                    let shortcut = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !shortcut.isEmpty, seenShortcuts.insert(shortcut).inserted else { continue }
+                    entries.append([
+                        "shortcut": shortcut,
+                        "phrase": snippet.replacementText
+                    ])
+                }
+            }
+        }
+
+        do {
+            return try PropertyListSerialization.data(
+                fromPropertyList: entries,
+                format: .xml,
+                options: 0
+            )
+        } catch {
+            throw ExportError.encodingFailed
+        }
     }
 }
