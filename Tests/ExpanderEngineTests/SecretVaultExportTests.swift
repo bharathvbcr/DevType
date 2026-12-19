@@ -75,8 +75,8 @@ final class SecretVaultExportTests: XCTestCase {
             diagnostics: SecretAccessDiagnostics()
         )
         XCTAssertNil(
-            reopened.masterKey(createIfNeeded: true),
-            "masterKey(createIfNeeded: true) must refuse to mint when secrets.enc has sealed entries"
+            reopened.vaultKey(createIfNeeded: true),
+            "vaultKey(createIfNeeded: true) must refuse to mint when secrets.enc has sealed entries"
         )
         XCTAssertFalse(
             tier.contains(account: ConsolidatedSecretBackingStore.masterKeyAccount),

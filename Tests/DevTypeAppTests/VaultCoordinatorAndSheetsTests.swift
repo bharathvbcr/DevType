@@ -709,7 +709,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
 
         monitor.applySnapshotForTesting(
             VaultHealthSnapshot(
-                masterKeyACLMismatch: true,
+                vaultKeyACLMismatch: true,
                 totalAccountsNeedingAuthorization: 1
             )
         )
@@ -728,7 +728,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         // Verify VaultHealthBannerView scales vertically beyond 44pt at 1.5x Dynamic Type without clipping.
         MainActor.assumeIsolated { ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5)) }
         let banner = VaultHealthBannerView(frame: NSRect(x: 0, y: 0, width: 320, height: 44))
-        banner.apply(.masterKeyACLMismatch(pendingAuthorizations: 2, quarantinedCount: 1)) {}
+        banner.apply(.vaultKeyACLMismatch(pendingAuthorizations: 2, quarantinedCount: 1)) {}
         let host = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
         host.addSubview(banner)
         NSLayoutConstraint.activate([
@@ -763,7 +763,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         let monitor = VaultHealthMonitor(store: store)
         monitor.applySnapshotForTesting(
             VaultHealthSnapshot(
-                masterKeyACLMismatch: true,
+                vaultKeyACLMismatch: true,
                 quarantinedArchives: [archive],
                 totalAccountsNeedingAuthorization: 1
             )
@@ -1049,7 +1049,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         let monitor = VaultHealthMonitor(store: store)
         monitor.applySnapshotForTesting(
             VaultHealthSnapshot(
-                masterKeyACLMismatch: true,
+                vaultKeyACLMismatch: true,
                 quarantinedArchives: [archive],
                 totalAccountsNeedingAuthorization: 1
             )

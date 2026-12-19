@@ -3,7 +3,7 @@ import XCTest
 import ExpanderEngine
 @testable import DevTypeAppCore
 
-private final class MasterKeyMismatchBackingStore: SecretBackingStore {
+private final class VaultKeyMismatchBackingStore: SecretBackingStore {
     var authAccounts: [String] = [ConsolidatedSecretBackingStore.masterKeyAccount]
     var failReadsUntilAuthorized = true
     var probeThreadsWereMain: [Bool] = []
@@ -40,7 +40,7 @@ private final class MasterKeyMismatchBackingStore: SecretBackingStore {
     func probeVaultHealth() -> VaultHealthSnapshot {
         probeThreadsWereMain.append(Thread.isMainThread)
         return VaultHealthSnapshot(
-            masterKeyACLMismatch: authAccounts.contains(ConsolidatedSecretBackingStore.masterKeyAccount),
+            vaultKeyACLMismatch: authAccounts.contains(ConsolidatedSecretBackingStore.masterKeyAccount),
             unreadableLiveArchive: false,
             quarantinedArchives: quarantined,
             pendingLegacyAccountCount: 0,
@@ -73,7 +73,7 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
     }
 
     func testVaultHealthMonitorProbesOffMainThreadAndNotifiesOnMain() {
-        let backing = MasterKeyMismatchBackingStore()
+        let backing = VaultKeyMismatchBackingStore()
         let store = SecretStore(backing: backing)
         let monitor = VaultHealthMonitor(store: store)
 
@@ -82,7 +82,7 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
         let token = monitor.addObserver { condition in
             XCTAssertTrue(Thread.isMainThread)
             observed.append(condition)
-            if case .masterKeyACLMismatch = condition {
+            if case .vaultKeyACLMismatch = condition {
                 expectation.fulfill()
             }
         }
@@ -93,18 +93,18 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
 
         XCTAssertFalse(backing.probeThreadsWereMain.isEmpty)
         XCTAssertTrue(backing.probeThreadsWereMain.allSatisfy { !$0 })
-        XCTAssertEqual(monitor.snapshot.masterKeyACLMismatch, true)
+        XCTAssertEqual(monitor.snapshot.vaultKeyACLMismatch, true)
         XCTAssertNotNil(observed.last.flatMap { $0 })
     }
 
-    func testSecretMenuFlowRoutesUnfilteredMasterKeyMismatchToMigrationRequired() throws {
+    func testSecretMenuFlowRoutesUnfilteredVaultKeyMismatchToMigrationRequired() throws {
         try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
         let libraryURL = tempDirectory.appendingPathComponent("snippets.json")
         let library = SnippetStore(fileURL: libraryURL)
         let secret = SecretModel(title: "Prod API Key")
         _ = library.saveGroups([SnippetGroup(name: SnippetDocument.defaultGroupName, snippets: [secret.snippetAdapter])])
 
-        let backing = MasterKeyMismatchBackingStore()
+        let backing = VaultKeyMismatchBackingStore()
         let secretStore = SecretStore(backing: backing)
         let gate = BiometricGate()
 
@@ -164,7 +164,7 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
 
         monitor.applySnapshotForTesting(
             VaultHealthSnapshot(
-                masterKeyACLMismatch: true,
+                vaultKeyACLMismatch: true,
                 totalAccountsNeedingAuthorization: 1
             )
         )
@@ -195,7 +195,7 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
         XCTAssertFalse(controller.isVaultBannerVisibleForTesting)
 
         monitor.applySnapshotForTesting(
-            VaultHealthSnapshot(masterKeyACLMismatch: true, totalAccountsNeedingAuthorization: 1)
+            VaultHealthSnapshot(vaultKeyACLMismatch: true, totalAccountsNeedingAuthorization: 1)
         )
         XCTAssertTrue(controller.isVaultBannerVisibleForTesting)
         XCTAssertFalse(controller.isSetupBannerVisibleForTesting, "Only one banner may occupy the slot")
@@ -206,7 +206,7 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
     }
 
     func testVaultRecoverySheetDisplaysValueFreeMetadataAndSanitizedDiagnostics() {
-        let backing = MasterKeyMismatchBackingStore()
+        let backing = VaultKeyMismatchBackingStore()
         let quarantinedURL = tempDirectory.appendingPathComponent("secrets.enc.unreadable")
         let archive = QuarantinedVaultArchive(
             url: quarantinedURL,
@@ -219,7 +219,7 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
         let monitor = VaultHealthMonitor(store: store)
         monitor.applySnapshotForTesting(
             VaultHealthSnapshot(
-                masterKeyACLMismatch: true,
+                vaultKeyACLMismatch: true,
                 unreadableLiveArchive: false,
                 quarantinedArchives: [archive],
                 pendingLegacyAccountCount: 0,

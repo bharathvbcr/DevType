@@ -1262,7 +1262,7 @@ final class SourceContractTests: XCTestCase {
         ] {
             guard let create = store.range(of: created),
                   store.range(of: readBackFailure, range: create.upperBound..<store.endIndex) != nil else {
-                return XCTFail("masterKey(createIfNeeded:) no longer reads back after: \(created)")
+                return XCTFail("vaultKey(createIfNeeded:) no longer reads back after: \(created)")
             }
         }
     }

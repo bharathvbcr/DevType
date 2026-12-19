@@ -4,7 +4,7 @@ import XCTest
 @testable import DevTypeAppCore
 @testable import ExpanderEngine
 
-private final class UIMockMasterKeySyncBacking: MasterKeySyncBacking {
+private final class UIMockVaultKeySyncBacking: VaultKeySyncBacking {
     var isAvailable: Bool
     var stored: [String: String] = [:]
 
@@ -12,19 +12,19 @@ private final class UIMockMasterKeySyncBacking: MasterKeySyncBacking {
         self.isAvailable = isAvailable
     }
 
-    func readSynchronizableMasterKey(account: String) -> (status: OSStatus, value: String?) {
+    func readSynchronizableVaultKey(account: String) -> (status: OSStatus, value: String?) {
         guard isAvailable else { return (errSecMissingEntitlement, nil) }
         guard let value = stored[account] else { return (errSecItemNotFound, nil) }
         return (errSecSuccess, value)
     }
 
-    func writeSynchronizableMasterKey(_ value: String, account: String) -> OSStatus {
+    func writeSynchronizableVaultKey(_ value: String, account: String) -> OSStatus {
         guard isAvailable else { return errSecMissingEntitlement }
         stored[account] = value
         return errSecSuccess
     }
 
-    func deleteSynchronizableMasterKey(account: String) -> OSStatus {
+    func deleteSynchronizableVaultKey(account: String) -> OSStatus {
         guard isAvailable else { return errSecMissingEntitlement }
         stored.removeValue(forKey: account)
         return errSecSuccess
@@ -60,7 +60,7 @@ final class SecretVaultSyncUITests: XCTestCase {
 
     private func makeStores(
         tier: SecretBackingStore = InMemorySecretBackingStore(),
-        syncBacking: MasterKeySyncBacking
+        syncBacking: VaultKeySyncBacking
     ) throws -> (SnippetStore, SecretStore, ConsolidatedSecretBackingStore) {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let archiveURL = directory.appendingPathComponent(ConsolidatedSecretBackingStore.archiveFileName)
@@ -85,7 +85,7 @@ final class SecretVaultSyncUITests: XCTestCase {
 
     func testSecretManagerShowsVaultSyncBarAndKeyGuardActive() throws {
         let (snippetStore, secretStore, _) = try makeStores(
-            syncBacking: UIMockMasterKeySyncBacking(isAvailable: true)
+            syncBacking: UIMockVaultKeySyncBacking(isAvailable: true)
         )
         let controller = SecretManagerViewController(
             store: snippetStore,
@@ -110,7 +110,7 @@ final class SecretVaultSyncUITests: XCTestCase {
         let tierA = InMemorySecretBackingStore()
         let (_, secretStoreA, _) = try makeStores(
             tier: tierA,
-            syncBacking: UIMockMasterKeySyncBacking(isAvailable: false)
+            syncBacking: UIMockVaultKeySyncBacking(isAvailable: false)
         )
         let id = UUID()
         _ = secretStoreA.store("sealed-value", for: id)
@@ -124,7 +124,7 @@ final class SecretVaultSyncUITests: XCTestCase {
         )
         let (snippetStoreB, secretStoreB, _) = try makeStores(
             tier: tierB,
-            syncBacking: UIMockMasterKeySyncBacking(isAvailable: false)
+            syncBacking: UIMockVaultKeySyncBacking(isAvailable: false)
         )
         let controller = SecretManagerViewController(
             store: snippetStoreB,
@@ -147,7 +147,7 @@ final class SecretVaultSyncUITests: XCTestCase {
 
     func testAdvancedPreferencesReflectsProvisionedAndUnprovisionedVaultSync() throws {
         let (_, unprovisionedStore, _) = try makeStores(
-            syncBacking: UIMockMasterKeySyncBacking(isAvailable: false)
+            syncBacking: UIMockVaultKeySyncBacking(isAvailable: false)
         )
         let unprovisionedVC = AdvancedPreferencesViewController(secretStore: unprovisionedStore)
         unprovisionedVC.loadView()
@@ -156,7 +156,7 @@ final class SecretVaultSyncUITests: XCTestCase {
         XCTAssertFalse(unprovisionedVC.isVaultSyncToggleOnForTesting)
 
         let (_, provisionedStore, _) = try makeStores(
-            syncBacking: UIMockMasterKeySyncBacking(isAvailable: true)
+            syncBacking: UIMockVaultKeySyncBacking(isAvailable: true)
         )
         let provisionedVC = AdvancedPreferencesViewController(secretStore: provisionedStore)
         provisionedVC.loadView()

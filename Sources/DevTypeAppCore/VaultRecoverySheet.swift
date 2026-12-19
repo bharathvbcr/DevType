@@ -599,7 +599,7 @@ final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewD
         }
 
         var issueLines: [String] = []
-        if snapshot.masterKeyACLMismatch {
+        if snapshot.vaultKeyACLMismatch {
             issueLines.append("• " + loc.s("vault.issue.masterKeyACL"))
         }
         if snapshot.unreadableLiveArchive {
@@ -676,7 +676,7 @@ final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewD
             store.accountsNeedingAuthorizationCount(),
             monitor.snapshot.totalAccountsNeedingAuthorization
         )
-        guard pending > 0 || monitor.snapshot.masterKeyACLMismatch else {
+        guard pending > 0 || monitor.snapshot.vaultKeyACLMismatch else {
             showFeedback(loc.s("prefs.advanced.secretRepair.none"), isError: false)
             monitor.refresh()
             return

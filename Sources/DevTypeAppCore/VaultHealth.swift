@@ -9,7 +9,7 @@ import ExpanderEngine
 /// text, snippet title, or raw UUID account can ever enter logs, banners, or tooltips.
 enum VaultCondition: Equatable {
     /// `com.devtype.masterkey` exists in Keychain but cannot be read silently (ACL mismatch).
-    case masterKeyACLMismatch(pendingAuthorizations: Int, quarantinedCount: Int)
+    case vaultKeyACLMismatch(pendingAuthorizations: Int, quarantinedCount: Int)
     /// The live `secrets.enc` archive on disk could not be decoded or safely opened.
     case unreadableLiveArchive(quarantinedCount: Int)
     /// One or more quarantined `secrets.enc.unreadable*` archive copies exist for forensics.
@@ -18,8 +18,8 @@ enum VaultCondition: Equatable {
     case pendingLegacyAccounts(count: Int)
 
     static func from(snapshot: VaultHealthSnapshot) -> VaultCondition? {
-        if snapshot.masterKeyACLMismatch {
-            return .masterKeyACLMismatch(
+        if snapshot.vaultKeyACLMismatch {
+            return .vaultKeyACLMismatch(
                 pendingAuthorizations: max(1, snapshot.totalAccountsNeedingAuthorization),
                 quarantinedCount: snapshot.quarantinedArchives.count
             )
@@ -38,7 +38,7 @@ enum VaultCondition: Equatable {
 
     var isBlocking: Bool {
         switch self {
-        case .masterKeyACLMismatch, .unreadableLiveArchive:
+        case .vaultKeyACLMismatch, .unreadableLiveArchive:
             return true
         case .quarantinedArchives, .pendingLegacyAccounts:
             return false
@@ -47,7 +47,7 @@ enum VaultCondition: Equatable {
 
     func bannerText(loc: LocalizationManager = .shared) -> String {
         switch self {
-        case .masterKeyACLMismatch:
+        case .vaultKeyACLMismatch:
             return loc.s("vault.banner.masterKeyACL")
         case .unreadableLiveArchive:
             return loc.s("vault.banner.unreadableArchive")
@@ -138,7 +138,7 @@ final class VaultHealthMonitor {
             let nextCondition = VaultCondition.from(snapshot: nextSnapshot)
 
             DevTypeLog.store.notice(
-                "[VaultHealth] probe masterKeyACL=\(nextSnapshot.masterKeyACLMismatch, privacy: .public) unreadableLive=\(nextSnapshot.unreadableLiveArchive, privacy: .public) quarantined=\(nextSnapshot.quarantinedArchives.count, privacy: .public) legacy=\(nextSnapshot.pendingLegacyAccountCount, privacy: .public) authNeeded=\(nextSnapshot.totalAccountsNeedingAuthorization, privacy: .public) locked=\(nextSnapshot.keychainLocked, privacy: .public)"
+                "[VaultHealth] probe masterKeyACL=\(nextSnapshot.vaultKeyACLMismatch, privacy: .public) unreadableLive=\(nextSnapshot.unreadableLiveArchive, privacy: .public) quarantined=\(nextSnapshot.quarantinedArchives.count, privacy: .public) legacy=\(nextSnapshot.pendingLegacyAccountCount, privacy: .public) authNeeded=\(nextSnapshot.totalAccountsNeedingAuthorization, privacy: .public) locked=\(nextSnapshot.keychainLocked, privacy: .public)"
             )
 
             DispatchQueue.main.async { [weak self] in
@@ -192,7 +192,7 @@ final class VaultHealthMonitor {
         var lines: [String] = [
             "DevType Vault Health Diagnostics (Sanitized)",
             "storage: \(store.storageDescription())",
-            "master_key_acl_mismatch: \(current.masterKeyACLMismatch)",
+            "master_key_acl_mismatch: \(current.vaultKeyACLMismatch)",
             "unreadable_live_archive: \(current.unreadableLiveArchive)",
             "quarantined_archives_count: \(current.quarantinedArchives.count)",
             "pending_legacy_accounts: \(current.pendingLegacyAccountCount)",
