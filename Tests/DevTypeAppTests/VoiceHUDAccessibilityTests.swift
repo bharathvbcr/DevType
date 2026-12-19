@@ -981,6 +981,127 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         )
     }
 
+    // MARK: - Visualizer animation gating
+
+    func testVoiceHUDGatesVisualizerAnimationsByPlaybackAndTerminalState() {
+        _ = NSApplication.shared
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: false))
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        func assertVisualizersEnabled(_ expected: Bool, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(hud.shouldAnimateVisualizersForTesting, expected, file: file, line: line)
+            XCTAssertEqual(hud.isBlobAnimationEnabledForTesting, expected, file: file, line: line)
+            XCTAssertEqual(hud.isWaveAnimationEnabledForTesting, expected, file: file, line: line)
+            XCTAssertEqual(hud.hasActiveBlobDisplayLinkForTesting, expected, file: file, line: line)
+            XCTAssertEqual(hud.hasActiveWaveDisplayLinkForTesting, expected, file: file, line: line)
+        }
+
+        // Initial state before presentation is disabled.
+        assertVisualizersEnabled(false)
+
+        // Active capture and transcription states enable both visualizers.
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        assertVisualizersEnabled(true)
+
+        hud.updateState(.streaming(transcript: "Hello", modelName: "Apple Speech", mode: .handsFree))
+        assertVisualizersEnabled(true)
+
+        hud.updateState(.transcribing(modelName: "Apple Speech"))
+        assertVisualizersEnabled(true)
+
+        // Unpaused speech enables both visualizers.
+        let progress = SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: 11)
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: progress,
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        assertVisualizersEnabled(true)
+
+        // Paused speech stops both display links and stays still across theme updates.
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: progress,
+            isPaused: true,
+            voiceName: "Samantha"
+        ))
+        assertVisualizersEnabled(false)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(increaseContrast: true, reduceMotion: false))
+        assertVisualizersEnabled(false)
+
+        // Resuming speech re-enables both visualizers.
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: progress,
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        assertVisualizersEnabled(true)
+
+        // Terminal states disable both visualizers.
+        hud.updateState(.success(text: "Done"))
+        assertVisualizersEnabled(false)
+
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        assertVisualizersEnabled(true)
+
+        hud.updateState(.error(message: "Delivery failed"))
+        assertVisualizersEnabled(false)
+
+        // Pinning a static terminal HUD preserves the disabled state.
+        hud.pinButtonForTesting.performClick(nil)
+        assertVisualizersEnabled(false)
+
+        // Unpinning, hiding, and re-pinning a hidden HUD must not restart display links.
+        hud.pinButtonForTesting.performClick(nil)
+        hud.hide()
+        assertVisualizersEnabled(false)
+        XCTAssertFalse(hud.isVisible)
+
+        hud.pinButtonForTesting.performClick(nil)
+        assertVisualizersEnabled(false)
+    }
+
+    func testVoiceHUDReduceMotionSuppressesDisplayLinksEvenInActiveStates() {
+        _ = NSApplication.shared
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: true))
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        XCTAssertTrue(hud.shouldAnimateVisualizersForTesting)
+        XCTAssertTrue(hud.isBlobAnimationEnabledForTesting)
+        XCTAssertTrue(hud.isWaveAnimationEnabledForTesting)
+        XCTAssertFalse(hud.hasActiveBlobDisplayLinkForTesting)
+        XCTAssertFalse(hud.hasActiveWaveDisplayLinkForTesting)
+
+        let progress = SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: 11)
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: progress,
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertTrue(hud.shouldAnimateVisualizersForTesting)
+        XCTAssertFalse(hud.hasActiveBlobDisplayLinkForTesting)
+        XCTAssertFalse(hud.hasActiveWaveDisplayLinkForTesting)
+
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: progress,
+            isPaused: true,
+            voiceName: "Samantha"
+        ))
+        XCTAssertFalse(hud.shouldAnimateVisualizersForTesting)
+        XCTAssertFalse(hud.isBlobAnimationEnabledForTesting)
+        XCTAssertFalse(hud.isWaveAnimationEnabledForTesting)
+        XCTAssertFalse(hud.hasActiveBlobDisplayLinkForTesting)
+        XCTAssertFalse(hud.hasActiveWaveDisplayLinkForTesting)
+    }
+
     // MARK: - Requirement 7: Recovery popover & recovered window key loops and announcements
 
     func testVoiceRecoveryPopoverWiresKeyViewLoopInitialFirstResponderAndDiscardAnnouncement() throws {
