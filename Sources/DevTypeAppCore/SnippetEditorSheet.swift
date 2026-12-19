@@ -395,7 +395,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     /// a panel whose height is fixed — the row already scrolls horizontally when it overflows.
     let newTagField = FocusRingTextField()
     /// Inline trigger alias chips (ordered, excluding the primary trigger).
-    var aliasChips: [ToggleChip] = []
+    var aliasChips: [ActionChip] = []
     weak var aliasChipsRow: NSStackView?
     weak var aliasScrollView: NSScrollView?
     var aliasRowHeightConstraint: NSLayoutConstraint?

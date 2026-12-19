@@ -943,5 +943,7 @@
 "editor.aliases.chip.help" = "Trigger alias for this snippet. Click to remove.";
 "editor.error.tooManyAliases" = "A snippet can have at most %d trigger aliases.";
 "ax.editor.aliases" = "Trigger aliases";
+"ax.editor.aliases.remove" = "Remove trigger alias %@";
+"ax.announce.editor.aliasAdded" = "Added trigger alias %@.";
 "ax.announce.editor.aliasRejected" = "Enter a non-empty trigger alias.";
 "ax.announce.editor.aliasRemoved" = "Removed trigger alias %@.";

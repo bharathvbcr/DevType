@@ -26,6 +26,7 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         SnippetConflictResolverSheet.dismiss()
         SnippetImportPreviewSheet.dismiss()
         SnippetTemplatePanel.dismiss()
+        ThemeEngine.shared.resetSimulation()
         super.tearDown()
     }
 
@@ -785,6 +786,77 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertNil(chip.accessibilityValue())
         XCTAssertTrue(chip.isActive)
         XCTAssertGreaterThan(chip.intrinsicContentSize.width, initialWidth)
+    }
+
+    func testActionChipSupportsCustomAccessibilityLabelAndSuppressesNonColorCheckmark() {
+        let defaultChip = ActionChip(
+            title: "Scoped",
+            symbol: "macwindow.on.rectangle",
+            isActive: true,
+            help: "Choose app scope",
+            target: nil,
+            action: nil
+        )
+        let removableChip = ActionChip(
+            title: ":sig",
+            symbol: "xmark.circle",
+            isActive: true,
+            help: "Click to remove",
+            accessibilityLabel: "Remove trigger alias :sig",
+            showsActiveCheckmark: false,
+            target: nil,
+            action: nil
+        )
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(differentiateWithoutColor: true))
+
+        XCTAssertEqual(removableChip.accessibilityRole(), .button)
+        XCTAssertEqual(removableChip.accessibilityLabel(), "Remove trigger alias :sig")
+        XCTAssertNil(removableChip.accessibilityValue())
+        XCTAssertTrue(defaultChip.isShowingNonColorIndicator)
+        XCTAssertFalse(removableChip.isShowingNonColorIndicator)
+    }
+
+    func testRemovingFocusedAliasChipTransfersFocusPredictablyWithoutStealingPointerFocus() throws {
+        let target = SnippetModel(
+            title: "Signature",
+            triggerKeyword: ":sig",
+            triggerAliases: [":one", ":two", ":three"],
+            replacementText: "Best regards"
+        )
+        let group = SnippetGroup(name: "General", snippets: [target])
+        let (panel, controller) = makeController(existing: target, groups: [group])
+        defer { panel.close() }
+
+        // Pointer removal while another field owns focus must not steal focus.
+        XCTAssertTrue(panel.makeFirstResponder(controller.titleField))
+        controller.addTriggerAlias(":four")
+        XCTAssertEqual(controller.aliasChips.count, 4)
+        controller.removeTriggerAlias(at: 3)
+        XCTAssertTrue(ModalSheetKeyboardPolicy.focusedControl(in: panel) === controller.titleField)
+
+        // Removing a focused chip moves focus to the next sibling chip.
+        let firstChip = controller.aliasChips[0]
+        let secondChip = controller.aliasChips[1]
+        XCTAssertTrue(panel.makeFirstResponder(firstChip))
+        XCTAssertTrue(panel.firstResponder === firstChip)
+        controller.removeTriggerAlias(at: 0)
+        XCTAssertTrue(panel.firstResponder === secondChip)
+
+        // Removing the last focused chip moves focus to the previous sibling chip.
+        let lastChip = try XCTUnwrap(controller.aliasChips.last)
+        XCTAssertTrue(panel.makeFirstResponder(lastChip))
+        XCTAssertTrue(panel.firstResponder === lastChip)
+        controller.removeTriggerAlias(at: 1)
+        XCTAssertTrue(panel.firstResponder === secondChip)
+
+        // Removing the only remaining focused chip moves focus to newAliasField.
+        controller.removeTriggerAlias(at: 0)
+        XCTAssertTrue(controller.aliasChips.isEmpty)
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === controller.newAliasField ||
+                panel.firstResponder === controller.newAliasField
+        )
     }
 
     func testConflictResolverKeyLoopIncludesRowActionsInlineRenameAndBusyGuard() throws {

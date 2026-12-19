@@ -10,9 +10,15 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         _ = NSApplication.shared
     }
 
+    override func tearDown() {
+        ThemeEngine.shared.resetSimulation()
+        super.tearDown()
+    }
+
     private func makeController(
         existing: SnippetModel? = nil,
         groups: [SnippetGroup],
+        announcement: @escaping (String) -> Void = { _ in },
         onPersist: ((SnippetModel, UUID?) -> Void)? = nil
     ) -> SnippetEditorController {
         let controller = SnippetEditorController(
@@ -20,7 +26,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
             groups: groups,
             currentGroupID: groups.first?.id,
             loc: .shared,
-            announcement: { _ in },
+            announcement: announcement,
             persist: { snippet, groupID in
                 onPersist?(snippet, groupID)
                 return SnippetEditorPersistenceReceipt(
@@ -139,5 +145,84 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         )
         XCTAssertEqual(conflict?.kind, .duplicateTrigger)
         XCTAssertEqual(conflict?.trigger, ":email")
+    }
+
+    func testAliasChipsUseAccessibleActionChipButtonRoleAndSuppressNonColorCheckmark() {
+        let target = SnippetModel(
+            title: "Signature",
+            triggerKeyword: ":sig",
+            triggerAliases: [":regards", ":cheers"],
+            replacementText: "Best regards"
+        )
+        let group = SnippetGroup(name: "General", snippets: [target])
+        let controller = makeController(existing: target, groups: [group])
+
+        XCTAssertEqual(controller.aliasChips.count, 2)
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(differentiateWithoutColor: true))
+
+        for (chip, alias) in zip(controller.aliasChips, [":regards", ":cheers"]) {
+            XCTAssertEqual(chip.title, alias)
+            XCTAssertEqual(chip.accessibilityRole(), .button)
+            XCTAssertNil(chip.accessibilityValue())
+            XCTAssertEqual(
+                chip.accessibilityLabel(),
+                LocalizationManager.shared.s("ax.editor.aliases.remove", alias)
+            )
+            XCTAssertEqual(
+                chip.accessibilityHelp(),
+                LocalizationManager.shared.s("editor.aliases.chip.help")
+            )
+            XCTAssertTrue(chip.isActive)
+            XCTAssertFalse(chip.isShowingNonColorIndicator)
+        }
+    }
+
+    func testAliasAddPostsVoiceOverAnnouncementOnlyWhenValid() {
+        let other = SnippetModel(
+            title: "Existing",
+            triggerKeyword: ":taken",
+            replacementText: "Already used"
+        )
+        let target = SnippetModel(
+            title: "Signature",
+            triggerKeyword: ":sig",
+            replacementText: "Best regards"
+        )
+        let group = SnippetGroup(name: "General", snippets: [other, target])
+        var announcements: [String] = []
+        let controller = makeController(
+            existing: target,
+            groups: [group],
+            announcement: { announcements.append($0) }
+        )
+
+        // Valid alias addition posts the localized added confirmation.
+        announcements.removeAll()
+        controller.newAliasField.stringValue = ":thanks"
+        controller.newAliasEntered()
+        XCTAssertEqual(controller.currentTriggerAliases, [":thanks"])
+        XCTAssertTrue(controller.newAliasField.stringValue.isEmpty)
+        XCTAssertEqual(
+            announcements.last,
+            LocalizationManager.shared.s("ax.announce.editor.aliasAdded", ":thanks")
+        )
+
+        // Conflicting alias suppresses the success announcement so the validation error stands.
+        announcements.removeAll()
+        controller.newAliasField.stringValue = ":taken"
+        controller.newAliasEntered()
+        XCTAssertTrue(controller.formState.triggerValidation.isError)
+        XCTAssertFalse(
+            announcements.contains(LocalizationManager.shared.s("ax.announce.editor.aliasAdded", ":taken"))
+        )
+
+        // Empty/whitespace alias posts the rejection announcement.
+        announcements.removeAll()
+        controller.newAliasField.stringValue = "   "
+        controller.newAliasEntered()
+        XCTAssertEqual(
+            announcements.last,
+            LocalizationManager.shared.s("ax.announce.editor.aliasRejected")
+        )
     }
 }
