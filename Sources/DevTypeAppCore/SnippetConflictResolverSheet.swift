@@ -637,6 +637,8 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             return loc.s("library.save.blockedRemote")
         case .failed(let reason):
             return loc.s("library.save.failed", reason)
+        case .libraryTooLarge(let byteCount, let limit):
+            return SnippetStore.SaveOutcome.libraryTooLargeMessage(byteCount: byteCount, limit: limit, loc: loc)
         }
     }
 

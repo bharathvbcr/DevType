@@ -741,6 +741,8 @@ enum SnippetImportFlow {
             return loc.s("alert.import.saveFailed.remote")
         case .blockedByNewerSchema:
             return loc.s("alert.import.saveFailed.schema")
+        case .libraryTooLarge(let byteCount, let limit):
+            return SnippetStore.SaveOutcome.libraryTooLargeMessage(byteCount: byteCount, limit: limit, loc: loc)
         case .failed, .saved, .savedWithoutBackup:
             return loc.s("alert.import.saveFailed.generic")
         }

@@ -1279,4 +1279,115 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         let afterRemoval = await collector.routes
         XCTAssertEqual(afterRemoval, [bluetooth], "Removed persistent observer must not receive further updates")
     }
+
+    func testOutputRouteChangesDeliverInFIFOOrderAcrossRapidNilThenValidBurst() async throws {
+        let builtIn = AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        let nilRoute = AudioDeviceRoute(deviceID: nil, transportType: nil)
+        let usb = AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeUSB)
+        let bluetooth = AudioDeviceRoute(deviceID: 30, transportType: kAudioDeviceTransportTypeBluetooth)
+        let thunderbolt = AudioDeviceRoute(deviceID: 40, transportType: kAudioDeviceTransportTypeThunderbolt)
+
+        let inspector = MockOutputDeviceInspector(route: builtIn)
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: SpySoundCuePlayer(),
+            diagnosticsRecorder: try makeDiagnosticsRecorder(),
+            startCueSettlingNanoseconds: 0
+        )
+
+        let firstEventGate = AsyncGate()
+        actor RouteCollector {
+            private(set) var routes: [AudioDeviceRoute] = []
+            func append(_ route: AudioDeviceRoute) { routes.append(route) }
+        }
+        let collector = RouteCollector()
+
+        let observerID = await arbitrator.addOutputRouteObserver { route in
+            if route.deviceID == nil {
+                await firstEventGate.enterAndWait()
+            }
+            await collector.append(route)
+        }
+
+        // Emit a nil-device route that suspends the observer, then burst valid routes immediately.
+        inspector.emitRouteChange(nilRoute)
+        await firstEventGate.waitUntilEntered()
+
+        inspector.emitRouteChange(builtIn)
+        inspector.emitRouteChange(usb)
+        inspector.emitRouteChange(bluetooth)
+
+        // Subsequent routes must wait behind the gated nil event rather than overtaking it.
+        try await Task.sleep(nanoseconds: 25_000_000)
+        let deliveredWhileGated = await collector.routes
+        XCTAssertEqual(deliveredWhileGated, [], "Newer routes must not overtake an in-flight earlier route")
+
+        await firstEventGate.open()
+
+        let deadline = Date().addingTimeInterval(2)
+        while await collector.routes.count < 4 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let delivered = await collector.routes
+        XCTAssertEqual(
+            delivered,
+            [nilRoute, builtIn, usb, bluetooth],
+            "Output route callbacks must be delivered in strict FIFO order"
+        )
+
+        // Stopping and restarting observation must create a fresh stream and deliver subsequent events.
+        await arbitrator.stopObservingOutputChanges()
+        await arbitrator.startObservingOutputChanges()
+        inspector.emitRouteChange(thunderbolt)
+
+        let restartDeadline = Date().addingTimeInterval(2)
+        while await collector.routes.count < 5 && Date() < restartDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let deliveredAfterRestart = await collector.routes
+        XCTAssertEqual(
+            deliveredAfterRestart,
+            [nilRoute, builtIn, usb, bluetooth, thunderbolt],
+            "Restarting output observation must continue delivering route changes without dropping callbacks"
+        )
+
+        await arbitrator.removeOutputRouteObserver(observerID)
+        await arbitrator.stopObservingOutputChanges()
+    }
+
+    func testArbitratorDeallocatesCleanlyWhileObservingOutputChanges() async throws {
+        let inspector = MockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let recorder = try makeDiagnosticsRecorder()
+
+        weak var weakArbitrator: VoiceAudioArbitrator?
+        do {
+            let ephemeral = VoiceAudioArbitrator(
+                outputInspector: inspector,
+                readInputRoute: {
+                    AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+                },
+                soundPlayer: SpySoundCuePlayer(),
+                diagnosticsRecorder: recorder,
+                startCueSettlingNanoseconds: 0
+            )
+            weakArbitrator = ephemeral
+            await ephemeral.startObservingOutputChanges()
+        }
+
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertNil(weakArbitrator, "Output route consumer task must not retain VoiceAudioArbitrator")
+
+        // Emitting a route change after deallocation must be a safe no-op.
+        inspector.emitRouteChange(
+            AudioDeviceRoute(deviceID: 77, transportType: kAudioDeviceTransportTypeBluetooth)
+        )
+        try await Task.sleep(nanoseconds: 25_000_000)
+    }
 }

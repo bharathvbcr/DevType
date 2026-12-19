@@ -1722,6 +1722,49 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertFalse(hud.isVisible, "HUD must remain suppressed when preview fails")
     }
 
+    func testLocalVoicePreviewAndSnippetPlaybackSucceedWhenAccessibilityUntrusted() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(
+                isSecureEventInputEnabled: { false },
+                externalAXFocusStatus: { _ in .accessibilityUntrusted }
+            ),
+            audioArbitrator: makeArbitrator(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer {
+            hud.hide()
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController")
+        }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let preview = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        XCTAssertTrue(preview.speak("Preview without Accessibility", configuration: .defaults))
+        await yieldMainActor(for: 0.08)
+        XCTAssertEqual(backend.speakCount, 1)
+
+        let snippet = SnippetModel(
+            title: "Status Update",
+            triggerKeyword: ";status",
+            replacementText: "Snippet playback without Accessibility"
+        )
+        let snippetHandle = speechController.startPlayback(snippet: snippet)
+        await snippetHandle.startupTask.value
+        await yieldMainActor(for: 0.08)
+        XCTAssertEqual(backend.speakCount, 2)
+        XCTAssertEqual(snippetHandle.state, .speaking)
+    }
+
     func testValidationFailureWhileActiveIsolatesFailedHandleAndPreservesActivePlaybackAndHUD() async {
         _ = NSApplication.shared
         let backend = AppTestSpeechBackend()
@@ -2340,5 +2383,144 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         speechController.stop()
         await yieldMainActor(for: 0.08)
+    }
+
+    func testRapidBackToBackStartPlaybackSupersedesEarlierPendingHandles() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let firstHandle = speechController.startPlayback("First rapid utterance")
+        let secondHandle = speechController.startPlayback("Second rapid utterance")
+        let thirdHandle = speechController.startPlayback("Third rapid utterance")
+
+        XCTAssertEqual(firstHandle.state, .preempted)
+        XCTAssertEqual(secondHandle.state, .preempted)
+        XCTAssertEqual(thirdHandle.state, .pending)
+
+        await firstHandle.startupTask.value
+        await secondHandle.startupTask.value
+        await thirdHandle.startupTask.value
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertEqual(firstHandle.state, .preempted)
+        XCTAssertEqual(secondHandle.state, .preempted)
+        XCTAssertEqual(thirdHandle.state, .speaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertEqual(speechController.playbackState, .speaking)
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(hud.accessibilityValue() as? String, "Third rapid utterance")
+
+        speechController.stop()
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertEqual(thirdHandle.state, .finished)
+        XCTAssertFalse(speechController.isSpeaking)
+        let finalCoordState = await coordinator.currentState
+        XCTAssertEqual(finalCoordState, .idle)
+    }
+
+    func testSecretRefusalDoesNotSupersedePendingNormalPlayback() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let normalHandle = speechController.startPlayback("Pending normal utterance")
+        let secretHandle = speechController.startPlayback(secret: SecretModel(title: "API Key"))
+
+        XCTAssertEqual(normalHandle.state, .pending)
+
+        await secretHandle.startupTask.value
+        await normalHandle.startupTask.value
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertEqual(secretHandle.state, .failed(.secretRefused))
+        XCTAssertEqual(normalHandle.state, .speaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(hud.accessibilityValue() as? String, "Pending normal utterance")
+
+        await speechController.stopForDictationHandoff()
+    }
+
+    func testPreviewSynthesizerRapidRestartsKeepLatestActiveAndStoppable() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        var previewStates: [Bool] = []
+        let preview = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        preview.onSpeakingStateChanged = { previewStates.append($0) }
+
+        // Rapid restarts while previous preview handles are still pending.
+        for index in 1...6 {
+            XCTAssertTrue(preview.speak("Preview sample \(index)", configuration: .defaults))
+        }
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertTrue(preview.isSpeaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertFalse(
+            previewStates.contains(false),
+            "Rapid preview restarts must not emit a spurious false speaking state"
+        )
+
+        // Restart once the prior preview handle is already actively speaking.
+        XCTAssertTrue(preview.speak("Preview after active", configuration: .defaults))
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertTrue(preview.isSpeaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertFalse(previewStates.contains(false))
+
+        preview.stop()
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertFalse(preview.isSpeaking)
+        XCTAssertFalse(speechController.isSpeaking)
+        let finalState = await coordinator.currentState
+        XCTAssertEqual(finalState, .idle)
     }
 }

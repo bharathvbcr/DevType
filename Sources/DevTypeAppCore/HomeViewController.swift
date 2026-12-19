@@ -985,6 +985,14 @@ final class HomeViewController: NSViewController {
         openPermissionRecovery()
     }
 
+    private func openPermissionSetupOrRecovery() {
+        if ProcessIdentity.onboardingPosture(defaults: defaults) == .deferred {
+            openOnboarding()
+        } else {
+            openPermissionRecovery()
+        }
+    }
+
     @objc private func statusActionTapped() {
         let snapshot = permissionSnapshotProvider()
         let tapRunning = currentTapRunning
@@ -992,7 +1000,7 @@ final class HomeViewController: NSViewController {
             engine.isEnabled = true
             if !tapRunning {
                 if snapshot.blocksDefaultEventTap {
-                    openPermissionRecovery()
+                    openPermissionSetupOrRecovery()
                 } else {
                     resumeTap()
                 }
@@ -1007,7 +1015,7 @@ final class HomeViewController: NSViewController {
             isSecureInputActive: engine.isSecureInputActive,
             hasAttemptedTapStart: EventTapEngine.shared.hasAttemptedTapStart
         ).requiresAction {
-            openPermissionRecovery()
+            openPermissionSetupOrRecovery()
         } else {
             engine.isEnabled = false
             DevTypeAccessibility.announce(loc.s("home.status.paused"))
@@ -1054,7 +1062,7 @@ final class HomeViewController: NSViewController {
             engine.isEnabled = true
             if !currentTapRunning {
                 if snapshot.blocksDefaultEventTap {
-                    openPermissionRecovery()
+                    openPermissionSetupOrRecovery()
                 } else {
                     resumeTap()
                 }
@@ -1064,7 +1072,7 @@ final class HomeViewController: NSViewController {
             return
         }
         if snapshot.blocksDefaultEventTap {
-            openPermissionRecovery()
+            openPermissionSetupOrRecovery()
         } else if !currentTapRunning {
             resumeTap()
         }

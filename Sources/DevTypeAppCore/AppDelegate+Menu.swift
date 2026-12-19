@@ -237,6 +237,17 @@ extension AppDelegate {
         menu.addItem(focusHUDItem)
         focusVoiceHUDMenuItem = focusHUDItem
 
+        let focusActivityHUDItem = item(
+            loc.s("menu.focusActivityHUD"),
+            "keyboard",
+            #selector(focusActivityHUD(_:)),
+            key: hotkeyManager.focusActivityHUDShortcut?.menuKeyEquivalent ?? "",
+            modifiers: hotkeyManager.focusActivityHUDShortcut?.menuModifierFlags ?? []
+        )
+        focusActivityHUDItem.isHidden = !activityHUDCanFocus()
+        menu.addItem(focusActivityHUDItem)
+        focusActivityHUDMenuItem = focusActivityHUDItem
+
         menu.addItem(item(
             loc.s("menu.dictationHistory"),
             "waveform.badge.magnifyingglass",
@@ -524,6 +535,9 @@ extension AppDelegate {
         pauseResumeSpeakingMenuItem?.keyEquivalent = hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? ""
         pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
 
+        focusActivityHUDMenuItem?.keyEquivalent = hotkeyManager.focusActivityHUDShortcut?.menuKeyEquivalent ?? ""
+        focusActivityHUDMenuItem?.keyEquivalentModifierMask = hotkeyManager.focusActivityHUDShortcut?.menuModifierFlags ?? []
+
         statusToggleMenuItem?.keyEquivalent = hotkeyManager.toggleExpansionShortcut?.menuKeyEquivalent ?? ""
         statusToggleMenuItem?.keyEquivalentModifierMask = hotkeyManager.toggleExpansionShortcut?.menuModifierFlags ?? []
 
@@ -573,6 +587,7 @@ extension AppDelegate {
         }
         assertMainThread()
         refreshCheckForUpdatesMenuItem()
+        focusActivityHUDMenuItem?.isHidden = !activityHUDCanFocus()
 
         let activeOperations = MainActor.assumeIsolated {
             AsyncOperationCenter.shared.operations
@@ -694,6 +709,9 @@ extension AppDelegate {
         pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
         stopSpeakingMenuItem?.isHidden = !statusItemContext.speechState.isActive
         focusVoiceHUDMenuItem?.isHidden = !voiceHUDIsVisible()
+        focusActivityHUDMenuItem?.isHidden = !activityHUDCanFocus()
+        focusActivityHUDMenuItem?.keyEquivalent = hotkeyManager.focusActivityHUDShortcut?.menuKeyEquivalent ?? ""
+        focusActivityHUDMenuItem?.keyEquivalentModifierMask = hotkeyManager.focusActivityHUDShortcut?.menuModifierFlags ?? []
         completeSetupMenuItem?.isHidden = !shouldOfferCompleteSetupMenuItem
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
         let presentation = StatusItemPresentation(
@@ -710,6 +728,7 @@ extension AppDelegate {
             highlighted: statusItemContext.menuIsOpen,
             // Urgent, but not a failure: a guard refused and the engine is fine.
             injectIssueIsSafeRefusal: urgentInject && !offersEngineRestart,
+            onboardingPosture: ProcessIdentity.onboardingPosture(defaults: onboardingDefaults),
             loc: loc
         )
         let name = presentation.statusName
@@ -945,15 +964,18 @@ extension AppDelegate {
     @objc private func diagnoseSecureInput(_ sender: NSMenuItem) {
         let lockStatus = SecureInputMonitor.shared.checkLockStatus()
         DevTypeLog.secureInput.info(
-            "[SecureInput] diagnose locked=\(lockStatus.isLocked, privacy: .public) frontmost=\(DevTypeLog.boundedPublicIdentifier(lockStatus.holdingAppName, label: "appName"), privacy: .public) frontmostPID=\(lockStatus.holdingPID.map(String.init) ?? "nil", privacy: .public)"
+            "[SecureInput] diagnose locked=\(lockStatus.isLocked, privacy: .public) source=\(lockStatus.attributionSource.rawValue, privacy: .public) holder=\(DevTypeLog.boundedPublicIdentifier(lockStatus.holdingAppName, label: "appName"), privacy: .public) pid=\(lockStatus.holdingPID.map(String.init) ?? "nil", privacy: .public)"
         )
         // §6.1 / §4.8: was a hardcoded-English hand-built NSAlert.
         let unknown = loc.s("alert.secureInput.unknown")
         if lockStatus.isLocked {
+            let messageKey = lockStatus.attributionSource == .iokitHolder
+                ? "alert.secureInput.enabledWithHolder"
+                : "alert.secureInput.enabled"
             DevTypeAlert.warn(
                 title: loc.s("alert.secureInput.title"),
                 message: loc.s(
-                    "alert.secureInput.enabled",
+                    messageKey,
                     lockStatus.holdingAppName ?? unknown,
                     lockStatus.holdingPID.map { String($0) } ?? unknown,
                     lockStatus.holdingExecutablePath ?? unknown

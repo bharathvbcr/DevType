@@ -24,6 +24,8 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
     private(set) var clearEditLastExpandedSnippetButton: CapsuleButton?
     private(set) var cancelActiveTaskRecorder: ShortcutRecorderView?
     private(set) var clearCancelActiveTaskButton: CapsuleButton?
+    private(set) var focusActivityHUDRecorder: ShortcutRecorderView?
+    private(set) var clearFocusActivityHUDButton: CapsuleButton?
     private let hotkeyWarningLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, weight: .medium,
@@ -375,6 +377,44 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
         stackInCard(cancelTaskCard, views: [cancelTaskHint, cancelRecorderRow])
 
+        let focusActivityHUDCard = makeCard(
+            title: loc.s("prefs.hotkeys.focusActivityHUD"),
+            symbol: "keyboard"
+        )
+        let focusActivityHUDHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.hotkeys.focusActivityHUD.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        focusActivityHUDHint.translatesAutoresizingMaskIntoConstraints = false
+
+        let focusHUDRecorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.focusActivityHUDShortcut,
+            accessibilityLabel: loc.s("prefs.hotkeys.focusActivityHUD")
+        )
+        focusHUDRecorder.onChange = { [weak self] shortcut in
+            self?.applyFocusActivityHUDShortcut(shortcut)
+        }
+        focusActivityHUDRecorder = focusHUDRecorder
+
+        let clearFocusHUDButton = CapsuleButton(
+            title: loc.s("shortcut.clear"),
+            symbol: "xmark",
+            style: .secondary,
+            target: self,
+            action: #selector(resetFocusActivityHUDShortcut)
+        )
+        clearFocusHUDButton.isEnabled = HotkeyPreferences.focusActivityHUDShortcut != nil
+        clearFocusActivityHUDButton = clearFocusHUDButton
+
+        let focusHUDRecorderRow = NSStackView(views: [focusHUDRecorder, clearFocusHUDButton])
+        focusHUDRecorderRow.orientation = .horizontal
+        focusHUDRecorderRow.spacing = 10
+        focusHUDRecorderRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(focusActivityHUDCard, views: [focusActivityHUDHint, focusHUDRecorderRow])
+
         // §4.3: the macro list that had no UI.
         let macroCard = makeCard(title: loc.s("prefs.hotkeys.macros"), symbol: "text.insert")
         let macroHint = DevTypeTheme.makeLabel(
@@ -460,6 +500,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         stack.addArrangedSubview(clipboardCaptureCard)
         stack.addArrangedSubview(editLastCard)
         stack.addArrangedSubview(cancelTaskCard)
+        stack.addArrangedSubview(focusActivityHUDCard)
         stack.addArrangedSubview(macroCard)
         pinWidth(
             of: [
@@ -472,6 +513,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
                 clipboardCaptureCard,
                 editLastCard,
                 cancelTaskCard,
+                focusActivityHUDCard,
                 macroCard
             ],
             to: stack
@@ -503,6 +545,9 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         let cancelTaskShortcut = HotkeyPreferences.cancelActiveTaskShortcut
         cancelActiveTaskRecorder?.setShortcut(cancelTaskShortcut)
         clearCancelActiveTaskButton?.isEnabled = cancelTaskShortcut != nil
+        let focusActivityHUDShortcut = HotkeyPreferences.focusActivityHUDShortcut
+        focusActivityHUDRecorder?.setShortcut(focusActivityHUDShortcut)
+        clearFocusActivityHUDButton?.isEnabled = focusActivityHUDShortcut != nil
         let isDefaultInline = shortcut?.isDefaultInlineSearch == true
         hotkeyWarningLabel.stringValue = isDefaultInline
             ? loc.s("prefs.hotkeys.conflictWarning")
@@ -642,6 +687,14 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
     @objc private func resetCancelActiveTaskShortcut() {
         applyCancelActiveTaskShortcut(nil)
+    }
+
+    private func applyFocusActivityHUDShortcut(_ shortcut: DevTypeShortcut?) {
+        HotkeyBindingApply.apply(shortcut, .focusActivityHUD, hotkeyManager, loc, view.window, reload)
+    }
+
+    @objc private func resetFocusActivityHUDShortcut() {
+        applyFocusActivityHUDShortcut(nil)
     }
 
     @objc private func addMacro() {

@@ -73,7 +73,10 @@ final class SnippetStoreSaveRaceTests: XCTestCase {
 
             // Baseline for this round: whatever is committed plus unique filler so
             // every round forces a full multi-megabyte encode + coordinated write.
-            var payload = store.loadGroups()
+            // The previous round's filler is replaced, not kept: accumulated, six rounds
+            // of filler grew the library past the store's read bound (about 83 MB by
+            // round 5), which tests the size limit rather than this race.
+            var payload = store.loadGroups().filter { !$0.name.hasPrefix("Filler-") }
             var filler: [SnippetModel] = []
             for index in 0..<20_000 {
                 filler.append(SnippetModel(
@@ -114,6 +117,12 @@ final class SnippetStoreSaveRaceTests: XCTestCase {
             XCTAssertTrue(outcome.didSave, "round \(round): direct save refused: \(outcome)")
 
             wait(for: [racerFinished], timeout: 30)
+
+            let committedBytes = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber
+            XCTAssertLessThan(
+                committedBytes?.intValue ?? Int.max, LibraryConflictRecovery.maximumCandidateBytes / 2,
+                "round \(round): the race fixture must stay well inside the library read bound"
+            )
 
             let names = Set(store.loadGroups().map(\.name))
             XCTAssertTrue(

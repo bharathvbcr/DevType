@@ -188,6 +188,8 @@ extension SnippetEditorController {
                 return loc.s("editor.transaction.remoteChange")
             case .failed:
                 return loc.s("editor.transaction.saveFailed")
+            case .libraryTooLarge(let byteCount, let limit):
+                return SnippetStore.SaveOutcome.libraryTooLargeMessage(byteCount: byteCount, limit: limit, loc: loc)
             }
         case .commitCleanup:
             return loc.s("editor.transaction.cleanupFailed")

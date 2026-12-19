@@ -1117,7 +1117,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                             self.restore(backup, store: store)
                         case .restoreSelected(let snippetIDs):
                             self.restoreSelected(backup, snippetIDs: snippetIDs, store: store)
-                        case .keepLocal, .keepRemote, .merge, .cancel:
+                        case .keepLocal, .keepRemote, .merge, .resolveSelective, .cancel:
                             return
                         }
                     }
@@ -1186,6 +1186,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                         case .failed(let message): reason = message
                         case .blockedByRemoteChange: reason = self.loc.s("library.save.blockedRemote")
                         case .blockedByNewerSchema: reason = self.loc.s("library.save.blockedSchema")
+                        case .libraryTooLarge(let byteCount, let limit):
+                            reason = SnippetStore.SaveOutcome.libraryTooLargeMessage(
+                                byteCount: byteCount, limit: limit, loc: self.loc
+                            )
                         case .saved, .savedWithoutBackup: return
                         }
                         DevTypeAlert.warn(

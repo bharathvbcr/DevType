@@ -242,6 +242,9 @@
 "shortcut.clear" = "Clear";
 "shortcut.help" = "Press a key combination with at least one modifier.";
 "shortcut.needsModifier" = "Add ⌘, ⌥, ⌃, or ⇧ to the key.";
+"shortcut.saved" = "Shortcut set to %@";
+"shortcut.cleared" = "Shortcut cleared";
+"shortcut.cancelled" = "Shortcut recording cancelled";
 "palette.voice.dictation" = "Smart Dictation";
 "palette.voice.dictation.detail" = "Record speech and inject polished text";
 "palette.nav.voice" = "Voice & Dictation Settings";

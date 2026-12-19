@@ -194,6 +194,9 @@ extension SnippetStore {
         let snippetListeners = listeners
         let groupListenersCopy = groupListeners
         lock.unlock()
+        if loaded.blocked == nil {
+            baseSnapshots.save(groups: loaded.groups, for: fileURL)
+        }
         invokeConcurrencyProbe(\.externalReloadDidAdopt)
 
         if libraryLocation.packageURL != nil {

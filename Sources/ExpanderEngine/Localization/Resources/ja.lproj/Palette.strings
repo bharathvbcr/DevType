@@ -240,6 +240,9 @@
 "shortcut.clear" = "クリア";
 "shortcut.help" = "修飾キーを 1 つ以上含む組み合わせを押してください。";
 "shortcut.needsModifier" = "キーに ⌘、⌥、⌃、⇧ のいずれかを加えてください。";
+"shortcut.saved" = "ショートカットを %@ に設定しました";
+"shortcut.cleared" = "ショートカットをクリアしました";
+"shortcut.cancelled" = "ショートカットの記録をキャンセルしました";
 "palette.voice.dictation" = "スマート音声入力";
 "palette.voice.dictation.detail" = "音声を録音し、整えられたテキストを挿入します";
 "palette.nav.voice" = "音声入力設定";

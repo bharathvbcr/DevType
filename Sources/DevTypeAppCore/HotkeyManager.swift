@@ -33,6 +33,7 @@ final class HotkeyManager {
     var onNewSnippetFromClipboard: (() -> Void)?
     var onEditLastExpandedSnippet: (() -> Void)?
     var onCancelActiveTask: (() -> Void)?
+    var onFocusActivityHUD: (() -> Void)?
     var onVoiceDictationReleased: (() -> Void)?
     var onInsertText: ((String) -> Void)?
     var onOpenURL: ((String) -> Void)?
@@ -79,8 +80,11 @@ final class HotkeyManager {
 
     /// Persisted in `devtype.hotkey.editLastExpandedSnippet`. Unbound (`nil`) by default.
     var editLastExpandedSnippetShortcut: DevTypeShortcut? = HotkeyPreferences.editLastExpandedSnippetShortcut
-    /// Persisted in `devtype.hotkey.cancelActiveTask`. Unbound (`nil`) by default.
+    /// Persisted in `devtype.hotkey.cancelActiveTask`. Defaults to ⌃⌥⌘X. `nil` means explicitly unbound.
     var cancelActiveTaskShortcut: DevTypeShortcut? = HotkeyPreferences.cancelActiveTaskShortcut
+
+    /// Persisted in `devtype.hotkey.focusActivityHUD`. Unbound (`nil`) by default.
+    var focusActivityHUDShortcut: DevTypeShortcut? = HotkeyPreferences.focusActivityHUDShortcut
 
     func registerAll() {
         installHandlerIfNeeded()
@@ -119,6 +123,7 @@ final class HotkeyManager {
         case .newSnippetFromClipboard: newSnippetFromClipboardShortcut = shortcut
         case .editLastExpandedSnippet: editLastExpandedSnippetShortcut = shortcut
         case .cancelActiveTask: cancelActiveTaskShortcut = shortcut
+        case .focusActivityHUD: focusActivityHUDShortcut = shortcut
         }
         builtInRegistrationStatus[kind] = noErr
         registerAll()
@@ -232,6 +237,7 @@ final class HotkeyManager {
         case .newSnippetFromClipboard: return newSnippetFromClipboardShortcut
         case .editLastExpandedSnippet: return editLastExpandedSnippetShortcut
         case .cancelActiveTask: return cancelActiveTaskShortcut
+        case .focusActivityHUD: return focusActivityHUDShortcut
         }
     }
 
@@ -356,6 +362,7 @@ final class HotkeyManager {
                 case .newSnippetFromClipboard: self?.onNewSnippetFromClipboard?()
                 case .editLastExpandedSnippet: self?.onEditLastExpandedSnippet?()
                 case .cancelActiveTask: self?.onCancelActiveTask?()
+                case .focusActivityHUD: self?.onFocusActivityHUD?()
                 }
             }
             return

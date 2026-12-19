@@ -430,7 +430,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
 
     // MARK: - Playback Entry Points
 
-    /// Synchronously issues a `SpeechPlaybackHandle` for plain text playback on-device.
+    /// Synchronously issues a `SpeechPlaybackHandle` for local plain text playback on-device.
     @discardableResult
     public func startPlayback(
         _ text: String,
@@ -438,9 +438,15 @@ public final class VoiceSpeechController: @unchecked Sendable {
         rate: Float? = nil,
         pitchMultiplier: Float? = nil,
         volume: Float? = nil,
-        suppressHUD: Bool = false
+        suppressHUD: Bool = false,
+        source: SpeechSynthesisAdmissionGate.AdmissionContext.LocalSource = .utterance
     ) -> SpeechPlaybackHandle {
-        beginPlayback(displayText: text, suppressHUD: suppressHUD) { coordinator, utteranceID in
+        let supersedesPending = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return beginPlayback(
+            displayText: text,
+            suppressHUD: suppressHUD,
+            supersedesPending: supersedesPending
+        ) { coordinator, utteranceID in
             try await coordinator.speak(
                 text,
                 voiceIdentifier: voiceIdentifier,
@@ -448,7 +454,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 pitchMultiplier: pitchMultiplier,
                 volume: volume,
                 privacyRoute: .onDeviceOnly,
-                utteranceID: utteranceID
+                utteranceID: utteranceID,
+                source: source
             )
         }
     }
@@ -493,7 +500,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         startPlayback(selection: selection).startupTask
     }
 
-    /// Synchronously issues a `SpeechPlaybackHandle` for a non-secret snippet body.
+    /// Synchronously issues a `SpeechPlaybackHandle` for a local non-secret snippet body.
     @discardableResult
     public func startPlayback(
         snippet: SnippetModel,
@@ -501,7 +508,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
         rate: Float? = nil,
         pitchMultiplier: Float? = nil,
         volume: Float? = nil,
-        suppressHUD: Bool = false
+        suppressHUD: Bool = false,
+        source: SpeechSynthesisAdmissionGate.AdmissionContext.LocalSource = .snippetPlayback
     ) -> SpeechPlaybackHandle {
         let spokenText: String
         if !snippet.isSecret && !snippet.isImageSnippet {
@@ -509,7 +517,14 @@ public final class VoiceSpeechController: @unchecked Sendable {
         } else {
             spokenText = ""
         }
-        return beginPlayback(displayText: spokenText, suppressHUD: suppressHUD) { coordinator, utteranceID in
+        let supersedesPending = !snippet.isSecret
+            && !snippet.isImageSnippet
+            && !spokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return beginPlayback(
+            displayText: spokenText,
+            suppressHUD: suppressHUD,
+            supersedesPending: supersedesPending
+        ) { coordinator, utteranceID in
             try await coordinator.speak(
                 snippet: snippet,
                 voiceIdentifier: voiceIdentifier,
@@ -517,7 +532,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 pitchMultiplier: pitchMultiplier,
                 volume: volume,
                 privacyRoute: .onDeviceOnly,
-                utteranceID: utteranceID
+                utteranceID: utteranceID,
+                source: source
             )
         }
     }
@@ -546,7 +562,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
     /// Synchronously issues a `SpeechPlaybackHandle` that refuses speaking a `SecretModel`.
     @discardableResult
     public func startPlayback(secret: SecretModel) -> SpeechPlaybackHandle {
-        beginPlayback(displayText: "", suppressHUD: false) { coordinator, utteranceID in
+        beginPlayback(displayText: "", suppressHUD: false, supersedesPending: false) { coordinator, utteranceID in
             try await coordinator.speak(secret: secret, utteranceID: utteranceID)
         }
     }
@@ -561,6 +577,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private func beginPlayback(
         displayText: String,
         suppressHUD: Bool,
+        supersedesPending: Bool = true,
         start: @escaping @Sendable (SpeechSynthesisCoordinator, UUID) async throws -> SessionGeneration
     ) -> SpeechPlaybackHandle {
         let handle = SpeechPlaybackHandle(
@@ -570,8 +587,20 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 self?.stopHandle(target)
             }
         )
-        lock.withLock {
+        let supersededPending = lock.withLock { () -> [SpeechPlaybackHandle] in
+            let previousPending: [SpeechPlaybackHandle]
+            if supersedesPending {
+                previousPending = Array(pendingHandles.values)
+                pendingHandles.removeAll()
+            } else {
+                previousPending = []
+            }
             pendingHandles[handle.id] = handle
+            return previousPending
+        }
+        for previous in supersededPending {
+            previous.transition(to: .preempted)
+            previous.startupTask.cancel()
         }
 
         let task = Task { [weak self] in
@@ -579,21 +608,22 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 handle.transition(to: .finished)
                 return
             }
-            if handle.isStopRequested || handle.state.isTerminal {
+            if Task.isCancelled || handle.isStopRequested || handle.state.isTerminal {
                 self.discardPendingHandle(handle)
-                handle.transition(to: .finished)
+                handle.transition(to: handle.isStopRequested ? .finished : .preempted)
                 return
             }
             await self.ensureWired()
-            if handle.isStopRequested || handle.state.isTerminal {
+            if Task.isCancelled || handle.isStopRequested || handle.state.isTerminal {
                 self.discardPendingHandle(handle)
-                handle.transition(to: .finished)
+                handle.transition(to: handle.isStopRequested ? .finished : .preempted)
                 return
             }
 
             do {
                 let generation = try await start(self.coordinator, handle.id)
-                if handle.isStopRequested || handle.state.isTerminal {
+                if Task.isCancelled || handle.isStopRequested || handle.state.isTerminal {
+                    self.discardPendingHandle(handle)
                     _ = await self.coordinator.stop(utteranceID: handle.id)
                     return
                 }
@@ -771,6 +801,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         }
         for pending in cancelledPending {
             pending.transition(to: .finished)
+            pending.startupTask.cancel()
         }
         stoppedHandle?.transition(to: .finished)
         DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
@@ -819,6 +850,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         handle.transition(to: .finished)
 
         guard wasActiveOwner else {
+            handle.startupTask.cancel()
             let utteranceID = handle.id
             Task { [weak self] in
                 _ = await self?.coordinator.stop(utteranceID: utteranceID)
@@ -862,6 +894,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         }
         for pending in cancelledPending {
             pending.transition(to: .finished)
+            pending.startupTask.cancel()
         }
         stoppedHandle?.transition(to: .finished)
         var releasedHandleIDs: [UUID] = []
@@ -1474,7 +1507,8 @@ private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, SpeechPre
             rate: VoicePreferences.clampSpeechRate(configuration.rate),
             pitchMultiplier: VoicePreferences.clampSpeechPitch(configuration.pitch),
             volume: VoicePreferences.clampSpeechVolume(configuration.volume),
-            suppressHUD: true
+            suppressHUD: true,
+            source: .voicePreview
         )
 
         let (previousHandle, previousToken, handler, lifecycleHandler) = lock.withLock {
@@ -1490,8 +1524,11 @@ private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, SpeechPre
             handleObserverToken = nil
             return (oldHandle, oldToken, stateHandler, lifecycleStateHandler)
         }
-        if let previousHandle, let previousToken {
-            previousHandle.removeStateObserver(previousToken)
+        if let previousHandle {
+            if let previousToken {
+                previousHandle.removeStateObserver(previousToken)
+            }
+            previousHandle.stop()
         }
 
         notifyStateChanged(true, handler: handler)

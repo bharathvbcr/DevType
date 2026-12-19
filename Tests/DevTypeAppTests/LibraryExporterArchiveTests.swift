@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import UniformTypeIdentifiers
 import XCTest
 @testable import DevTypeAppCore
 
@@ -148,6 +149,7 @@ final class LibraryExporterArchiveTests: XCTestCase {
         XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .espansoYAML, groups: imageGroups, loc: loc))
         XCTAssertNil(LibraryExporter.lossyFormatNotice(for: .espansoDirectory, groups: imageGroups, loc: loc))
         XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .csv, groups: imageGroups, loc: loc))
+        XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .macOSTextReplacement, groups: imageGroups, loc: loc))
 
         let richGroups = [
             SnippetGroup(
@@ -171,6 +173,21 @@ final class LibraryExporterArchiveTests: XCTestCase {
         XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .espansoYAML, groups: richGroups, loc: loc))
         XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .espansoDirectory, groups: richGroups, loc: loc))
         XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .csv, groups: richGroups, loc: loc))
+        XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .macOSTextReplacement, groups: richGroups, loc: loc))
+
+        let rtfdGroups = [
+            SnippetGroup(name: "RTFD", snippets: [
+                SnippetModel(
+                    title: "Formatted",
+                    triggerKeyword: ";fmt",
+                    replacementText: "Formatted",
+                    isPlainText: false,
+                    contentFormat: .rtfd,
+                    rtfdPath: "doc.rtfd"
+                )
+            ])
+        ]
+        XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .macOSTextReplacement, groups: rtfdGroups, loc: loc))
     }
 
     func testFullPackageAndZipExportIncludesEncryptedSyncVaultWhilePartialExportOmitsIt() throws {
@@ -266,7 +283,8 @@ final class LibraryExporterArchiveTests: XCTestCase {
             .json,
             .espansoYAML,
             .espansoDirectory,
-            .csv
+            .csv,
+            .macOSTextReplacement
         ] {
             XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
                 choice: nonPackageChoice,
@@ -417,6 +435,149 @@ final class LibraryExporterArchiveTests: XCTestCase {
             SnippetModel(title: "Sig", triggerKeyword: ":sig", triggerAliases: [":signature"], replacementText: "x")
         ])]
         XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .csv, groups: groups))
+    }
+
+    func testLossyFormatNoticeWarnsForRTFDSnippetsInNonPackageFormatsAcrossLanguages() {
+        let rtfdGroups = [SnippetGroup(name: "Rich", snippets: [
+            SnippetModel(
+                title: "Formatted",
+                triggerKeyword: ";rich",
+                replacementText: "Plain fallback",
+                isPlainText: false,
+                contentFormat: .rtfd,
+                rtfdPath: "sample.rtfd"
+            )
+        ])]
+        let mixedGroups = [SnippetGroup(name: "Mixed", snippets: [
+            SnippetModel(
+                title: "Formatted",
+                triggerKeyword: ";rich",
+                replacementText: "Plain fallback",
+                isPlainText: false,
+                contentFormat: .rtfd,
+                rtfdPath: "sample.rtfd"
+            ),
+            SnippetModel(title: "Pic", triggerKeyword: ";pic", replacementText: "", imagePath: "pic.png")
+        ])]
+
+        let loc = LocalizationManager()
+        let savedLanguage = loc.language
+        defer { loc.language = savedLanguage }
+
+        for language in AppLanguage.concreteCases {
+            loc.language = language
+
+            // Lossless DevType formats return nil even when RTFD snippets are present.
+            XCTAssertNil(LibraryExporter.lossyFormatNotice(for: .devTypePackage, groups: rtfdGroups, loc: loc))
+            XCTAssertNil(LibraryExporter.lossyFormatNotice(for: .devTypePackageZip, groups: rtfdGroups, loc: loc))
+            XCTAssertNil(LibraryExporter.lossyFormatNotice(for: .devTypeArchive, groups: rtfdGroups, loc: loc))
+
+            // Lossy formats return non-nil localized notices.
+            for lossyChoice in [
+                LibraryExporter.Choice.json,
+                .espansoYAML,
+                .espansoDirectory,
+                .csv,
+                .macOSTextReplacement
+            ] {
+                let notice = LibraryExporter.lossyFormatNotice(for: lossyChoice, groups: rtfdGroups, loc: loc)
+                XCTAssertNotNil(notice, "Expected lossy notice for \(lossyChoice) in \(language.rawValue)")
+                XCTAssertFalse(notice?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            }
+
+            let jsonMixed = LibraryExporter.lossyFormatNotice(for: .json, groups: mixedGroups, loc: loc)
+            XCTAssertNotNil(jsonMixed, "Expected combined JSON notice in \(language.rawValue)")
+        }
+    }
+
+    func testWriteDevTypeArchiveWithMissingRTFDFailsCleanlyWithoutPartialFile() throws {
+        let richTextStore = RichTextDocumentStore(
+            directory: root.appendingPathComponent("RichText", isDirectory: true)
+        )
+        let group = SnippetGroup(name: "Broken", snippets: [
+            SnippetModel(
+                title: "Missing Rich",
+                triggerKeyword: ";missing",
+                replacementText: "fallback",
+                isPlainText: false,
+                contentFormat: .rtfd,
+                rtfdPath: "missing.rtfd"
+            )
+        ])
+
+        let target = root.appendingPathComponent("broken-rtfd.devtypelib")
+        var caughtError: Error?
+        XCTAssertThrowsError(
+            try LibraryExporter.write(
+                choice: .devTypeArchive,
+                groups: [group],
+                to: target,
+                options: SnippetExporter.Options(imageStore: nil, richTextStore: richTextStore)
+            )
+        ) { error in
+            caughtError = error
+        }
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: target.path),
+            "Failed archive export must leave no partial file on disk."
+        )
+
+        let error = try XCTUnwrap(caughtError)
+        let loc = LocalizationManager()
+        let message = LibraryExporter.failureMessage(for: error, choice: .devTypeArchive, loc: loc)
+        XCTAssertFalse(message.isEmpty)
+        XCTAssertFalse(message.contains("missing.rtfd"))
+        XCTAssertFalse(message.contains(root.path))
+    }
+
+    func testWriteMacOSTextReplacementRoundTripsAndRefusesActiveLibraryOverwrite() throws {
+        XCTAssertEqual(LibraryExporter.Choice.macOSTextReplacement.fileExtension, "plist")
+        XCTAssertEqual(LibraryExporter.Choice.macOSTextReplacement.suggestedFileName, "Text Substitutions.plist")
+        XCTAssertEqual(LibraryExporter.Choice.macOSTextReplacement.contentType, .propertyList)
+
+        let group = SnippetGroup(
+            name: "General",
+            snippets: [
+                SnippetModel(
+                    title: "On my way",
+                    triggerKeyword: "omw",
+                    triggerAliases: ["omw!"],
+                    replacementText: "On my way!"
+                )
+            ]
+        )
+
+        let liveLibrary = root.appendingPathComponent("snippets.json")
+        try Data("live".utf8).write(to: liveLibrary)
+
+        XCTAssertThrowsError(
+            try LibraryExporter.write(
+                choice: .macOSTextReplacement,
+                groups: [group],
+                to: liveLibrary,
+                protecting: liveLibrary
+            )
+        ) { error in
+            XCTAssertEqual(error as? LibraryExporter.ExportError, .destinationIsActiveLibrary)
+        }
+        XCTAssertEqual(try Data(contentsOf: liveLibrary), Data("live".utf8))
+
+        let plistURL = root.appendingPathComponent("Text Substitutions.plist")
+        let count = try LibraryExporter.write(
+            choice: .macOSTextReplacement,
+            groups: [group],
+            to: plistURL,
+            protecting: liveLibrary
+        )
+        XCTAssertEqual(count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: plistURL.path))
+
+        let imported = try MacOSTextReplacementImporter.importFile(plistURL)
+        XCTAssertEqual(imported.snippetCount, 2)
+        let importedSnippets = imported.groups.flatMap(\.snippets)
+        XCTAssertEqual(importedSnippets.map(\.triggerKeyword), ["omw", "omw!"])
+        XCTAssertEqual(importedSnippets.map(\.replacementText), ["On my way!", "On my way!"])
     }
 }
 

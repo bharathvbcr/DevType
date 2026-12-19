@@ -294,6 +294,9 @@ extension SnippetStore {
                     let snippetsExistedBefore = fm.fileExists(atPath: snippetsURL.path)
                     do {
                         let encoded = try Self.encodeLibrary(sanitized)
+                        // A single-file library over the read bound could never be read back:
+                        // refuse before `snippets.json` is created or replaced.
+                        try Self.requireWithinReadBound(encoded)
                         try encoded.write(to: snippetsURL, options: .atomic)
                         let readBack = try Self.uncoordinatedBoundedRead(at: snippetsURL)
                         let decoded = try Self.decodeDocument(from: readBack)
@@ -1448,6 +1451,8 @@ extension SnippetStore {
             return .success(backupURL: priorPerGroupBackup)
         case .backupFailed(let message), .failed(let message):
             return .failure(message)
+        case .tooLarge(let oversized):
+            return .failure(oversized.localizedDescription)
         case .raceDetected:
             // Unreachable without an expected digest; refuse rather than assume.
             return .failure("The destination changed while it was being written.")
@@ -1480,7 +1485,8 @@ extension SnippetStore {
                 : nil
             if let existingSnippetsURL, fm.fileExists(atPath: existingSnippetsURL.path) {
                 do {
-                    let onDisk = try? Data(contentsOf: existingSnippetsURL)
+                    // Bounded: an over-bound file is preserved by link, not read whole.
+                    let onDisk = try? Self.uncoordinatedBoundedRead(at: existingSnippetsURL)
                     let preserved = try self.backups.preserve(
                         fileAt: existingSnippetsURL,
                         bytes: onDisk,
@@ -1590,6 +1596,10 @@ extension SnippetStore {
         let previousPackageURL = libraryLocation.packageURL
         libraryLocation = location.libraryLocation
         expectsExistingLibrary = location.expectsExistingLibrary
+        // Invalidate any stale base snapshots for both the previous and target paths before
+        // loading the relocated library. A clean load below records a fresh base snapshot.
+        baseSnapshots.invalidate(for: previousFile)
+        baseSnapshots.invalidate(for: fileURL)
         // The hold follows the library. The load below then decides it: DevType's own Save As /
         // Stop Syncing write keeps it; linking to a library DevType did not write lifts it.
         moveCleanupHoldRecord(from: previousFile)

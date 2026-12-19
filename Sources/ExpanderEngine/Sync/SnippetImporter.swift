@@ -2377,6 +2377,7 @@ public enum SnippetImporter {
             let result = try DevTypeArchiveImporter.importArchive(
                 url,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 budget: budget,
                 stageAttachments: stageAttachments
             )
@@ -2394,7 +2395,7 @@ public enum SnippetImporter {
                 notes: notes,
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
-            ), result.stagedAttachments, [])
+            ), result.stagedAttachments, result.stagedRichTextDocuments)
 
         case .devTypeJSON:
             let result = try DevTypeJSONImporter.importFile(url, budget: budget)
