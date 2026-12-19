@@ -4750,6 +4750,85 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertTrue(recordedGlobal.allSatisfy { $0.0 == utteranceID })
     }
 
+    func testAVSpeechOutputServiceRapidRestartsKeepLatestUtteranceActiveAndStoppable() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let service = AVSpeechOutputService(
+            coordinator: coordinator,
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+
+        let lock = UnfairLock()
+        var speakingStates: [Bool] = []
+        service.onSpeakingStateChanged = { isSpeaking in
+            lock.withLock { speakingStates.append(isSpeaking) }
+        }
+
+        let phrases = (1...8).map { "Rapid preview utterance \($0)" }
+        for phrase in phrases {
+            XCTAssertTrue(service.speak(phrase, configuration: .defaults))
+        }
+
+        let expectedFinal = phrases.last ?? ""
+        let startDeadline = Date().addingTimeInterval(2)
+        while backend.spokenCalls.last?.text != expectedFinal && Date() < startDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        // Allow any cancelled or delayed earlier tasks to drain and confirm they cannot preempt the final utterance.
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertEqual(backend.spokenCalls.last?.text, expectedFinal)
+        XCTAssertTrue(service.isSpeaking, "Latest rapid restart must remain active and stoppable")
+        let activeState = await coordinator.currentState
+        XCTAssertTrue(activeState.isActive)
+        let observedBeforeStop = lock.withLock { speakingStates }
+        XCTAssertFalse(
+            observedBeforeStop.contains(false),
+            "Superseding prior handles must not emit a spurious false speaking callback"
+        )
+
+        service.stop()
+        XCTAssertFalse(service.isSpeaking)
+        let settledState = await waitForCoordinatorState(coordinator) { $0 == .idle }
+        XCTAssertEqual(settledState, .idle)
+        XCTAssertGreaterThanOrEqual(backend.stopCount, 1)
+    }
+
+    func testAVSpeechOutputServiceStopImmediatelyAfterRapidRestartsSilencesCoordinator() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let service = AVSpeechOutputService(
+            coordinator: coordinator,
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+
+        for index in 1...6 {
+            XCTAssertTrue(service.speak("Burst utterance \(index)", configuration: .defaults))
+        }
+        service.stop()
+
+        XCTAssertFalse(service.isSpeaking)
+        try await Task.sleep(nanoseconds: 150_000_000)
+
+        XCTAssertFalse(service.isSpeaking)
+        let finalState = await waitForCoordinatorState(coordinator) { $0 == .idle }
+        XCTAssertEqual(finalState, .idle)
+    }
+
     func testRapidDisconnectToFallbackDuringActiveSpeechRecoversInsteadOfAborting() async throws {
         let builtIn = AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
         let bluetooth = AudioDeviceRoute(deviceID: 30, transportType: kAudioDeviceTransportTypeBluetooth)
