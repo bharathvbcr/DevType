@@ -1335,7 +1335,9 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         var image = SnippetModel(title: "Logo", triggerKeyword: ":logo", replacementText: "")
         image.imagePath = "logo.png"
 
-        let store = try makeStore(snippets: [editable, editableSecond, readOnlyMarkdown, secret, image])
+        // Library documents cannot carry secrets (they live in the separate secret store), so the
+        // manager table lists four rows and the secret state is driven through the inspector below.
+        let store = try makeStore(snippets: [editable, editableSecond, readOnlyMarkdown, image])
         let (window, controller) = makeHostedManager(store: store, width: 920, initiallyVisible: false)
         defer {
             controller.inspectorPopover.close()
@@ -1375,13 +1377,14 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         )
 
         // Switch to image snippet: only advancedEditorButton remains active (speech controls hidden).
-        controller.tableView.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
+        controller.tableView.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
+        XCTAssertTrue(controller.snippets[3].isImageSnippet)
         let imageActive = controller.inspectorPopoverFocusManager.activeViews
         XCTAssertEqual(imageActive.count, 1)
         XCTAssertTrue(imageActive.first === inspector.advancedEditorButton)
 
         // Switch to secret snippet: all controls are hidden/excluded.
-        controller.tableView.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
+        inspector.display(.single(SnippetInspectorPaneController.Context(snippet: secret, groupName: "General", groupID: nil)))
         XCTAssertTrue(controller.inspectorPopoverFocusManager.activeViews.isEmpty)
         XCTAssertNil(inspector.advancedEditorButton.nextKeyView)
 
@@ -1471,7 +1474,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         let loc = LocalizationManager.shared
         let toggleButton = try XCTUnwrap(controller.inspectorToggleButton)
         XCTAssertTrue(controller.isInspectorCurrentlyVisible)
-        XCTAssertFalse(toggleButton.showsStatusBadge)
+        XCTAssertFalse(toggleButton.hasStatusBadge)
         XCTAssertEqual(toggleButton.accessibilityValue() as? String, loc.s("ax.selected"))
 
         // Create an unsaved draft while visible: still no hidden-draft badge.
@@ -1480,7 +1483,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
             Notification(name: NSControl.textDidChangeNotification, object: controller.inspectorController.triggerField)
         )
         XCTAssertTrue(controller.inspectorController.hasUnsavedChanges)
-        XCTAssertFalse(toggleButton.showsStatusBadge)
+        XCTAssertFalse(toggleButton.hasStatusBadge)
 
         // Collapse inspector below 940pt (no window to host popover) so the unsaved draft is hidden.
         controller.view.frame = NSRect(x: 0, y: 0, width: 700, height: 460)
@@ -1489,7 +1492,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
 
         XCTAssertFalse(controller.isInspectorCurrentlyVisible)
         XCTAssertTrue(controller.inspectorController.hasUnsavedChanges)
-        XCTAssertTrue(toggleButton.showsStatusBadge)
+        XCTAssertTrue(toggleButton.hasStatusBadge)
 
         let unsavedText = loc.s("inspector.unsaved")
         let accessibilityValue = try XCTUnwrap(toggleButton.accessibilityValue() as? String)
@@ -1501,7 +1504,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         // Clearing the draft removes the badge and restores the normal VoiceOver/tooltip strings.
         controller.inspectorController.discardChanges()
         controller.updateInspectorToggleAppearance()
-        XCTAssertFalse(toggleButton.showsStatusBadge)
+        XCTAssertFalse(toggleButton.hasStatusBadge)
         XCTAssertEqual(toggleButton.accessibilityValue() as? String, loc.s("ax.notSelected"))
         XCTAssertEqual(toggleButton.toolTip, loc.s("inspector.toggle.popover.tooltip"))
     }
