@@ -76,7 +76,7 @@ final class InspectorConflictBannerView: ThemedSurfaceView, AccessibleAlertBanne
 /// replacement text) with validation parity against `SnippetEditorSheet`, while secrets,
 /// images, and advanced features stay read-only with a one-click button to open
 /// `SnippetEditorSheet`.
-final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate, ThemeReactive {
+final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate {
     private static let imagePreviewEdge: CGFloat = 180
 
     struct Context {
@@ -99,11 +99,16 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     var onRequestToggleInspector: (() -> Void)?
     var groupsProvider: (() -> [SnippetGroup])?
 
+    private struct WeakView {
+        weak var view: NSView?
+    }
+
     private let loc: LocalizationManager
     private let accessibilityCoordinator: SnippetManagerAccessibilityCoordinator
     private(set) var baselineContext: Context?
     private(set) var editability: SnippetInspectorEditability = .editable
     private(set) var hasExternalConflict = false
+    private var previousPopoverKeyLoop: [WeakView] = []
     private var isApplyingModel = false
     private var currentImagePath: String = ""
 
@@ -169,7 +174,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         cornerRadius: 8
     )
     let bodyScrollView = NSScrollView()
-    let bodyTextView = NSTextView()
+    let bodyTextView = ThemedTextView(style: .callout, family: .monospaced)
     /// Typing history for `bodyTextView`, owned by the inspector. Without it the text view
     /// resolves its undo manager through the responder chain to the manager's snippet-level
     /// `undoManager`, and clearing typing history on every load wiped committed snippet edits.
@@ -213,7 +218,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         cornerRadius: 8
     )
     let macroPreviewScrollView = NSScrollView()
-    let macroPreviewTextView = NSTextView()
+    let macroPreviewTextView = ThemedTextView(style: .caption2, family: .system)
 
     private let formStack = NSStackView()
 
@@ -255,23 +260,54 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         return views
     }
 
-    func configurePopoverKeyViewLoop() {
+    @discardableResult
+    func configurePopoverKeyViewLoop(moveFocus: Bool = false) -> [NSView] {
         let active = KeyViewLoop.connect(keyLoopControls)
-        if let window = view.window {
-            window.autorecalculatesKeyViewLoop = false
-            window.initialFirstResponder = active.first
+        let activeIDs = Set(active.map(ObjectIdentifier.init))
+        for entry in previousPopoverKeyLoop {
+            if let staleView = entry.view, !activeIDs.contains(ObjectIdentifier(staleView)) {
+                staleView.nextKeyView = nil
+            }
         }
+        previousPopoverKeyLoop = active.map { WeakView(view: $0) }
+
+        guard let popoverWindow = view.window else { return active }
+        popoverWindow.autorecalculatesKeyViewLoop = false
+        popoverWindow.initialFirstResponder = active.first
+
+        if moveFocus {
+            _ = popoverWindow.makeFirstResponder(active.first)
+            return active
+        }
+
+        repairInvalidPopoverFirstResponderIfNeeded(in: popoverWindow, active: active)
+        return active
     }
 
-    func applyTheme(_ snapshot: ThemeSnapshot) {
-        let bodyFont = snapshot.font(for: .callout, family: .monospaced)
-        if bodyTextView.font != bodyFont {
-            bodyTextView.font = bodyFont
+    private func repairInvalidPopoverFirstResponderIfNeeded(
+        in popoverWindow: NSWindow,
+        active: [NSView]
+    ) {
+        guard let responder = popoverWindow.firstResponder as? NSView,
+              responder !== popoverWindow.contentView,
+              responder.isDescendant(of: view) else {
+            return
         }
-        let previewFont = snapshot.font(for: .caption2, family: .system)
-        if macroPreviewTextView.font != previewFont {
-            macroPreviewTextView.font = previewFont
+
+        let effectiveView: NSView
+        if let textView = responder as? NSTextView,
+           textView.isFieldEditor,
+           let delegateField = textView.delegate as? NSView {
+            effectiveView = delegateField
+        } else {
+            effectiveView = responder
         }
+
+        let isStillActive = active.contains(where: { $0 === effectiveView })
+            && KeyViewLoopCoordinator.isEligible(effectiveView)
+        guard !isStillActive else { return }
+
+        _ = popoverWindow.makeFirstResponder(active.first)
     }
 
     init(
@@ -331,7 +367,6 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             self?.followAlongLabel.isHidden = !state.isActive
             self?.onKeyLoopNeedsUpdate?()
         }
-        ThemeEngine.shared.register(self)
         display(.empty)
     }
 
@@ -495,7 +530,6 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         bodyTextView.isAutomaticDashSubstitutionEnabled = false
         bodyTextView.isAutomaticTextReplacementEnabled = false
         bodyTextView.drawsBackground = false
-        bodyTextView.font = ThemeEngine.shared.snapshot.font(for: .callout, family: .monospaced)
         bodyTextView.textColor = DevTypeTheme.textPrimary
         bodyTextView.insertionPointColor = DevTypeTheme.accent
         bodyTextView.textContainerInset = NSSize(width: 6, height: 6)
@@ -605,7 +639,6 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         macroPreviewTextView.isSelectable = true
         macroPreviewTextView.isRichText = false
         macroPreviewTextView.drawsBackground = false
-        macroPreviewTextView.font = ThemeEngine.shared.snapshot.font(for: .caption2, family: .system)
         macroPreviewTextView.textColor = DevTypeTheme.textSecondary
         macroPreviewTextView.textContainerInset = NSSize(width: 4, height: 4)
         macroPreviewTextView.isHorizontallyResizable = false

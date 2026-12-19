@@ -581,7 +581,7 @@ extension SnippetManagerViewController {
         userWantsInspectorVisible = visible
         SnippetInspectorLayoutPolicy.savePersistedVisibility(visible)
         updateInspectorLayoutForCurrentWidth()
-        if !visible && wasPopoverShown {
+        if !visible && wasPopoverShown && !isInspectorPopoverShown {
             restoreFocusAfterInspectorPopoverClose()
         }
         if isInspectorCurrentlyVisible != wasVisible {
@@ -862,8 +862,7 @@ extension SnippetManagerViewController {
             symbol: "sidebar.right",
             tint: tint,
             active: isVisible || hasDirtyHiddenDraft,
-            showsStatusBadge: hasDirtyHiddenDraft,
-            statusBadgeTint: DevTypeTheme.statusOrange,
+            statusBadgeTint: hasDirtyHiddenDraft ? DevTypeTheme.statusOrange : nil,
             accessibilityLabel: loc.s("inspector.toggle")
         )
         button.toolTip = tooltip
@@ -941,6 +940,11 @@ extension SnippetManagerViewController {
     }
 
     func syncInspectorToSelection(reconcilingExternalReload: Bool) {
+        defer {
+            if isInspectorPopoverShown {
+                refreshInspectorKeyViewLoop()
+            }
+        }
         let selected = tableView.selectedRowIndexes
         if selected.count == 1, let row = selected.first, snippets.indices.contains(row) {
             let context = inspectorContext(for: snippets[row])
