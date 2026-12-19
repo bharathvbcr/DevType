@@ -1264,6 +1264,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         bodyTextView.isRichText = false
         bodyTextView.importsGraphics = false
         bodyTextView.usesFontPanel = false
+        bodyTextView.preservesAttributedFonts = false
         bodyTextView.font = DevTypeTheme.mono(.callout)
         bodyTextView.textColor = DevTypeTheme.textPrimary
         bodyTextView.typingAttributes = [
@@ -1280,6 +1281,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     }
 
     private func configureBodyTextViewForRTFD(snippet: SnippetModel) {
+        bodyTextView.preservesAttributedFonts = true
         bodyTextView.isRichText = true
         bodyTextView.importsGraphics = true
         bodyTextView.allowsUndo = true
@@ -1328,6 +1330,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             return
         }
         isApplyingModel = true
+        bodyTextView.preservesAttributedFonts = true
         bodyTextView.isRichText = true
         bodyTextView.importsGraphics = true
         bodyTextView.textStorage?.setAttributedString(loaded)

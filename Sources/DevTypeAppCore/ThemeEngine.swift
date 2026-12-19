@@ -491,7 +491,18 @@ class ThemedTextView: FormMultilineTextView, ThemeReactive {
         applyTheme(ThemeEngine.shared.snapshot)
     }
 
+    /// While `true`, theme broadcasts leave `font` alone: assigning `font` restyles every run, which
+    /// would flatten an attributed (RTFD) document's own fonts and dirty its draft. Turning it back
+    /// off re-applies the current theme font.
+    var preservesAttributedFonts = false {
+        didSet {
+            guard oldValue != preservesAttributedFonts, !preservesAttributedFonts else { return }
+            applyTheme(ThemeEngine.shared.snapshot)
+        }
+    }
+
     func applyTheme(_ snapshot: ThemeSnapshot) {
+        guard !preservesAttributedFonts else { return }
         let resolvedFont = snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
         guard font != resolvedFont else { return }
         let activeUndoManager = undoManager

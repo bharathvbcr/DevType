@@ -1932,4 +1932,59 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertTrue(controller.inspectorController.hasUnsavedChanges)
         XCTAssertTrue(controller.inspectorController.hasExternalConflict)
     }
+
+    /// The inspector body is a theme-scaled `ThemedTextView` (#425) that also edits RTFD inline
+    /// (#456). A text-scale broadcast must not restyle a rich document's own runs (setting `font`
+    /// restyles every run) or dirty the draft, and plain-text mode must scale again afterwards.
+    func testThemeTextScaleLeavesInlineRTFDRunFontsUntouchedAndRescalesPlainBody() throws {
+        defer { ThemeEngine.shared.resetSimulation() }
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        let rtfdStore = try makeRichTextStore()
+        let rich = NSMutableAttributedString(
+            string: "Hello World",
+            attributes: [.font: NSFont.systemFont(ofSize: 13)]
+        )
+        rich.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 13), range: NSRange(location: 0, length: 5))
+        let rtfdPath = try rtfdStore.save(attributedString: rich)
+        let richSnippet = makeRTFDSnippet(rtfdPath: rtfdPath, replacement: "Hello World")
+        let plainSnippet = SnippetModel(title: "Plain", triggerKeyword: ":plain", replacementText: "Plain body")
+        let group = SnippetGroup(name: "General", snippets: [richSnippet, plainSnippet])
+
+        let inspector = SnippetInspectorPaneController(loc: .shared)
+        inspector.richTextStore = rtfdStore
+        inspector.groupsProvider = { [group] }
+        _ = inspector.view
+        func show(_ snippet: SnippetModel) {
+            inspector.display(
+                .single(
+                    SnippetInspectorPaneController.Context(snippet: snippet, groupName: group.name, groupID: group.id)
+                )
+            )
+        }
+
+        show(richSnippet)
+        XCTAssertTrue(inspector.bodyTextView.isRichText)
+        XCTAssertFalse(inspector.hasUnsavedChanges)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+
+        let storage = try XCTUnwrap(inspector.bodyTextView.textStorage)
+        let boldRun = try XCTUnwrap(storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        let regularRun = try XCTUnwrap(storage.attribute(.font, at: 6, effectiveRange: nil) as? NSFont)
+        XCTAssertTrue(boldRun.fontDescriptor.symbolicTraits.contains(.bold), "Bold run must stay bold")
+        XCTAssertFalse(regularRun.fontDescriptor.symbolicTraits.contains(.bold))
+        XCTAssertEqual(boldRun.pointSize, 13, accuracy: 0.01)
+        XCTAssertEqual(regularRun.pointSize, 13, accuracy: 0.01)
+        XCTAssertFalse(inspector.hasUnsavedChanges, "A theme broadcast must not dirty an RTFD draft")
+
+        show(plainSnippet)
+        XCTAssertFalse(inspector.bodyTextView.isRichText)
+        let expected = ThemeEngine.shared.snapshot.font(for: .callout, weight: .regular, family: .monospaced)
+        XCTAssertEqual(inspector.bodyTextView.font?.pointSize ?? 0, expected.pointSize, accuracy: 0.01)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        let unscaled = ThemeEngine.shared.snapshot.font(for: .callout, weight: .regular, family: .monospaced)
+        XCTAssertEqual(inspector.bodyTextView.font?.pointSize ?? 0, unscaled.pointSize, accuracy: 0.01)
+    }
 }
