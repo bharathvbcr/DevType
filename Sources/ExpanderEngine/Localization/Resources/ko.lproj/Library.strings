@@ -500,9 +500,16 @@
 "library.diff.filter.accessibility" = "변경 필터";
 "library.diff.filter.announcement.other" = "%@, 변경 %d개 표시 중";
 "library.diff.row.groupHeader.other" = "%@, 변경 %d개";
+"library.diff.restore.fullLibrary" = "전체 라이브러리 복원";
 "library.diff.restore.selected" = "선택 항목 복원";
 "library.diff.restore.selected.count" = "선택 항목 복원 (%d)";
 "library.diff.selection.announcement.other" = "복원할 스니펫 %d개 선택됨";
+"library.diff.selection.selectAll" = "모두 선택";
+"library.diff.selection.selectAll.accessibility.other" = "표시된 변경 %d개 모두 선택";
+"library.diff.selection.clear" = "선택 해제";
+"library.diff.selection.clear.accessibility.other" = "선택한 스니펫 %d개 해제";
+"library.diff.selection.hidden" = "숨겨진 선택 %d개";
+"library.diff.selection.hidden.accessibility.other" = "현재 필터로 숨겨진 선택한 스니펫 %d개";
 "library.diff.selectGroup.accessibility" = "그룹 %@ 선택";
 "library.diff.selectSnippet.accessibility" = "스니펫 %@ 선택";
 "library.banner.details" = "자세히…";
