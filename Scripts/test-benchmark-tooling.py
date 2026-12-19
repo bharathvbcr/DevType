@@ -1644,7 +1644,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         runner.chmod(0o755)
         return runner, log_file
 
-    def test_suite_to_test_filter_covers_all_12_benchmark_suites_and_post_paste_retry(self) -> None:
+    def test_suite_to_test_filter_covers_all_16_benchmark_suites_and_post_paste_retry(self) -> None:
         import importlib.util
         import sys
 
@@ -1655,7 +1655,9 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         spec.loader.exec_module(gate_module)
 
         mapping: dict[str, str] = gate_module.SUITE_TO_TEST_FILTER
-        self.assertEqual(len(mapping), 12)
+        # 12 suites before #434, plus its LibraryDirectory, MultiSegmentExpansion,
+        # RTFDCompiler and TriggerAliasScaling benchmark suites.
+        self.assertEqual(len(mapping), 16)
         self.assertEqual(
             mapping["PostPasteActionCoordinatorTests"],
             "PostPasteActionCoordinatorBenchmarkTests",
