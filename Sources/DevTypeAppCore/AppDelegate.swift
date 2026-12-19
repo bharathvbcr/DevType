@@ -115,6 +115,37 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speakSelectionToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
         ToastPanel.show(message, symbol: symbol)
     }
+    /// External-app AI undo delivery seam (injectable for tests).
+    /// Production reactivates `sourceApp` via `SourceAppDelivery.perform` and injects `originalText`
+    /// with `erasePlan` replacing the prior AI output.
+    var aiUndoDeliverer: (
+        _ originalText: String,
+        _ erasePlan: ErasePlan,
+        _ sourceApp: NSRunningApplication?,
+        _ onUnavailable: @escaping (SelectionReader.SourceUnavailability) -> Void,
+        _ completion: @escaping (PermissionCoordinator.InjectOutcome) -> Void
+    ) -> Void = { originalText, erasePlan, sourceApp, onUnavailable, completion in
+        SourceAppDelivery.perform(
+            sourceApp: sourceApp,
+            onUnavailable: onUnavailable
+        ) { shouldContinue in
+            let suspension = EventTapEngine.shared.suspendMatching(reason: "aiUndoDelivery")
+            TextInjectionPipeline.shared.inject(
+                snippet: SnippetModel(title: "Undo AI", triggerKeyword: "", replacementText: originalText),
+                triggerLength: 0,
+                swallowed: .notSwallowed,
+                erasePlan: erasePlan,
+                preResolvedText: originalText,
+                secureClipboardPaste: true,
+                eraseCaretVouched: false,
+                shouldContinue: shouldContinue,
+                completion: { outcome in
+                    suspension.release()
+                    completion(outcome)
+                }
+            )
+        }
+    }
     /// The selection-capture hotkey trigger whose async selection read may still act. Main-thread only.
     var snippetCaptureSelectionGeneration: UInt64 = 0
     /// Selection reader closure used by the New Snippet from Selection hotkey (injectable for tests).

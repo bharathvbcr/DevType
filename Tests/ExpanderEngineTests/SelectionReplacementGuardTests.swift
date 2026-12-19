@@ -1230,4 +1230,270 @@ final class SelectionReplacementGuardTests: XCTestCase {
         let foreign = InjectRefusalKind.classify("field said: secret text", path: SelectionReplacementGuard.refusalPath)
         XCTAssertEqual(foreign.sentence, SelectionReplacementGuard.Refusal.selectionChanged.reason)
     }
+
+    // MARK: - Widened selection provenance & confirmation
+
+    func testResultReplacementPropagatesWidenedReadProvenance() throws {
+        let focused = SelectionReader.Result(
+            text: original, bundleID: "com.apple.TextEdit", isWeakAX: false,
+            source: .live, via: .selectedText, element: element
+        )
+        XCTAssertEqual(focused.replacement?.provenance, .focused)
+
+        let ancestor = SelectionReader.Result(
+            text: original, bundleID: "com.google.Chrome", isWeakAX: true,
+            source: .live, via: .ancestor(2), element: element
+        )
+        XCTAssertEqual(ancestor.replacement?.provenance, .ancestor(2))
+
+        let appElement = SelectionReader.Result(
+            text: original, bundleID: "com.microsoft.VSCode", isWeakAX: true,
+            source: .live, via: .applicationElement, element: element
+        )
+        XCTAssertEqual(appElement.replacement?.provenance, .applicationElement)
+    }
+
+    func testConfirmerConfirmsWhenFocusedChildIsBlankAndAncestorHoldsSelection() throws {
+        let leaf = AXUIElementCreateApplication(101)
+        let group = AXUIElementCreateApplication(102)
+        let webArea = AXUIElementCreateApplication(103)
+        let access = SelectionReplacementGuard.Confirmer.Access(
+            observe: { candidate in
+                if CFEqual(candidate, webArea) {
+                    return self.observation(value: nil, selectedText: self.original)
+                }
+                return self.observation(value: nil, selectedText: "")
+            },
+            select: { _, _ in false },
+            schedule: { _, action in action() },
+            role: { candidate in
+                if CFEqual(candidate, leaf) { return "AXStaticText" }
+                if CFEqual(candidate, group) { return "AXGroup" }
+                return "AXWebArea"
+            },
+            ancestors: { candidate in
+                CFEqual(candidate, leaf) ? [group, webArea] : []
+            }
+        )
+        let replacement = try XCTUnwrap(
+            SelectionReplacement(
+                original: original,
+                capturedElement: webArea,
+                provenance: .ancestor(2)
+            )
+        )
+        var verdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: access).confirm(replacement, element: leaf) {
+            verdict = $0
+        }
+        XCTAssertEqual(verdict, .confirmed(reselected: false, refocusedOn: nil))
+    }
+
+    func testConfirmerConfirmsWhenFocusedChildIsBlankAndApplicationElementHoldsSelection() throws {
+        let leaf = AXUIElementCreateApplication(201)
+        let appElement = AXUIElementCreateApplication(202)
+        let access = SelectionReplacementGuard.Confirmer.Access(
+            observe: { candidate in
+                if CFEqual(candidate, appElement) {
+                    return self.observation(value: nil, selectedText: self.original)
+                }
+                return self.observation(value: nil, selectedText: "")
+            },
+            select: { _, _ in false },
+            schedule: { _, action in action() },
+            role: { _ in "AXGroup" },
+            applicationElement: { candidate in
+                CFEqual(candidate, leaf) ? appElement : nil
+            }
+        )
+        let replacement = try XCTUnwrap(
+            SelectionReplacement(
+                original: original,
+                capturedElement: appElement,
+                provenance: .applicationElement
+            )
+        )
+        var verdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: access).confirm(replacement, element: leaf) {
+            verdict = $0
+        }
+        XCTAssertEqual(verdict, .confirmed(reselected: false, refocusedOn: nil))
+    }
+
+    func testConfirmerRefusesWhenWidenedSelectionChangedOrCollapsed() throws {
+        let leaf = AXUIElementCreateApplication(301)
+        let webArea = AXUIElementCreateApplication(302)
+        let appElement = AXUIElementCreateApplication(303)
+
+        // 1. Widened ancestor selection changed to different text -> refused(.selectionChanged).
+        let changedAccess = SelectionReplacementGuard.Confirmer.Access(
+            observe: { candidate in
+                if CFEqual(candidate, webArea) {
+                    return self.observation(value: nil, selectedText: "different selection")
+                }
+                return self.observation(value: nil, selectedText: "")
+            },
+            select: { _, _ in false },
+            schedule: { _, action in action() },
+            role: { _ in "AXGroup" },
+            ancestors: { CFEqual($0, leaf) ? [webArea] : [] }
+        )
+        let ancestorReplacement = try XCTUnwrap(
+            SelectionReplacement(
+                original: original,
+                capturedElement: webArea,
+                provenance: .ancestor(1)
+            )
+        )
+        var changedVerdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: changedAccess).confirm(ancestorReplacement, element: leaf) {
+            changedVerdict = $0
+        }
+        XCTAssertEqual(changedVerdict, .refused(.selectionChanged))
+
+        // 2. Widened application-element selection collapsed to a caret -> refused(.selectionChanged).
+        let collapsedAccess = SelectionReplacementGuard.Confirmer.Access(
+            observe: { candidate in
+                if CFEqual(candidate, appElement) {
+                    return self.observation(value: nil, selectedText: "", range: NSRange(location: 4, length: 0))
+                }
+                return self.observation(value: nil, selectedText: "")
+            },
+            select: { _, _ in false },
+            schedule: { _, action in action() },
+            role: { _ in "AXGroup" },
+            applicationElement: { CFEqual($0, leaf) ? appElement : nil }
+        )
+        let appReplacement = try XCTUnwrap(
+            SelectionReplacement(
+                original: original,
+                capturedElement: appElement,
+                provenance: .applicationElement
+            )
+        )
+        var collapsedVerdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: collapsedAccess).confirm(appReplacement, element: leaf) {
+            collapsedVerdict = $0
+        }
+        XCTAssertEqual(collapsedVerdict, .refused(.selectionChanged))
+    }
+
+    func testRestoreFocusAcceptsDescendantOfCapturedAncestor() throws {
+        let window = AXUIElementCreateApplication(401)
+        let webArea = AXUIElementCreateApplication(402)
+        let leaf = AXUIElementCreateApplication(403)
+        var focused: AXUIElement = window
+
+        let access = SelectionReplacementGuard.Confirmer.Access(
+            observe: { candidate in
+                if CFEqual(candidate, webArea) {
+                    return self.observation(value: nil, selectedText: self.original)
+                }
+                return self.observation(value: nil, selectedText: "")
+            },
+            select: { _, _ in false },
+            schedule: { _, action in action() },
+            refocus: { focused },
+            role: { candidate in
+                if CFEqual(candidate, window) { return "AXWindow" }
+                if CFEqual(candidate, webArea) { return "AXWebArea" }
+                return "AXStaticText"
+            },
+            focus: { target in
+                guard CFEqual(target, webArea) else { return false }
+                focused = leaf
+                return true
+            },
+            ancestors: { candidate in
+                CFEqual(candidate, leaf) ? [webArea] : []
+            }
+        )
+        let replacement = try XCTUnwrap(
+            SelectionReplacement(
+                original: original,
+                capturedElement: webArea,
+                provenance: .ancestor(1)
+            )
+        )
+        var verdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: access).confirm(replacement, element: window) {
+            verdict = $0
+        }
+        XCTAssertEqual(verdict, .confirmed(reselected: false, refocusedOn: leaf))
+    }
+
+    func testRestoreFocusAcceptsSamePIDElementForApplicationCaptureAndRejectsWindowOrWrongPID() throws {
+        let window = AXUIElementCreateApplication(501)
+        let appElement = AXUIElementCreateApplication(502)
+        let leafSamePID = AXUIElementCreateApplication(503)
+        let leafWrongPID = AXUIElementCreateApplication(504)
+
+        // Same PID non-window element is accepted.
+        var focused: AXUIElement = window
+        let matchingAccess = SelectionReplacementGuard.Confirmer.Access(
+            observe: { candidate in
+                if CFEqual(candidate, appElement) {
+                    return self.observation(value: nil, selectedText: self.original)
+                }
+                return self.observation(value: nil, selectedText: "")
+            },
+            select: { _, _ in false },
+            schedule: { _, action in action() },
+            refocus: { focused },
+            role: { CFEqual($0, window) ? "AXWindow" : "AXGroup" },
+            focus: { target in
+                guard CFEqual(target, appElement) else { return false }
+                focused = leafSamePID
+                return true
+            },
+            applicationElement: { CFEqual($0, leafSamePID) ? appElement : nil },
+            pid: { candidate in
+                if CFEqual(candidate, appElement) || CFEqual(candidate, leafSamePID) || CFEqual(candidate, window) {
+                    return 4_242
+                }
+                return 9_999
+            }
+        )
+        let replacement = try XCTUnwrap(
+            SelectionReplacement(
+                original: original,
+                capturedElement: appElement,
+                provenance: .applicationElement
+            )
+        )
+        var okVerdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: matchingAccess).confirm(replacement, element: window) {
+            okVerdict = $0
+        }
+        XCTAssertEqual(okVerdict, .confirmed(reselected: false, refocusedOn: leafSamePID))
+
+        // Different PID is rejected even when focus() returns true.
+        var wrongFocused: AXUIElement = window
+        let wrongPIDAccess = SelectionReplacementGuard.Confirmer.Access(
+            observe: { candidate in
+                if CFEqual(candidate, appElement) {
+                    return self.observation(value: nil, selectedText: self.original)
+                }
+                return self.observation(value: nil, selectedText: "")
+            },
+            select: { _, _ in false },
+            schedule: { _, action in action() },
+            refocus: { wrongFocused },
+            role: { CFEqual($0, window) ? "AXWindow" : "AXGroup" },
+            focus: { target in
+                guard CFEqual(target, appElement) else { return false }
+                wrongFocused = leafWrongPID
+                return true
+            },
+            applicationElement: { CFEqual($0, leafWrongPID) ? appElement : nil },
+            pid: { candidate in
+                CFEqual(candidate, appElement) ? 4_242 : 9_999
+            }
+        )
+        var wrongPIDVerdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: wrongPIDAccess).confirm(replacement, element: window) {
+            wrongPIDVerdict = $0
+        }
+        XCTAssertEqual(wrongPIDVerdict, .refused(.unreadable))
+    }
 }
