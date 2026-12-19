@@ -329,7 +329,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         )
         self.assertIn("dist/DevType-*.dmg", release_job)
         self.assertIn("dist/DevType-*.dmg.sha256", release_job)
-        self.assertIn("cp docs/benchmarks/benchmark-report.json dist/benchmark-report.json", release_job)
+        # The published report is the release job's own full-tier run (#436), never the committed
+        # docs/benchmarks copy, and it is always staged (no optional-report branch).
+        self.assertIn("cp .build/benchmark-report.json dist/benchmark-report.json", release_job)
+        self.assertNotIn("cp docs/benchmarks/benchmark-report.json dist/benchmark-report.json", release_job)
         self.assertNotIn("if [[ -f dist/benchmark-report.json ]]", release_job)
 
     def test_prepare_release_workflow_opens_reviewable_pr_without_auto_merge(self):
@@ -882,7 +885,10 @@ class PublicationTests(unittest.TestCase):
     def test_mismatched_staged_benchmark_report_is_rejected(self):
         (self.repo / "dist" / BENCH_REPORT).write_text('{"configuration":"release","tampered":true}\n')
         output = self.publish(success=False)
-        self.assertIn("staged benchmark-report.json differs from", output)
+        # The staged report is verified against the release-generated claims (#436) rather than
+        # byte-compared with a committed copy, so tampering surfaces as a reportSha256 mismatch.
+        self.assertIn("benchmarks.provenance.reportSha256", output)
+        self.assertIn("failed release verification", output)
         self.assertEqual(self.state["calls"], [])
 
 
