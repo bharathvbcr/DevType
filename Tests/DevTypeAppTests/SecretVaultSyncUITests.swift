@@ -940,6 +940,28 @@ final class SecretVaultSyncUITests: XCTestCase {
         }
         prefsVC.reportRelocation(lockedResult)
         XCTAssertEqual(launchedUnlockPackages, [pkg])
+
+        // 3. A migrated locked vault from Move Library uses the moved-vault message and still offers Unlock.
+        let migratedResult = SnippetStore.RelocationResult(
+            success: true,
+            backupURL: nil,
+            message: nil,
+            activeLocation: LibraryPackage.snippetsFileURL(in: pkg),
+            hasLockedSecretSyncVault: true,
+            secretSyncVaultMigrated: true
+        )
+        capturedMessage = ""
+        capturedButtons = []
+        DevTypeAlert.presenterOverride = { _, message, _, buttons, _, handler in
+            capturedMessage = message
+            capturedButtons = buttons
+            handler?(0)
+        }
+        prefsVC.reportRelocation(migratedResult)
+        XCTAssertEqual(capturedButtons, [loc.s("secrets.syncVault.unlockButton"), loc.s("common.notNow")])
+        XCTAssertTrue(capturedMessage.contains(loc.s("prefs.snippets.library.done.secretSyncVaultMigrated")))
+        XCTAssertFalse(capturedMessage.contains(loc.s("prefs.snippets.library.done.secretSyncVaultLocked")))
+        XCTAssertEqual(launchedUnlockPackages, [pkg, pkg])
     }
 
     func testRelocationGuidedUnlockRunsThroughTheSharedVaultCoordinatorSingleFlight() throws {

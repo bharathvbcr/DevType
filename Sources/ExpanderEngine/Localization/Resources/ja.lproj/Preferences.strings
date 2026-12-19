@@ -107,6 +107,7 @@
 "prefs.snippets.library.done.backup" = "バックアップの保存先:\n%@";
 "prefs.snippets.library.done.images" = "画像添付ファイル %d 件を新しい場所にコピーしました。";
 "prefs.snippets.library.done.secretSyncVaultLocked" = "このパッケージには暗号化シークレット同期ボールトが含まれています。Touch ID と同期パスフレーズでロック解除して、この Mac にシークレットを調整できます。";
+"prefs.snippets.library.done.secretSyncVaultMigrated" = "暗号化シークレット同期ボールトもライブラリと一緒に移動しました。新しい場所で Touch ID と同期パスフレーズを使って一度ロック解除すると、シークレットの同期を再開できます。";
 "prefs.snippets.library.failed.title" = "ライブラリの場所を変更できませんでした";
 "prefs.snippets.library.progress.title" = "ライブラリの場所を更新中";
 "prefs.snippets.library.progress.preflight" = "ライブラリの状態を確認しています…";
