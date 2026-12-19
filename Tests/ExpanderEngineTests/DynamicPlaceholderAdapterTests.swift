@@ -252,19 +252,104 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         XCTAssertEqual(raw.nodes[0].confidence, .exact)
     }
 
-    func testSelectionRejectsUnknownAttributesNumericIndexAndChainedModifiers() {
+    func testSelectionRejectsUnknownAttributesNumericIndexAndUnknownChainedModifiers() {
         let badAttr = DynamicPlaceholderAdapter.adapt("{selection format=\"md\"}", dialect: .raycast)
         XCTAssertEqual(badAttr.text, "{selection format=\"md\"}")
         XCTAssertTrue(badAttr.hasUnadaptedDynamicPlaceholder)
         XCTAssertEqual(badAttr.unsupportedNodes.first?.kind, .unsupported(keyword: "selection"))
 
-        let chained = DynamicPlaceholderAdapter.adapt("{selection | uppercase | trim}", dialect: .raycast)
-        XCTAssertEqual(chained.text, "{selection | uppercase | trim}")
-        XCTAssertTrue(chained.hasUnadaptedDynamicPlaceholder)
+        let unknownChain = DynamicPlaceholderAdapter.adapt("{selection | uppercase | unknownmod}", dialect: .raycast)
+        XCTAssertEqual(unknownChain.text, "{selection | uppercase | unknownmod}")
+        XCTAssertTrue(unknownChain.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(unknownChain.unsupportedNodes.first?.confidence, .unsupported)
 
         let numericIndex = DynamicPlaceholderAdapter.adapt("{selection:0}", dialect: .alfred)
         XCTAssertEqual(numericIndex.text, "{selection:0}")
         XCTAssertTrue(numericIndex.hasUnadaptedDynamicPlaceholder)
+    }
+
+    func testRaycastTrimEncodingAndChainedPipeModifiersTranslateWithExactConfidence() {
+        let clipboardChain = DynamicPlaceholderAdapter.adapt(
+            "https://example.com/search?q={clipboard | trim | percent-encoded}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(
+            clipboardChain.text,
+            "https://example.com/search?q={{trim | percent-encoded:{{clipboard}}}}"
+        )
+        XCTAssertFalse(clipboardChain.hasUnadaptedDynamicPlaceholder)
+        XCTAssertFalse(clipboardChain.hasApproximatePlaceholder)
+        XCTAssertEqual(clipboardChain.nodes.count, 1)
+        XCTAssertEqual(clipboardChain.nodes[0].kind, .clipboard(modifier: .percentEncoded))
+        XCTAssertEqual(clipboardChain.nodes[0].confidence, .exact)
+
+        let expandedURL = MacroRenderer.expand(
+            content: clipboardChain.text,
+            clipboardText: "  hello world & café  "
+        )
+        XCTAssertEqual(expandedURL.text, "https://example.com/search?q=hello%20world%20%26%20caf%C3%A9")
+        XCTAssertNil(expandedURL.failure)
+
+        let selectionChain = DynamicPlaceholderAdapter.adapt(
+            "{selection | trim | lower | json-encoded}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(selectionChain.text, "{{trim | lower | json-encoded:{{selection}}}}")
+        XCTAssertFalse(selectionChain.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(selectionChain.nodes[0].kind, .selection(modifier: .jsonEncoded))
+        XCTAssertEqual(selectionChain.nodes[0].confidence, .exact)
+
+        let expandedSelection = MacroRenderer.expand(
+            content: selectionChain.text,
+            clipboardText: "",
+            selectedText: "  Say \"HI\"\n  "
+        )
+        XCTAssertEqual(expandedSelection.text, "say \\\"hi\\\"")
+        XCTAssertNil(expandedSelection.failure)
+
+        let argumentChain = DynamicPlaceholderAdapter.adapt(
+            "{\"q\": \"{argument name=\"Query\" | trim | lower | json}\"}",
+            dialect: .raycast
+        )
+        let expectedFill = FillInBuilder.fillText(name: "Query", defaultValue: "")
+        XCTAssertEqual(
+            argumentChain.text,
+            "{\"q\": \"%case:trim | lower | json-encoded%\(expectedFill)%caseend%\"}"
+        )
+        XCTAssertFalse(argumentChain.hasUnadaptedDynamicPlaceholder)
+        XCTAssertFalse(argumentChain.hasApproximatePlaceholder)
+        XCTAssertEqual(argumentChain.nodes[0].confidence, .exact)
+
+        let expandedArg = MacroRenderer.expand(
+            content: argumentChain.text,
+            fillValues: [0: "  Hello \"World\"\\n  "],
+            clipboardText: ""
+        )
+        XCTAssertEqual(expandedArg.text, "{\"q\": \"hello \\\"world\\\"\\\\n\"}")
+        XCTAssertNil(expandedArg.failure)
+
+        // Aliases: percent-encode, urlencode, json-encode, json
+        let aliases = DynamicPlaceholderAdapter.adapt(
+            "{clipboard | urlencode} {selection | percent-encode} {argument name=\"A\" | json-encode}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(
+            aliases.text,
+            "{{percent-encoded:{{clipboard}}}} {{percent-encoded:{{selection}}}} %case:json-encoded%\(FillInBuilder.fillText(name: "A", defaultValue: ""))%caseend%"
+        )
+        XCTAssertTrue(aliases.nodes.allSatisfy { $0.confidence == .exact })
+
+        // Unknown modifier fallbacks: clipboard/selection stay unsupported, argument stays approximate.
+        let badClipboard = DynamicPlaceholderAdapter.adapt("{clipboard | trim | bogus}", dialect: .raycast)
+        XCTAssertEqual(badClipboard.text, "{clipboard | trim | bogus}")
+        XCTAssertTrue(badClipboard.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(badClipboard.nodes.first?.confidence, .unsupported)
+
+        let badArg = DynamicPlaceholderAdapter.adapt("{argument name=\"Query\" | trim | bogus}", dialect: .raycast)
+        XCTAssertEqual(badArg.text, expectedFill)
+        XCTAssertFalse(badArg.hasUnadaptedDynamicPlaceholder)
+        XCTAssertTrue(badArg.hasApproximatePlaceholder)
+        XCTAssertEqual(badArg.nodes.first?.confidence, .approximate)
     }
 
     // MARK: - Unsupported Tokens & Code Braces Safety

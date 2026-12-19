@@ -332,6 +332,9 @@ public final class DynamicTemplateEngine {
             case .transform(let transform, let innerRange):
                 let replacement = document.slice(innerRange).transformed(transform, locale: environment.locale)
                 return .replace(replacement, mapsInteriorCursors: true)
+            case .transformChain(let transforms, let innerRange):
+                let replacement = document.slice(innerRange).transformed(transforms, locale: environment.locale)
+                return .replace(replacement, mapsInteriorCursors: true)
             case .shell(let command):
                 return evaluateScript(kind: .shell, command: command)
             case .script(let command):

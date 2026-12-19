@@ -83,8 +83,8 @@ public enum MacroPreview {
         // it was read once per `%case:…%` opened — the same k·n the transforms below cost.
         var outCount = 0
         var i = 0
-        // §3.5: open `%case:…%` blocks as (transform, output length when the block opened).
-        var caseStack: [(transform: TextCaseTransform, start: Int)] = []
+        // §3.5: open `%case:…%` blocks as (transforms, output length when the block opened).
+        var caseStack: [(transforms: [TextCaseTransform], start: Int)] = []
         var caseBudget = maximumCaseTransformCharacters
         var condStack: [(selectedBranch: String, branchActive: Bool)] = []
         var effectiveDate = now
@@ -95,17 +95,24 @@ public enum MacroPreview {
             outCount += text.count
         }
 
-        func applyCase(_ open: (transform: TextCaseTransform, start: Int)) {
+        func applyCase(_ open: (transforms: [TextCaseTransform], start: Int)) {
             guard open.start <= outCount else { return }
             // A spent budget stops further re-casing; it never drops text. Everything the
             // snippet produces is still shown, just not transformed again.
             guard caseBudget > 0 else { return }
-            caseBudget -= outCount - open.start
             let head = String(out.prefix(open.start))
-            let body = String(out.dropFirst(open.start))
-            out = head + open.transform.apply(to: body)
-            // Re-read rather than assumed: a transform can change length — `ß` uppercases to `SS`.
-            outCount = out.count
+            var body = String(out.dropFirst(open.start))
+            var bodyCount = outCount - open.start
+            for transform in open.transforms {
+                guard caseBudget > 0 else { break }
+                caseBudget -= bodyCount
+                body = transform.apply(to: body)
+                // Re-read rather than assumed: a transform can change length — `ß` uppercases to `SS`,
+                // `trim` shrinks whitespace, and encoding expands characters.
+                bodyCount = body.count
+            }
+            out = head + body
+            outCount = open.start + bodyCount
         }
 
         while i < tokens.count {
@@ -229,7 +236,10 @@ public enum MacroPreview {
                 emit(String(MacroCounterStore.shared.value(for: name)))
 
             case .caseStart(let transform):
-                caseStack.append((transform: transform, start: outCount))
+                caseStack.append((transforms: [transform], start: outCount))
+
+            case .caseChainStart(let transforms):
+                caseStack.append((transforms: transforms, start: outCount))
 
             case .caseEnd:
                 if let open = caseStack.popLast() { applyCase(open) }

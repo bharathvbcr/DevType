@@ -197,6 +197,9 @@
 "macro.case.lower" = "Lowercase";
 "macro.case.title" = "Title Case";
 "macro.case.sentence" = "Sentence case";
+"macro.case.trim" = "Trim Whitespace";
+"macro.case.percentEncoded" = "Percent-Encoded (URL)";
+"macro.case.jsonEncoded" = "JSON-Encoded String";
 "macro.case.detail" = "TextExpander block form — everything between the two markers is re-cased.";
 "macro.mustacheCase.detail" = "Mustache inline form — the wrapped text is re-cased.";
 "macro.uuid" = "UUID";

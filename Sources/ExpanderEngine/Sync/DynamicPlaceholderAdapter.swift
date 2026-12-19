@@ -45,6 +45,9 @@ public enum DynamicPlaceholderAdapter {
         case snakecase
         case kebabcase
         case pascalcase
+        case trim
+        case percentEncoded = "percent-encoded"
+        case jsonEncoded = "json-encoded"
         case raw
     }
 
@@ -887,13 +890,13 @@ public enum DynamicPlaceholderAdapter {
             )
         }
 
-        // Support single recognized case/raw modifier (chained unknown modifiers stay unsupported)
-        if pipeModifiers.count == 1, let modifier = clipboardModifier(named: pipeModifiers[0]) {
+        // Support single and chained recognized modifiers (any unrecognized modifier stays unsupported)
+        if let modifiers = resolveModifiers(pipeModifiers) {
             return PlaceholderNode(
                 rawToken: rawToken,
                 span: span,
-                kind: .clipboard(modifier: modifier),
-                replacement: clipboardReplacement(for: modifier),
+                kind: .clipboard(modifier: modifiers.last),
+                replacement: clipboardReplacement(for: modifiers),
                 confidence: .exact
             )
         }
@@ -921,6 +924,13 @@ public enum DynamicPlaceholderAdapter {
             return .kebabcase
         case "pascal", "pascalcase":
             return .pascalcase
+        case "trim":
+            return .trim
+        case "percent-encoded", "percent-encode", "percentencoded", "percentencode",
+             "urlencode", "url-encode", "url-encoded":
+            return .percentEncoded
+        case "json-encoded", "json-encode", "jsonencoded", "jsonencode", "json":
+            return .jsonEncoded
         case "raw":
             return .raw
         default:
@@ -928,18 +938,43 @@ public enum DynamicPlaceholderAdapter {
         }
     }
 
-    private static func clipboardReplacement(for modifier: ClipboardModifier) -> String {
-        switch modifier {
-        case .uppercase: return "{{upper:{{clipboard}}}}"
-        case .lowercase: return "{{lower:{{clipboard}}}}"
-        case .titlecase: return "{{title:{{clipboard}}}}"
-        case .sentencecase: return "{{sentence:{{clipboard}}}}"
-        case .camelcase: return "{{camel:{{clipboard}}}}"
-        case .snakecase: return "{{snake:{{clipboard}}}}"
-        case .kebabcase: return "{{kebab:{{clipboard}}}}"
-        case .pascalcase: return "{{pascal:{{clipboard}}}}"
-        case .raw: return "{{clipboard}}"
+    private static func resolveModifiers(_ rawModifiers: [String]) -> [ClipboardModifier]? {
+        guard !rawModifiers.isEmpty else { return nil }
+        var resolved: [ClipboardModifier] = []
+        resolved.reserveCapacity(rawModifiers.count)
+        for raw in rawModifiers {
+            guard let modifier = clipboardModifier(named: raw) else { return nil }
+            resolved.append(modifier)
         }
+        return resolved
+    }
+
+    private static func textTransform(for modifier: ClipboardModifier) -> TextCaseTransform? {
+        switch modifier {
+        case .uppercase: return .upper
+        case .lowercase: return .lower
+        case .titlecase: return .title
+        case .sentencecase: return .sentence
+        case .camelcase: return .camel
+        case .snakecase: return .snake
+        case .kebabcase: return .kebab
+        case .pascalcase: return .pascal
+        case .trim: return .trim
+        case .percentEncoded: return .percentEncoded
+        case .jsonEncoded: return .jsonEncoded
+        case .raw: return nil
+        }
+    }
+
+    private static func clipboardReplacement(for modifier: ClipboardModifier) -> String {
+        clipboardReplacement(for: [modifier])
+    }
+
+    private static func clipboardReplacement(for modifiers: [ClipboardModifier]) -> String {
+        let transforms = modifiers.compactMap(textTransform(for:))
+        guard !transforms.isEmpty else { return "{{clipboard}}" }
+        let spec = transforms.map(\.rawValue).joined(separator: " | ")
+        return "{{\(spec):{{clipboard}}}}"
     }
 
     // MARK: - Selection
@@ -976,7 +1011,8 @@ public enum DynamicPlaceholderAdapter {
             return unsupportedNode(keyword: "selection", rawToken: rawToken, span: span)
         }
 
-        // Raycast pipe modifiers (`{selection | uppercase}`); reject unknown attributes or chained modifiers.
+        // Raycast pipe modifiers (`{selection | uppercase}`, `{selection | trim | percent-encoded}`);
+        // reject unknown attributes or any unrecognized modifier in the chain.
         let (attrPart, pipeModifiers) = splitPipeModifiers(trimmed)
         guard attrPart.isEmpty else {
             return unsupportedNode(keyword: "selection", rawToken: rawToken, span: span)
@@ -992,12 +1028,12 @@ public enum DynamicPlaceholderAdapter {
             )
         }
 
-        if pipeModifiers.count == 1, let modifier = clipboardModifier(named: pipeModifiers[0]) {
+        if let modifiers = resolveModifiers(pipeModifiers) {
             return PlaceholderNode(
                 rawToken: rawToken,
                 span: span,
-                kind: .selection(modifier: modifier),
-                replacement: selectionReplacement(for: modifier),
+                kind: .selection(modifier: modifiers.last),
+                replacement: selectionReplacement(for: modifiers),
                 confidence: .exact
             )
         }
@@ -1007,17 +1043,14 @@ public enum DynamicPlaceholderAdapter {
     }
 
     private static func selectionReplacement(for modifier: ClipboardModifier) -> String {
-        switch modifier {
-        case .uppercase: return "{{upper:{{selection}}}}"
-        case .lowercase: return "{{lower:{{selection}}}}"
-        case .titlecase: return "{{title:{{selection}}}}"
-        case .sentencecase: return "{{sentence:{{selection}}}}"
-        case .camelcase: return "{{camel:{{selection}}}}"
-        case .snakecase: return "{{snake:{{selection}}}}"
-        case .kebabcase: return "{{kebab:{{selection}}}}"
-        case .pascalcase: return "{{pascal:{{selection}}}}"
-        case .raw: return "{{selection}}"
-        }
+        selectionReplacement(for: [modifier])
+    }
+
+    private static func selectionReplacement(for modifiers: [ClipboardModifier]) -> String {
+        let transforms = modifiers.compactMap(textTransform(for:))
+        guard !transforms.isEmpty else { return "{{selection}}" }
+        let spec = transforms.map(\.rawValue).joined(separator: " | ")
+        return "{{\(spec):{{selection}}}}"
     }
 
     // MARK: - Date / Time / Datetime / Relative Offsets
@@ -1559,18 +1592,14 @@ public enum DynamicPlaceholderAdapter {
             )
         }
 
-        if pipeModifiers.count == 1, let modifier = clipboardModifier(named: pipeModifiers[0]) {
+        if let modifiers = resolveModifiers(pipeModifiers) {
+            let transforms = modifiers.compactMap(textTransform(for:))
             let wrapped: String
-            switch modifier {
-            case .uppercase: wrapped = "%case:upper%\(baseReplacement)%caseend%"
-            case .lowercase: wrapped = "%case:lower%\(baseReplacement)%caseend%"
-            case .titlecase: wrapped = "%case:title%\(baseReplacement)%caseend%"
-            case .sentencecase: wrapped = "%case:sentence%\(baseReplacement)%caseend%"
-            case .camelcase: wrapped = "%case:camel%\(baseReplacement)%caseend%"
-            case .snakecase: wrapped = "%case:snake%\(baseReplacement)%caseend%"
-            case .kebabcase: wrapped = "%case:kebab%\(baseReplacement)%caseend%"
-            case .pascalcase: wrapped = "%case:pascal%\(baseReplacement)%caseend%"
-            case .raw: wrapped = baseReplacement
+            if transforms.isEmpty {
+                wrapped = baseReplacement
+            } else {
+                let spec = transforms.map(\.rawValue).joined(separator: " | ")
+                wrapped = "%case:\(spec)%\(baseReplacement)%caseend%"
             }
             return PlaceholderNode(
                 rawToken: rawToken,
@@ -1581,7 +1610,7 @@ public enum DynamicPlaceholderAdapter {
             )
         }
 
-        // Unknown pipe modifier (e.g. `percent-encode`): fill-in works, transform is approximate.
+        // Unrecognized pipe modifier: fill-in works, transform is approximate.
         return PlaceholderNode(
             rawToken: rawToken,
             span: span,

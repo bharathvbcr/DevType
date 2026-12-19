@@ -197,6 +197,9 @@
 "macro.case.lower" = "小文字";
 "macro.case.title" = "タイトルケース";
 "macro.case.sentence" = "センテンスケース";
+"macro.case.trim" = "前後の空白を削除";
+"macro.case.percentEncoded" = "パーセントエンコード (URL)";
+"macro.case.jsonEncoded" = "JSON エスケープ文字列";
 "macro.case.detail" = "TextExpander のブロック形式 — 2 つのマーカーの間がすべて変換されます。";
 "macro.mustacheCase.detail" = "mustache のインライン形式 — 囲んだテキストが変換されます。";
 "macro.uuid" = "UUID";
