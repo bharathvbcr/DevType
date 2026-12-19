@@ -38,6 +38,8 @@ final class SecretClipboardWriteFailureTests: XCTestCase {
 
         let failure: Failure
         private(set) var clearCount = 0
+        private(set) var rawClearCount = 0
+        private(set) var prepareOptions: [NSPasteboard.ContentsOptions] = []
         private(set) var stringWrites = 0
         private(set) var dataWrites: [NSPasteboard.PasteboardType] = []
         private(set) var changeCount = 0
@@ -53,6 +55,17 @@ final class SecretClipboardWriteFailureTests: XCTestCase {
 
         @discardableResult
         func clearContents() -> Int {
+            rawClearCount += 1
+            return performClear()
+        }
+
+        @discardableResult
+        func prepareForNewContents(with options: NSPasteboard.ContentsOptions) -> Int {
+            prepareOptions.append(options)
+            return performClear()
+        }
+
+        private func performClear() -> Int {
             clearCount += 1
             changeCount += 1
             currentString = nil
@@ -327,7 +340,7 @@ final class SecretClipboardWriteFailureTests: XCTestCase {
         let parked = "café 🔐 東京 — “quotes”"
         let (failBroker, failBoard) = park(parked)
         defer { failBoard.releaseGlobally() }
-        let failWriter = Writer(failure: .transient)
+        let failWriter = Writer(failure: .concealed)
         XCTAssertEqual(
             SecretClipboard().copyResult(
                 "secret",
@@ -1166,6 +1179,63 @@ final class SecretClipboardWriteFailureTests: XCTestCase {
         // Stale timer firing afterwards leaves the new clipboard untouched.
         fireAutoClear?()
         XCTAssertEqual(writer.currentString, "plain-text")
+    }
+
+    func testCopyClearAndParkedRestoreAllScopeWritesToCurrentHostOnly() {
+        let clipboard = SecretClipboard()
+        let writer = Writer(failure: .none)
+        var fireAutoClear: (() -> Void)?
+
+        // 1. Copy without parked snapshot, then clearIfStillOurs.
+        XCTAssertTrue(clipboard.copyResult(
+            "secret-local",
+            pasteboardWriter: writer,
+            broker: nil,
+            schedule: { action, _ in fireAutoClear = action }
+        ).didCopy)
+        XCTAssertEqual(writer.rawClearCount, 0)
+        XCTAssertEqual(writer.prepareOptions, [.currentHostOnly])
+
+        fireAutoClear?()
+        XCTAssertEqual(writer.rawClearCount, 0)
+        XCTAssertEqual(writer.prepareOptions, [.currentHostOnly, .currentHostOnly])
+
+        // 2. Copy with a parked snapshot, then restore via clearIfStillOurs.
+        let (broker, board) = park("parked-user-clipboard")
+        defer { board.releaseGlobally() }
+        let parkedWriter = Writer(failure: .none)
+        var fireParkedClear: (() -> Void)?
+
+        XCTAssertTrue(clipboard.copyResult(
+            "secret-with-parked",
+            pasteboardWriter: parkedWriter,
+            broker: broker,
+            schedule: { action, _ in fireParkedClear = action }
+        ).didCopy)
+        XCTAssertEqual(parkedWriter.rawClearCount, 0)
+        XCTAssertEqual(parkedWriter.prepareOptions, [.currentHostOnly])
+
+        fireParkedClear?()
+        XCTAssertEqual(parkedWriter.currentString, "parked-user-clipboard")
+        XCTAssertEqual(parkedWriter.rawClearCount, 0)
+        XCTAssertEqual(parkedWriter.prepareOptions, [.currentHostOnly, .currentHostOnly])
+
+        // 3. Failed secret copy restores parked snapshot via prepareForNewContents(with: .currentHostOnly).
+        let (failBroker, failBoard) = park("parked-on-failure")
+        defer { failBoard.releaseGlobally() }
+        let failWriter = Writer(failure: .concealed)
+        XCTAssertEqual(
+            SecretClipboard().copyResult(
+                "secret-fail",
+                pasteboardWriter: failWriter,
+                broker: failBroker,
+                schedule: { _, _ in }
+            ),
+            .writeFailed
+        )
+        XCTAssertEqual(failWriter.currentString, "parked-on-failure")
+        XCTAssertEqual(failWriter.rawClearCount, 0)
+        XCTAssertEqual(failWriter.prepareOptions, [.currentHostOnly, .currentHostOnly])
     }
 
     private func park(
