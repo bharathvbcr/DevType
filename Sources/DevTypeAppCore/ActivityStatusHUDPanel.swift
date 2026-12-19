@@ -133,8 +133,9 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         return (frame, screen)
     }
 
-    /// True while the HUD is visible on screen with at least one cancellable foreground operation.
-    var canFocusForKeyboardInteraction: Bool {
+    /// True while the HUD is visible with at least one cancellable operation whose `Cancel`
+    /// button can receive opt-in keyboard focus.
+    var hasFocusableCancellableOperation: Bool {
         isVisible && renderedOperations.contains(where: \.isCancellable)
     }
 

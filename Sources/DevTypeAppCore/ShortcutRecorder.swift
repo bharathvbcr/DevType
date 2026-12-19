@@ -185,6 +185,7 @@ enum BuiltInHotkey: CaseIterable {
     case newSnippetFromClipboard
     case editLastExpandedSnippet
     case cancelActiveTask
+    case focusActivityHUD
 
     var logName: String {
         switch self {
@@ -199,6 +200,7 @@ enum BuiltInHotkey: CaseIterable {
         case .newSnippetFromClipboard: return "New snippet from clipboard"
         case .editLastExpandedSnippet: return "Edit last expanded snippet"
         case .cancelActiveTask: return "Cancel active task"
+        case .focusActivityHUD: return "Focus Activity HUD"
         }
     }
 
@@ -215,6 +217,7 @@ enum BuiltInHotkey: CaseIterable {
         case .newSnippetFromClipboard: return HotkeyPreferences.newSnippetFromClipboardKey
         case .editLastExpandedSnippet: return HotkeyPreferences.editLastExpandedSnippetKey
         case .cancelActiveTask: return HotkeyPreferences.cancelActiveTaskKey
+        case .focusActivityHUD: return HotkeyPreferences.focusActivityHUDKey
         }
     }
 
@@ -231,6 +234,7 @@ enum BuiltInHotkey: CaseIterable {
         case .newSnippetFromClipboard: return nil
         case .editLastExpandedSnippet: return nil
         case .cancelActiveTask: return .cancelActiveTaskDefault
+        case .focusActivityHUD: return nil
         }
     }
 }
@@ -251,6 +255,7 @@ enum HotkeyPreferences {
     static let newSnippetFromClipboardKey = "devtype.hotkey.newSnippetFromClipboard"
     static let editLastExpandedSnippetKey = "devtype.hotkey.editLastExpandedSnippet"
     static let cancelActiveTaskKey = "devtype.hotkey.cancelActiveTask"
+    static let focusActivityHUDKey = "devtype.hotkey.focusActivityHUD"
     static let macrosKey = "devtype.hotkeyMacros"
     static let shortcutsDisabledKey = "devtype.hotkeys.disabled"
 
@@ -421,6 +426,15 @@ enum HotkeyPreferences {
     }
 
     static func resetCancelActiveTaskShortcut() { reset(.cancelActiveTask) }
+
+    /// Optional global shortcut to give `ActivityStatusHUDPanel` opt-in keyboard focus without
+    /// activating DevType. Ships unbound (`nil`) so upgrades never introduce Carbon hotkey collisions.
+    static var focusActivityHUDShortcut: DevTypeShortcut? {
+        get { shortcut(for: .focusActivityHUD) }
+        set { setShortcut(newValue, for: .focusActivityHUD) }
+    }
+
+    static func resetFocusActivityHUDShortcut() { reset(.focusActivityHUD) }
 
     /// §4.3: the macro list was readable only by hand-crafting JSON into
     /// `devtype.hotkeyMacros`. Writing goes through here so the Preferences UI

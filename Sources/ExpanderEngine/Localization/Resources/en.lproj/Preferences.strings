@@ -514,7 +514,9 @@
 "prefs.hotkeys.editLastExpandedSnippet" = "Edit Last Expanded Snippet";
 "prefs.hotkeys.editLastExpandedSnippet.hint" = "Open the editor for the snippet you most recently expanded so you can tweak it immediately. Leave unset if you prefer the Command Palette.";
 "prefs.hotkeys.cancelActiveTask" = "Cancel Active Task";
-"prefs.hotkeys.cancelActiveTask.hint" = "Cancel the topmost active task in the floating activity HUD from any app, even when keyboard listening is paused (default: ⌃⌥⌘X). Escape only cancels when DevType or the focused Activity HUD is frontmost. Clear this shortcut if you prefer cancelling from the menu bar.";
+"prefs.hotkeys.cancelActiveTask.hint" = "Cancel the topmost active task in the floating activity HUD from any app, even when keyboard listening is paused (default: ⌃⌥⌘X). Escape only cancels when DevType or the focused Activity HUD is frontmost. Clear this shortcut if you prefer the menu bar or Focus Activity HUD.";
+"prefs.hotkeys.focusActivityHUD" = "Focus Activity HUD";
+"prefs.hotkeys.focusActivityHUD.hint" = "Move keyboard focus into the floating Activity HUD without switching apps so you can Tab across Cancel buttons or press Escape. Leave unset if you prefer the menu bar.";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "Dictation History & Storage";

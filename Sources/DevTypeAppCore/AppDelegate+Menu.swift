@@ -240,9 +240,11 @@ extension AppDelegate {
         let focusActivityHUDItem = item(
             loc.s("menu.focusActivityHUD"),
             "keyboard",
-            #selector(focusActivityHUD(_:))
+            #selector(focusActivityHUD(_:)),
+            key: hotkeyManager.focusActivityHUDShortcut?.menuKeyEquivalent ?? "",
+            modifiers: hotkeyManager.focusActivityHUDShortcut?.menuModifierFlags ?? []
         )
-        focusActivityHUDItem.isHidden = !activityHUDIsFocusable()
+        focusActivityHUDItem.isHidden = !activityHUDCanFocus()
         menu.addItem(focusActivityHUDItem)
         focusActivityHUDMenuItem = focusActivityHUDItem
 
@@ -533,6 +535,9 @@ extension AppDelegate {
         pauseResumeSpeakingMenuItem?.keyEquivalent = hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? ""
         pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
 
+        focusActivityHUDMenuItem?.keyEquivalent = hotkeyManager.focusActivityHUDShortcut?.menuKeyEquivalent ?? ""
+        focusActivityHUDMenuItem?.keyEquivalentModifierMask = hotkeyManager.focusActivityHUDShortcut?.menuModifierFlags ?? []
+
         statusToggleMenuItem?.keyEquivalent = hotkeyManager.toggleExpansionShortcut?.menuKeyEquivalent ?? ""
         statusToggleMenuItem?.keyEquivalentModifierMask = hotkeyManager.toggleExpansionShortcut?.menuModifierFlags ?? []
 
@@ -582,7 +587,7 @@ extension AppDelegate {
         }
         assertMainThread()
         refreshCheckForUpdatesMenuItem()
-        focusActivityHUDMenuItem?.isHidden = !activityHUDIsFocusable()
+        focusActivityHUDMenuItem?.isHidden = !activityHUDCanFocus()
 
         let activeOperations = MainActor.assumeIsolated {
             AsyncOperationCenter.shared.operations
@@ -704,7 +709,9 @@ extension AppDelegate {
         pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
         stopSpeakingMenuItem?.isHidden = !statusItemContext.speechState.isActive
         focusVoiceHUDMenuItem?.isHidden = !voiceHUDIsVisible()
-        focusActivityHUDMenuItem?.isHidden = !activityHUDIsFocusable()
+        focusActivityHUDMenuItem?.isHidden = !activityHUDCanFocus()
+        focusActivityHUDMenuItem?.keyEquivalent = hotkeyManager.focusActivityHUDShortcut?.menuKeyEquivalent ?? ""
+        focusActivityHUDMenuItem?.keyEquivalentModifierMask = hotkeyManager.focusActivityHUDShortcut?.menuModifierFlags ?? []
         completeSetupMenuItem?.isHidden = !shouldOfferCompleteSetupMenuItem
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
         let presentation = StatusItemPresentation(

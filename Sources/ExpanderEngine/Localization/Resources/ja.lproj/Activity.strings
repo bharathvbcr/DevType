@@ -380,6 +380,7 @@
 "toast.recentSnippet.none" = "編集できる最近展開したスニペットはまだありません。";
 "toast.clipboard.private" = "クリップボードにパスワードなどの非公開項目が含まれているため、スニペットとして保存しません。";
 "home.hotkeys.cancelActiveTask" = "実行中のタスクをキャンセル";
+"home.hotkeys.focusActivityHUD" = "アクティビティ HUD にフォーカス";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "実行中のタスク";
@@ -408,9 +409,11 @@
 "menu.checkForUpdates.available" = "アップデート利用可能 (v%@)…";
 "prefs.general.updates.checking" = "確認中…";
 "ax.activity.hud.title" = "実行中のタスク";
+"ax.activity.hud.startHint.focusAndCancel" = "%1$@ でフォーカス、または %2$@ でキャンセルできます。";
+"ax.activity.hud.startHint.focus" = "%@ でアクティビティ HUD にフォーカスできます。";
+"ax.activity.hud.startHint.cancel" = "%@ でキャンセルできます。";
+"ax.activity.hud.startHint.menu" = "フォーカスまたはキャンセルするには DevType メニューバーを開いてください。";
 "ax.activity.cancel" = "%@をキャンセル";
-"ax.activity.hud.cancelHint.shortcut" = "%@ でキャンセルできます";
-"ax.activity.hud.cancelHint.menuBar" = "キャンセルするには DevType のメニューバーを使用してください";
 "ax.toast.panel.title" = "通知";
 "menu.transcriptionStudio" = "文字起こしスタジオ…";
 
@@ -457,4 +460,4 @@
 "diagnostics.crashes.export" = "バンドルを書き出す…";
 "diagnostics.crashes.inspect" = "詳細確認と報告…";
 "menu.focusVoiceHUD" = "音声HUDにフォーカス";
-"menu.focusActivityHUD" = "アクティビティHUDにフォーカス";
+"menu.focusActivityHUD" = "アクティビティ HUD にフォーカス";

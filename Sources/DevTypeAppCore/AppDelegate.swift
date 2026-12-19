@@ -36,7 +36,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var stopSpeakingMenuItem: NSMenuItem?
     /// Status-menu entry that gives the Voice HUD explicit keyboard focus; shown only while the HUD is visible.
     var focusVoiceHUDMenuItem: NSMenuItem?
-    /// Status-menu entry that gives the Activity HUD explicit keyboard focus; shown only while visible with a cancellable task.
+    /// Status-menu entry that gives the Activity HUD explicit keyboard focus; shown only while the HUD is visible with a cancellable operation.
     var focusActivityHUDMenuItem: NSMenuItem?
     /// Current speech playback state mirrored from `speechController`. Main-thread only.
     var speechPlaybackState: SpeechPlaybackState = .idle
@@ -113,17 +113,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var voiceHUDKeyboardFocuser: () -> Bool = {
         MainActor.assumeIsolated { VoiceHUDPanel.shared.focusForKeyboardInteraction() }
     }
-    /// Whether the Activity HUD is visible with a cancellable operation (injectable for tests);
+    /// Whether the Activity HUD is visible with at least one cancellable operation (injectable for tests);
     /// gates the Focus Activity HUD menu item.
-    var activityHUDIsFocusable: () -> Bool = {
-        MainActor.assumeIsolated { ActivityStatusHUDPanel.shared.canFocusForKeyboardInteraction }
+    var activityHUDCanFocus: () -> Bool = {
+        MainActor.assumeIsolated { ActivityStatusHUDPanel.shared.hasFocusableCancellableOperation }
     }
-    /// Gives the Activity HUD explicit keyboard focus (injectable for tests).
-    var activityHUDKeyboardFocuser: () -> Bool = {
-        MainActor.assumeIsolated {
-            ExpansionFeedbackCoordinator.shared.focusActivityHUDForKeyboardInteraction()
-        }
-    }
+    /// Optional override that gives the Activity HUD explicit keyboard focus (injectable for tests).
+    /// When `nil`, `focusActivityHUD(_:)` delegates to `feedbackCoordinator.focusActivityHUDForKeyboardInteraction()`.
+    var activityHUDKeyboardFocuser: (() -> Bool)?
     /// Error toast presenter used by Speak Selection triggers (injectable for tests).
     var speakSelectionToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
         ToastPanel.show(message, symbol: symbol)
