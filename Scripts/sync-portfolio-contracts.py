@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from pathlib import Path
 
 CLAIMS_REL = Path("docs/benchmarks/devtype-claims.json")
 CAPABILITIES_REL = Path("docs/capabilities.json")
+BENCHMARK_REPORT_REL = Path("docs/benchmarks/benchmark-report.json")
 DEFAULT_TARGET_REPO = "bharathvbcr/Portfolio-VBCR"
 DEFAULT_BASE_BRANCH = "main"
 TARGET_CLAIMS_PATH = "src/data/devtypeClaims.json"
@@ -42,7 +44,12 @@ def _validate_split_versions(doc: dict, rel_path: Path) -> tuple[str, str | None
     return published, next_version
 
 
-def load_contract_files(repo_root: Path, release_tag: str | None = None) -> tuple[dict, dict, str, str]:
+def load_contract_files(
+    repo_root: Path,
+    release_tag: str | None = None,
+    *,
+    require_benchmark_report: bool = False,
+) -> tuple[dict, dict, str, str]:
     claims_path = repo_root / CLAIMS_REL
     capabilities_path = repo_root / CAPABILITIES_REL
     if not claims_path.is_file():
@@ -77,6 +84,47 @@ def load_contract_files(repo_root: Path, release_tag: str | None = None) -> tupl
         raise ValueError(
             f"{CAPABILITIES_REL} nextVersion {caps_next!r} disagrees with {CLAIMS_REL} nextVersion {claims_next!r}"
         )
+
+    commit = claims.get("commit")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+        raise ValueError(f"{CLAIMS_REL} has invalid commit SHA: {commit!r}")
+    benchmarks = claims.get("benchmarks")
+    provenance = benchmarks.get("provenance") if isinstance(benchmarks, dict) else None
+    if not isinstance(provenance, dict):
+        raise ValueError(f"{CLAIMS_REL} is missing benchmarks.provenance")
+    prov_sha = provenance.get("gitSha")
+    if not isinstance(prov_sha, str) or not re.fullmatch(r"[0-9a-f]{7,40}", prov_sha):
+        raise ValueError(f"{CLAIMS_REL} has invalid benchmarks.provenance.gitSha: {prov_sha!r}")
+    if commit.lower() != prov_sha.lower():
+        raise ValueError(
+            f"{CLAIMS_REL} commit ({commit}) disagrees with benchmarks.provenance.gitSha ({prov_sha})"
+        )
+    report_sha = provenance.get("reportSha256")
+    if not isinstance(report_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", report_sha):
+        raise ValueError(f"{CLAIMS_REL} has invalid benchmarks.provenance.reportSha256: {report_sha!r}")
+
+    report_path = repo_root / BENCHMARK_REPORT_REL
+    if report_path.is_file():
+        report_bytes = report_path.read_bytes()
+        if not report_bytes:
+            raise ValueError(f"Benchmark report is empty: {report_path}")
+        actual_sha = hashlib.sha256(report_bytes).hexdigest()
+        if actual_sha != report_sha.lower():
+            raise ValueError(
+                f"{BENCHMARK_REPORT_REL} SHA-256 ({actual_sha}) disagrees with "
+                f"{CLAIMS_REL} benchmarks.provenance.reportSha256 ({report_sha})"
+            )
+        report_doc = json.loads(report_bytes.decode("utf-8"))
+        if not isinstance(report_doc, dict) or report_doc.get("configuration") != "release":
+            raise ValueError(f"{BENCHMARK_REPORT_REL} must be a release-configuration JSON object")
+        report_git_sha = report_doc.get("git_sha")
+        if isinstance(report_git_sha, str) and report_git_sha.lower() != prov_sha.lower():
+            raise ValueError(
+                f"{BENCHMARK_REPORT_REL} git_sha ({report_git_sha}) disagrees with "
+                f"benchmarks.provenance.gitSha ({prov_sha})"
+            )
+    elif require_benchmark_report or release_tag is not None:
+        raise FileNotFoundError(f"Missing benchmark report required for contract sync: {report_path}")
 
     target_version = claims_published
     if release_tag is not None:
@@ -120,8 +168,13 @@ def build_sync_payload(
     release_tag: str | None = None,
     target_repo: str = DEFAULT_TARGET_REPO,
     base_branch: str = DEFAULT_BASE_BRANCH,
+    require_benchmark_report: bool = False,
 ) -> dict:
-    claims, capabilities, claims_text, capabilities_text = load_contract_files(repo_root, release_tag=release_tag)
+    claims, capabilities, claims_text, capabilities_text = load_contract_files(
+        repo_root,
+        release_tag=release_tag,
+        require_benchmark_report=require_benchmark_report,
+    )
     tag = claims["tag"]
     version = claims["publishedVersion"]
     commit = claims["commit"]
@@ -298,6 +351,7 @@ def main(argv: list[str] | None = None) -> int:
         release_tag=args.release_tag,
         target_repo=args.target_repo,
         base_branch=args.base_branch,
+        require_benchmark_report=not args.dry_run or args.release_tag is not None,
     )
 
     if args.payload_out is not None:

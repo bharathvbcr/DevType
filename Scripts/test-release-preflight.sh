@@ -30,14 +30,35 @@ SWIFT
 
 write_claims() {
   local tag="$1"
-  local next_json="${2:-null}"
+  local git_sha="$2"
+  local next_json="${3:-null}"
+  cat > "${REPO}/docs/benchmarks/benchmark-report.json" <<JSON
+{
+  "schema_version": 1,
+  "generated_at": "2026-10-14T00:00:00Z",
+  "git_sha": "${git_sha}",
+  "configuration": "release",
+  "executed_tests": 1,
+  "suites": ["AuditBenchmarkTests"],
+  "metrics": {
+    "p3_matcher_20k_keystrokes": {
+      "suite": "AuditBenchmarkTests",
+      "label": "P3 matcher x20k keystrokes (longest 61)",
+      "measured_ms": 1.69,
+      "ceiling_ms": 40
+    }
+  }
+}
+JSON
+  local report_sha
+  report_sha="$(python3 -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "${REPO}/docs/benchmarks/benchmark-report.json")"
   cat > "${REPO}/docs/benchmarks/devtype-claims.json" <<JSON
 {
   "schemaVersion": 2,
   "publishedVersion": "${tag#v}",
   "nextVersion": ${next_json},
   "tag": "${tag}",
-  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "commit": "${git_sha}",
   "generatedAt": "2026-10-14T00:00:00Z",
   "minMacOS": "14.0",
   "aiModelMinMacOS": "26.0",
@@ -70,10 +91,10 @@ write_claims() {
     "recordedDate": "2026-10-14",
     "source": "Tests/ExpanderEngineTests/AuditBenchmarkTests.swift",
     "provenance": {
-      "gitSha": "0123456789abcdef0123456789abcdef01234567",
+      "gitSha": "${git_sha}",
       "executedTests": 1,
       "suites": ["AuditBenchmarkTests"],
-      "reportSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "reportSha256": "${report_sha}",
       "recordedAt": "2026-10-14T00:00:00Z"
     },
     "metrics": {
@@ -90,9 +111,13 @@ write_claims() {
 JSON
 }
 
+git -C "${REPO}" add Sources
+git -C "${REPO}" commit -q -m 'test: initial code commit'
+BASE_SHA="$(git -C "${REPO}" rev-parse HEAD)"
+
 printf '%s\n' '# DevType v0.1.0' > "${REPO}/docs/releases/v0.1.0.md"
-write_claims v0.1.0
-git -C "${REPO}" add docs Sources
+write_claims v0.1.0 "${BASE_SHA}"
+git -C "${REPO}" add docs
 git -C "${REPO}" commit -q -m 'test: release preflight fixture'
 git -C "${REPO}" tag v0.1.0
 
@@ -118,31 +143,65 @@ VOICE_DIR="${REPO}/Sources/ExpanderEngine/Voice"
 mkdir -p "${VOICE_DIR}"
 
 printf '%s\n' '    public static let voiceTracingDefaultsOn = true' > "${VOICE_DIR}/VoicePreferences.swift"
-printf '%s\n' '# DevType v0.2.0' > "${REPO}/docs/releases/v0.2.0.md"
-write_claims v0.2.0
-git -C "${REPO}" add Sources docs
+git -C "${REPO}" add Sources
 git -C "${REPO}" commit -q -m 'test: tracing defaulted on'
+VOICE_ON_SHA="$(git -C "${REPO}" rev-parse HEAD)"
+printf '%s\n' '# DevType v0.2.0' > "${REPO}/docs/releases/v0.2.0.md"
+write_claims v0.2.0 "${VOICE_ON_SHA}"
+git -C "${REPO}" add docs
+git -C "${REPO}" commit -q -m 'test: v0.2.0 claims with tracing on'
 git -C "${REPO}" tag -f v0.2.0 >/dev/null 2>&1
 expect_fail "release refused while voice tracing defaults on" v0.2.0 "${REPO}"
 
 printf '%s\n' '    public static let voiceTracingDefaultsOn = false' > "${VOICE_DIR}/VoicePreferences.swift"
 git -C "${REPO}" add Sources
-git -C "${REPO}" commit -q --amend --no-edit
+git -C "${REPO}" commit -q -m 'test: tracing defaulted off'
+VOICE_OFF_SHA="$(git -C "${REPO}" rev-parse HEAD)"
+write_claims v0.2.0 "${VOICE_OFF_SHA}"
+git -C "${REPO}" add docs
+git -C "${REPO}" commit -q -m 'test: refresh v0.2.0 claims after turning tracing off'
 git -C "${REPO}" tag -f v0.2.0 >/dev/null 2>&1
 expect_ok "release allowed once voice tracing defaults off" v0.2.0 "${REPO}"
 
 printf '%s' '# DevType v0.3.0' > "${REPO}/docs/releases/v0.3.0.md"
-write_claims v0.3.0
+write_claims v0.3.0 "${VOICE_OFF_SHA}"
 git -C "${REPO}" add docs
 git -C "${REPO}" commit -q -m 'test: notes without terminating newline'
 git -C "${REPO}" tag v0.3.0
 expect_fail "notes without a terminating newline rejected" v0.3.0 "${REPO}"
 
 printf '%s\n' '# DevType v0.4.0' > "${REPO}/docs/releases/v0.4.0.md"
-write_claims v0.3.0
+write_claims v0.3.0 "${VOICE_OFF_SHA}"
 git -C "${REPO}" add docs
 git -C "${REPO}" commit -q -m 'test: stale claims tag'
 git -C "${REPO}" tag v0.4.0
 expect_fail "claims JSON with mismatched release tag rejected" v0.4.0 "${REPO}"
+
+# Missing benchmark-report.json must fail closed.
+printf '%s\n' '# DevType v0.5.0' > "${REPO}/docs/releases/v0.5.0.md"
+write_claims v0.5.0 "${VOICE_OFF_SHA}"
+rm -f "${REPO}/docs/benchmarks/benchmark-report.json"
+git -C "${REPO}" add -A docs
+git -C "${REPO}" commit -q -m 'test: missing benchmark report'
+git -C "${REPO}" tag v0.5.0
+expect_fail "missing benchmark-report.json rejected" v0.5.0 "${REPO}"
+
+# Mismatched reportSha256 must fail closed.
+printf '%s\n' '# DevType v0.6.0' > "${REPO}/docs/releases/v0.6.0.md"
+write_claims v0.6.0 "${VOICE_OFF_SHA}"
+printf '%s\n' '{"configuration":"release","tampered":true}' > "${REPO}/docs/benchmarks/benchmark-report.json"
+git -C "${REPO}" add docs
+git -C "${REPO}" commit -q -m 'test: tampered benchmark report'
+git -C "${REPO}" tag v0.6.0
+expect_fail "mismatched reportSha256 rejected" v0.6.0 "${REPO}"
+
+# Code edits after provenance.gitSha must fail closed.
+printf '%s\n' '# DevType v0.7.0' > "${REPO}/docs/releases/v0.7.0.md"
+write_claims v0.7.0 "${VOICE_OFF_SHA}"
+printf '%s\n' '// post-benchmark code change' >> "${VOICE_DIR}/VoicePreferences.swift"
+git -C "${REPO}" add Sources docs
+git -C "${REPO}" commit -q -m 'test: code changed after provenance gitSha'
+git -C "${REPO}" tag v0.7.0
+expect_fail "code edits after provenance.gitSha rejected" v0.7.0 "${REPO}"
 
 harness_summary "release preflight"

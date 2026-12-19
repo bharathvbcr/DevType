@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import tempfile
@@ -23,6 +24,59 @@ def load_module(name: str, filename: str):
 
 
 SYNC = load_module("sync_portfolio_contracts_test", "sync-portfolio-contracts.py")
+
+
+def write_sync_fixture(
+    repo_root: Path,
+    *,
+    tag: str = "v1.6.1",
+    commit: str = "a" * 40,
+    prov_sha: str | None = None,
+    include_report: bool = True,
+    tamper_report: bool = False,
+) -> None:
+    prov_sha = prov_sha or commit
+    version = tag[1:]
+    (repo_root / "docs/benchmarks").mkdir(parents=True, exist_ok=True)
+    report_bytes = (
+        json.dumps(
+            {
+                "schema_version": 1,
+                "generated_at": "2026-12-16T00:00:00Z",
+                "git_sha": prov_sha,
+                "configuration": "release",
+                "executed_tests": 51,
+                "suites": ["AuditBenchmarkTests"],
+                "metrics": {"audit.p3_matcher_20k": {"suite": "AuditBenchmarkTests", "measured_ms": 1.69}},
+            },
+            indent=2,
+        )
+        + "\n"
+    ).encode("utf-8")
+    report_sha = hashlib.sha256(report_bytes).hexdigest()
+    if include_report:
+        (repo_root / "docs/benchmarks/benchmark-report.json").write_bytes(
+            b'{"configuration":"release","tampered":true}\n' if tamper_report else report_bytes
+        )
+    claims = {
+        "schemaVersion": 2,
+        "version": version,
+        "tag": tag,
+        "commit": commit,
+        "capabilities": {"totalTransforms": 25, "localTransformCount": 1, "modelTransformCount": 24},
+        "retiredClaimPatterns": [],
+        "benchmarks": {
+            "provenance": {
+                "gitSha": prov_sha,
+                "executedTests": 51,
+                "suites": ["AuditBenchmarkTests"],
+                "reportSha256": report_sha,
+                "recordedAt": "2026-12-16T00:00:00Z",
+            }
+        },
+    }
+    (repo_root / "docs/benchmarks/devtype-claims.json").write_text(json.dumps(claims, indent=2) + "\n", encoding="utf-8")
+    (repo_root / "docs/capabilities.json").write_text(json.dumps({"version": version}, indent=2) + "\n", encoding="utf-8")
 
 
 class SyncPortfolioContractsTests(unittest.TestCase):
@@ -67,6 +121,32 @@ class SyncPortfolioContractsTests(unittest.TestCase):
     def test_mismatched_release_tag_is_rejected(self):
         with self.assertRaises(ValueError):
             SYNC.build_sync_payload(ROOT, release_tag="v9.9.9")
+
+    def test_verifies_report_sha256_and_commit_alignment_before_sync(self):
+        with tempfile.TemporaryDirectory(prefix="devtype-sync-fixture-") as tmp:
+            repo = Path(tmp)
+            write_sync_fixture(repo, tag="v1.6.2", commit="a" * 40)
+            payload = SYNC.build_sync_payload(repo, release_tag="v1.6.2", require_benchmark_report=True)
+            self.assertEqual(payload["releaseTag"], "v1.6.2")
+            self.assertEqual(payload["commit"], "a" * 40)
+
+        with tempfile.TemporaryDirectory(prefix="devtype-sync-missing-") as tmp:
+            repo = Path(tmp)
+            write_sync_fixture(repo, tag="v1.6.2", include_report=False)
+            with self.assertRaises(FileNotFoundError):
+                SYNC.build_sync_payload(repo, release_tag="v1.6.2", require_benchmark_report=True)
+
+        with tempfile.TemporaryDirectory(prefix="devtype-sync-tampered-") as tmp:
+            repo = Path(tmp)
+            write_sync_fixture(repo, tag="v1.6.2", tamper_report=True)
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                SYNC.build_sync_payload(repo, release_tag="v1.6.2", require_benchmark_report=True)
+
+        with tempfile.TemporaryDirectory(prefix="devtype-sync-commit-mismatch-") as tmp:
+            repo = Path(tmp)
+            write_sync_fixture(repo, tag="v1.6.2", commit="a" * 40, prov_sha="b" * 40)
+            with self.assertRaisesRegex(ValueError, "disagrees with benchmarks.provenance.gitSha"):
+                SYNC.build_sync_payload(repo, release_tag="v1.6.2", require_benchmark_report=True)
 
     def test_open_or_update_sync_pr_uses_rest_api_without_auto_merge(self):
         payload = SYNC.build_sync_payload(ROOT)

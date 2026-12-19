@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
@@ -12,6 +13,7 @@ import sys
 from pathlib import Path
 
 CLAIMS_REL = Path("docs/benchmarks/devtype-claims.json")
+BENCHMARK_REPORT_REL = Path("docs/benchmarks/benchmark-report.json")
 REQUIRES_MODEL_REL = Path("Sources/ExpanderEngine/AI/AITransformKind.swift")
 CAPABILITIES_REL = Path("docs/capabilities.json")
 CASK_REL = Path("Casks/devtype.rb")
@@ -439,7 +441,11 @@ def parse_expected_benchmark_suites(run_benchmarks_path: Path) -> set[str]:
     return suites
 
 
-def verify_benchmark_parity(repo_root: Path, claims: dict) -> list[str]:
+def verify_benchmark_parity(
+    repo_root: Path,
+    claims: dict,
+    release_tag: str | None = None,
+) -> list[str]:
     """Enforce required-suite parity against Scripts/run-benchmarks.sh and exact metric-key parity
     against docs/benchmarks/release-baseline.json when those repository files are present."""
     errors: list[str] = []
@@ -450,8 +456,9 @@ def verify_benchmark_parity(repo_root: Path, claims: dict) -> list[str]:
     if not isinstance(metrics, dict):
         return errors
 
-    # Release-baseline rows marked "provisional" have no recorded measurement yet, so the
-    # published claims are not required to carry them (or a suite with only such rows).
+    # Outside tagged releases, release-baseline rows marked "provisional" are exempted until a
+    # release-prep benchmark run lands. Under --release-tag, provisional exemptions are removed
+    # so every baseline metric and suite must be present in the published claims.
     baseline_doc: dict | None = None
     baseline_path = repo_root / RELEASE_BASELINE_REL
     if baseline_path.is_file():
@@ -463,7 +470,7 @@ def verify_benchmark_parity(repo_root: Path, claims: dict) -> list[str]:
     provisional_keys: set[str] = set()
     provisional_only_suites: set[str] = set()
     baseline_rows = baseline_doc.get("metrics") if isinstance(baseline_doc, dict) else None
-    if isinstance(baseline_rows, dict):
+    if release_tag is None and isinstance(baseline_rows, dict):
         measured_suites: set[str] = set()
         provisional_suites: set[str] = set()
         for key, row in baseline_rows.items():
@@ -891,6 +898,144 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
     return errors
 
 
+def verify_release_benchmark_freshness(
+    repo_root: Path,
+    claims: dict,
+    release_tag: str,
+) -> list[str]:
+    """Fail-closed release checks for benchmark-report.json integrity and commit freshness."""
+    errors: list[str] = []
+    benchmarks = claims.get("benchmarks")
+    provenance = benchmarks.get("provenance") if isinstance(benchmarks, dict) else None
+    if not isinstance(provenance, dict):
+        return errors
+
+    commit = claims.get("commit")
+    prov_sha = provenance.get("gitSha")
+    report_sha = provenance.get("reportSha256")
+
+    if isinstance(commit, str) and isinstance(prov_sha, str) and commit.lower() != prov_sha.lower():
+        errors.append(
+            f"{CLAIMS_REL} commit ({commit}) does not match benchmarks.provenance.gitSha ({prov_sha})"
+        )
+
+    report_path = repo_root / BENCHMARK_REPORT_REL
+    if not report_path.is_file():
+        errors.append(f"missing required benchmark report for release {release_tag}: {BENCHMARK_REPORT_REL}")
+    else:
+        raw_bytes = report_path.read_bytes()
+        if not raw_bytes:
+            errors.append(f"benchmark report is empty: {BENCHMARK_REPORT_REL}")
+        else:
+            actual_sha = hashlib.sha256(raw_bytes).hexdigest()
+            if isinstance(report_sha, str) and actual_sha != report_sha.lower():
+                errors.append(
+                    f"{CLAIMS_REL} benchmarks.provenance.reportSha256 ({report_sha}) does not match "
+                    f"SHA-256 of {BENCHMARK_REPORT_REL} ({actual_sha})"
+                )
+            try:
+                report_doc = json.loads(raw_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                errors.append(f"invalid JSON in {BENCHMARK_REPORT_REL}: {exc}")
+            else:
+                if not isinstance(report_doc, dict):
+                    errors.append(f"{BENCHMARK_REPORT_REL} top-level value must be a JSON object")
+                else:
+                    if report_doc.get("configuration") != "release":
+                        errors.append(
+                            f"{BENCHMARK_REPORT_REL} must be a release-configuration run "
+                            f"(got {report_doc.get('configuration')!r})"
+                        )
+                    report_git_sha = report_doc.get("git_sha")
+                    if (
+                        isinstance(report_git_sha, str)
+                        and isinstance(prov_sha, str)
+                        and report_git_sha.lower() != prov_sha.lower()
+                    ):
+                        errors.append(
+                            f"{BENCHMARK_REPORT_REL} git_sha ({report_git_sha}) does not match "
+                            f"benchmarks.provenance.gitSha ({prov_sha})"
+                        )
+
+    if isinstance(prov_sha, str) and re.fullmatch(r"[0-9a-f]{7,40}", prov_sha):
+        git_check = subprocess.run(
+            ["git", "rev-parse", "--git-dir"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if git_check.returncode == 0:
+            rev_check = subprocess.run(
+                ["git", "rev-parse", "--verify", f"{prov_sha}^{{commit}}"],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if rev_check.returncode != 0:
+                errors.append(
+                    f"{CLAIMS_REL} benchmarks.provenance.gitSha ({prov_sha}) does not resolve to a commit in repository"
+                )
+            else:
+                ancestor_check = subprocess.run(
+                    ["git", "merge-base", "--is-ancestor", prov_sha, "HEAD"],
+                    cwd=repo_root,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if ancestor_check.returncode != 0:
+                    errors.append(
+                        f"{CLAIMS_REL} benchmarks.provenance.gitSha ({prov_sha}) is not an ancestor of HEAD"
+                    )
+                else:
+                    diff_check = subprocess.run(
+                        ["git", "diff", "--name-only", prov_sha, "--", "Sources/", "Tests/", "Package.swift"],
+                        cwd=repo_root,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if diff_check.returncode != 0:
+                        errors.append(
+                            f"failed to diff Sources/, Tests/, and Package.swift against {prov_sha}: "
+                            f"{diff_check.stderr.strip()}"
+                        )
+                    else:
+                        changed_files = [line.strip() for line in diff_check.stdout.splitlines() if line.strip()]
+                        untracked_check = subprocess.run(
+                            [
+                                "git",
+                                "ls-files",
+                                "--others",
+                                "--exclude-standard",
+                                "--",
+                                "Sources/",
+                                "Tests/",
+                                "Package.swift",
+                            ],
+                            cwd=repo_root,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        if untracked_check.returncode == 0:
+                            changed_files.extend(
+                                line.strip() for line in untracked_check.stdout.splitlines() if line.strip()
+                            )
+                        if changed_files:
+                            preview = ", ".join(changed_files[:5])
+                            suffix = f" (+{len(changed_files) - 5} more)" if len(changed_files) > 5 else ""
+                            errors.append(
+                                f"code changed under Sources/, Tests/, or Package.swift after "
+                                f"benchmarks.provenance.gitSha ({prov_sha[:12]}): {preview}{suffix}; "
+                                f"run prepare-release.yml before tagging {release_tag}"
+                            )
+
+    return errors
+
+
 def verify_repo(repo_root: Path, release_tag: str | None = None) -> list[str]:
     errors: list[str] = []
     claims_path = repo_root / CLAIMS_REL
@@ -910,7 +1055,9 @@ def verify_repo(repo_root: Path, release_tag: str | None = None) -> list[str]:
 
     errors.extend(validate_claims_schema(claims, release_tag=release_tag))
     errors.extend(verify_published_version_parity(repo_root, claims, release_tag=release_tag))
-    errors.extend(verify_benchmark_parity(repo_root, claims))
+    errors.extend(verify_benchmark_parity(repo_root, claims, release_tag=release_tag))
+    if release_tag is not None:
+        errors.extend(verify_release_benchmark_freshness(repo_root, claims, release_tag))
     errors.extend(verify_requires_model_parity(repo_root, claims))
     errors.extend(verify_capabilities_agreement(repo_root, claims))
     errors.extend(verify_docs(repo_root, claims=claims))
