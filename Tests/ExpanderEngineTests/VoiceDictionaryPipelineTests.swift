@@ -330,8 +330,8 @@ final class VoiceDictionaryPipelineTests: XCTestCase {
         )
         for try await _ in adapter.transcribe(withVocab) {}
         let bodyWithVocab = try XCTUnwrap(capturedBody.value)
-        let bodyStringWithVocab = String(decoding: bodyWithVocab, as: UTF8.self)
-        XCTAssertTrue(bodyStringWithVocab.contains("name=\"prompt\"\r\n\r\nDevType, Kubernetes, SwiftPM\r\n"))
+        // The multipart body carries binary WAV bytes, so match the ASCII form field on raw bytes.
+        XCTAssertNotNil(bodyWithVocab.range(of: Data("name=\"prompt\"\r\n\r\nDevType, Kubernetes, SwiftPM\r\n".utf8)))
 
         // 2. Empty vocabulary omits the `prompt` multipart field.
         let withoutVocab = makeSpeechRequest(
@@ -341,8 +341,7 @@ final class VoiceDictionaryPipelineTests: XCTestCase {
         )
         for try await _ in adapter.transcribe(withoutVocab) {}
         let bodyWithoutVocab = try XCTUnwrap(capturedBody.value)
-        let bodyStringWithoutVocab = String(decoding: bodyWithoutVocab, as: UTF8.self)
-        XCTAssertFalse(bodyStringWithoutVocab.contains("name=\"prompt\""))
+        XCTAssertNil(bodyWithoutVocab.range(of: Data("name=\"prompt\"".utf8)))
 
         // 3. Large dictionaries are capped within `maximumPromptCharacters`.
         let largeTerms = (0..<200).map { "CustomTermNumber\($0)" }

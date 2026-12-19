@@ -901,7 +901,7 @@ private final class LocalTransformStubURLProtocol: URLProtocol {
     /// URLSession moves a request body into httpBodyStream before a URLProtocol sees it.
     static func bodyText(of request: URLRequest) -> String {
         if let body = request.httpBody {
-            return String(decoding: body, as: UTF8.self)
+            return utf8Text(body)
         }
         guard let stream = request.httpBodyStream else { return "" }
         stream.open()
@@ -913,7 +913,17 @@ private final class LocalTransformStubURLProtocol: URLProtocol {
             guard read > 0 else { break }
             data.append(buffer, count: read)
         }
-        return String(decoding: data, as: UTF8.self)
+        return utf8Text(data)
+    }
+
+    /// Request bodies here are JSON, so a body that is not UTF-8 fails the test rather than
+    /// being decoded lossily into text an assertion might still match.
+    private static func utf8Text(_ data: Data) -> String {
+        guard let text = String(bytes: data, encoding: .utf8) else {
+            XCTFail("stubbed request body is not valid UTF-8")
+            return ""
+        }
+        return text
     }
 
     override static func canInit(with request: URLRequest) -> Bool { true }
