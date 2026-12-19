@@ -482,6 +482,7 @@ class DocClaimsTests(unittest.TestCase):
         self,
         *,
         continue_on_error: bool = False,
+        full_continue_on_error: bool = False,
         label_gate_pr: bool = False,
         unmeasured_provenance: bool = False,
         advisory_readme: bool = False,
@@ -489,14 +490,25 @@ class DocClaimsTests(unittest.TestCase):
         unknown_calibration_field: str | None = None,
         provisional_hosted: bool = False,
         provisional_release: bool = False,
+        paired_pr_readme: bool = False,
+        pr_uses_compare_base: bool = False,
+        full_uses_compare_base: bool = False,
+        full_calibration: bool = True,
+        provisional_metric: bool = False,
     ) -> None:
         (self.repo / "docs/benchmarks").mkdir(parents=True, exist_ok=True)
         (self.repo / ".github/workflows").mkdir(parents=True, exist_ok=True)
-        readme = (
-            "# Benchmarks\n\nThe hosted Tier 1 jobs are advisory until calibration lands.\n"
-            if advisory_readme
-            else "# Benchmarks\n\nTier 1 enforces a blocking headless gate on pull_request and push to main.\n"
-        )
+        if advisory_readme:
+            readme = "# Benchmarks\n\nThe hosted Tier 1 jobs are advisory until calibration lands.\n"
+        elif paired_pr_readme:
+            readme = (
+                "# Benchmarks\n\n"
+                "- **Fast PR gate (blocking, paired base-vs-head on every `pull_request`)**: "
+                "uses `--compare-base-ref`.\n"
+                "- **Full `main` & release gate (advisory until calibrated)**: static baseline.\n"
+            )
+        else:
+            readme = "# Benchmarks\n\nTier 1 enforces a blocking headless gate on pull_request and push to main.\n"
         (self.repo / "docs/benchmarks/README.md").write_text(readme, encoding="utf-8")
         pr_if = (
             "(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks'))"
@@ -504,6 +516,9 @@ class DocClaimsTests(unittest.TestCase):
             else "github.event_name == 'pull_request'"
         )
         coe_line = "    continue-on-error: true\n" if continue_on_error else ""
+        full_coe_line = "    continue-on-error: true\n" if full_continue_on_error else ""
+        pr_compare = ' --compare-base-ref "${{ github.event.pull_request.base.sha }}"' if pr_uses_compare_base else ""
+        full_compare = ' --compare-base-ref "${{ github.event.pull_request.base.sha }}"' if full_uses_compare_base else ""
         (self.repo / ".github/workflows/ci.yml").write_text(
             "name: CI\n"
             "jobs:\n"
@@ -512,14 +527,15 @@ class DocClaimsTests(unittest.TestCase):
             f"{coe_line}"
             f"    if: {pr_if}\n"
             "    steps:\n"
-            "      - run: python3 ./Scripts/run-benchmark-gate.py --tier pr --baseline docs/benchmarks/hosted-macos-26-baseline.json\n"
+            f"      - run: python3 ./Scripts/run-benchmark-gate.py --tier pr --baseline docs/benchmarks/hosted-macos-26-baseline.json{pr_compare}\n"
             "  benchmark:\n"
             "    runs-on: macos-26\n"
+            f"{full_coe_line}"
             "    if: >-\n"
             "      github.event_name == 'workflow_call' ||\n"
             "      (github.event_name == 'push' && github.ref == 'refs/heads/main')\n"
             "    steps:\n"
-            "      - run: python3 ./Scripts/run-benchmark-gate.py --tier full --baseline docs/benchmarks/hosted-macos-26-baseline.json\n",
+            f"      - run: python3 ./Scripts/run-benchmark-gate.py --tier full --baseline docs/benchmarks/hosted-macos-26-baseline.json{full_compare}\n",
             encoding="utf-8",
         )
         provenance = (
@@ -527,14 +543,16 @@ class DocClaimsTests(unittest.TestCase):
             if unmeasured_provenance
             else "Measured 2026-12-15 on macos-26 in pure release mode"
         )
-        calibration: dict[str, object] = {
-            "pure_release": True,
-            "sample_count": 5,
-            "git_sha": "a" * 40,
-            "xcode_version": "26.0",
-            "macos_version": "26.0",
-            "workflow_run_url": "https://github.com/bharathvbcr/DevType/actions/runs/123456",
-        }
+        calibration: dict[str, object] = {"pure_release": True, "sample_count": 5}
+        if full_calibration:
+            calibration.update(
+                {
+                    "git_sha": "a" * 40,
+                    "xcode_version": "26.0",
+                    "macos_version": "26.0",
+                    "workflow_run_url": "https://github.com/bharathvbcr/DevType/actions/runs/123456",
+                }
+            )
         if missing_calibration_field is not None:
             calibration.pop(missing_calibration_field, None)
         if unknown_calibration_field is not None:
@@ -546,7 +564,7 @@ class DocClaimsTests(unittest.TestCase):
             "noise_floor_ms": 0.05,
             "provenance": provenance,
         }
-        if provisional_hosted:
+        if provisional_hosted or provisional_metric:
             metric_entry["provisional"] = True
         baseline = {
             "schema_version": 1,
@@ -615,6 +633,53 @@ class DocClaimsTests(unittest.TestCase):
             ),
             release_prov_errors,
         )
+
+    def test_paired_blocking_pr_with_advisory_full_benchmark_parity(self):
+        self.emit_fixture("v1.2.0")
+
+        self._write_benchmark_parity_fixture(
+            paired_pr_readme=True,
+            pr_uses_compare_base=True,
+            full_continue_on_error=True,
+            full_calibration=False,
+            provisional_metric=True,
+        )
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+        # Missing --compare-base-ref on benchmark-pr must fail.
+        self._write_benchmark_parity_fixture(
+            paired_pr_readme=True,
+            pr_uses_compare_base=False,
+            full_continue_on_error=True,
+        )
+        missing_paired = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("lacks --compare-base-ref" in e for e in missing_paired), missing_paired)
+
+        # Passing --compare-base-ref on the full main/release job must fail.
+        self._write_benchmark_parity_fixture(
+            paired_pr_readme=True,
+            pr_uses_compare_base=True,
+            full_continue_on_error=True,
+            full_uses_compare_base=True,
+        )
+        bad_full_paired = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(
+            any("must not pass --compare-base-ref" in e for e in bad_full_paired),
+            bad_full_paired,
+        )
+
+    def test_full_blocking_benchmark_requires_full_calibration_provenance_and_zero_provisional_rows(self):
+        self.emit_fixture("v1.2.0")
+
+        self._write_benchmark_parity_fixture(full_calibration=False)
+        missing_prov = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("calibration.git_sha" in e for e in missing_prov), missing_prov)
+        self.assertTrue(any("calibration.xcode_version" in e for e in missing_prov), missing_prov)
+        self.assertTrue(any("calibration.macos_version" in e for e in missing_prov), missing_prov)
+
+        self._write_benchmark_parity_fixture(provisional_metric=True)
+        prov_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("provisional: true" in e for e in prov_errors), prov_errors)
 
     def test_advisory_benchmark_docs_require_continue_on_error_on_every_benchmark_job(self):
         self.emit_fixture("v1.2.0")
