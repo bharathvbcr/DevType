@@ -314,6 +314,138 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         )
     }
 
+    func testErrorStateClearsCanonicalTranscriptAfterSpeakingAndSuccess() throws {
+        _ = NSApplication.shared
+        var copiedTexts: [String] = []
+        let hud = VoiceHUDPanel(clipboardWriter: { text in
+            copiedTexts.append(text)
+            return true
+        })
+        defer { hud.hide() }
+
+        hud.updateState(.speaking(
+            text: "Earlier spoken passage",
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 7, totalUTF16Length: 22),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertTrue(hud.copyButtonForTesting.isEnabled)
+        XCTAssertTrue(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.copyButtonForTesting }
+        )
+
+        // Direct speech failure enters .error without hiding the HUD.
+        hud.updateState(.error(message: "Audio route unavailable"))
+        XCTAssertFalse(hud.copyButtonForTesting.isEnabled)
+        XCTAssertFalse(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.copyButtonForTesting }
+        )
+        XCTAssertNil(hud.copyButtonForTesting.nextKeyView)
+
+        hud.copyButtonForTesting.performClick(nil)
+        let copyAction = try XCTUnwrap(hud.copyButtonForTesting.action)
+        XCTAssertTrue(
+            NSApplication.shared.sendAction(
+                copyAction,
+                to: hud.copyButtonForTesting.target,
+                from: hud.copyButtonForTesting
+            )
+        )
+        XCTAssertTrue(copiedTexts.isEmpty, "Entering .error after .speaking must not allow copying stale text")
+
+        // Transitioning directly from .success into .error without hide() must also clear canonicalTranscript.
+        hud.updateState(.success(text: "Inserted dictation text"))
+        XCTAssertTrue(hud.copyButtonForTesting.isEnabled)
+
+        hud.updateState(.error(message: "Speech synthesis failed"))
+        XCTAssertFalse(hud.copyButtonForTesting.isEnabled)
+        XCTAssertFalse(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.copyButtonForTesting }
+        )
+        XCTAssertNil(hud.copyButtonForTesting.nextKeyView)
+
+        hud.copyButtonForTesting.performClick(nil)
+        XCTAssertTrue(
+            NSApplication.shared.sendAction(
+                copyAction,
+                to: hud.copyButtonForTesting.target,
+                from: hud.copyButtonForTesting
+            )
+        )
+        XCTAssertTrue(copiedTexts.isEmpty, "Entering .error after .success must not allow copying stale text")
+
+        // A later .speaking state re-enables Copy with the new text.
+        hud.updateState(.speaking(
+            text: "Fresh spoken passage",
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: 20),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertTrue(hud.copyButtonForTesting.isEnabled)
+        XCTAssertTrue(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.copyButtonForTesting }
+        )
+        hud.copyButtonForTesting.performClick(nil)
+        XCTAssertEqual(copiedTexts, ["Fresh spoken passage"])
+    }
+
+    func testRecoverableErrorClearsCanonicalTranscriptWhileKeepingRecoverButtonFocused() throws {
+        _ = NSApplication.shared
+        var copiedTexts: [String] = []
+        let hud = VoiceHUDPanel(clipboardWriter: { text in
+            copiedTexts.append(text)
+            return true
+        })
+        defer { hud.hide() }
+
+        hud.updateState(.streaming(
+            transcript: "Partial live transcript",
+            modelName: "Apple Speech",
+            mode: .handsFree
+        ))
+        XCTAssertTrue(hud.copyButtonForTesting.isEnabled)
+        XCTAssertTrue(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.copyButtonForTesting }
+        )
+
+        hud.updateState(.error(
+            message: "Target changed",
+            action: .recoverTranscript(sessionID: VoiceSessionID(), characterCount: 23, recordedAt: Date())
+        ))
+        XCTAssertFalse(hud.copyButtonForTesting.isEnabled)
+        XCTAssertFalse(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.copyButtonForTesting }
+        )
+        XCTAssertNil(hud.copyButtonForTesting.nextKeyView)
+        XCTAssertFalse(hud.recoverButtonForTesting.isHidden)
+        XCTAssertTrue(hud.keyViewLoopCoordinatorForTesting.activeViews.first === hud.recoverButtonForTesting)
+        XCTAssertTrue(hud.initialFirstResponder === hud.recoverButtonForTesting)
+
+        hud.copyButtonForTesting.performClick(nil)
+        let copyAction = try XCTUnwrap(hud.copyButtonForTesting.action)
+        XCTAssertTrue(
+            NSApplication.shared.sendAction(
+                copyAction,
+                to: hud.copyButtonForTesting.target,
+                from: hud.copyButtonForTesting
+            )
+        )
+        XCTAssertTrue(copiedTexts.isEmpty, "Entering recoverable .error after .streaming must not allow copying stale text")
+
+        // A later .streaming state re-enables Copy with the new transcript.
+        hud.updateState(.streaming(
+            transcript: "New live transcript",
+            modelName: "Apple Speech",
+            mode: .handsFree
+        ))
+        XCTAssertTrue(hud.copyButtonForTesting.isEnabled)
+        XCTAssertTrue(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.copyButtonForTesting }
+        )
+        hud.copyButtonForTesting.performClick(nil)
+        XCTAssertEqual(copiedTexts, ["New live transcript"])
+    }
+
     func testSpeakingEscHintReflectsEventTapAvailabilityAndKeyFocus() {
         _ = NSApplication.shared
         var isTapAvailable = false
