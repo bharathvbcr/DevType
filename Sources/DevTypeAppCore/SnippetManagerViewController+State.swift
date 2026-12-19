@@ -1036,12 +1036,13 @@ extension SnippetManagerViewController {
             onCancel: { [weak self] in
                 self?.isConfirmingInspectorDiscard = false
                 onCancel()
+            },
+            onConfirm: { [weak self] in
+                self?.isConfirmingInspectorDiscard = false
+                self?.inspectorController.discardChanges()
+                self?.updateInspectorToggleAppearance()
+                onProceed()
             }
-        ) { [weak self] in
-            self?.isConfirmingInspectorDiscard = false
-            self?.inspectorController.discardChanges()
-            self?.updateInspectorToggleAppearance()
-            onProceed()
-        }
+        )
     }
 }

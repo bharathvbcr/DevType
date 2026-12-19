@@ -193,13 +193,14 @@ extension AppDelegate {
                 sourceApp: sourceApp,
                 selectionSource: selectionSource,
                 loc: loc,
-                nestedSnippetLookup: { lookup }
-            ) { [weak self] text, app, replacing in
-                guard let self else { return }
-                SnippetStore.shared.incrementUsage(for: snippet.id)
-                self.recordRecent(snippet)
-                self.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
-            }
+                nestedSnippetLookup: { lookup },
+                onInject: { [weak self] text, app, replacing in
+                    guard let self else { return }
+                    SnippetStore.shared.incrementUsage(for: snippet.id)
+                    self.recordRecent(snippet)
+                    self.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
+                }
+            )
             return
         }
 

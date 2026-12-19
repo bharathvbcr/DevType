@@ -171,11 +171,12 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
             onPartial: { partial in
                 partials.append(partial)
             },
-            completionQueue: .main
-        ) { result in
-            finalResult = result
-            done.fulfill()
-        }
+            completionQueue: .main,
+            completion: { result in
+                finalResult = result
+                done.fulfill()
+            }
+        )
 
         wait(for: [done], timeout: 5)
         XCTAssertEqual(try finalResult?.get(), "The quick brown fox jumps.")
@@ -215,11 +216,12 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
             onPartial: { partial in
                 partials.append(partial)
             },
-            completionQueue: .main
-        ) { result in
-            finalResult = result
-            done.fulfill()
-        }
+            completionQueue: .main,
+            completion: { result in
+                finalResult = result
+                done.fulfill()
+            }
+        )
 
         wait(for: [done], timeout: 5)
         XCTAssertEqual(try finalResult?.get(), "Fixed sentence.")
@@ -258,11 +260,12 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
             onPartial: { partial in
                 partials.append(partial)
             },
-            completionQueue: .main
-        ) { result in
-            finalResult = result
-            done.fulfill()
-        }
+            completionQueue: .main,
+            completion: { result in
+                finalResult = result
+                done.fulfill()
+            }
+        )
 
         wait(for: [done], timeout: 5)
         XCTAssertEqual(try finalResult?.get(), "Clear rewritten text.")
@@ -299,11 +302,12 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
             onPartial: { partial in
                 partials.append(partial)
             },
-            completionQueue: .main
-        ) { result in
-            finalResult = result
-            done.fulfill()
-        }
+            completionQueue: .main,
+            completion: { result in
+                finalResult = result
+                done.fulfill()
+            }
+        )
 
         wait(for: [done], timeout: 5)
         XCTAssertTrue(partials.snapshot().compactMap { $0 }.isEmpty, "Refusal text must never stream into preview")
@@ -691,10 +695,11 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
                 customInstructions: nil,
                 after: nil,
                 onPartial: { _ in },
-                completionQueue: .global(qos: .userInitiated)
-            ) { result in
-                continuation.resume(returning: result)
-            }
+                completionQueue: .global(qos: .userInitiated),
+                completion: { result in
+                    continuation.resume(returning: result)
+                }
+            )
         }
         let streamOutput = try streamResult.get()
         XCTAssertEqual(streamOutput, "Clean streamed text.")

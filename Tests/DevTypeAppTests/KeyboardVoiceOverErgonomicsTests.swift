@@ -492,9 +492,9 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         controller.clearFilter()
         controller.tableView.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
         let deleted = expectation(description: "delete mutation completed")
-        controller.mutate("Delete", completion: { _ in deleted.fulfill() }) { groups in
+        controller.mutate("Delete", completion: { _ in deleted.fulfill() }, { groups in
             groups[0].snippets.removeAll { $0.id == third.id }
-        }
+        })
         wait(for: [deleted], timeout: 5)
         XCTAssertEqual(controller.snippets.count, 2)
         XCTAssertEqual(controller.tableView.selectedRow, 1)

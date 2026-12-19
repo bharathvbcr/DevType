@@ -158,10 +158,11 @@ final class AITransformBenchmarkTests: XCTestCase {
                 kind: kind,
                 input: input,
                 onPartial: { _ in },
-                completionQueue: .global(qos: .userInitiated)
-            ) { result in
-                continuation.resume(returning: result)
-            }
+                completionQueue: .global(qos: .userInitiated),
+                completion: { result in
+                    continuation.resume(returning: result)
+                }
+            )
         }
         switch result {
         case .success(let output):

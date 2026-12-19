@@ -54,11 +54,12 @@ final class AsyncUIMutationRegressionTests: XCTestCase {
                 } else {
                     XCTFail("Expected .saved, got \(result)")
                 }
+            },
+            { groups in
+                mutationRanOffMain = !Thread.isMainThread
+                groups[0].snippets[0].enabled = false
             }
-        ) { groups in
-            mutationRanOffMain = !Thread.isMainThread
-            groups[0].snippets[0].enabled = false
-        }
+        )
 
         wait(for: [committed], timeout: 5)
         XCTAssertTrue(mutationRanOffMain, "Manager mutation must run off the main thread")
@@ -419,13 +420,14 @@ final class AsyncUIMutationRegressionTests: XCTestCase {
                         events.append("finalize")
                     }
                 )
+            },
+            completion: { outcome in
+                XCTAssertTrue(Thread.isMainThread, "completion must run on the main thread")
+                XCTAssertEqual(outcome, .committed)
+                events.append("completion")
+                done.fulfill()
             }
-        ) { outcome in
-            XCTAssertTrue(Thread.isMainThread, "completion must run on the main thread")
-            XCTAssertEqual(outcome, .committed)
-            events.append("completion")
-            done.fulfill()
-        }
+        )
 
         wait(for: [done], timeout: 5)
         XCTAssertTrue(persistRanOffMain, "persist must run off the main thread")

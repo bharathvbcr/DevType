@@ -14,10 +14,10 @@ extension SnippetManagerViewController {
     /// A test that only calls `store.mutateGroups` never reaches `finishMutation`.
     func performLibraryToggleForTesting() -> SnippetStore.GroupMutationResult {
         var result: SnippetStore.GroupMutationResult?
-        mutate("test-toggle", completion: { result = $0 }) { groups in
+        mutate("test-toggle", completion: { result = $0 }, { groups in
             guard !groups.isEmpty, !groups[0].snippets.isEmpty else { return }
             groups[0].snippets[0].enabled.toggle()
-        }
+        })
         let deadline = Date().addingTimeInterval(5)
         while result == nil && Date() < deadline {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
