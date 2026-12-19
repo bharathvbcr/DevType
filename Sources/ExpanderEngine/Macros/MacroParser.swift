@@ -120,7 +120,7 @@ public struct RenderResult: Equatable {
     public var cursorOffsetFromEnd: Int
     /// Key names (e.g. "enter") to press after inserting the text.
     public var trailingKeys: [String]
-    public var failure: MacroRenderFailure? = nil
+    public var failure: MacroRenderFailure?
     /// True when any `%key:` token appeared before trailing position (preceding text or cursor).
     public var hasInlineKey: Bool = false
 }

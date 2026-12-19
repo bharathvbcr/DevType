@@ -506,7 +506,7 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         XCTAssertNil(weakWebView, "Closing the snippet editor sheet must tear down and release WKWebView")
     }
 
-    func testTextDidChangeIsScopedToReplacementEditor() throws {
+    func testTextDidChangeIsScopedToReplacementEditor() {
         let group = SnippetGroup(name: "General")
         let controller = SnippetEditorController(
             existing: nil,

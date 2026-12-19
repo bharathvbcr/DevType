@@ -285,6 +285,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
             spokenTexts.append(text)
             playbackState = .speaking
         }
+
         func speak(selection: SelectionReader.Result) {}
         func stop() { playbackState = .idle }
         @discardableResult
@@ -293,6 +294,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
             observers[token] = observer
             return token
         }
+
         func removeStateObserver(_ token: UUID) {
             observers.removeValue(forKey: token)
         }

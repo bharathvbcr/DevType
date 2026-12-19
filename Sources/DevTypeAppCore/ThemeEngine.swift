@@ -167,7 +167,7 @@ final class ThemeEngine {
 
     private static let snapshotLock = NSLock()
     /// Guarded by `snapshotLock`; read off the main actor by `currentSnapshot`.
-    nonisolated(unsafe) private static var mirroredSnapshot: ThemeSnapshot = ThemeSnapshot.currentFromSystem()
+    private nonisolated(unsafe) static var mirroredSnapshot: ThemeSnapshot = ThemeSnapshot.currentFromSystem()
 
     /// Thread-safe read of the active snapshot for non-isolated helpers such as
     /// `DevTypeTheme.font(_:_:)`.

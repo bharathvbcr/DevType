@@ -41,7 +41,7 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         return url
     }
 
-    func testWelcomeShowsOrangeRelocatedWarningAndMoveButtonForRelocatedBundle() throws {
+    func testWelcomeShowsOrangeRelocatedWarningAndMoveButtonForRelocatedBundle() {
         let downloadsBundle = URL(fileURLWithPath: "/Users/tester/Downloads/DevType.app", isDirectory: true)
         let controller = PermissionOnboardingController(
             permissionSnapshotProvider: {

@@ -500,14 +500,14 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertFalse(SnippetInspectorLayoutPolicy.shouldShowInspector(userWantsVisible: true, windowWidth: 700))
         XCTAssertFalse(SnippetInspectorLayoutPolicy.shouldShowInspector(userWantsVisible: true, windowWidth: 900))
         XCTAssertTrue(SnippetInspectorLayoutPolicy.shouldShowInspector(userWantsVisible: true, windowWidth: 940))
-        XCTAssertFalse(SnippetInspectorLayoutPolicy.shouldShowInspector(userWantsVisible: false, windowWidth: 1200))
+        XCTAssertFalse(SnippetInspectorLayoutPolicy.shouldShowInspector(userWantsVisible: false, windowWidth: 1_200))
 
         XCTAssertEqual(
-            SnippetInspectorLayoutPolicy.defaultWindowWidth(visibleScreenWidth: 1440),
+            SnippetInspectorLayoutPolicy.defaultWindowWidth(visibleScreenWidth: 1_440),
             SnippetInspectorLayoutPolicy.expandedWindowDefaultWidth
         )
         XCTAssertEqual(
-            SnippetInspectorLayoutPolicy.defaultWindowWidth(visibleScreenWidth: 1024),
+            SnippetInspectorLayoutPolicy.defaultWindowWidth(visibleScreenWidth: 1_024),
             SnippetInspectorLayoutPolicy.compactWindowDefaultWidth
         )
     }
@@ -521,7 +521,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         SnippetManagerViewController.libraryOverride = store
 
         let controller = SnippetManagerViewController()
-        controller.view.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        controller.view.frame = NSRect(x: 0, y: 0, width: 1_080, height: 600)
         controller.view.layoutSubtreeIfNeeded()
         XCTAssertTrue(controller.isInspectorCurrentlyVisible)
 
@@ -572,7 +572,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         SnippetManagerViewController.libraryOverride = store
 
         let controller = SnippetManagerViewController()
-        controller.view.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        controller.view.frame = NSRect(x: 0, y: 0, width: 1_080, height: 600)
         controller.view.layoutSubtreeIfNeeded()
         XCTAssertTrue(controller.isInspectorCurrentlyVisible)
 
@@ -608,7 +608,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         SnippetManagerViewController.libraryOverride = store
 
         let controller = SnippetManagerViewController()
-        controller.view.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        controller.view.frame = NSRect(x: 0, y: 0, width: 1_080, height: 600)
         controller.view.layoutSubtreeIfNeeded()
         controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
 
@@ -636,7 +636,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         SnippetManagerViewController.libraryOverride = store
 
         let controller = SnippetManagerViewController()
-        controller.view.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        controller.view.frame = NSRect(x: 0, y: 0, width: 1_080, height: 600)
         controller.view.layoutSubtreeIfNeeded()
         XCTAssertTrue(controller.userWantsInspectorVisible)
         XCTAssertTrue(controller.isInspectorCurrentlyVisible)
@@ -651,7 +651,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertTrue(controller.inspectorCard.isHidden)
 
         // Widening restores inspector automatically
-        controller.view.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        controller.view.frame = NSRect(x: 0, y: 0, width: 1_080, height: 600)
         controller.view.layoutSubtreeIfNeeded()
         controller.updateInspectorLayoutForCurrentWidth()
         XCTAssertTrue(controller.isInspectorCurrentlyVisible)
@@ -668,7 +668,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
 
     func testInspectorPresentationPolicyCoversHiddenDockedAndPopoverModes() {
         XCTAssertEqual(
-            SnippetInspectorLayoutPolicy.presentationMode(userWantsVisible: false, windowWidth: 1080),
+            SnippetInspectorLayoutPolicy.presentationMode(userWantsVisible: false, windowWidth: 1_080),
             .hidden
         )
         XCTAssertEqual(
@@ -692,7 +692,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
             .docked
         )
         XCTAssertEqual(
-            SnippetInspectorLayoutPolicy.presentationMode(userWantsVisible: true, windowWidth: 1080),
+            SnippetInspectorLayoutPolicy.presentationMode(userWantsVisible: true, windowWidth: 1_080),
             .docked
         )
     }
@@ -765,7 +765,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
     func testInspectorReparentsAcross940ptPreservingDraftAndBodyUndoHistory() throws {
         let first = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Original Alpha")
         let store = try makeStore(snippets: [first])
-        let (window, controller) = makeHostedManager(store: store, width: 1080, initiallyVisible: true)
+        let (window, controller) = makeHostedManager(store: store, width: 1_080, initiallyVisible: true)
         defer {
             controller.inspectorPopover.close()
             window.orderOut(nil)
@@ -802,8 +802,8 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertTrue(bodyUndo.canUndo)
 
         // Widen back to >= 940pt: closes popover and re-docks inside inspectorCard intact.
-        window.setContentSize(NSSize(width: 1080, height: 600))
-        controller.view.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        window.setContentSize(NSSize(width: 1_080, height: 600))
+        controller.view.frame = NSRect(x: 0, y: 0, width: 1_080, height: 600)
         controller.view.layoutSubtreeIfNeeded()
         controller.updateInspectorLayoutForCurrentWidth()
 
@@ -884,7 +884,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertEqual(controller.activeFilter, .enabled)
     }
 
-    func testInspectorDisplaysInheritedGroupAffixesLiveAndValidatesComposedLength() throws {
+    func testInspectorDisplaysInheritedGroupAffixesLiveAndValidatesComposedLength() {
         let snippet = SnippetModel(title: "Sig", triggerKeyword: "sig", replacementText: "Best regards")
         let parent = SnippetGroup(name: "Work", snippets: [], triggerPrefix: ":work.")
         let child = SnippetGroup(
@@ -1002,8 +1002,8 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertFalse(controller.isInspectorPopoverShown)
 
         // Widening past 940pt re-docks it.
-        window.setContentSize(NSSize(width: 1080, height: 600))
-        controller.view.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        window.setContentSize(NSSize(width: 1_080, height: 600))
+        controller.view.frame = NSRect(x: 0, y: 0, width: 1_080, height: 600)
         controller.view.layoutSubtreeIfNeeded()
         controller.updateInspectorLayoutForCurrentWidth()
         XCTAssertTrue(controller.isInspectorDocked)
@@ -1013,7 +1013,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
     func testDiscardConfirmationAlreadyShowingDeclinesInsteadOfDroppingTheContinuation() throws {
         let first = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Alpha body")
         let store = try makeStore(snippets: [first])
-        let (window, controller) = makeHostedManager(store: store, width: 1080, initiallyVisible: true)
+        let (window, controller) = makeHostedManager(store: store, width: 1_080, initiallyVisible: true)
         defer {
             controller.isConfirmingInspectorDiscard = false
             window.orderOut(nil)

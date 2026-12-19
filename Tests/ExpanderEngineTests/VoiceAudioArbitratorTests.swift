@@ -236,12 +236,12 @@ final class VoiceAudioArbitratorTests: XCTestCase {
                 return
             }
             for index in 0..<chunks {
-                let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
-                buffer.frameLength = 4800
+                let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_800))
+                buffer.frameLength = 4_800
                 if let channel = buffer.floatChannelData?[0] {
-                    for frame in 0..<4800 { channel[frame] = 0.2 }
+                    for frame in 0..<4_800 { channel[frame] = 0.2 }
                 }
-                XCTAssertTrue(pool.enqueue(buffer: buffer, sampleTime: Double(index * 4800)))
+                XCTAssertTrue(pool.enqueue(buffer: buffer, sampleTime: Double(index * 4_800)))
             }
         }
 
@@ -599,7 +599,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
 
         XCTAssertEqual(interruptions.values, [], "Coalesced hot-swap must not trip .deviceChanged")
         XCTAssertEqual(queue.openedCount, 2, "Paired output+input transition must perform exactly one rebuild")
-        XCTAssertEqual(artifact.frameCount, 2 * 3 * 1600)
+        XCTAssertEqual(artifact.frameCount, 2 * 3 * 1_600)
         let trace = try XCTUnwrap(recorder.read())
         XCTAssertTrue(trace.contains("audio.outputRouteChanged"))
     }

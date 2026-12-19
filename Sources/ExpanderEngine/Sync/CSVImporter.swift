@@ -39,7 +39,7 @@ public enum CSVImporter {
         try importFile(url, budget: SnippetImporter.ResourceBudget(limits: limits))
     }
 
-    internal static func importFile(
+    static func importFile(
         _ url: URL,
         budget: SnippetImporter.ResourceBudget
     ) throws -> ImportResult {
@@ -341,7 +341,7 @@ public enum CSVImporter {
     }
 
     /// Reverses `SnippetExporter.csvField`'s formula-injection leading apostrophe.
-    internal static func unescapeDevTypeField(_ value: String) -> String {
+    static func unescapeDevTypeField(_ value: String) -> String {
         guard value.first == "'", let second = value.dropFirst().first,
               formulaLeadingCharacters.contains(second) else {
             return value
@@ -379,7 +379,7 @@ public enum CSVImporter {
 
     /// Parses RFC 4180 CSV text supporting quoted fields, doubled quotes (`""`),
     /// multiline quoted values, and CRLF / LF / CR line endings.
-    internal static func parseRFC4180(_ input: String) throws -> [[String]] {
+    static func parseRFC4180(_ input: String) throws -> [[String]] {
         var rows: [[String]] = []
         var currentRow: [String] = []
         var currentField = ""

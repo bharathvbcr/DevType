@@ -707,7 +707,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
             return
         }
         guard escapeKeyMonitor == nil else { return }
-        escapeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        escapeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] _ in
             guard let self,
                   Self.isPlainEscapeKey(event),
                   Self.mayConsumeEscape(keyWindow: NSApp.keyWindow),

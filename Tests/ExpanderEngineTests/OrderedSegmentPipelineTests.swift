@@ -411,22 +411,30 @@ final class OrderedSegmentPipelineTests: XCTestCase {
     func testTheTargetPolicyNeedsAnEditableNonSecureElement() {
         typealias P = TextInjectionPipeline
         XCTAssertTrue(P.multiSegmentTextTargetAllowed(
-            elementPresent: true, role: "AXTextField", isSecure: false, acceptsTextMutation: nil))
+            elementPresent: true, role: "AXTextField", isSecure: false, acceptsTextMutation: nil
+        ))
         XCTAssertTrue(P.multiSegmentTextTargetAllowed(
-            elementPresent: true, role: "AXWebArea", isSecure: false, acceptsTextMutation: true))
+            elementPresent: true, role: "AXWebArea", isSecure: false, acceptsTextMutation: true
+        ))
         XCTAssertFalse(P.multiSegmentTextTargetAllowed(
-            elementPresent: true, role: "AXTextField", isSecure: false, acceptsTextMutation: false),
-            "a read-only text field is not a target")
+            elementPresent: true, role: "AXTextField", isSecure: false, acceptsTextMutation: false
+        ),
+        "a read-only text field is not a target")
         XCTAssertFalse(P.multiSegmentTextTargetAllowed(
-            elementPresent: true, role: "AXButton", isSecure: false, acceptsTextMutation: nil))
+            elementPresent: true, role: "AXButton", isSecure: false, acceptsTextMutation: nil
+        ))
         XCTAssertFalse(P.multiSegmentTextTargetAllowed(
-            elementPresent: true, role: nil, isSecure: false, acceptsTextMutation: nil))
+            elementPresent: true, role: nil, isSecure: false, acceptsTextMutation: nil
+        ))
         XCTAssertFalse(P.multiSegmentTextTargetAllowed(
-            elementPresent: false, role: "AXTextField", isSecure: false, acceptsTextMutation: true))
+            elementPresent: false, role: "AXTextField", isSecure: false, acceptsTextMutation: true
+        ))
         XCTAssertFalse(P.multiSegmentTextTargetAllowed(
-            elementPresent: true, role: "AXTextField", isSecure: true, acceptsTextMutation: true))
+            elementPresent: true, role: "AXTextField", isSecure: true, acceptsTextMutation: true
+        ))
         XCTAssertFalse(P.multiSegmentTextTargetAllowed(
-            elementPresent: true, role: "AXSecureTextField", isSecure: false, acceptsTextMutation: true))
+            elementPresent: true, role: "AXSecureTextField", isSecure: false, acceptsTextMutation: true
+        ))
     }
 
     func testMultiSegmentAbortsImmediatelyOnAppSwitch() throws {

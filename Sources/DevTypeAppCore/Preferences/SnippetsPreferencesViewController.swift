@@ -866,7 +866,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     /// Always names the backup on success: a relocation the user cannot undo by hand is one
     /// they have to trust blindly, and the store already wrote the copy that makes it undoable.
-    internal func reportRelocation(_ result: SnippetStore.RelocationResult) {
+    func reportRelocation(_ result: SnippetStore.RelocationResult) {
         refreshLibraryLocation()
         LibraryHealthMonitor.shared.refresh()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
@@ -887,7 +887,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             }
             if result.hasLockedSecretSyncVault,
                let packageURL = LibraryPackage.packageURL(forLibraryFile: result.activeLocation)
-                ?? store.activePackageURL {
+               ?? store.activePackageURL {
                 let vaultNoteKey = result.secretSyncVaultMigrated
                     ? "prefs.snippets.library.done.secretSyncVaultMigrated"
                     : "prefs.snippets.library.done.secretSyncVaultLocked"

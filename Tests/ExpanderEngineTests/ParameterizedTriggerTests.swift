@@ -16,7 +16,7 @@ final class ParameterizedTriggerTests: XCTestCase {
         XCTAssertEqual(dual.prefix, ":gh")
         XCTAssertEqual(dual.slots, [
             ParameterizedSlot(name: "org", kind: .word),
-            ParameterizedSlot(name: "num", kind: .digits),
+            ParameterizedSlot(name: "num", kind: .digits)
         ])
         XCTAssertEqual(dual.separator, "/")
         XCTAssertTrue(dual.trailingLiteral.isEmpty)

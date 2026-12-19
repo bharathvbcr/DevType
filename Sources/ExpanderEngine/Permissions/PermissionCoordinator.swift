@@ -471,8 +471,8 @@ public final class PermissionCoordinator {
         refuseContext: InjectRefuseProvenance?,
         path: String?
     ) {
-        var reason: String? = nil
-        var provenance: InjectRefuseProvenance? = nil
+        var reason: String?
+        var provenance: InjectRefuseProvenance?
         let recordedOutcome: InjectOutcome
 
         switch outcome {

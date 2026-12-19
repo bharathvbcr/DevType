@@ -11,12 +11,15 @@ private final class TriggerStaticOutputInspector: OutputDeviceInspecting, @unche
         _ = device
         return kAudioDeviceTransportTypeBuiltIn
     }
+
     func currentOutputRoute() -> AudioDeviceRoute {
         AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
     }
+
     func startObservingDefaultOutputChanges(_ onChange: @escaping @Sendable (AudioDeviceRoute) -> Void) {
         _ = onChange
     }
+
     func stopObservingDefaultOutputChanges() {}
 }
 
@@ -45,6 +48,7 @@ private final class TriggerTestSpeechBackend: SpeechSynthesizingBackend, @unchec
     func availableVoices() -> [SynthesisVoiceCandidate] {
         [SynthesisVoiceCandidate(identifier: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US")]
     }
+
     func speak(
         text: String,
         voiceIdentifier: String,
@@ -56,6 +60,7 @@ private final class TriggerTestSpeechBackend: SpeechSynthesizingBackend, @unchec
         lock.withLock { count += 1 }
         return true
     }
+
     func pause() -> Bool { true }
     func resume() -> Bool { true }
     func stopImmediately() -> Bool { true }

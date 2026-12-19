@@ -52,37 +52,37 @@ final class UnifiedImportersTests: XCTestCase {
             let localHeaderOffset = UInt32(archive.count)
 
             // Local File Header
-            appendUInt32(0x0403_4b50, to: &archive)
+            appendUInt32(0x04034B50, to: &archive)
             appendUInt16(20, to: &archive) // version needed
-            appendUInt16(0, to: &archive)  // flags
+            appendUInt16(0, to: &archive) // flags
             appendUInt16(method, to: &archive)
-            appendUInt16(0, to: &archive)  // mod time
-            appendUInt16(0, to: &archive)  // mod date
+            appendUInt16(0, to: &archive) // mod time
+            appendUInt16(0, to: &archive) // mod date
             appendUInt32(crc, to: &archive)
             appendUInt32(UInt32(payload.count), to: &archive)
             appendUInt32(UInt32(entry.data.count), to: &archive)
             appendUInt16(UInt16(nameData.count), to: &archive)
-            appendUInt16(0, to: &archive)  // extra length
+            appendUInt16(0, to: &archive) // extra length
             archive.append(nameData)
             archive.append(payload)
 
             // Central Directory Header
-            appendUInt32(0x0201_4b50, to: &centralDirectory)
+            appendUInt32(0x02014B50, to: &centralDirectory)
             appendUInt16(20, to: &centralDirectory) // version made by
             appendUInt16(20, to: &centralDirectory) // version needed
-            appendUInt16(0, to: &centralDirectory)  // flags
+            appendUInt16(0, to: &centralDirectory) // flags
             appendUInt16(method, to: &centralDirectory)
-            appendUInt16(0, to: &centralDirectory)  // mod time
-            appendUInt16(0, to: &centralDirectory)  // mod date
+            appendUInt16(0, to: &centralDirectory) // mod time
+            appendUInt16(0, to: &centralDirectory) // mod date
             appendUInt32(crc, to: &centralDirectory)
             appendUInt32(UInt32(payload.count), to: &centralDirectory)
             appendUInt32(UInt32(entry.data.count), to: &centralDirectory)
             appendUInt16(UInt16(nameData.count), to: &centralDirectory)
-            appendUInt16(0, to: &centralDirectory)  // extra length
-            appendUInt16(0, to: &centralDirectory)  // comment length
-            appendUInt16(0, to: &centralDirectory)  // disk start
-            appendUInt16(0, to: &centralDirectory)  // internal attrs
-            appendUInt32(0, to: &centralDirectory)  // external attrs
+            appendUInt16(0, to: &centralDirectory) // extra length
+            appendUInt16(0, to: &centralDirectory) // comment length
+            appendUInt16(0, to: &centralDirectory) // disk start
+            appendUInt16(0, to: &centralDirectory) // internal attrs
+            appendUInt32(0, to: &centralDirectory) // external attrs
             appendUInt32(localHeaderOffset, to: &centralDirectory)
             centralDirectory.append(nameData)
         }
@@ -92,7 +92,7 @@ final class UnifiedImportersTests: XCTestCase {
         archive.append(centralDirectory)
 
         // End of Central Directory Record
-        appendUInt32(0x0605_4b50, to: &archive)
+        appendUInt32(0x06054B50, to: &archive)
         appendUInt16(0, to: &archive) // disk number
         appendUInt16(0, to: &archive) // cd start disk
         appendUInt16(UInt16(entries.count), to: &archive)
@@ -628,7 +628,7 @@ final class UnifiedImportersTests: XCTestCase {
         defer { removeTempDir(dir) }
 
         // Zip bomb: 128 KB of zeroes deflates to < 300 bytes, exceeding a 16 KB byte budget.
-        let bombPayload = Data(repeating: 0x41, count: 128 * 1024)
+        let bombPayload = Data(repeating: 0x41, count: 128 * 1_024)
         let bombZip = try buildZipArchive(entries: [
             (name: "bomb.json", data: bombPayload, compress: true)
         ])
@@ -637,7 +637,7 @@ final class UnifiedImportersTests: XCTestCase {
 
         let tightByteLimits = SnippetImporter.ResourceLimits(
             maxFileCount: 100,
-            maxAggregateBytes: 16 * 1024,
+            maxAggregateBytes: 16 * 1_024,
             maxSnippetCount: 100
         )
         XCTAssertThrowsError(try SnippetImporter.prepareImport(from: bombURL, limits: tightByteLimits)) { error in
@@ -654,7 +654,7 @@ final class UnifiedImportersTests: XCTestCase {
 
         let tightFileLimits = SnippetImporter.ResourceLimits(
             maxFileCount: 3,
-            maxAggregateBytes: 1024 * 1024,
+            maxAggregateBytes: 1_024 * 1_024,
             maxSnippetCount: 100
         )
         XCTAssertThrowsError(try SnippetImporter.prepareImport(from: manyURL, limits: tightFileLimits)) { error in

@@ -1,6 +1,5 @@
 import AppKit
 import Carbon
-import Carbon.HIToolbox
 import ExpanderEngine
 
 /// Optional hotkey macro (insertText / openURL / aiTransform — no shell/AppleScript).

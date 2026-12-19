@@ -25,6 +25,7 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
         get { lock.withLock { speakShouldSucceedStorage } }
         set { lock.withLock { speakShouldSucceedStorage = newValue } }
     }
+
     var autoEmitPauseResumeCallbacks: Bool {
         get { lock.withLock { autoEmitPauseResumeCallbacksStorage } }
         set { lock.withLock { autoEmitPauseResumeCallbacksStorage = newValue } }
@@ -151,7 +152,6 @@ final class VoiceSpeechControllerTests: XCTestCase {
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 
-
     private func descendants(of view: NSView) -> [NSView] {
         var result: [NSView] = [view]
         for subview in view.subviews {
@@ -166,12 +166,15 @@ final class VoiceSpeechControllerTests: XCTestCase {
             _ = device
             return kAudioDeviceTransportTypeBuiltIn
         }
+
         func currentOutputRoute() -> AudioDeviceRoute {
             AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
         }
+
         func startObservingDefaultOutputChanges(_ onChange: @escaping @Sendable (AudioDeviceRoute) -> Void) {
             _ = onChange
         }
+
         func stopObservingDefaultOutputChanges() {}
     }
 
@@ -1201,7 +1204,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         )
     }
 
-    func testVoiceSpeechControllerPauseResumeToggleAndHUDControls() async throws {
+    func testVoiceSpeechControllerPauseResumeToggleAndHUDControls() async {
         _ = NSApplication.shared
         LocalizationManager.shared.language = .en
         let loc = LocalizationManager.shared

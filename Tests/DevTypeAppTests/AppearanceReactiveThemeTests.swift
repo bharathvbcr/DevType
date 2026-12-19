@@ -31,10 +31,10 @@ final class AppearanceReactiveThemeTests: XCTestCase {
 
         init(_ color: NSColor) throws {
             let srgb = try XCTUnwrap(color.usingColorSpace(.sRGB))
-            self.r = Int((srgb.redComponent * 1000).rounded())
-            self.g = Int((srgb.greenComponent * 1000).rounded())
-            self.b = Int((srgb.blueComponent * 1000).rounded())
-            self.a = Int((srgb.alphaComponent * 1000).rounded())
+            self.r = Int((srgb.redComponent * 1_000).rounded())
+            self.g = Int((srgb.greenComponent * 1_000).rounded())
+            self.b = Int((srgb.blueComponent * 1_000).rounded())
+            self.a = Int((srgb.alphaComponent * 1_000).rounded())
         }
     }
 

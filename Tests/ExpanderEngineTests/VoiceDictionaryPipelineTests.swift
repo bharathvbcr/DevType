@@ -160,7 +160,7 @@ final class VoiceDictionaryPipelineTests: XCTestCase {
         )
     }
 
-    func testDeterministicCorrectorAndPipelineBypassDictionaryInVerbatimMode() async throws {
+    func testDeterministicCorrectorAndPipelineBypassDictionaryInVerbatimMode() async {
         let corrector = DeterministicCorrector()
         let vocabulary = VocabularySnapshot(
             terms: ["DevType", "Kubernetes"],
@@ -360,7 +360,7 @@ final class VoiceDictionaryPipelineTests: XCTestCase {
         let pcm = Data(repeating: 0, count: sampleCount * MemoryLayout<Int16>.size)
         try WhisperAudioPayload.wavContainer(
             pcm: pcm,
-            sampleRate: 16000,
+            sampleRate: 16_000,
             channels: 1,
             bitsPerSample: 16
         ).write(to: url)

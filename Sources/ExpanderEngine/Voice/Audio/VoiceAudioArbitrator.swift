@@ -760,15 +760,18 @@ private final class NoOpOutputDeviceInspector: OutputDeviceInspecting, @unchecke
     func transportType(of device: AudioObjectID) -> UInt32? {
         device == Self.defaultDeviceID ? kAudioDeviceTransportTypeBuiltIn : nil
     }
+
     func currentOutputRoute() -> AudioDeviceRoute {
         AudioDeviceRoute(
             deviceID: Self.defaultDeviceID,
             transportType: kAudioDeviceTransportTypeBuiltIn
         )
     }
+
     func startObservingDefaultOutputChanges(_ onChange: @escaping @Sendable (AudioDeviceRoute) -> Void) {
         _ = onChange
     }
+
     func stopObservingDefaultOutputChanges() {}
 }
 

@@ -338,7 +338,7 @@ final class AsyncUIMutationRegressionTests: XCTestCase {
         var stagedFiles: [String] = []
         var mutatedDuringStaging = false
 
-        controller.duplicateImageOverride = { sourcePath in
+        controller.duplicateImageOverride = { _ in
             stagedOffMain.append(!Thread.isMainThread)
             // `loadCurrentSecrets()` acquires `rmwLock` via `try()`. Returning non-nil proves
             // `rmwLock` is NOT held during image staging.
@@ -433,7 +433,7 @@ final class AsyncUIMutationRegressionTests: XCTestCase {
         XCTAssertEqual(store.loadGroups()[0].snippets[0].replacementText, "beta")
     }
 
-    func testSnippetEditorPreventsDuplicateInFlightSaveSubmissions() throws {
+    func testSnippetEditorPreventsDuplicateInFlightSaveSubmissions() {
         let enteredPersist = DispatchSemaphore(value: 0)
         let releasePersist = DispatchSemaphore(value: 0)
         let persistCountLock = NSLock()

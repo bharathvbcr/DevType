@@ -408,7 +408,7 @@ final class DevTypeArchiveTests: XCTestCase {
 
         let tightLimits = SnippetImporter.ResourceLimits(
             maxFileCount: 10,
-            maxAggregateBytes: 1024 * 1024,
+            maxAggregateBytes: 1_024 * 1_024,
             maxSnippetCount: 2
         )
         XCTAssertThrowsError(try SnippetImporter.prepareImport(from: archiveURL, limits: tightLimits)) { error in

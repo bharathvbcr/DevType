@@ -918,7 +918,7 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
     }
 
     @MainActor
-    func testShortcutRecorderShowsFocusRingForClickFocusWithoutFullKeyboardAccess() throws {
+    func testShortcutRecorderShowsFocusRingForClickFocusWithoutFullKeyboardAccess() {
         _ = NSApplication.shared
         let panel = makeKeyPanel()
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))

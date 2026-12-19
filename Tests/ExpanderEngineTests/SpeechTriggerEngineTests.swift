@@ -3,7 +3,7 @@ import XCTest
 @testable import ExpanderEngine
 
 final class SpeechTriggerEngineTests: XCTestCase {
-    private static let sourcePID: pid_t = 5151
+    private static let sourcePID: pid_t = 5_151
 
     override func setUp() {
         super.setUp()

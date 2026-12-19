@@ -1,6 +1,5 @@
 import AppKit
 import Carbon
-import Carbon.HIToolbox
 import ExpanderEngine
 
 // MARK: - §4.2 — a real shortcut model + recorder control

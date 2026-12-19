@@ -542,12 +542,6 @@ public final class SnippetStore {
             public let snippet: SnippetModel
             public let groupName: String
             public let status: Status
-
-            init(snippet: SnippetModel, groupName: String, status: Status) {
-                self.snippet = snippet
-                self.groupName = groupName
-                self.status = status
-            }
         }
 
         /// The exact parsed payload these rows describe and confirmation commits.

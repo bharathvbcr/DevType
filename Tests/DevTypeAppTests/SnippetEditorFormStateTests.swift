@@ -352,7 +352,7 @@ final class SnippetEditorFormStateTests: XCTestCase {
     // MARK: - Controller Integration Tests
 
     @MainActor
-    func testErrorsRenderInDedicatedNonDuplicatedSlotsAndAnnounceViaInjectedClosure() throws {
+    func testErrorsRenderInDedicatedNonDuplicatedSlotsAndAnnounceViaInjectedClosure() {
         _ = NSApplication.shared
         let loc = self.loc
         var announcements: [String] = []

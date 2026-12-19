@@ -94,7 +94,7 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
         XCTAssertFalse(backing.probeThreadsWereMain.isEmpty)
         XCTAssertTrue(backing.probeThreadsWereMain.allSatisfy { !$0 })
         XCTAssertEqual(monitor.snapshot.masterKeyACLMismatch, true)
-        XCTAssertNotNil(observed.last ?? nil)
+        XCTAssertNotNil(observed.last)
     }
 
     func testSecretMenuFlowRoutesUnfilteredMasterKeyMismatchToMigrationRequired() throws {
@@ -212,7 +212,7 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
             url: quarantinedURL,
             fileName: "secrets.enc.unreadable",
             modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
-            byteSize: 2048
+            byteSize: 2_048
         )
         backing.quarantined = [archive]
         let store = SecretStore(backing: backing)

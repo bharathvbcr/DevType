@@ -405,7 +405,7 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
     /// delete it must not take the library's mutation lock at all: while it held that lock across
     /// the backup decode, every non-blocking authority check (`loadCurrentSecrets`, the orphan
     /// secret purge, a secret copy's selection check) failed for the duration.
-    func testDeferredSweepWithNothingToCollectNeverWaitsForTheMutationLock() throws {
+    func testDeferredSweepWithNothingToCollectNeverWaitsForTheMutationLock() {
         let store = makeStore()
         let imageStore = makeImageStore()
         XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [snippet(":plain")])]).didSave)
@@ -511,7 +511,7 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         let retired: [AppLanguage: String] = [
             .en: "Image attachments are not included in library backups",
             .ja: "画像添付ファイルはライブラリのバックアップに含まれない",
-            .ko: "이미지 첨부 파일은 라이브러리 백업에 포함되지 않으므로",
+            .ko: "이미지 첨부 파일은 라이브러리 백업에 포함되지 않으므로"
         ]
         for (language, retiredClaim) in retired {
             let message = try XCTUnwrap(

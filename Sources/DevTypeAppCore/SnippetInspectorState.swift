@@ -299,9 +299,9 @@ enum SnippetInspectorLayoutPolicy {
     static let defaultsKey = "DevType.SnippetManager.inspectorVisible"
     static let inspectorWidth: CGFloat = 310
     static let autoCollapseThreshold: CGFloat = 940
-    static let expandedWindowDefaultWidth: CGFloat = 1080
+    static let expandedWindowDefaultWidth: CGFloat = 1_080
     static let compactWindowDefaultWidth: CGFloat = 920
-    static let screenWidthForExpandedDefault: CGFloat = 1160
+    static let screenWidthForExpandedDefault: CGFloat = 1_160
 
     static func loadPersistedVisibility(defaults: UserDefaults = .standard) -> Bool {
         if defaults.object(forKey: defaultsKey) == nil {

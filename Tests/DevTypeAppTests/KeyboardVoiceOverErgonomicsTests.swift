@@ -449,7 +449,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertTrue(controller.view.performKeyEquivalent(with: cmdF))
         XCTAssertTrue(
             window.firstResponder === controller.filterField ||
-            window.firstResponder === controller.filterField.currentEditor()
+                window.firstResponder === controller.filterField.currentEditor()
         )
 
         // Typing a debounced query and pressing Down/Return flushes the filter and selects row 0.
@@ -599,7 +599,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertTrue(manager.view.performKeyEquivalent(with: cmdF))
         XCTAssertTrue(
             window.firstResponder === search ||
-            window.firstResponder === search.currentEditor()
+                window.firstResponder === search.currentEditor()
         )
 
         // Select enabled secret, but keep search focused: responder copy(_:) must not copy secret.
@@ -810,7 +810,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertTrue(controller.view.performKeyEquivalent(with: cmdF))
         XCTAssertTrue(
             window.firstResponder === controller.searchField ||
-            window.firstResponder === controller.searchField.currentEditor()
+                window.firstResponder === controller.searchField.currentEditor()
         )
 
         // Handoff moves focus from searchField to tableView and selects row 0.
@@ -1820,7 +1820,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         SnippetManagerViewController.libraryOverride = store
         let controller = SnippetManagerViewController(restorationState: nil)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
+            contentRect: NSRect(x: 0, y: 0, width: 1_180, height: 740),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -1832,7 +1832,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         // Assigning contentViewController sizes the window to the controller's fitting
         // size; restore the 1180pt this helper asks for so the inspector stays docked
         // (below 940pt it moves into the compact popover).
-        window.setContentSize(NSSize(width: 1180, height: 740))
+        window.setContentSize(NSSize(width: 1_180, height: 740))
         window.layoutIfNeeded()
         controller.attachFocusManager(to: window)
         controller.reloadGroups()
@@ -1890,7 +1890,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
     }
 
     @MainActor
-    func testInspectorExternalConflictBannerConformsToAccessibleAlertBannerAndJoinsKeyViewLoop() throws {
+    func testInspectorExternalConflictBannerConformsToAccessibleAlertBannerAndJoinsKeyViewLoop() {
         defer { DevTypeAccessibility.announcementObserverForTesting = nil }
 
         let coordinator = SnippetManagerAccessibilityCoordinator()
@@ -2025,7 +2025,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
     }
 
     @MainActor
-    func testInspectorInvalidCmdSAnnouncesErrorAndFocusesFirstInvalidField() throws {
+    func testInspectorInvalidCmdSAnnouncesErrorAndFocusesFirstInvalidField() {
         defer { DevTypeAccessibility.announcementObserverForTesting = nil }
 
         let coordinator = SnippetManagerAccessibilityCoordinator()

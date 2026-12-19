@@ -86,7 +86,7 @@ final class AISnippetsPreferencesTests: XCTestCase {
                 loc.s("prefs.ai.hotkey"),
                 loc.s("prefs.ai.behavior"),
                 loc.s("prefs.ai.outputModes"),
-                loc.s("prefs.ai.allowlist"),
+                loc.s("prefs.ai.allowlist")
             ]
         )
 

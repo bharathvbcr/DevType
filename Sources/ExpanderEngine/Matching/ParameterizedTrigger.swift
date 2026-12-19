@@ -287,7 +287,7 @@ public struct ParameterizedTriggerMatcher {
         var overBudget: [String] = []
 
         for (index, snippet) in snippets.enumerated()
-        where snippet.enabled
+            where snippet.enabled
             && snippet.isTypedTriggerExpandable
             && snippet.isParameterizedTrigger
             && snippet.resolvedDelimiterMode.requiresDelimiter {

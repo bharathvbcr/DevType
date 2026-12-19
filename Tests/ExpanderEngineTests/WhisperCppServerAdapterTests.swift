@@ -35,7 +35,7 @@ final class WhisperCppServerAdapterTests: XCTestCase {
         let transportCancelled = expectation(description: "Whisper transport cancelled")
         let adapter = WhisperCppServerAdapter(
             endpointURL: URL(string: "http://127.0.0.1:8080/inference")!,
-            transport: { request, _ in
+            transport: { _, _ in
                 transportStarted.fulfill()
                 do {
                     try await Task.sleep(nanoseconds: 5_000_000_000)

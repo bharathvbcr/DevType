@@ -23,8 +23,8 @@ public enum DevTypeArchiveImporter {
         public var skippedEmptyTrigger: Int
         public var skippedOversized: Int
         public var diagnostics: [SnippetImporter.ImportDiagnostic]
-        internal var stagedAttachments: [SnippetImporter.StagedAttachment]
-        internal var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument]
+        var stagedAttachments: [SnippetImporter.StagedAttachment]
+        var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument]
     }
 
     public static func importArchive(
@@ -42,7 +42,7 @@ public enum DevTypeArchiveImporter {
         )
     }
 
-    internal static func importArchive(
+    static func importArchive(
         _ url: URL,
         imageStore: ImageAttachmentStore,
         richTextStore: RichTextDocumentStore = .shared,

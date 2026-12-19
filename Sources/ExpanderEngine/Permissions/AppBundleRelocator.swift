@@ -80,7 +80,7 @@ public struct AppBundleRelocator {
         self.systemApplicationsDirectory = systemApplicationsDirectory
         self.userApplicationsDirectory = userApplicationsDirectory
             ?? URL(fileURLWithPath: homeDirectory, isDirectory: true)
-                .appendingPathComponent("Applications", isDirectory: true)
+            .appendingPathComponent("Applications", isDirectory: true)
         self.bundleName = bundleName
         self.runningBundlePathsProvider = runningBundlePathsProvider ?? {
             NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.path }

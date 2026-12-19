@@ -972,4 +972,3 @@ final class SnippetImportPlanTests: XCTestCase {
         XCTAssertTrue(expiredReport.protectedByBackups.isEmpty)
     }
 }
-

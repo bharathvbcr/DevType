@@ -10,12 +10,15 @@ private final class PreviewStaticOutputInspector: OutputDeviceInspecting, @unche
         _ = device
         return kAudioDeviceTransportTypeBuiltIn
     }
+
     func currentOutputRoute() -> AudioDeviceRoute {
         AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
     }
+
     func startObservingDefaultOutputChanges(_ onChange: @escaping @Sendable (AudioDeviceRoute) -> Void) {
         _ = onChange
     }
+
     func stopObservingDefaultOutputChanges() {}
 }
 
@@ -48,6 +51,7 @@ private final class PreviewTestSpeechBackend: SpeechSynthesizingBackend, @unchec
             SynthesisVoiceCandidate(identifier: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US")
         ]
     }
+
     func speak(
         text: String,
         voiceIdentifier: String,
@@ -59,6 +63,7 @@ private final class PreviewTestSpeechBackend: SpeechSynthesizingBackend, @unchec
         lock.withLock { speakCountStorage += 1 }
         return true
     }
+
     func pause() -> Bool { true }
     func resume() -> Bool { true }
     func stopImmediately() -> Bool {

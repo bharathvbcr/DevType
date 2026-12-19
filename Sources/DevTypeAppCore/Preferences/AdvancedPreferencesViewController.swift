@@ -118,9 +118,9 @@ struct OrphanImageCleanupPresentation: Equatable {
 
     func formattedText(localization: LocalizationManager = .shared) -> String {
         switch (count, protectedCount) {
-        case let (count?, protected?): return localization.s(statusKey, count, protected)
-        case let (count?, nil): return localization.s(statusKey, count)
-        case let (nil, protected?): return localization.s(statusKey, protected)
+        case (let count?, let protected?): return localization.s(statusKey, count, protected)
+        case (let count?, nil): return localization.s(statusKey, count)
+        case (nil, let protected?): return localization.s(statusKey, protected)
         case (nil, nil): return localization.s(statusKey)
         }
     }

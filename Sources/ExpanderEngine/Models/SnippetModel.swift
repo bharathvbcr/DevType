@@ -197,7 +197,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// parameterized triggers.
     public var triggerAliases: [String] {
         didSet {
-            if (isSecret || isRegexTrigger || isParameterizedTrigger), !triggerAliases.isEmpty {
+            if isSecret || isRegexTrigger || isParameterizedTrigger, !triggerAliases.isEmpty {
                 triggerAliases = []
                 return
             }
@@ -221,6 +221,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         }
         return result
     }
+
     /// True when `triggerKeyword` uses structured parameterized placeholders (e.g. `:pr{num:digits}`).
     /// Backward-compatible via `decodeIfPresent` (defaults to `false`). Always `false` for secrets.
     /// Mutually exclusive with `isRegexTrigger`: setting either one on clears the other.
@@ -276,6 +277,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             self.composedAliases = composedAliases
         }
     }
+
     /// Transient: set only on the matcher's copy whose `triggerKeyword` (and `triggerAliases`)
     /// carries composed group affixes. Both are persisted fields, so encoding and `SnippetDocument`
     /// write the stored triggers back through `unfoldingGroupAffixes`; a composed copy that reached

@@ -66,7 +66,7 @@ final class SnippetStoreAsyncMutationTests: XCTestCase {
         }) { result in
             XCTAssertTrue(Thread.isMainThread, "completion must run on main thread")
             events.append("completion")
-            guard case let .saved(before, after) = result else {
+            guard case .saved(let before, let after) = result else {
                 XCTFail("Expected .saved, got \(result)")
                 completionDone.fulfill()
                 return
@@ -149,7 +149,7 @@ final class SnippetStoreAsyncMutationTests: XCTestCase {
         let (store, _) = try makeStore(snippets: [initial])
 
         let before = store.loadGroups()
-        guard case let .saved(_, after) = store.mutateGroups({ groups in
+        guard case .saved(_, let after) = store.mutateGroups({ groups in
             groups[0].snippets[0].title = "Updated"
             return true
         }) else {
@@ -193,7 +193,7 @@ final class SnippetStoreAsyncMutationTests: XCTestCase {
                 groups[0].snippets[0].title = "\(step)"
                 return true
             }) { result in
-                if case let .saved(_, after) = result {
+                if case .saved(_, let after) = result {
                     observedTitles.append(after[0].snippets[0].title)
                 }
                 allDone.fulfill()

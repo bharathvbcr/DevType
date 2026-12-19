@@ -39,7 +39,7 @@ final class TriggerConflictBenchmarkTests: XCTestCase {
             format: "BENCH triggerConflict(single) @ 2000: %.3f ms vs triggerConflicts(whole): %.3f ms (%.1fx faster)",
             singleMs,
             wholeMs,
-            wholeMs / max(singleMs, 0.0001)
+            wholeMs / max(singleMs, 0.0_001)
         ))
         BenchmarkGate.recordMetric(
             id: "trigger_conflict.single_candidate_2000",

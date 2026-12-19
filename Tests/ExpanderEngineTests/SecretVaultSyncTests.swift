@@ -150,7 +150,7 @@ final class SecretVaultSyncTests: XCTestCase {
 
     // MARK: - Acceptance Criterion 2: Value-free diagnostics & storageDescription
 
-    func testStorageDescriptionAndDiagnosticsReportKeyMismatchAndTierWithoutLeakingSecrets() throws {
+    func testStorageDescriptionAndDiagnosticsReportKeyMismatchAndTierWithoutLeakingSecrets() {
         let tierA = InMemorySecretBackingStore()
         let (storeA, _) = makeStore(tier: tierA)
         let secretUUID = UUID()

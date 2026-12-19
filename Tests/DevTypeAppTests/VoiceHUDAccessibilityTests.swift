@@ -56,7 +56,7 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
                 privacyRoute: .onDeviceOnly
             ),
             privacyRoute: .onDeviceOnly,
-            targetLease: TargetLease(bundleIdentifier: "com.example.editor", processIdentifier: 1234)
+            targetLease: TargetLease(bundleIdentifier: "com.example.editor", processIdentifier: 1_234)
         )
         let raw = RawTranscript(
             text: text,

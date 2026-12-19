@@ -685,4 +685,3 @@ final class RTFDRichTextTests: XCTestCase {
         XCTAssertEqual(counters.value(for: "n"), 2)
     }
 }
-

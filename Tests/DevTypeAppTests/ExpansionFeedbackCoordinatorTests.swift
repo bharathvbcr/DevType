@@ -904,8 +904,8 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
             guard let panel = window as? NSPanel, panel.isVisible else { continue }
             if let root = panel.contentView,
                descendants(of: root)
-                .compactMap({ $0 as? NSTextField })
-                .contains(where: { $0.stringValue == text }) {
+                   .compactMap({ $0 as? NSTextField })
+                   .contains(where: { $0.stringValue == text }) {
                 return panel
             }
         }

@@ -411,7 +411,7 @@ final class SecretVaultExportTests: XCTestCase {
     }
 
     /// One health model: #243's `VaultHealthSnapshot` carries #248's key-epoch state.
-    func testVaultHealthSnapshotCarriesTheKeyEpochState() throws {
+    func testVaultHealthSnapshotCarriesTheKeyEpochState() {
         let tier = InMemorySecretBackingStore()
         let (store, _, archiveURL) = makeConsolidatedStore(subpath: "epoch-snapshot", tier: tier)
         XCTAssertEqual(store.set("sealed-value", account: UUID().uuidString), errSecSuccess)

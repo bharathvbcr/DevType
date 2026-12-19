@@ -81,7 +81,7 @@ final class AIHunkDiffAndAccessibilityTests: XCTestCase {
 
     // MARK: - FloatingPanelAccessibilityCoordinator
 
-    func testCoordinatorAssignsTitleAndHandsFocusWhenAsyncContentAppearsWithoutOverridingManualNavigation() throws {
+    func testCoordinatorAssignsTitleAndHandsFocusWhenAsyncContentAppearsWithoutOverridingManualNavigation() {
         let panel = FormKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 240),
             styleMask: [.titled],

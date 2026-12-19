@@ -133,7 +133,7 @@ public enum TypinatorImporter {
         try importSource(url, budget: SnippetImporter.ResourceBudget(limits: limits))
     }
 
-    internal static func importSource(
+    static func importSource(
         _ url: URL,
         budget: SnippetImporter.ResourceBudget
     ) throws -> ImportResult {
@@ -993,10 +993,8 @@ public enum TypinatorImporter {
                 if !result.excludeApps.contains(where: { $0.caseInsensitiveCompare(resolvedBundleID) == .orderedSame }) {
                     result.excludeApps.append(resolvedBundleID)
                 }
-            } else {
-                if !result.includeApps.contains(where: { $0.caseInsensitiveCompare(resolvedBundleID) == .orderedSame }) {
-                    result.includeApps.append(resolvedBundleID)
-                }
+            } else if !result.includeApps.contains(where: { $0.caseInsensitiveCompare(resolvedBundleID) == .orderedSame }) {
+                result.includeApps.append(resolvedBundleID)
             }
             return
         }

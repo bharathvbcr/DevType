@@ -668,7 +668,7 @@ final class SnippetStoreAtomicGroupMutationTests: XCTestCase {
         let refusedRereference = rawRereferenceResult
         resultLock.unlock()
         guard let refusedRereference,
-              case .refused(.failed(_)) = refusedRereference else {
+              case .refused(.failed) = refusedRereference else {
             backing.allowDelete.signal()
             return XCTFail("Expected an unprotected same-ID re-reference to be refused.")
         }

@@ -380,7 +380,7 @@ final class ColorSwatchButton: NSButton, ThemeReactive, AccessibleRadioChoiceCon
             let inkColor: NSColor
             if let swatchColor = DevTypeTheme.colorFromHex(colorHex),
                let rgb = swatchColor.usingColorSpace(.sRGB) {
-                let luminance = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
+                let luminance = 0.2_126 * rgb.redComponent + 0.7_152 * rgb.greenComponent + 0.0_722 * rgb.blueComponent
                 inkColor = luminance > 0.55 ? .black : .white
             } else {
                 inkColor = DevTypeTheme.textPrimary

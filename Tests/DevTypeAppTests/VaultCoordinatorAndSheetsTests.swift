@@ -757,7 +757,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
             url: tempDirectory.appendingPathComponent("secrets.enc.unreadable"),
             fileName: "secrets.enc.unreadable",
             modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
-            byteSize: 1024
+            byteSize: 1_024
         )
         let store = SecretStore(backing: InMemorySecretBackingStore())
         let monitor = VaultHealthMonitor(store: store)

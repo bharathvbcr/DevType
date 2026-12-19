@@ -105,7 +105,7 @@ struct LinearRegexProgram: Equatable, Sendable {
 /// compile time and $O(n \cdot m)$ match time remain strictly bounded on `CGEventTap`.
 struct LinearRegexParser {
     static let maxPatternLength = 512
-    static let maxInstructions = 4096
+    static let maxInstructions = 4_096
     static let maxQuantifierRepeat = 128
 
     private struct Flags {

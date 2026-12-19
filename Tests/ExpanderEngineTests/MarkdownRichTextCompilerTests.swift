@@ -6,7 +6,7 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
 
     // MARK: - SnippetModel storage & Codable
 
-    func testSnippetModelCompilesMarkdownOnlyWhenTheFormatSaysMarkdown() throws {
+    func testSnippetModelCompilesMarkdownOnlyWhenTheFormatSaysMarkdown() {
         // isPlainText == false predates Markdown support and expanded as plain text; without an
         // explicit contentFormat it must keep doing so.
         let legacy = SnippetModel(
@@ -225,7 +225,7 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
 
         let start = CFAbsoluteTimeGetCurrent()
         let output = MarkdownRichTextCompiler.compile(typical)
-        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1_000.0
 
         XCTAssertFalse(output.html.isEmpty)
         XCTAssertFalse(output.rtf.isEmpty)
@@ -355,19 +355,19 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         for _ in 0..<iterations {
             _ = MarkdownRichTextCompiler.compile(multiParagraph)
         }
-        let fullElapsedMs = (CFAbsoluteTimeGetCurrent() - fullStart) * 1000.0
+        let fullElapsedMs = (CFAbsoluteTimeGetCurrent() - fullStart) * 1_000.0
 
         let previewStart = CFAbsoluteTimeGetCurrent()
         for _ in 0..<iterations {
             _ = MarkdownRichTextCompiler.compilePreview(multiParagraph)
         }
-        let previewElapsedMs = (CFAbsoluteTimeGetCurrent() - previewStart) * 1000.0
+        let previewElapsedMs = (CFAbsoluteTimeGetCurrent() - previewStart) * 1_000.0
 
         let plainStart = CFAbsoluteTimeGetCurrent()
         for _ in 0..<iterations {
             _ = MarkdownRichTextCompiler.compilePlainText(multiParagraph)
         }
-        let plainElapsedMs = (CFAbsoluteTimeGetCurrent() - plainStart) * 1000.0
+        let plainElapsedMs = (CFAbsoluteTimeGetCurrent() - plainStart) * 1_000.0
 
         XCTAssertLessThan(
             previewElapsedMs,

@@ -1239,7 +1239,7 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertTrue(batchPlan.hasEncryptedSyncVault)
     }
 
-    func testAppMuteStoreMergeUnionsEntriesAndExcludesEmptyAndSelfBundleIDs() throws {
+    func testAppMuteStoreMergeUnionsEntriesAndExcludesEmptyAndSelfBundleIDs() {
         let muteFile = root.appendingPathComponent("muted-apps.json")
         let store = AppMuteStore(fileURL: muteFile)
         store.selfBundleIdentifierProvider = { "com.devtype.app" }

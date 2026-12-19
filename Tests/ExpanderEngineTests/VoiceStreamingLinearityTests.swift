@@ -409,7 +409,7 @@ final class VoiceStreamingLinearityTests: XCTestCase {
         let maximum = CGSize(width: 500, height: 188)
         let sentence = "The quick brown fox jumps over the lazy dog and keeps on dictating. "
         let long = String(repeating: sentence, count: 80)
-        var memory: LiquidBlobGeometry.StreamingHUDMemory? = nil
+        var memory: LiquidBlobGeometry.StreamingHUDMemory?
 
         let first = LiquidBlobGeometry.streamingHUDSize(
             forText: long, font: font, maximum: maximum, memory: &memory
