@@ -663,18 +663,7 @@ extension SnippetManagerViewController {
 
     @discardableResult
     func attachInspectorPopoverFocusManager(to popoverWindow: NSWindow) -> [NSView] {
-        inspectorPopoverFocusManager.attach(
-            to: popoverWindow,
-            rootView: inspectorController.view,
-            preferredInitialFirstResponder: { [weak self] in
-                self?.inspectorController.keyLoopControls.first
-            },
-            sectionsProvider: { [weak self] in
-                guard let self else { return [] }
-                return [self.inspectorController.keyLoopControls]
-            }
-        )
-        return inspectorPopoverFocusManager.activeViews
+        inspectorController.configurePopoverKeyViewLoop(in: popoverWindow)
     }
 
     func refreshInspectorKeyViewLoop() {
@@ -744,7 +733,6 @@ extension SnippetManagerViewController {
         let wasTransitioning = isTransitioningInspectorHost
         isTransitioningInspectorHost = true
         defer { isTransitioningInspectorHost = wasTransitioning }
-        inspectorPopoverFocusManager.detach()
         inspectorController.detachPopoverFocusManager()
         if inspectorPopover.isShown {
             inspectorPopover.close()
@@ -905,7 +893,7 @@ extension SnippetManagerViewController {
         if isTransitioningInspectorHost {
             return
         }
-        inspectorPopoverFocusManager.detach()
+        inspectorController.detachPopoverFocusManager()
         if inspectorPopover.contentViewController === inspectorController {
             inspectorPopover.contentViewController = nil
         }

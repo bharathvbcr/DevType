@@ -172,7 +172,9 @@ final class SnippetManagerViewController:
     // Inline Inspector (third column or adaptive popover below 940pt)
     let inspectorCard = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.05))
     let inspectorPopover = NSPopover()
-    let inspectorPopoverFocusManager = WindowFocusManager()
+    /// The popover's focus manager is owned by the inspector, so the popover and the inspector's
+    /// own hooks rebuild one key-view loop instead of two managers rewiring the same window.
+    var inspectorPopoverFocusManager: WindowFocusManager { inspectorController.popoverFocusManager }
     weak var inspectorPopoverReturnResponder: NSResponder?
     lazy var inspectorController = SnippetInspectorPaneController(
         loc: loc,
@@ -1032,7 +1034,8 @@ final class SnippetManagerViewController:
     }
 
     deinit {
-        inspectorPopoverFocusManager.detach()
+        // The inspector-owned WindowFocusManager detaches itself in its own deinit; reaching it here
+        // would build the lazy inspector during teardown.
         inspectorPopover.delegate = nil
         if inspectorPopover.isShown {
             inspectorPopover.close()
