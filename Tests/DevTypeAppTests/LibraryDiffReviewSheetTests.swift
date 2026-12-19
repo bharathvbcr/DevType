@@ -568,8 +568,14 @@ final class LibraryDiffReviewSheetTests: XCTestCase {
         window.contentView?.layoutSubtreeIfNeeded()
 
         let footerBar = try XCTUnwrap(sheet.footerButtonBar)
+        // Selective-restore toolbar controls (Select All / Clear) sit between the chips and the table;
+        // like footer buttons, only enabled ones join the loop.
+        let enabledToolbarControls: () -> [NSView] = {
+            [sheet.selectAllButton, sheet.clearSelectionButton].compactMap { $0 }.filter(\.isEnabled)
+        }
         // Before any snippet is selected, Restore Selected is disabled so eligible footer buttons exclude it.
         let initialExpected: [NSView] = sheet.filterChipBar.chipButtons
+            + enabledToolbarControls()
             + [sheet.tableView]
             + footerBar.arrangedButtons.filter { ($0 as? NSControl)?.isEnabled ?? true }
         let loopBeforeMaterializing = sheet.rebuildKeyViewLoop(in: window)
@@ -585,6 +591,7 @@ final class LibraryDiffReviewSheetTests: XCTestCase {
         let firstChange = try XCTUnwrap(diff.groups.first?.changes.first)
         sheet.toggleSnippetSelection(firstChange.snippetID)
         let allExpected: [NSView] = sheet.filterChipBar.chipButtons
+            + enabledToolbarControls()
             + [sheet.tableView]
             + footerBar.arrangedButtons
         let loopWithSelection = sheet.rebuildKeyViewLoop(in: window)
