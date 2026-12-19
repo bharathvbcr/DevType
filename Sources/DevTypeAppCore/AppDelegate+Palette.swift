@@ -331,15 +331,19 @@ extension AppDelegate {
                 sourceApp: sourceApp
             )
 
-        case .failure(.noFocusedElement):
+        case .failure(.noFocusedElement), .failure(.selectionAttributeUnsupported):
             // The command palette captured before stealing focus, but some custom editors
-            // (including Codex) publish no focused AX element. Do not synthesize ⌘C merely
-            // because the general palette opened: wait until the user explicitly chooses an AI
-            // action, return focus to the source, then use the same brokered fallback as the
-            // dedicated AI hotkey. Polling the actual frontmost pid is load-bearing — posting
-            // before activation completes would copy from DevType's own search field.
+            // (including Codex, terminals, and JetBrains IDEs) publish no focused AX element or
+            // omit selection attributes. Do not synthesize ⌘C merely because the general palette
+            // opened: wait until the user explicitly chooses an AI action, return focus to the
+            // source, then use the same brokered fallback as the dedicated AI hotkey. Polling the
+            // actual frontmost pid is load-bearing — posting before activation completes would
+            // copy from DevType's own search field.
             guard let sourceApp else {
-                presentPaletteSelectionFailure(.noFocusedElement, sourceApp: nil)
+                presentPaletteSelectionFailure(
+                    selection.failure ?? .noFocusedElement,
+                    sourceApp: nil
+                )
                 return
             }
             sourceApp.activate()
@@ -457,10 +461,11 @@ extension AppDelegate {
             sourceApp?.activate()
             speakAdmittedSelection(resolved)
 
-        case .failure(.noFocusedElement):
+        case .failure(.noFocusedElement), .failure(.selectionAttributeUnsupported):
             guard let sourceApp else {
+                let failure = selection.failure ?? .noFocusedElement
                 speakSelectionToastPresenter(
-                    SelectionReader.Failure.noFocusedElement.message(loc: loc),
+                    failure.message(loc: loc),
                     "exclamationmark.triangle.fill"
                 )
                 return

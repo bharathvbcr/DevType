@@ -2257,6 +2257,35 @@ public final class PasteboardBroker {
             return .postFailed
         }
 
+        var observedPostCopyCount: Int?
+        defer {
+            let currentCount = pasteboard.changeCount
+            if currentCount != baseline {
+                let expectedCount = observedPostCopyCount ?? currentCount
+                if Self.shouldRestoreAfterCopyCapture(
+                    changeCountNow: currentCount,
+                    changeCountAfterCopy: expectedCount
+                ) {
+                    if let snapshot, !snapshot.isEmpty {
+                        writeCopyCaptureRestore(
+                            snapshot,
+                            to: pasteboard,
+                            ownedChangeCount: expectedCount,
+                            attempt: 0
+                        )
+                    } else {
+                        // An empty snapshot restores to an empty board: leaving the captured selection up
+                        // would hand it to every clipboard manager watching the board.
+                        _ = pasteboard.clearContents()
+                    }
+                } else {
+                    DevTypeLog.inject.notice(
+                        "[Inject] copy-capture restore abandoned — another owner wrote the pasteboard during capture"
+                    )
+                }
+            }
+        }
+
         let deadline = now() + timeout
         for _ in 0..<maximumPolls {
             if let failure = boundaryFailure() { return failure }
@@ -2270,11 +2299,12 @@ public final class PasteboardBroker {
         }
 
         let afterCopy = pasteboard.changeCount
+        observedPostCopyCount = afterCopy
 
         // One extra poll interval: apps that declare types first and provide data second bump
         // `changeCount` before the string is actually there.
         usleep(pollMicroseconds)
-        let capture = Self.readObservedCopy(
+        return Self.readObservedCopy(
             expectedChangeCount: afterCopy,
             currentChangeCount: { pasteboard.changeCount },
             boundaryFailure: boundaryFailure,
@@ -2289,33 +2319,6 @@ public final class PasteboardBroker {
             },
             readString: { pasteboard.string(forType: .string) }
         )
-        switch capture {
-        case .captured, .noStringOnBoard, .concealedPayload: break
-        default: return capture
-        }
-
-        if Self.shouldRestoreAfterCopyCapture(
-            changeCountNow: pasteboard.changeCount,
-            changeCountAfterCopy: afterCopy
-        ) {
-            let postClearChangeCount = pasteboard.clearContents()
-            if let snapshot, !snapshot.isEmpty {
-                writeCopyCaptureRestore(
-                    snapshot,
-                    to: pasteboard,
-                    ownedChangeCount: postClearChangeCount,
-                    attempt: 0
-                )
-            }
-            // An empty snapshot restores to an empty board: leaving the captured selection up
-            // would hand it to every clipboard manager watching the board.
-        } else {
-            DevTypeLog.inject.notice(
-                "[Inject] copy-capture restore abandoned — another owner wrote the pasteboard during capture"
-            )
-        }
-
-        return capture
     }
 
     /// Pure check: true when `org.nspasteboard.ConcealedType` appears either in top-level board

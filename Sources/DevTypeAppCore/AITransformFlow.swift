@@ -543,11 +543,12 @@ enum AITransformFlow {
                 switch outcome {
                 case .selection(let resolved):
                     execute(resolved, sourceApp)
-                case .failure(.noFocusedElement):
+                case .failure(.noFocusedElement), .failure(.selectionAttributeUnsupported):
                     guard let sourceApp else {
+                        let failure = outcome.failure ?? .noFocusedElement
                         softAlert(
-                            title: SelectionReader.Failure.noFocusedElement.title(loc: loc),
-                            message: SelectionReader.Failure.noFocusedElement.message(loc: loc),
+                            title: failure.title(loc: loc),
+                            message: failure.message(loc: loc),
                             loc: loc
                         )
                         return
