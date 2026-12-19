@@ -131,6 +131,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
     let tonePopup = DevTypeTheme.makePopUpButton()
     private(set) var retranscribeButton: CapsuleButton?
     private let retranscribeSpinner = NSProgressIndicator()
+    private var retranscribeFlowRow: AdaptiveFlowRow?
     private let retranscribeStatusLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2,
@@ -146,6 +147,10 @@ final class DictationHistoryWindowController: AccessibleWindowController,
     private(set) var deleteSessionButton: CapsuleButton?
     private(set) var copyButton: CapsuleButton?
     private(set) var insertButton: CapsuleButton?
+    private var footerButtonBar: AdaptiveButtonBar?
+
+    var retranscribeFlowRowForTesting: AdaptiveFlowRow? { retranscribeFlowRow }
+    var footerButtonBarForTesting: AdaptiveButtonBar? { footerButtonBar }
 
     override var keyViewLoopSections: [[NSView]] {
         [
@@ -485,16 +490,17 @@ final class DictationHistoryWindowController: AccessibleWindowController,
         retranscribeSpinner.translatesAutoresizingMaskIntoConstraints = false
         retranscribeSpinner.setAccessibilityLabel(loc.s("voice.history.retranscribe.spinner.ax"))
 
-        let retranscribeRow = NSStackView(views: [
-            enginePopup,
-            tonePopup,
-            retranscribeBtn,
-            retranscribeSpinner
-        ])
-        retranscribeRow.orientation = .horizontal
-        retranscribeRow.alignment = .centerY
-        retranscribeRow.spacing = 8
-        retranscribeRow.translatesAutoresizingMaskIntoConstraints = false
+        let retranscribeRow = AdaptiveFlowRow(
+            views: [
+                enginePopup,
+                tonePopup,
+                retranscribeBtn,
+                retranscribeSpinner
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        retranscribeFlowRow = retranscribeRow
 
         retranscribeStatusLabel.translatesAutoresizingMaskIntoConstraints = false
         retranscribeStatusLabel.isHidden = true
@@ -556,10 +562,6 @@ final class DictationHistoryWindowController: AccessibleWindowController,
         deleteSessionBtn.controlSize = .small
         self.deleteSessionButton = deleteSessionBtn
 
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-
         let copyBtn = CapsuleButton(
             title: loc.s("common.copy"),
             symbol: "doc.on.doc",
@@ -580,17 +582,14 @@ final class DictationHistoryWindowController: AccessibleWindowController,
         insertBtn.controlSize = .small
         self.insertButton = insertBtn
 
-        let footerStack = NSStackView(views: [
-            deleteAudioBtn,
-            deleteSessionBtn,
-            spacer,
-            copyBtn,
-            insertBtn
-        ])
-        footerStack.orientation = .horizontal
-        footerStack.alignment = .centerY
-        footerStack.spacing = 8
-        footerStack.translatesAutoresizingMaskIntoConstraints = false
+        let footerBar = AdaptiveButtonBar(
+            leadingButtons: [deleteAudioBtn, deleteSessionBtn],
+            trailingButtons: [copyBtn, insertBtn],
+            horizontalSpacing: 8,
+            groupSpacing: 12,
+            rowSpacing: 8
+        )
+        footerButtonBar = footerBar
 
         detailContainer.addSubview(headerTopRow)
         detailContainer.addSubview(detailMetaLabel)
@@ -598,7 +597,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
         detailContainer.addSubview(retranscribeRow)
         detailContainer.addSubview(retranscribeStatusLabel)
         detailContainer.addSubview(transcriptScroll)
-        detailContainer.addSubview(footerStack)
+        detailContainer.addSubview(footerBar)
 
         NSLayoutConstraint.activate([
             headerTopRow.topAnchor.constraint(equalTo: detailContainer.topAnchor, constant: 14),
@@ -615,7 +614,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
 
             retranscribeRow.topAnchor.constraint(equalTo: playbackBar.bottomAnchor, constant: 10),
             retranscribeRow.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: 18),
-            retranscribeRow.trailingAnchor.constraint(lessThanOrEqualTo: detailContainer.trailingAnchor, constant: -18),
+            retranscribeRow.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor, constant: -18),
 
             retranscribeStatusLabel.topAnchor.constraint(equalTo: retranscribeRow.bottomAnchor, constant: 6),
             retranscribeStatusLabel.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: 18),
@@ -624,11 +623,11 @@ final class DictationHistoryWindowController: AccessibleWindowController,
             transcriptScroll.topAnchor.constraint(equalTo: retranscribeStatusLabel.bottomAnchor, constant: 8),
             transcriptScroll.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: 18),
             transcriptScroll.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor, constant: -18),
-            transcriptScroll.bottomAnchor.constraint(equalTo: footerStack.topAnchor, constant: -14),
+            transcriptScroll.bottomAnchor.constraint(equalTo: footerBar.topAnchor, constant: -14),
 
-            footerStack.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: 18),
-            footerStack.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor, constant: -18),
-            footerStack.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor, constant: -16)
+            footerBar.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: 18),
+            footerBar.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor, constant: -18),
+            footerBar.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor, constant: -16)
         ])
 
         pane.addSubview(detailContainer)

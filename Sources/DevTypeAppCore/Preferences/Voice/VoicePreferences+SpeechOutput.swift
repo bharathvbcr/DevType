@@ -192,15 +192,12 @@ extension VoicePreferencesViewController {
         switchAllMacsButton.setAccessibilityLabel(loc.s("prefs.voice.speech.unavailable.switchAllMacs"))
         voiceSpeechSwitchAllMacsDefaultButton = switchAllMacsButton
 
-        let trailingSpacer = NSView()
-        trailingSpacer.translatesAutoresizingMaskIntoConstraints = false
-        trailingSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let buttonRow = NSStackView(views: [useLocalDefaultButton, switchAllMacsButton, trailingSpacer])
-        buttonRow.orientation = .horizontal
-        buttonRow.alignment = .centerY
-        buttonRow.spacing = 8
-        buttonRow.translatesAutoresizingMaskIntoConstraints = false
+        let buttonRow = AdaptiveButtonBar(
+            buttons: [useLocalDefaultButton, switchAllMacsButton],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        voiceSpeechUnavailableButtonBar = buttonRow
 
         voiceSpeechUnavailableContainer.orientation = .vertical
         voiceSpeechUnavailableContainer.alignment = .leading
@@ -209,6 +206,10 @@ extension VoicePreferencesViewController {
         for subview in [voiceSpeechUnavailableLabel, buttonRow] {
             voiceSpeechUnavailableContainer.addArrangedSubview(subview)
         }
+        NSLayoutConstraint.activate([
+            voiceSpeechUnavailableLabel.widthAnchor.constraint(equalTo: voiceSpeechUnavailableContainer.widthAnchor),
+            buttonRow.widthAnchor.constraint(equalTo: voiceSpeechUnavailableContainer.widthAnchor)
+        ])
         voiceSpeechUnavailableContainer.isHidden = true
         return voiceSpeechUnavailableContainer
     }
@@ -437,6 +438,7 @@ extension VoicePreferencesViewController {
             voiceSpeechUnavailableLabel.stringValue = loc.s("prefs.voice.speech.unavailable.notice", missingName)
             voiceSpeechUnavailableLabel.toolTip = missingSyncedVoiceIdentifier
             voiceSpeechUnavailableContainer.isHidden = false
+            voiceSpeechUnavailableButtonBar?.invalidateLayout()
             voiceSpeechLocalOverrideContainer.isHidden = true
         } else if localOverride != nil {
             voiceSpeechUnavailableContainer.isHidden = true
