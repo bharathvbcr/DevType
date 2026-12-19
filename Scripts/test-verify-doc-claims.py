@@ -668,6 +668,64 @@ class DocClaimsTests(unittest.TestCase):
             bad_full_paired,
         )
 
+    def test_paired_blocking_pr_accepts_advisory_markdown_job_only_when_documented(self):
+        self.emit_fixture("v1.2.0")
+        markdown_job = (
+            "  benchmark-markdown:\n"
+            "    runs-on: macos-26\n"
+            "{coe}"
+            "    if: >-\n"
+            "      github.event_name == 'pull_request' ||\n"
+            "      github.event_name == 'workflow_call' ||\n"
+            "      (github.event_name == 'push' && github.ref == 'refs/heads/main')\n"
+            "    steps:\n"
+            "      - run: >-\n"
+            "          python3 ./Scripts/run-benchmark-gate.py\n"
+            "          --tier markdown\n"
+            "          --baseline docs/benchmarks/hosted-macos-26-baseline.json\n"
+        )
+        markdown_bullet = (
+            "- **Markdown & Mermaid gate (advisory, every `pull_request`)**: "
+            "`benchmark-markdown` keeps `continue-on-error: true`.\n"
+        )
+
+        def write(*, coe: bool, documented_advisory: bool) -> list[str]:
+            self._write_benchmark_parity_fixture(
+                paired_pr_readme=True,
+                pr_uses_compare_base=True,
+                full_continue_on_error=True,
+            )
+            readme_path = self.repo / "docs/benchmarks/README.md"
+            if documented_advisory:
+                readme_path.write_text(
+                    readme_path.read_text(encoding="utf-8") + markdown_bullet, encoding="utf-8"
+                )
+            ci_path = self.repo / ".github/workflows/ci.yml"
+            ci_path.write_text(
+                ci_path.read_text(encoding="utf-8")
+                + markdown_job.format(coe="    continue-on-error: true\n" if coe else ""),
+                encoding="utf-8",
+            )
+            return VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+
+        self.assertEqual(write(coe=True, documented_advisory=True), [])
+
+        undocumented = write(coe=True, documented_advisory=False)
+        self.assertTrue(
+            any("'benchmark-markdown' sets continue-on-error: true" in e for e in undocumented),
+            undocumented,
+        )
+
+        missing_coe = write(coe=False, documented_advisory=True)
+        self.assertTrue(
+            any(
+                "'benchmark-markdown' lacks continue-on-error: true" in e
+                and "advisory Markdown gate" in e
+                for e in missing_coe
+            ),
+            missing_coe,
+        )
+
     def test_full_blocking_benchmark_requires_full_calibration_provenance_and_zero_provisional_rows(self):
         self.emit_fixture("v1.2.0")
 

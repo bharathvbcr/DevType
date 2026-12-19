@@ -729,6 +729,13 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
     )
     pr_is_blocking = claims_blocking
     full_is_blocking = claims_blocking and not full_is_advisory
+    markdown_is_advisory = bool(
+        re.search(
+            r"Markdown\s*(?:&|and)\s*Mermaid\s+gate\s*\(\s*advisory\b",
+            readme_text,
+            re.IGNORECASE,
+        )
+    )
     claims_paired_pr = bool(
         re.search(
             r"--compare-base-ref|\bpaired\s+base-(?:vs|versus)-head\b",
@@ -786,8 +793,27 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
         gates_on_label = "labels" in if_cond or "run-benchmarks" in if_cond
         is_full_job = "refs/heads/main" in if_cond and "workflow_call" in if_cond
         uses_paired_base = "--compare-base-ref" in body
+        is_markdown_job = bool(re.search(r"--tier[\s=]+markdown\b", body))
 
-        if is_pr_job and not gates_on_label:
+        if is_markdown_job:
+            # The Markdown tier has its own documented status, independent of the paired
+            # PR gate and the full main/release gate.
+            if uses_paired_base:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' must not pass --compare-base-ref "
+                    f"on the Markdown benchmark tier"
+                )
+            if markdown_is_advisory and not has_header_coe:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' lacks continue-on-error: true, "
+                    f"contradicting the advisory Markdown gate documented in {BENCHMARK_README_REL}"
+                )
+            elif not markdown_is_advisory and has_coe:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' sets continue-on-error: true, "
+                    f"contradicting blocking enforcement in {BENCHMARK_README_REL}"
+                )
+        elif is_pr_job and not gates_on_label:
             has_unlabeled_pr_job = True
             if has_coe:
                 errors.append(
