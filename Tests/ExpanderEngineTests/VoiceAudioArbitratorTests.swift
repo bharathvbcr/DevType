@@ -1388,6 +1388,50 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         await arbitrator.releaseCaptureLease(nextCapture)
     }
 
+    func testRequestCancelledOnceItIsDueNextWakesTheRequestBehindIt() async throws {
+        VoicePreferences.isVoiceTracingEnabled = true
+        let timeline = EventTimeline()
+        let recorder = try makeDiagnosticsRecorder()
+        let preemptGate = AsyncGate()
+        let (arbitrator, player) = makeOrderingArbitrator(timeline: timeline, recorder: recorder)
+
+        // The speech owner's preempt handler blocks, so the capture request stays inside preemption.
+        let speechLease = try await arbitrator.acquireOutputLease(
+            for: SessionGeneration(rawValue: 1),
+            onPreempt: { await preemptGate.enterAndWait() }
+        )
+        let captureTask = Task {
+            try await arbitrator.acquireCaptureLease(for: SessionGeneration(rawValue: 2), playStartCue: false)
+        }
+        try await bounded("capture preempting speech") { await preemptGate.waitUntilEntered() }
+
+        // The owner releases on its own: the channel is idle and the queued capture is due next, but it
+        // is still inside the preempt handler. A cue asking now must queue behind it.
+        await arbitrator.releaseOutputLease(speechLease)
+        let cueTask = Task {
+            await arbitrator.playCue(.finish)
+        }
+        try await waitUntilQueued("requester=cue.finish", in: recorder)
+
+        // The capture comes back to an idle channel it is due to take, sees it was cancelled, and
+        // gives up its place. Nothing else will make the channel idle again, so unless giving up its
+        // place wakes the cue, the cue waits forever.
+        captureTask.cancel()
+        await preemptGate.open()
+        do {
+            _ = try await bounded("cancelled capture") { try await captureTask.value }
+            XCTFail("A capture request cancelled before it took the channel must throw CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        }
+        try await bounded("cue behind the withdrawn capture", context: { "timeline=\(timeline.events)" }) {
+            await cueTask.value
+        }
+        XCTAssertEqual(player.cues, [.finish])
+        let captureActive = await arbitrator.isCaptureLeaseActive
+        XCTAssertFalse(captureActive)
+    }
+
     func testStandaloneRequestAudioOutputAndPlayCueDeferDuringCaptureAndExecuteAfterRelease() async throws {
         let timeline = EventTimeline()
         let standaloneGate = AsyncGate()
