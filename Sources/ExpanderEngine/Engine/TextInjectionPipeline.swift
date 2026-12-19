@@ -747,17 +747,22 @@ public final class TextInjectionPipeline {
     /// Pure policy: may the next text segment of a multi-segment expansion be delivered into the
     /// element focused after a key that can move focus (Tab, Shift-Tab, Return, Escape)?
     ///
-    /// It must exist, must not be a secure (password) field, and must be an editable text element:
-    /// AX says a text attribute is settable, or — when AX cannot answer at all — its role is a
-    /// text-entry role. Anything else (a button, a checkbox, a web area, nothing) ends the run
-    /// instead of falling through to ⌘V on a control that is not a text field.
+    /// Must never deliver when Secure Input is active or the element is a secure (password) field.
+    /// When an element is present, it must be an editable text element (AX says a text attribute is
+    /// settable, or — when AX cannot answer — its role is a text-entry role). When no element is
+    /// exposed (`elementPresent == false`), delivery is permitted only in an AX-opaque host whose
+    /// frontmost process and continuation guards still pass (`allowOpaqueNilElement`).
     static func multiSegmentTextTargetAllowed(
         elementPresent: Bool,
         role: String?,
         isSecure: Bool,
-        acceptsTextMutation: Bool?
+        acceptsTextMutation: Bool?,
+        allowOpaqueNilElement: Bool = false
     ) -> Bool {
-        guard elementPresent, !isSecure else { return false }
+        guard !isSecure else { return false }
+        if !elementPresent {
+            return allowOpaqueNilElement
+        }
         if let role, AXContextChecker.secureFieldRoles.contains(role) { return false }
         switch acceptsTextMutation {
         case .some(let settable):
@@ -2939,6 +2944,10 @@ public final class TextInjectionPipeline {
         }
         let resolvedBackend = policyStore.resolvedPolicy(for: context.frontBundleID).backend
         let frontBundle = context.frontBundleID ?? ""
+        let isAXOpaqueHost = context.focusedElement == nil
+            || AXWriteCapabilityStore.shared.shouldSkipAXSelectedText(bundleID: frontBundle)
+            || InjectTiming.postPasteHostClass(for: context.frontBundleID) != .generic
+        _ = shellLike
 
         let startSegments = {
             var clipboardSession: PasteboardBroker.ClipboardSession?
@@ -2984,7 +2993,11 @@ public final class TextInjectionPipeline {
 
             /// Moves on after text segment `index`. A confirmed segment, or one with no key after
             /// it, moves on at once; an unconfirmed one reaches a key only with the coordinator's leave.
-            func advance(afterText index: Int, confirmed: Bool) {
+            func advance(
+                afterText index: Int,
+                confirmed: Bool,
+                unverifiedReason: PasteboardBroker.UnverifiedPasteReason = .axUnreadable
+            ) {
                 let next = index + 1
                 if !confirmed { anyUnverified = true }
                 guard !confirmed, next < segments.count, case .key = segments[next].kind else {
@@ -2993,6 +3006,7 @@ public final class TextInjectionPipeline {
                 }
                 self.postPasteCoordinator.continueAfterUnverifiedSegment(
                     bundleID: context.frontBundleID,
+                    unverifiedReason: unverifiedReason,
                     canContinue: segmentContinue,
                     proceed: { runSegment(at: next) },
                     stop: {
@@ -3048,11 +3062,14 @@ public final class TextInjectionPipeline {
                     let liveElement = self.environment.focusedElement()
                     let liveRole = liveElement.flatMap { self.environment.focusedRole($0) }
                     if focusMayHaveMoved {
+                        let secureInputNow = self.environment.secureInputActive()
+                        let elementSecure = liveElement.map { self.environment.focusedElementSecure($0) } ?? false
                         let allowed = Self.multiSegmentTextTargetAllowed(
                             elementPresent: liveElement != nil,
                             role: liveRole,
-                            isSecure: liveElement.map { self.environment.focusedElementSecure($0) } ?? true,
-                            acceptsTextMutation: liveElement.flatMap { self.environment.acceptsTextMutation($0) }
+                            isSecure: secureInputNow || elementSecure,
+                            acceptsTextMutation: liveElement.flatMap { self.environment.acceptsTextMutation($0) },
+                            allowOpaqueNilElement: isAXOpaqueHost && segmentContinue()
                         )
                         guard allowed else {
                             conclude(outcome: .failedSilent, path: "multiSegmentAbandoned", abandoned: true)
@@ -3061,6 +3078,7 @@ public final class TextInjectionPipeline {
                         focusMayHaveMoved = false
                     }
                     let liveFocus = FocusedElementSource.resolved(liveElement)
+                    let segShellLike = self.environment.isFrontmostShellLikeContext(focus: liveFocus)
                     let segIsRich = !segRich.isEmpty
                     let segPreferHID = segIsRich || resolvedBackend != .auto
                         || AXWriteCapabilityStore.shared.shouldSkipAXSelectedText(bundleID: frontBundle, role: liveRole)
@@ -3068,7 +3086,7 @@ public final class TextInjectionPipeline {
                     let afterEraseAction = InjectionPlanner.insertAfterErase(
                         bundleID: context.frontBundleID,
                         text: segText,
-                        shellLike: shellLike,
+                        shellLike: segShellLike,
                         isRichPaste: segIsRich,
                         policy: resolvedBackend
                     )
@@ -3078,7 +3096,7 @@ public final class TextInjectionPipeline {
                         let posted = self.hid.postUnicodeInsert(events, shouldContinue: segmentContinue)
                         if posted == events.count, posted > 0 {
                             // A Unicode post is never read back: unconfirmed.
-                            advance(afterText: index, confirmed: false)
+                            advance(afterText: index, confirmed: false, unverifiedReason: .axUnreadable)
                             return
                         }
                         if posted > 0 {
@@ -3087,7 +3105,7 @@ public final class TextInjectionPipeline {
                         }
                     }
 
-                    if InjectionPlanner.mayWriteViaAX(shellLike: shellLike, preferHID: segPreferHID),
+                    if InjectionPlanner.mayWriteViaAX(shellLike: segShellLike, preferHID: segPreferHID),
                        self.ax.attemptAXDirectInjection(
                            text: segText,
                            bundleID: context.frontBundleID,
@@ -3107,7 +3125,7 @@ public final class TextInjectionPipeline {
                     }
 
                     let baseline = self.verifier.captureFocusedTextObservation(focus: liveFocus)
-                    self.clipboard.pasteViaClipboard(
+                    self.clipboard.pasteViaClipboardDetailed(
                         text: segText,
                         expectedText: segText,
                         baseline: baseline,
@@ -3118,12 +3136,16 @@ public final class TextInjectionPipeline {
                         additionalRepresentations: segRich,
                         clipboardSession: session,
                         shouldContinue: segmentContinue
-                    ) { result in
-                        switch result {
+                    ) { report in
+                        switch report.result {
                         case .delivered:
                             advance(afterText: index, confirmed: true)
                         case .unavailable:
-                            advance(afterText: index, confirmed: false)
+                            advance(
+                                afterText: index,
+                                confirmed: false,
+                                unverifiedReason: report.unverifiedReason ?? .axUnreadable
+                            )
                         case .notPosted, .failed:
                             conclude(outcome: .failedSilent, path: "multiSegmentPasteFailed", abandoned: true)
                         }

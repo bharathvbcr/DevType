@@ -196,17 +196,28 @@ public final class PasteboardBroker {
     }
 
     /// One outer clipboard save/restore session spanning multiple sequential text segments.
-    /// Captures the user's clipboard once before the first segment and restores it once when
+    /// Captures the user's clipboard once before the first segment, tracks the latest residency
+    /// deadline across all published segments, and restores the user's clipboard once when
     /// `endClipboardSession` runs after the final segment (or on cancellation).
     final class ClipboardSession {
+        private let lock = NSLock()
         fileprivate let userSnapshot: PasteboardSnapshot?
         fileprivate var lastTicket: ClipboardTicket?
         fileprivate var lastResidency: PayloadResidency?
         fileprivate var lastResult: PasteDeliveryResult = .notPosted
+        fileprivate var latestResidencyDeadline: TimeInterval?
+        fileprivate var pendingUnverifiedDeadline: TimeInterval?
         fileprivate var isEnded = false
 
         fileprivate init(userSnapshot: PasteboardSnapshot?) {
             self.userSnapshot = userSnapshot
+        }
+
+        /// The latest unverified residency deadline recorded across all segments in this session.
+        var currentLatestResidencyDeadline: TimeInterval? {
+            lock.lock()
+            defer { lock.unlock() }
+            return latestResidencyDeadline
         }
 
         fileprivate func record(
@@ -214,10 +225,44 @@ public final class PasteboardBroker {
             result: PasteDeliveryResult,
             residency: PayloadResidency?
         ) {
+            lock.lock()
+            defer { lock.unlock() }
             guard !isEnded else { return }
             lastTicket = ticket
             lastResult = result
             lastResidency = residency
+            if let residency, result != .delivered, result != .notPosted {
+                let holdDeadline = residency.postedAt + residency.unverifiedHold
+                if let existing = latestResidencyDeadline {
+                    latestResidencyDeadline = max(existing, holdDeadline)
+                } else {
+                    latestResidencyDeadline = holdDeadline
+                }
+                pendingUnverifiedDeadline = residency.postedAt
+                    + min(residency.unverifiedHold, InjectTiming.unverifiedPayloadResidencyCeiling)
+            } else {
+                pendingUnverifiedDeadline = nil
+            }
+        }
+
+        fileprivate func publicationGateSnapshot() -> (ticket: ClipboardTicket?, deadline: TimeInterval?) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (lastTicket, pendingUnverifiedDeadline)
+        }
+
+        fileprivate func markEnded() -> (
+            ticket: ClipboardTicket,
+            result: PasteDeliveryResult,
+            residency: PayloadResidency?,
+            latestDeadline: TimeInterval?
+        )? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !isEnded else { return nil }
+            isEnded = true
+            guard let ticket = lastTicket else { return nil }
+            return (ticket, lastResult, lastResidency, latestResidencyDeadline)
         }
     }
 
@@ -1174,21 +1219,18 @@ public final class PasteboardBroker {
     }
 
     /// Ends an outer clipboard session, restoring the user's original clipboard once after the
-    /// final segment completes (or immediately if no clipboard segment ever published).
+    /// latest residency deadline across all published segments expires (or immediately if no
+    /// clipboard segment ever published).
     func endClipboardSession(_ session: ClipboardSession, completion: (() -> Void)? = nil) {
-        guard !session.isEnded else {
-            completion?()
-            return
-        }
-        session.isEnded = true
-        guard let ticket = session.lastTicket else {
+        guard let state = session.markEnded() else {
             completion?()
             return
         }
         releaseOwnership(
-            ticket,
-            result: session.lastResult,
-            residency: session.lastResidency,
+            state.ticket,
+            result: state.result,
+            residency: state.residency,
+            notBefore: state.latestDeadline,
             onReleased: completion
         )
     }
@@ -1325,7 +1367,7 @@ public final class PasteboardBroker {
         // Every refusal above comes first, and is made again after any wait: a refused paste must
         // not sit behind another payload's residency, and a paste that waits is judged at the
         // moment it publishes, not at the moment it asked.
-        if deferForPublicationGate(publicationGate, {
+        if deferForPublicationGate(publicationGate, clipboardSession: clipboardSession, {
             self.pasteViaClipboardDetailed(
                 text: text, expectedText: expectedText, baseline: baseline, focus: focus,
                 bundleID: bundleID, focusedRole: focusedRole,
@@ -1922,16 +1964,38 @@ public final class PasteboardBroker {
     /// After the paste's refusals and before it publishes: when the gate says a previous payload
     /// is still inside its residency, `retry` runs once that is over instead (so every check it
     /// makes — target, focus, Secure Input — is made again at the moment of publication) and this
-    /// returns `true`. Only `.wait` waits.
+    /// returns `true`. `.wait` waits on any active broker lease; `.supersedesOwnPayload` waits
+    /// only when pacing behind an earlier unverified segment inside the same `ClipboardSession`.
     private func deferForPublicationGate(
         _ policy: PublicationGate,
+        clipboardSession: ClipboardSession? = nil,
         _ retry: @escaping () -> Void
     ) -> Bool {
-        guard policy == .wait else { return false }
-        let gate = publicationGateRemaining()
+        let gate: TimeInterval
+        switch policy {
+        case .wait:
+            gate = publicationGateRemaining()
+        case .supersedesOwnPayload:
+            gate = sessionPublicationGateWait(clipboardSession: clipboardSession)
+        case .waivedBeforeErase:
+            return false
+        }
         guard gate > 0 else { return false }
         DispatchQueue.main.asyncAfter(deadline: .now() + gate, execute: retry)
         return true
+    }
+
+    private func sessionPublicationGateWait(clipboardSession: ClipboardSession?) -> TimeInterval {
+        guard let clipboardSession else { return 0 }
+        let snapshot = clipboardSession.publicationGateSnapshot()
+        let boardStillOurs = snapshot.ticket.map {
+            $0.targetChangeCount == environment.pasteboard().changeCount
+        } ?? false
+        return Self.publicationGateWait(
+            boardStillOurs: boardStillOurs,
+            leaseDeadline: snapshot.deadline,
+            now: now()
+        )
     }
 
     /// When a payload whose caller keeps judging the field after the hold's answer may leave the
