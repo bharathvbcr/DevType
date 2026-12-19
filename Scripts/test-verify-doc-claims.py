@@ -377,6 +377,7 @@ class DocClaimsTests(unittest.TestCase):
                 "SelectionMonitorBenchmarkTests",
                 "SnippetStoreAsyncMutationTests",
                 "TriggerConflictTests",
+                "VoiceDictationFinishBenchmarkTests",
                 "VoiceStreamingBenchmarkTests",
             },
         )
@@ -543,6 +544,31 @@ class DocClaimsTests(unittest.TestCase):
         self._write_benchmark_parity_fixture(unmeasured_provenance=True)
         prov_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
         self.assertTrue(any("unmeasured/debug provenance" in e for e in prov_errors), prov_errors)
+
+    def test_dictation_latency_coverage_reflects_voice_finish_metrics(self):
+        without_voice = EMIT.build_measurement_coverage(
+            {"audit.p3_matcher_20k": {"measuredMs": 1.2}}
+        )
+        self.assertFalse(without_voice["dictationLatency"]["measured"])
+        self.assertIsNone(without_voice["dictationLatency"]["source"])
+        self.assertIn("live microphone capture", without_voice["dictationLatency"]["notes"].lower())
+        self.assertIn("cloud asr network", without_voice["dictationLatency"]["notes"].lower())
+
+        with_voice = EMIT.build_measurement_coverage(
+            {
+                "audit.p3_matcher_20k": {"measuredMs": 1.2},
+                "voice_finish.stop_to_insert_pipeline": {"measuredMs": 4.5},
+            }
+        )
+        self.assertTrue(with_voice["dictationLatency"]["measured"])
+        self.assertEqual(with_voice["dictationLatency"]["source"], "Scripts/run-benchmarks.sh")
+        self.assertIn("headless stop-to-insert", with_voice["dictationLatency"]["notes"].lower())
+        self.assertIn("live microphone capture", with_voice["dictationLatency"]["notes"].lower())
+        self.assertIn("cloud asr network", with_voice["dictationLatency"]["notes"].lower())
+
+        retired_ids = {rule["id"] for rule in EMIT.CANONICAL_RETIRED_CLAIM_PATTERNS}
+        self.assertIn("unmeasured-zero-latency", retired_ids)
+        self.assertIn("unmeasured-realtime-dictation", retired_ids)
 
     def test_live_repository_passes_verification(self):
         self.assertEqual(VERIFY.verify_repo(ROOT), [])

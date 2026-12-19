@@ -394,7 +394,7 @@ class PublicationTests(unittest.TestCase):
                         "source": "Scripts/run-benchmarks.sh",
                         "provenance": {
                             "gitSha": "0" * 40,
-                            "executedTests": 11,
+                            "executedTests": 12,
                             "suites": [
                                 "AuditBenchmarkTests",
                                 "ExpansionHotPathBenchmarkTests",
@@ -406,6 +406,7 @@ class PublicationTests(unittest.TestCase):
                                 "SelectionMonitorBenchmarkTests",
                                 "SnippetStoreAsyncMutationTests",
                                 "TriggerConflictTests",
+                                "VoiceDictationFinishBenchmarkTests",
                                 "VoiceStreamingBenchmarkTests",
                             ],
                             "reportSha256": "1" * 64,
@@ -431,6 +432,7 @@ class PublicationTests(unittest.TestCase):
                                 "SelectionMonitorBenchmarkTests",
                                 "SnippetStoreAsyncMutationTests",
                                 "TriggerConflictTests",
+                                "VoiceDictationFinishBenchmarkTests",
                                 "VoiceStreamingBenchmarkTests",
                             )
                         },
