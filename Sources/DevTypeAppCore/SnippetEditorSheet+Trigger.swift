@@ -38,6 +38,29 @@ extension SnippetEditorController {
         aliasChips.map(\.title)
     }
 
+    /// Trimmed uncommitted alias text currently typed in `newAliasField`.
+    var pendingTriggerAlias: String {
+        newAliasField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Aliases considered during live trigger validation: committed chips plus any
+    /// uncommitted text currently in `newAliasField`.
+    private var triggerAliasesForValidation: [String] {
+        let pending = pendingTriggerAlias
+        guard !pending.isEmpty else { return currentTriggerAliases }
+        return currentTriggerAliases + [pending]
+    }
+
+    /// Whether the current draft allows trigger aliases (neither regex nor parameterized).
+    var allowsTriggerAliasesForCurrentDraft: Bool {
+        let isRegex = regexChip?.isOn ?? false
+        let evaluation = evaluateTriggerAuthoring()
+        return Self.allowsTriggerAliases(
+            isRegexTrigger: isRegex,
+            isParameterizedTrigger: evaluation.isParameterizedTrigger
+        )
+    }
+
     func configureAliasSection() {
         newAliasField.translatesAutoresizingMaskIntoConstraints = false
         newAliasField.placeholderString = loc.s("editor.aliases.add.placeholder")
@@ -45,6 +68,7 @@ extension SnippetEditorController {
         newAliasField.isBordered = false
         newAliasField.drawsBackground = false
         newAliasField.focusRingType = .none
+        newAliasField.delegate = self
         newAliasField.target = self
         newAliasField.action = #selector(newAliasEntered)
         newAliasField.setAccessibilityLabel(loc.s("editor.aliases.add.placeholder"))
@@ -77,13 +101,26 @@ extension SnippetEditorController {
     /// conflicts, duplicates, overlong triggers, or excess aliases immediately surface inline
     /// and block Save until resolved.
     @objc func newAliasEntered() {
-        let raw = newAliasField.stringValue
-        guard addTriggerAlias(raw) else {
+        let trimmed = pendingTriggerAlias
+        guard !trimmed.isEmpty else {
             NSSound.beep()
             announcement(loc.s("ax.announce.editor.aliasRejected"))
             return
         }
         newAliasField.stringValue = ""
+        addTriggerAlias(trimmed)
+    }
+
+    /// Commits non-empty pending text in `newAliasField` into a chip when aliases are allowed.
+    /// Does nothing for whitespace-only input or when the current trigger disallows aliases
+    /// (regex or parameterized triggers).
+    @discardableResult
+    func flushPendingAliasInput() -> Bool {
+        guard allowsTriggerAliasesForCurrentDraft else { return false }
+        let trimmed = pendingTriggerAlias
+        guard !trimmed.isEmpty else { return false }
+        newAliasField.stringValue = ""
+        return addTriggerAlias(trimmed)
     }
 
     @discardableResult
@@ -146,7 +183,7 @@ extension SnippetEditorController {
         let effectiveMode = effectiveDelimiterModeForDraft()
         return SnippetTriggerAuthoringEvaluator.evaluate(
             rawTrigger: triggerField.stringValue,
-            triggerAliases: currentTriggerAliases,
+            triggerAliases: triggerAliasesForValidation,
             isCaseSensitive: caseChip?.isOn ?? false,
             requireWordBoundary: effectiveMode.requiresDelimiter,
             delimiterModeOverride: selectedDelimiterModeOverride,

@@ -157,6 +157,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let title: String
         let trigger: String
         let triggerAliases: [String]
+        let pendingTriggerAlias: String
         let groupID: UUID?
         let body: String
         let enabled: Bool
@@ -170,6 +171,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let aiTransform: String
         let delimiterModeOverride: ExpansionDelimiterMode?
         let tags: [String]
+        let pendingTag: String
         let appScope: SnippetAppScope
         let attachedImagePath: String
         let pickedImageURL: URL?
@@ -1285,8 +1287,21 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     func controlTextDidChange(_ notification: Notification) {
-        guard notification.object as? NSTextField === triggerField else { return }
-        triggerDidChange()
+        guard let field = notification.object as? NSTextField else { return }
+        if field === triggerField {
+            triggerDidChange()
+        } else if field === newAliasField, allowsTriggerAliasesForCurrentDraft {
+            triggerDidChange()
+        }
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard !isSaving, let field = notification.object as? NSTextField else { return }
+        if field === newAliasField {
+            flushPendingAliasInput()
+        } else if field === newTagField {
+            flushPendingTagInput(moveFocusOnRejection: false)
+        }
     }
     // MARK: Actions
 
@@ -1419,6 +1434,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             title: titleField.stringValue,
             trigger: triggerField.stringValue,
             triggerAliases: currentTriggerAliases,
+            pendingTriggerAlias: pendingTriggerAlias,
             groupID: selectedGroupID,
             body: replacementView.string,
             enabled: enabledChip.isOn,
@@ -1435,6 +1451,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
                 kept: keptExistingTags,
                 accepted: acceptance?.tagsToApply ?? []
             ),
+            pendingTag: newTagField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
             appScope: appScope,
             attachedImagePath: attachedImagePath,
             pickedImageURL: pickedImageURL

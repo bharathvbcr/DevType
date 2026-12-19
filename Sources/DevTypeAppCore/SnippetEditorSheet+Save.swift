@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 extension SnippetEditorController {
     @objc func saveTapped() {
         guard !isSaving else { return }
+        flushPendingAliasInput()
+        guard flushPendingTagInput(moveFocusOnRejection: true) else { return }
         let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
         let replacement = replacementView.string
         let aiTransformKind = selectedAITransformKind
