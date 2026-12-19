@@ -404,7 +404,7 @@ final class PermissionRecoveryController: NSViewController {
         let relaunchBtn = CapsuleButton(
             title: loc.s("recovery.relaunch"),
             symbol: "arrow.clockwise",
-            style: .primary,
+            style: .secondary,
             target: self,
             action: #selector(relaunchApp)
         )
@@ -741,7 +741,6 @@ final class PermissionRecoveryController: NSViewController {
             hasAttemptedTapStart: engineState.hasAttemptedTapStart
         )
         let recommendsRelaunch = status.recommendsRelaunchForAX
-        let needsRelaunch = !snapshot.isFullyCapable || recommendsRelaunch
         let identityChanged = ProcessIdentity.shouldReOnboardForIdentityChange(
             currentCDHash: cdHash,
             currentPath: appPath
@@ -754,6 +753,7 @@ final class PermissionRecoveryController: NSViewController {
             currentCDHash: resolvedCDHash,
             isCurrentlyGranted: snapshot.canUseAX
         )
+        let needsRelaunch = recommendsRelaunch || identityChanged || accessibilityReset
 
         let signature = RenderSignature(
             snapshot: snapshot,
@@ -985,25 +985,25 @@ final class PermissionRecoveryController: NSViewController {
                     cdHash: cdHash
                 )
                 guidanceLabel.textColor = DevTypeTheme.statusOrange
-            } else if snapshot.inputMonitoringBlocksEventTap || !snapshot.canUseAX || !snapshot.canPostEvents {
-                // Settings-on / preflight-off is the common stuck state after wrong-copy grants.
-                guidanceLabel.stringValue = permissionCopy.settingsToggleMismatchGuidance(
-                    executablePath: ProcessIdentity.shared.executablePath,
-                    cdHash: cdHash
-                )
-                guidanceLabel.textColor = DevTypeTheme.statusOrange
-                if recommendsRelaunch || !snapshot.isFullyCapable {
+            } else {
+                if recommendsRelaunch {
+                    guidanceLabel.stringValue = permissionCopy.relaunchAfterSettingsGuidance(
+                        missingNames: permissionCopy.missingCapabilityNames(snapshot)
+                    )
+                } else {
+                    guidanceLabel.stringValue = loc.s("recovery.guidance.finishGranting")
+                }
+                guidanceLabel.textColor = DevTypeTheme.textSecondary
+                if !snapshot.isFullyCapable {
                     extended.append(
-                        permissionCopy.relaunchAfterSettingsGuidance(
-                            missingNames: permissionCopy.missingCapabilityNames(snapshot)
+                        permissionCopy.settingsToggleMismatchGuidance(
+                            executablePath: ProcessIdentity.shared.executablePath,
+                            cdHash: cdHash
                         )
                     )
+                    extended.append(permissionCopy.staleLegacyBundleIdGuidance)
+                    extended.append(permissionCopy.staleTCCRecordGuidance)
                 }
-                extended.append(permissionCopy.staleLegacyBundleIdGuidance)
-                extended.append(permissionCopy.staleTCCRecordGuidance)
-            } else {
-                guidanceLabel.stringValue = loc.s("recovery.guidance.finishGranting")
-                guidanceLabel.textColor = DevTypeTheme.textSecondary
             }
         }
 
@@ -1413,6 +1413,10 @@ final class PermissionRecoveryController: NSViewController {
     var relaunchButtonForTesting: CapsuleButton? { relaunchButton }
     var summaryTextForTesting: String { summaryLabel.stringValue }
     var guidanceTextForTesting: String { guidanceLabel.stringValue }
+    var guidanceTextColorForTesting: NSColor? { guidanceLabel.textColor }
+    var extendedGuidanceToggleForTesting: CapsuleButton? { extendedGuidanceToggle }
+    var extendedGuidanceTextForTesting: String { extendedGuidanceLabel.stringValue }
+    var isExtendedGuidanceHiddenForTesting: Bool { extendedGuidanceLabel.isHidden }
     var duplicateWarningTextForTesting: String { duplicateWarningLabel.stringValue }
     var isDuplicateWarningHiddenForTesting: Bool { duplicateWarningLabel.isHidden }
     var settingsFallbackLabelForTesting: NSTextField { settingsFallbackLabel }
