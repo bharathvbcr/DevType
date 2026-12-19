@@ -34,13 +34,15 @@ public protocol OutputRouteChangeObserving: Actor {
 
 /// Centralized half-duplex arbitrator between microphone capture and in-app audio output.
 ///
-/// Enforces three invariants:
+/// Enforces four invariants:
 /// 1. In-app feedback cues and speech synthesis playback never overlap an active microphone tap.
 /// 2. Start cues either complete (with a bounded settling window < 250 ms) before the capture
 ///    lease is granted, or are suppressed when input and output share a slow-start wireless
 ///    transport (for example Bluetooth or AirPlay) to avoid profile flapping.
 /// 3. Real-time system default output hot-swaps are observed through `OutputDeviceInspector`
 ///    and forwarded to active capture sessions and active speech output leases.
+/// 4. Requests that wait for the channel are granted in a fixed order: a queued capture first,
+///    then queued output (speech leases and cues alike) in the order it asked.
 public actor VoiceAudioArbitrator {
     public static let shared = VoiceAudioArbitrator()
 
@@ -128,18 +130,28 @@ public actor VoiceAudioArbitrator {
         }
     }
 
-    private enum WaiterQueue {
+    /// What a queued request wants the channel for. See `nextChannelRequestID` for the grant order.
+    private enum ChannelRequestKind {
         case capture
-        case speechOutput
-        case standalone
+        /// Speech output leases and standalone output (sound cues) alike.
+        case output
+    }
+
+    private struct ChannelRequest {
+        let id: UUID
+        let kind: ChannelRequestKind
     }
 
     private typealias Waiter = (id: UUID, continuation: CheckedContinuation<Bool, Never>)
 
     private var channelState: ChannelState = .idle
-    private var captureWaiters: [Waiter] = []
-    private var speechOutputWaiters: [Waiter] = []
-    private var standaloneWaiters: [Waiter] = []
+    /// Requests waiting for the channel, in arrival order. The idle channel may be taken only by the
+    /// request `nextChannelRequestID` names, so which request is served next never depends on the
+    /// order in which the actor happens to run woken tasks.
+    private var channelRequests: [ChannelRequest] = []
+    /// Suspended tasks: queued channel requests, and `preemptActiveOutput` callers waiting for a
+    /// speech output lease to end. All are resumed whenever the channel goes idle and re-check.
+    private var parkedWaiters: [Waiter] = []
     private var isObservingOutput = false
     private var lastObservedOutputRoute: AudioDeviceRoute?
     private var outputRouteObservers: [UUID: @Sendable (AudioDeviceRoute) async -> Void] = [:]
@@ -230,8 +242,16 @@ public actor VoiceAudioArbitrator {
         onOutputRouteChange: (@Sendable (AudioDeviceRoute) async -> Void)? = nil
     ) async throws -> CaptureLease {
         ensureOutputObservationStarted()
-        try await waitUntilIdleForCapture(requester: "capture", generation: generation)
-        try Task.checkCancellation()
+        try await waitForChannel(
+            kind: .capture,
+            requester: "capture",
+            preemptionNote: { existing in
+                "requester=capture generation=\(generation.rawValue) outputGeneration=\(existing.generation.rawValue)"
+            },
+            leaseWaitNote: {
+                "requester=capture generation=\(generation.rawValue) state=\(channelState.diagnosticLabel) holder=\(currentCaptureGeneration?.rawValue ?? 0) outputActive=\(channelState.isOutputActive)"
+            }
+        )
 
         if playStartCue {
             let inputRoute = readInputRoute()
@@ -329,8 +349,16 @@ public actor VoiceAudioArbitrator {
         onOutputRouteChange: (@Sendable (AudioDeviceRoute) async -> Void)? = nil
     ) async throws -> OutputLease {
         ensureOutputObservationStarted()
-        try await waitUntilIdleForSpeechOutput(requester: "output", generation: generation)
-        try Task.checkCancellation()
+        try await waitForChannel(
+            kind: .output,
+            requester: "output",
+            preemptionNote: { existing in
+                "requester=output generation=\(generation.rawValue) outputGeneration=\(existing.generation.rawValue)"
+            },
+            leaseWaitNote: {
+                "requester=output generation=\(generation.rawValue) state=\(channelState.diagnosticLabel) holder=\(currentCaptureGeneration?.rawValue ?? 0) outputHolder=\(currentOutputGeneration?.rawValue ?? 0)"
+            }
+        )
 
         let lease = OutputLease(generation: generation)
         transition(
@@ -375,23 +403,9 @@ public actor VoiceAudioArbitrator {
                 )
                 continue
             }
-            let waiterID = UUID()
-            let released = await withTaskCancellationHandler {
-                await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                    if Task.isCancelled {
-                        continuation.resume(returning: false)
-                        return
-                    }
-                    guard case .speechOutput(let current, _, _, _) = channelState,
-                          current.id == existing.id else {
-                        continuation.resume(returning: true)
-                        return
-                    }
-                    captureWaiters.append((waiterID, continuation))
-                }
-            } onCancel: {
-                Task { await self.cancelWaiter(id: waiterID) }
-            }
+            // Not a channel request: this only waits for the preempted lease to end, so it takes no
+            // place in the grant order.
+            let released = await park(waiterID: UUID())
             if !released {
                 return
             }
@@ -420,11 +434,17 @@ public actor VoiceAudioArbitrator {
         perform: @Sendable () async -> Void
     ) async {
         do {
-            try await waitUntilIdleForStandalone(requester: label)
+            try await waitForChannel(
+                kind: .output,
+                requester: label,
+                preemptionNote: nil,
+                leaseWaitNote: {
+                    "requester=\(label) state=\(channelState.diagnosticLabel) holder=\(currentCaptureGeneration?.rawValue ?? 0)"
+                }
+            )
         } catch {
             return
         }
-        guard !Task.isCancelled else { return }
 
         let outputID = UUID()
         transition(to: .standaloneOutput(id: outputID))
@@ -622,90 +642,83 @@ public actor VoiceAudioArbitrator {
         }
     }
 
-    private func waitUntilIdleForCapture(
+    /// Waits until the channel can be granted to this request and returns with it granted: the caller
+    /// must take it (`transition`) before its next suspension point. Throws `CancellationError`,
+    /// holding nothing and having given up its place, if the task is cancelled first.
+    ///
+    /// A request that finds the channel busy, or other requests already waiting, joins
+    /// `channelRequests` and keeps that place until it is granted or withdraws. With a
+    /// `preemptionNote`, an unpreempted speech output lease in the way is preempted (dictation and
+    /// newer speech both supersede an utterance); without one, the request waits it out.
+    private func waitForChannel(
+        kind: ChannelRequestKind,
         requester: String,
-        generation: SessionGeneration
+        preemptionNote: ((OutputLease) -> String)?,
+        leaseWaitNote: () -> String
     ) async throws {
-        while !channelState.isIdle {
+        try Task.checkCancellation()
+        if isChannelAvailable(to: nil) {
+            return
+        }
+
+        let request = ChannelRequest(id: UUID(), kind: kind)
+        channelRequests.append(request)
+        var granted = false
+        defer {
+            if !granted {
+                withdrawChannelRequest(request.id)
+            }
+        }
+
+        while !isChannelAvailable(to: request.id) {
             try Task.checkCancellation()
-            if case .speechOutput(let existing, _, _, let preempted) = channelState, !preempted {
-                await preemptOutputLease(
-                    existing,
-                    requester: requester,
-                    note: "requester=\(requester) generation=\(generation.rawValue) outputGeneration=\(existing.generation.rawValue)"
-                )
+            if let preemptionNote,
+               case .speechOutput(let existing, _, _, let preempted) = channelState,
+               !preempted {
+                await preemptOutputLease(existing, requester: requester, note: preemptionNote(existing))
                 continue
             }
-            diagnosticsRecorder.record(
-                "audio.leaseWait",
-                note: "requester=\(requester) generation=\(generation.rawValue) state=\(channelState.diagnosticLabel) holder=\(currentCaptureGeneration?.rawValue ?? 0) outputActive=\(channelState.isOutputActive)"
-            )
-            let granted = await waitUntilIdle(in: .capture)
-            if !granted || Task.isCancelled {
+            diagnosticsRecorder.record("audio.leaseWait", note: leaseWaitNote())
+            let resumed = await park(waiterID: request.id)
+            if !resumed || Task.isCancelled {
                 throw CancellationError()
             }
         }
+        try Task.checkCancellation()
+        channelRequests.removeAll { $0.id == request.id }
+        granted = true
     }
 
-    private func waitUntilIdleForSpeechOutput(
-        requester: String,
-        generation: SessionGeneration
-    ) async throws {
-        while !channelState.isIdle {
-            try Task.checkCancellation()
-            if case .speechOutput(let existing, _, _, let preempted) = channelState, !preempted {
-                await preemptOutputLease(
-                    existing,
-                    requester: requester,
-                    note: "requester=\(requester) generation=\(generation.rawValue) outputGeneration=\(existing.generation.rawValue)"
-                )
-                continue
-            }
-            diagnosticsRecorder.record(
-                "audio.leaseWait",
-                note: "requester=\(requester) generation=\(generation.rawValue) state=\(channelState.diagnosticLabel) holder=\(currentCaptureGeneration?.rawValue ?? 0) outputHolder=\(currentOutputGeneration?.rawValue ?? 0)"
-            )
-            let granted = await waitUntilIdle(in: .speechOutput)
-            if !granted || Task.isCancelled {
-                throw CancellationError()
-            }
+    /// Whether request `id` may take the channel now: the channel is idle and `id` is due next.
+    /// A caller that has not queued passes nil, which succeeds only while nobody is waiting.
+    private func isChannelAvailable(to id: UUID?) -> Bool {
+        channelState.isIdle && nextChannelRequestID == id
+    }
+
+    /// The queued request the idle channel goes to next. A capture goes first, so dictation opens the
+    /// microphone without waiting behind queued speech or cues; output requests go in the order
+    /// they asked, so a later speech lease cannot overtake a cue that asked before it.
+    private var nextChannelRequestID: UUID? {
+        (channelRequests.first { $0.kind == .capture } ?? channelRequests.first)?.id
+    }
+
+    /// Gives up a queued request's place. It may have been due next, so the rest re-check.
+    private func withdrawChannelRequest(_ id: UUID) {
+        channelRequests.removeAll { $0.id == id }
+        if channelState.isIdle {
+            resumeParkedWaiters()
         }
     }
 
-    private func waitUntilIdleForStandalone(requester: String) async throws {
-        while !channelState.isIdle {
-            try Task.checkCancellation()
-            diagnosticsRecorder.record(
-                "audio.leaseWait",
-                note: "requester=\(requester) state=\(channelState.diagnosticLabel) holder=\(currentCaptureGeneration?.rawValue ?? 0)"
-            )
-            let granted = await waitUntilIdle(in: .standalone)
-            if !granted || Task.isCancelled {
-                throw CancellationError()
-            }
-        }
-    }
-
-    private func waitUntilIdle(in queue: WaiterQueue) async -> Bool {
-        let waiterID = UUID()
-        return await withTaskCancellationHandler {
+    /// Suspends until the channel next goes idle (true) or the task is cancelled (false).
+    private func park(waiterID: UUID) async -> Bool {
+        await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
                 if Task.isCancelled {
                     continuation.resume(returning: false)
                     return
                 }
-                if channelState.isIdle {
-                    continuation.resume(returning: true)
-                    return
-                }
-                switch queue {
-                case .capture:
-                    captureWaiters.append((waiterID, continuation))
-                case .speechOutput:
-                    speechOutputWaiters.append((waiterID, continuation))
-                case .standalone:
-                    standaloneWaiters.append((waiterID, continuation))
-                }
+                parkedWaiters.append((waiterID, continuation))
             }
         } onCancel: {
             Task { await self.cancelWaiter(id: waiterID) }
@@ -713,42 +726,25 @@ public actor VoiceAudioArbitrator {
     }
 
     private func cancelWaiter(id: UUID) {
-        if removeAndCancelWaiter(id: id, from: &captureWaiters) {
+        guard let index = parkedWaiters.firstIndex(where: { $0.id == id }) else {
             return
         }
-        if removeAndCancelWaiter(id: id, from: &speechOutputWaiters) {
-            return
-        }
-        _ = removeAndCancelWaiter(id: id, from: &standaloneWaiters)
-    }
-
-    private func removeAndCancelWaiter(id: UUID, from waiters: inout [Waiter]) -> Bool {
-        guard let index = waiters.firstIndex(where: { $0.id == id }) else {
-            return false
-        }
-        let waiter = waiters.remove(at: index)
-        waiter.continuation.resume(returning: false)
-        return true
+        parkedWaiters.remove(at: index).continuation.resume(returning: false)
     }
 
     private func transition(to newState: ChannelState) {
         channelState = newState
-        wakeEligibleWaiters(for: newState)
-    }
-
-    private func wakeEligibleWaiters(for state: ChannelState) {
-        guard case .idle = state else {
-            return
+        if newState.isIdle {
+            resumeParkedWaiters()
         }
-        resumeAll(&captureWaiters)
-        resumeAll(&speechOutputWaiters)
-        resumeAll(&standaloneWaiters)
     }
 
-    private func resumeAll(_ waiters: inout [Waiter]) {
-        guard !waiters.isEmpty else { return }
-        let pending = waiters
-        waiters.removeAll()
+    /// Resumes every parked task to re-check the channel. Only the request due next can take it and
+    /// the rest park again, so the order in which the actor runs them does not matter.
+    private func resumeParkedWaiters() {
+        guard !parkedWaiters.isEmpty else { return }
+        let pending = parkedWaiters
+        parkedWaiters.removeAll()
         for waiter in pending {
             waiter.continuation.resume(returning: true)
         }
