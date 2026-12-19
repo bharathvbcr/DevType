@@ -485,6 +485,10 @@ class DocClaimsTests(unittest.TestCase):
         label_gate_pr: bool = False,
         unmeasured_provenance: bool = False,
         advisory_readme: bool = False,
+        missing_calibration_field: str | None = None,
+        unknown_calibration_field: str | None = None,
+        provisional_hosted: bool = False,
+        provisional_release: bool = False,
     ) -> None:
         (self.repo / "docs/benchmarks").mkdir(parents=True, exist_ok=True)
         (self.repo / ".github/workflows").mkdir(parents=True, exist_ok=True)
@@ -523,28 +527,94 @@ class DocClaimsTests(unittest.TestCase):
             if unmeasured_provenance
             else "Measured 2026-12-15 on macos-26 in pure release mode"
         )
+        calibration: dict[str, object] = {
+            "pure_release": True,
+            "sample_count": 5,
+            "git_sha": "a" * 40,
+            "xcode_version": "26.0",
+            "macos_version": "26.0",
+            "workflow_run_url": "https://github.com/bharathvbcr/DevType/actions/runs/123456",
+        }
+        if missing_calibration_field is not None:
+            calibration.pop(missing_calibration_field, None)
+        if unknown_calibration_field is not None:
+            calibration[unknown_calibration_field] = "unknown"
+        metric_entry: dict[str, object] = {
+            "suite": "AuditBenchmarkTests",
+            "baseline_ms": 0.05,
+            "ceiling_ms": 15.0,
+            "noise_floor_ms": 0.05,
+            "provenance": provenance,
+        }
+        if provisional_hosted:
+            metric_entry["provisional"] = True
         baseline = {
             "schema_version": 1,
             "environment": "GitHub-hosted macos-26 pure-release baseline",
-            "calibration": {"pure_release": True, "sample_count": 5},
-            "metrics": {
-                "audit.b6_clip_window": {
-                    "suite": "AuditBenchmarkTests",
-                    "baseline_ms": 0.05,
-                    "ceiling_ms": 15.0,
-                    "noise_floor_ms": 0.05,
-                    "provenance": provenance,
-                }
-            },
+            "calibration": calibration,
+            "metrics": {"audit.b6_clip_window": metric_entry},
         }
         (self.repo / "docs/benchmarks/hosted-macos-26-baseline.json").write_text(
             json.dumps(baseline, indent=2) + "\n", encoding="utf-8"
         )
+        if provisional_release:
+            release_baseline = {
+                "schema_version": 1,
+                "environment": "Local Apple Silicon pure-release baseline",
+                "calibration": {"pure_release": True, "sample_count": 5},
+                "metrics": {
+                    "audit.p3_matcher_20k": {
+                        "suite": "AuditBenchmarkTests",
+                        "baseline_ms": 1.69,
+                        "ceiling_ms": 40.0,
+                        "noise_floor_ms": 0.1,
+                        "provenance": "Measured 2026-12-15 on Apple Silicon in pure release mode",
+                        "provisional": True,
+                    }
+                },
+            }
+            (self.repo / "docs/benchmarks/release-baseline.json").write_text(
+                json.dumps(release_baseline, indent=2) + "\n", encoding="utf-8"
+            )
 
     def test_benchmark_ci_parity_passes_on_blocking_workflow_and_measured_baseline(self):
         self.emit_fixture("v1.2.0")
         self._write_benchmark_parity_fixture()
         self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+    def test_blocking_baseline_requires_full_calibration_provenance_and_zero_provisional_rows(self):
+        self.emit_fixture("v1.2.0")
+        for field in ("git_sha", "xcode_version", "macos_version", "workflow_run_url"):
+            self._write_benchmark_parity_fixture(missing_calibration_field=field)
+            errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+            self.assertTrue(
+                any(f"missing non-empty '{field}'" in e for e in errors),
+                f"expected missing {field} error, got {errors}",
+            )
+
+            self._write_benchmark_parity_fixture(unknown_calibration_field=field)
+            errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+            self.assertTrue(
+                any(f"missing non-empty '{field}'" in e for e in errors),
+                f"expected unknown {field} error, got {errors}",
+            )
+
+        self._write_benchmark_parity_fixture(provisional_hosted=True)
+        hosted_prov_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(
+            any("must not be marked provisional in blocking mode" in e for e in hosted_prov_errors),
+            hosted_prov_errors,
+        )
+
+        self._write_benchmark_parity_fixture(provisional_release=True)
+        release_prov_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(
+            any(
+                "release-baseline.json" in e and "must not be marked provisional in blocking mode" in e
+                for e in release_prov_errors
+            ),
+            release_prov_errors,
+        )
 
     def test_advisory_benchmark_docs_require_continue_on_error_on_every_benchmark_job(self):
         self.emit_fixture("v1.2.0")
