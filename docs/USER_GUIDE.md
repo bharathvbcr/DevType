@@ -292,7 +292,7 @@ Easily migrate your entire snippet library:
 3. DevType automatically translates triggers, macro tags, image attachments (`image_path`), per-app filters, and case propagation. Unsupported constructs are reported cleanly rather than silently dropped.
 
 ### Exporting
-Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Command Palette) to save your library in any of the 7 supported formats:
+Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Command Palette) to save your library in any of the 8 supported formats:
 - **DevType Package** (`.devtype`): Lossless macOS package bundle holding `snippets.json`, `Images/`, `muted-apps.json`, portable `preferences.json`, and `injection-policies.json`.
 - **DevType Package Archive** (`.devtype.zip`): Portable ZIP archive of a `.devtype` package bundle.
 - **DevType Archive** (`.devtypelib`): Lossless ZIP archive holding `library.json` and validated image attachments.
@@ -300,6 +300,7 @@ Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Comm
 - **Espanso YAML**: Standard single-file YAML configuration compatible with Espanso.
 - **Espanso Folder**: A `match/`-style directory containing one YAML file per group plus referenced images, written atomically.
 - **CSV**: Spreadsheet-friendly export with columns for title, trigger, replacement, and group.
+- **macOS Text Replacements** (`.plist`): A Text Replacements property list (`Text Substitutions.plist`). It omits images, rich text formatting, and DevType-only settings such as AI transforms, case propagation, and group policies.
 
 Snippet exports exclude secret records and values. When secret sync is active, full-library **DevType Package** (`.devtype`) and **DevType Package Archive** (`.devtype.zip`) exports include the encrypted `secrets.syncvault` (still protected by your sync passphrase) by default, with a notice in the save panel and the export summary; untick the save-panel checkbox to omit it. Partial exports and all other formats never embed `secrets.syncvault`.
 

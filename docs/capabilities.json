@@ -47,7 +47,7 @@
     ]
   },
   "exporters": {
-    "count": 7,
+    "count": 8,
     "formats": [
       { "id": "devTypePackage", "name": "DevType Package" },
       { "id": "devTypePackageZip", "name": "DevType Package Archive" },
@@ -55,7 +55,8 @@
       { "id": "json", "name": "DevType JSON" },
       { "id": "espansoYAML", "name": "Espanso YAML" },
       { "id": "espansoDirectory", "name": "Espanso Folder" },
-      { "id": "csv", "name": "CSV" }
+      { "id": "csv", "name": "CSV" },
+      { "id": "macOSTextReplacement", "name": "macOS Text Replacements" }
     ]
   },
   "onboardingSteps": {
