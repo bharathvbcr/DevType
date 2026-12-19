@@ -67,7 +67,8 @@ final class AdaptiveFloatingPanelLayout: ThemeReactive {
     /// Re-computes the scaled width, updates the width constraint, lays out the container,
     /// measures `fittingSize.height`, clamps to `visibleFrame`, and notifies `onReflow`.
     @discardableResult
-    func reflow(using snapshot: ThemeSnapshot = ThemeEngine.shared.snapshot) -> NSSize {
+    func reflow(using snapshot: ThemeSnapshot? = nil) -> NSSize {
+        let snapshot = snapshot ?? ThemeEngine.shared.snapshot
         guard let containerView else { return lastMeasuredSize }
         let visibleFrame = visibleFrameProvider()
         let width = Self.scaledWidth(
@@ -123,10 +124,11 @@ final class AdaptiveFloatingPanelLayout: ThemeReactive {
     /// (minus `horizontalInset`).
     static func scaledWidth(
         base: CGFloat,
-        snapshot: ThemeSnapshot = ThemeEngine.shared.snapshot,
+        snapshot: ThemeSnapshot? = nil,
         visibleFrame: NSRect? = nil,
         horizontalInset: CGFloat = 24
     ) -> CGFloat {
+        let snapshot = snapshot ?? ThemeEngine.shared.snapshot
         let scaled = snapshot.scaled(base)
         guard let visibleFrame else { return scaled }
         let maxWidth = visibleFrame.width > horizontalInset
@@ -139,11 +141,12 @@ final class AdaptiveFloatingPanelLayout: ThemeReactive {
     /// `visibleFrame` (minus insets).
     static func scaledSize(
         base: NSSize,
-        snapshot: ThemeSnapshot = ThemeEngine.shared.snapshot,
+        snapshot: ThemeSnapshot? = nil,
         visibleFrame: NSRect? = nil,
         horizontalInset: CGFloat = 24,
         verticalInset: CGFloat = 24
     ) -> NSSize {
+        let snapshot = snapshot ?? ThemeEngine.shared.snapshot
         let width = scaledWidth(
             base: base.width,
             snapshot: snapshot,

@@ -343,11 +343,15 @@ enum InlineSearchPanel {
     ) {
         suspension = EventTapEngine.shared.suspendMatching(reason: "InlineSearchPanel")
 
-        let initialSize = AdaptiveFloatingPanelLayout.scaledSize(
-            base: NSSize(width: collapsedPanelWidth, height: panelHeight),
-            snapshot: ThemeEngine.shared.snapshot,
-            visibleFrame: AdaptiveFloatingPanelLayout.activeVisibleFrame()
-        )
+        // `present` is a nonisolated entry point that AppKit always calls on the main thread;
+        // `AdaptiveFloatingPanelLayout` and `ThemeEngine` are explicitly `@MainActor`.
+        let initialSize = MainActor.assumeIsolated {
+            AdaptiveFloatingPanelLayout.scaledSize(
+                base: NSSize(width: collapsedPanelWidth, height: panelHeight),
+                snapshot: ThemeEngine.shared.snapshot,
+                visibleFrame: AdaptiveFloatingPanelLayout.activeVisibleFrame()
+            )
+        }
         let panel = FormKeyablePanel(
             contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.borderless, .nonactivatingPanel],
