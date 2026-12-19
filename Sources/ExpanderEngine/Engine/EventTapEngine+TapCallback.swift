@@ -322,6 +322,16 @@ extension EventTapEngine {
             return nil   // swallow: the undo replaces this backspace
         }
 
+        // Dead keys (e.g. Option+E) and other zero-length literal keyDown events emit no Unicode
+        // text on the first press, but alter composition/field state. Reset the buffer, disarm
+        // blind undo, and advance delivery input so matching and undo cannot act on stale state.
+        if keyAction == .literal, length == 0 {
+            noteBypassedRealKey()
+            resetBuffer()
+            pipeline.clearLastExpansion()
+            return Unmanaged.passUnretained(event)
+        }
+
         // §3.1: any real key that mutates the field invalidates the "caret sits right after the
         // injected text" premise a *blind* (AX-opaque) undo rests on. Counted, not cleared:
         // readable fields can still widen over the typed tail; only the unverifiable blind path

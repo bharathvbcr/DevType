@@ -422,7 +422,11 @@ public final class EventTapEngine {
     /// Keycodes that desync the ring buffer. Return/Tab intentionally omitted — DevType may
     /// treat them as terminators and swallow (unlike SnipKey listenOnly clearBuffer).
     public static let bufferResetKeyCodes: Set<Int64> = [
-        53, 115, 116, 117, 119, 121, 123, 124, 125, 126
+        53, 115, 116, 117, 119, 121, 123, 124, 125, 126,
+        Int64(kVK_F1), Int64(kVK_F2), Int64(kVK_F3), Int64(kVK_F4), Int64(kVK_F5),
+        Int64(kVK_F6), Int64(kVK_F7), Int64(kVK_F8), Int64(kVK_F9), Int64(kVK_F10),
+        Int64(kVK_F11), Int64(kVK_F12), Int64(kVK_F13), Int64(kVK_F14), Int64(kVK_F15),
+        Int64(kVK_F16), Int64(kVK_F17), Int64(kVK_F18), Int64(kVK_F19), Int64(kVK_F20)
     ]
 
     static let mouseDownTypes: Set<CGEventType> = [
