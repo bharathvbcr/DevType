@@ -409,6 +409,8 @@
 "prefs.general.updates.checking" = "확인 중…";
 "ax.activity.hud.title" = "실행 중인 작업";
 "ax.activity.cancel" = "%@ 취소";
+"ax.activity.hud.cancelHint.shortcut" = "%@을 눌러 취소할 수 있습니다";
+"ax.activity.hud.cancelHint.menuBar" = "취소하려면 DevType 메뉴 막대를 사용하세요";
 "ax.toast.panel.title" = "알림";
 "menu.transcriptionStudio" = "전사 스튜디오…";
 
@@ -455,3 +457,4 @@
 "diagnostics.crashes.export" = "번들 내보내기…";
 "diagnostics.crashes.inspect" = "검토 및 보고…";
 "menu.focusVoiceHUD" = "음성 HUD에 포커스";
+"menu.focusActivityHUD" = "활동 HUD에 포커스";

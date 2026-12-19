@@ -510,7 +510,7 @@
 "prefs.hotkeys.editLastExpandedSnippet" = "마지막으로 확장한 스니펫 편집";
 "prefs.hotkeys.editLastExpandedSnippet.hint" = "가장 최근에 확장한 스니펫 편집기를 열어 바로 수정합니다. 명령 팔레트를 사용하려면 설정하지 않고 두세요.";
 "prefs.hotkeys.cancelActiveTask" = "실행 중인 작업 취소";
-"prefs.hotkeys.cancelActiveTask.hint" = "키보드 감지가 일시 중지된 상태에서도 다른 앱에서 플로팅 HUD의 최상위 작업을 취소합니다. Escape 키나 취소 버튼을 사용하려면 설정하지 않고 두세요.";
+"prefs.hotkeys.cancelActiveTask.hint" = "키보드 감지가 일시 중지된 상태에서도 다른 앱에서 플로팅 HUD의 최상위 작업을 취소합니다(기본값: ⌃⌥⌘X). Escape 키는 DevType이나 포커스된 활동 HUD가 최상위일 때만 작동합니다. 메뉴 막대에서 취소하려면 이 단축키를 지우세요.";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "받아쓰기 기록 및 저장 공간";

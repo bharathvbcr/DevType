@@ -54,6 +54,12 @@ struct DevTypeShortcut: Equatable, Codable {
         carbonModifiers: UInt32(cmdKey | optionKey)
     )
 
+    /// Default Cancel Active Task: ⌃⌥⌘X (three-modifier chord that avoids built-in and editor clashes).
+    static let cancelActiveTaskDefault = DevTypeShortcut(
+        keyCode: UInt32(kVK_ANSI_X),
+        carbonModifiers: UInt32(controlKey | optionKey | cmdKey)
+    )
+
     /// A Carbon shortcut with no modifier would swallow a plain key system-wide.
     var hasModifier: Bool { carbonModifiers != 0 }
 
@@ -224,7 +230,7 @@ enum BuiltInHotkey: CaseIterable {
         case .newSnippetFromSelection: return nil
         case .newSnippetFromClipboard: return nil
         case .editLastExpandedSnippet: return nil
-        case .cancelActiveTask: return nil
+        case .cancelActiveTask: return .cancelActiveTaskDefault
         }
     }
 }
@@ -407,9 +413,8 @@ enum HotkeyPreferences {
     }
 
     static func resetEditLastExpandedSnippetShortcut() { reset(.editLastExpandedSnippet) }
-    /// Optional global shortcut to cancel the topmost active task in `ActivityStatusHUDPanel`
-    /// even when `EventTapEngine` is paused. Ships unbound (`nil`) so upgrades never introduce
-    /// Carbon hotkey collisions.
+    /// Global shortcut to cancel the topmost active task in `ActivityStatusHUDPanel`
+    /// even when `EventTapEngine` is paused. Defaults to ⌃⌥⌘X; `nil` means explicitly unbound.
     static var cancelActiveTaskShortcut: DevTypeShortcut? {
         get { shortcut(for: .cancelActiveTask) }
         set { setShortcut(newValue, for: .cancelActiveTask) }

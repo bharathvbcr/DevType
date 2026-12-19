@@ -237,6 +237,15 @@ extension AppDelegate {
         menu.addItem(focusHUDItem)
         focusVoiceHUDMenuItem = focusHUDItem
 
+        let focusActivityHUDItem = item(
+            loc.s("menu.focusActivityHUD"),
+            "keyboard",
+            #selector(focusActivityHUD(_:))
+        )
+        focusActivityHUDItem.isHidden = !activityHUDIsFocusable()
+        menu.addItem(focusActivityHUDItem)
+        focusActivityHUDMenuItem = focusActivityHUDItem
+
         menu.addItem(item(
             loc.s("menu.dictationHistory"),
             "waveform.badge.magnifyingglass",
@@ -573,6 +582,7 @@ extension AppDelegate {
         }
         assertMainThread()
         refreshCheckForUpdatesMenuItem()
+        focusActivityHUDMenuItem?.isHidden = !activityHUDIsFocusable()
 
         let activeOperations = MainActor.assumeIsolated {
             AsyncOperationCenter.shared.operations
@@ -694,6 +704,7 @@ extension AppDelegate {
         pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
         stopSpeakingMenuItem?.isHidden = !statusItemContext.speechState.isActive
         focusVoiceHUDMenuItem?.isHidden = !voiceHUDIsVisible()
+        focusActivityHUDMenuItem?.isHidden = !activityHUDIsFocusable()
         completeSetupMenuItem?.isHidden = !shouldOfferCompleteSetupMenuItem
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
         let presentation = StatusItemPresentation(
