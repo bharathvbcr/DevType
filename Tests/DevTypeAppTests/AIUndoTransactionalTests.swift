@@ -3,6 +3,7 @@ import AppKit
 @testable import ExpanderEngine
 import XCTest
 
+@MainActor
 final class AIUndoTransactionalTests: XCTestCase {
     private var priorOutcome: PermissionCoordinator.InjectOutcome?
 
@@ -33,7 +34,7 @@ final class AIUndoTransactionalTests: XCTestCase {
                 targetTerminated: true,
                 ownPID: ownPID
             ),
-            .missingSourceApp
+            .noSourceApp
         )
         XCTAssertEqual(
             AppDelegate.undoTargetUnavailability(

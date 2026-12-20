@@ -610,7 +610,7 @@ extension AppDelegate {
         ownPID: pid_t = ProcessInfo.processInfo.processIdentifier
     ) -> SelectionReader.SourceUnavailability? {
         guard let targetAppPID, targetAppPID > 0 else {
-            return .missingSourceApp
+            return .noSourceApp
         }
         if targetAppPID == ownPID {
             return .ownProcess
