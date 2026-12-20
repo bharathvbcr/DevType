@@ -1289,6 +1289,20 @@ final class SelectionReplacementGuardTests: XCTestCase {
 
     // MARK: - Widened selection provenance & confirmation
 
+    /// A widened replacement exactly as production builds it: `SelectionReader.Result.replacement`
+    /// is the only production constructor, and for a widened live read it sets
+    /// `requiresEvidence: false`. Tests of the reachable path build through it rather than
+    /// calling `SelectionReplacement(...)` with its `requiresEvidence: true` default.
+    private func widenedReplacementAsRead(
+        via: SelectionReader.ReadVia, capturedElement: AXUIElement
+    ) throws -> SelectionReplacement {
+        let read = SelectionReader.Result(
+            text: original, bundleID: "com.google.Chrome", isWeakAX: true,
+            source: .live, via: via, element: capturedElement
+        )
+        return try XCTUnwrap(read.replacement)
+    }
+
     func testResultReplacementPropagatesWidenedReadProvenance() throws {
         let focused = SelectionReader.Result(
             text: original, bundleID: "com.apple.TextEdit", isWeakAX: false,
@@ -1331,13 +1345,7 @@ final class SelectionReplacementGuardTests: XCTestCase {
                 CFEqual(candidate, leaf) ? [group, webArea] : []
             }
         )
-        let replacement = try XCTUnwrap(
-            SelectionReplacement(
-                original: original,
-                capturedElement: webArea,
-                provenance: .ancestor(2)
-            )
-        )
+        let replacement = try widenedReplacementAsRead(via: .ancestor(2), capturedElement: webArea)
         var verdict: SelectionReplacementGuard.Confirmer.Verdict?
         SelectionReplacementGuard.Confirmer(access: access).confirm(replacement, element: leaf) {
             verdict = $0
@@ -1362,13 +1370,7 @@ final class SelectionReplacementGuardTests: XCTestCase {
                 CFEqual(candidate, leaf) ? appElement : nil
             }
         )
-        let replacement = try XCTUnwrap(
-            SelectionReplacement(
-                original: original,
-                capturedElement: appElement,
-                provenance: .applicationElement
-            )
-        )
+        let replacement = try widenedReplacementAsRead(via: .applicationElement, capturedElement: appElement)
         var verdict: SelectionReplacementGuard.Confirmer.Verdict?
         SelectionReplacementGuard.Confirmer(access: access).confirm(replacement, element: leaf) {
             verdict = $0
@@ -1394,13 +1396,7 @@ final class SelectionReplacementGuardTests: XCTestCase {
             role: { _ in "AXGroup" },
             ancestors: { CFEqual($0, leaf) ? [webArea] : [] }
         )
-        let ancestorReplacement = try XCTUnwrap(
-            SelectionReplacement(
-                original: original,
-                capturedElement: webArea,
-                provenance: .ancestor(1)
-            )
-        )
+        let ancestorReplacement = try widenedReplacementAsRead(via: .ancestor(1), capturedElement: webArea)
         var changedVerdict: SelectionReplacementGuard.Confirmer.Verdict?
         SelectionReplacementGuard.Confirmer(access: changedAccess).confirm(ancestorReplacement, element: leaf) {
             changedVerdict = $0
@@ -1420,19 +1416,20 @@ final class SelectionReplacementGuardTests: XCTestCase {
             role: { _ in "AXGroup" },
             applicationElement: { CFEqual($0, leaf) ? appElement : nil }
         )
-        let appReplacement = try XCTUnwrap(
-            SelectionReplacement(
-                original: original,
-                capturedElement: appElement,
-                provenance: .applicationElement
-            )
-        )
+        let appReplacement = try widenedReplacementAsRead(via: .applicationElement, capturedElement: appElement)
         var collapsedVerdict: SelectionReplacementGuard.Confirmer.Verdict?
         SelectionReplacementGuard.Confirmer(access: collapsedAccess).confirm(appReplacement, element: leaf) {
             collapsedVerdict = $0
         }
         XCTAssertEqual(collapsedVerdict, .refused(.selectionChanged))
     }
+
+    // The two `restoreFocus` tests below build `requiresEvidence: true` on purpose. The settle
+    // wait and the focus restore run only for a replacement that must prove its selection, and
+    // production builds every widened read with `requiresEvidence: false` (see
+    // `widenedReplacementAsRead`). They pin #502's guarded path for the day widened reads require
+    // evidence again; the reachable widened path is pinned by
+    // `testWidenedReadAsProductionBuildsItIsDeliveredUnverifiedWithoutASettleOrAFocusWrite`.
 
     func testRestoreFocusAcceptsDescendantOfCapturedAncestor() throws {
         let window = AXUIElementCreateApplication(401)
@@ -1467,6 +1464,7 @@ final class SelectionReplacementGuardTests: XCTestCase {
         let replacement = try XCTUnwrap(
             SelectionReplacement(
                 original: original,
+                requiresEvidence: true,
                 capturedElement: webArea,
                 provenance: .ancestor(1)
             )
@@ -1513,6 +1511,7 @@ final class SelectionReplacementGuardTests: XCTestCase {
         let replacement = try XCTUnwrap(
             SelectionReplacement(
                 original: original,
+                requiresEvidence: true,
                 capturedElement: appElement,
                 provenance: .applicationElement
             )
@@ -1524,6 +1523,16 @@ final class SelectionReplacementGuardTests: XCTestCase {
         XCTAssertEqual(okVerdict, .confirmed(reselected: false, refocusedOn: leafSamePID))
 
         // Different PID is rejected even when focus() returns true.
+        //
+        // Production derives the application element from the element's own PID
+        // (`Access.live.applicationElement`: `AXUIElementGetPid` → `AXUIElementCreateApplication`,
+        // pinned by `testLiveAccessClimbsOnlyToTheElementsOwnProcess`). This double used to map the
+        // foreign-PID leaf to the *captured* application element, a topology no host can produce,
+        // and the ladder then confirmed on it. The foreign leaf climbs to its own process here.
+        let foreignAppElement = AXUIElementCreateApplication(505)
+        let wrongPID: (AXUIElement) -> pid_t? = { candidate in
+            CFEqual(candidate, appElement) || CFEqual(candidate, window) ? 4_242 : 9_999
+        }
         var wrongFocused: AXUIElement = window
         let wrongPIDAccess = SelectionReplacementGuard.Confirmer.Access(
             observe: { candidate in
@@ -1541,15 +1550,120 @@ final class SelectionReplacementGuardTests: XCTestCase {
                 wrongFocused = leafWrongPID
                 return true
             },
-            applicationElement: { CFEqual($0, leafWrongPID) ? appElement : nil },
-            pid: { candidate in
-                CFEqual(candidate, appElement) ? 4_242 : 9_999
-            }
+            applicationElement: { wrongPID($0) == 4_242 ? appElement : foreignAppElement },
+            pid: wrongPID
         )
         var wrongPIDVerdict: SelectionReplacementGuard.Confirmer.Verdict?
         SelectionReplacementGuard.Confirmer(access: wrongPIDAccess).confirm(replacement, element: window) {
             wrongPIDVerdict = $0
         }
         XCTAssertEqual(wrongPIDVerdict, .refused(.unreadable))
+    }
+
+    // MARK: - The widened path production reaches
+
+    /// A widened read as production builds it does not have to prove its selection, so a blank
+    /// window-level reading is delivered unverified at once: no settle tick, no focus resolve, no
+    /// `AXFocused` write. The frontmost-app gate (`SourceAppDelivery`'s `shouldContinue`) is
+    /// what still guards the paste on this path.
+    func testWidenedReadAsProductionBuildsItIsDeliveredUnverifiedWithoutASettleOrAFocusWrite() throws {
+        let window = AXUIElementCreateApplication(601)
+        let webArea = AXUIElementCreateApplication(602)
+        var scheduled = 0
+        var refocusReads = 0
+        var focusWrites = 0
+        let access = SelectionReplacementGuard.Confirmer.Access(
+            observe: { _ in self.observation(value: nil, selectedText: "") },
+            select: { _, _ in false },
+            schedule: { _, action in
+                scheduled += 1
+                action()
+            },
+            refocus: {
+                refocusReads += 1
+                return window
+            },
+            role: { CFEqual($0, window) ? "AXWindow" : "AXWebArea" },
+            focus: { _ in
+                focusWrites += 1
+                return true
+            }
+        )
+        let replacement = try widenedReplacementAsRead(via: .ancestor(1), capturedElement: webArea)
+        XCTAssertFalse(replacement.requiresEvidence)
+
+        var verdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: access).confirm(replacement, element: window) {
+            verdict = $0
+        }
+
+        XCTAssertEqual(verdict, .unverified)
+        XCTAssertEqual(scheduled, 0)
+        XCTAssertEqual(refocusReads, 0)
+        XCTAssertEqual(focusWrites, 0)
+    }
+
+    /// The selection recheck on the reachable widened path: the application-element ladder climbs
+    /// only to the focused element's own process. A leaf in another app can never confirm against
+    /// the captured app's selection; readable foreign text refuses, and a blank foreign app is
+    /// delivered unverified behind the frontmost-app gate.
+    func testWidenedApplicationReadClimbsOnlyToTheFocusedElementsOwnProcess() throws {
+        let sourceApp = AXUIElementCreateApplication(701)
+        let sourceLeaf = AXUIElementCreateApplication(702)
+        let foreignLeaf = AXUIElementCreateApplication(703)
+        let foreignApp = AXUIElementCreateApplication(704)
+        let pid: (AXUIElement) -> pid_t? = { candidate in
+            CFEqual(candidate, sourceApp) || CFEqual(candidate, sourceLeaf) ? 4_242 : 9_999
+        }
+        func access(foreignSelection: String) -> SelectionReplacementGuard.Confirmer.Access {
+            SelectionReplacementGuard.Confirmer.Access(
+                observe: { candidate in
+                    if CFEqual(candidate, sourceApp) {
+                        return self.observation(value: nil, selectedText: self.original)
+                    }
+                    if CFEqual(candidate, foreignApp) {
+                        return self.observation(value: nil, selectedText: foreignSelection)
+                    }
+                    return self.observation(value: nil, selectedText: "")
+                },
+                select: { _, _ in false },
+                schedule: { _, action in action() },
+                role: { _ in "AXGroup" },
+                applicationElement: { pid($0) == 4_242 ? sourceApp : foreignApp },
+                pid: pid
+            )
+        }
+        let replacement = try widenedReplacementAsRead(via: .applicationElement, capturedElement: sourceApp)
+        func verdict(
+            _ access: SelectionReplacementGuard.Confirmer.Access, on element: AXUIElement
+        ) -> SelectionReplacementGuard.Confirmer.Verdict? {
+            var result: SelectionReplacementGuard.Confirmer.Verdict?
+            SelectionReplacementGuard.Confirmer(access: access).confirm(replacement, element: element) {
+                result = $0
+            }
+            return result
+        }
+
+        XCTAssertEqual(
+            verdict(access(foreignSelection: ""), on: sourceLeaf),
+            .confirmed(reselected: false, refocusedOn: nil)
+        )
+        XCTAssertEqual(verdict(access(foreignSelection: ""), on: foreignLeaf), .unverified)
+        XCTAssertEqual(
+            verdict(access(foreignSelection: "something else entirely"), on: foreignLeaf),
+            .refused(.selectionChanged)
+        )
+    }
+
+    /// Why a foreign leaf cannot climb to the captured app in production: the live access builds
+    /// the application element from the element's own PID.
+    func testLiveAccessClimbsOnlyToTheElementsOwnProcess() throws {
+        let live = SelectionReplacementGuard.Confirmer.Access.live
+        for processID: pid_t in [4_242, 9_999] {
+            let element = AXUIElementCreateApplication(processID)
+            let climbed = try XCTUnwrap(live.applicationElement(element))
+            XCTAssertEqual(live.pid(climbed), processID)
+            XCTAssertEqual(live.pid(climbed), live.pid(element))
+        }
     }
 }
