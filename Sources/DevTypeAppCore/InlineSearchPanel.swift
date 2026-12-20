@@ -1191,7 +1191,7 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         let count = NSPasteboard.general.changeCount
         guard force || count != cachedClipboardChangeCount else { return }
         cachedClipboardChangeCount = count
-        cachedClipboard = NSPasteboard.general.string(forType: .string)
+        cachedClipboard = GuardedClipboardReader.readString()
     }
 
     /// Hands a phrase the offline ranking could not match to the on-device model, which

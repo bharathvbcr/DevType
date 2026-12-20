@@ -76,7 +76,6 @@ extension EventTapEngine {
         let mainProbe = env.focusRetry.run({ attempt in Self.runOnMainSync { () -> (
             decision: AXContextChecker.ExpandGateDecision,
             secureInput: Bool,
-            clipboard: String?,
             currentPID: pid_t?,
             refuseContext: PermissionCoordinator.InjectRefuseProvenance?
         ) in
@@ -88,8 +87,6 @@ extension EventTapEngine {
             )
             let secureInput = env.secureInputActive()
             trace.markAXGateCompleted()
-            let clipboard = env.clipboardString()
-            trace.markClipboardReadCompleted()
             let currentPID = env.frontmostPID()
             let refuseContext: PermissionCoordinator.InjectRefuseProvenance?
             if secureInput {
@@ -102,7 +99,7 @@ extension EventTapEngine {
             } else {
                 refuseContext = nil
             }
-            return (decision, secureInput, clipboard, currentPID, refuseContext)
+            return (decision, secureInput, currentPID, refuseContext)
         } }, retryIf: { AXContextChecker.shouldRetryFocusQuery($0.decision.focus) })
 
         if mainProbe.secureInput {
@@ -155,18 +152,18 @@ extension EventTapEngine {
         // then hand off to the panel off-pipeline. Never hold `_isExpanding` across the model call.
         if !snippet.aiTransform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             trace.cancel()
+            let clipboardSnapshot = readClipboardIfBoardFree(env: env)
             handleTypedAITransformExpand(
                 snippet: snippet,
                 erasePlan: erasePlan,
                 swallowed: swallowed,
                 quiescence: quiescence,
                 armedFocusPID: armedFocusPID,
-                clipboardSnapshot: mainProbe.clipboard
+                clipboardSnapshot: clipboardSnapshot
             )
             return
         }
 
-        let clipboardSnapshot = mainProbe.clipboard
         let lookup = matchSnapshot.nestedResolver.lookup
 
         let nestedBudget = MacroParser.NestedSnippetBudget()
@@ -184,11 +181,6 @@ extension EventTapEngine {
         } else {
             selectedText = ""
         }
-        let renderContext = MacroRenderContext(
-            clipboardText: clipboardSnapshot ?? "",
-            selectedText: selectedText,
-            captures: captures
-        )
         let scriptCommands: [ScriptCommandDescriptor]
         switch ScriptMacroExtractor.executionPlan(ownContent: snippet.replacementText, nestedResolved: nestedResolved) {
         case .none:
@@ -217,6 +209,48 @@ extension EventTapEngine {
                 return
             }
         }
+
+        let needsClipboard = MacroRenderer.referencesClipboard(inResolvedContent: nestedResolved, captures: captures)
+        let hasFillIn: Bool
+        if needsClipboard,
+           nestedResolved.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 {
+            hasFillIn = MacroParser.hasFillIns(MacroParser.parse(nestedResolved))
+        } else {
+            hasFillIn = false
+        }
+
+        // Defer clipboard macro rendering until after `BoardHoldOff.untilFree` completes inside
+        // `TextInjectionPipeline.injectOnMain`, so back-to-back expansions never read DevType's
+        // own in-flight paste payload.
+        if needsClipboard, !hasFillIn, scriptCommands.isEmpty {
+            finishDeferredClipboardInject(
+                snippet: snippet,
+                triggerUTF16Length: triggerUTF16Length,
+                lastEventUTF16Count: lastEventUTF16Count,
+                swallowed: swallowed,
+                terminator: terminator,
+                eraseCountOverride: eraseCountOverride,
+                erasePlan: erasePlan,
+                selectedText: selectedText,
+                quiescence: quiescence,
+                armedFocusPID: armedFocusPID,
+                textSuffix: textSuffix,
+                gateFocus: mainProbe.decision.focus.element,
+                trace: trace,
+                triggerCaseShape: caseShape,
+                captures: captures
+            )
+            return
+        }
+
+        let clipboardSnapshot: String? = needsClipboard
+            ? readClipboardIfBoardFree(env: env, trace: trace)
+            : nil
+        let renderContext = MacroRenderContext(
+            clipboardText: clipboardSnapshot ?? "",
+            selectedText: selectedText,
+            captures: captures
+        )
 
         let firstPass = MacroRenderer.expand(
             content: snippet.replacementText,
@@ -976,6 +1010,180 @@ extension EventTapEngine {
             targetFocus: gateFocus.map { .resolved($0) } ?? .live,
             replayKeptDelimiter: replayKeptDelimiter,
             trace: trace
+        ) { [weak self] outcome in
+            self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
+            self?.endExpansion()
+        }
+    }
+
+    /// Reads the live clipboard only when `PasteboardBroker` does not hold an active publication
+    /// lease, keeping off-pipeline branches (typed AI transforms, fill-in panels, script macros)
+    /// from reading DevType's own in-flight paste payload.
+    private func readClipboardIfBoardFree(
+        env: ExpansionEnvironment,
+        trace: ExpansionTraceRecorder? = nil
+    ) -> String? {
+        let clipboard: String? = Self.runOnMainSync {
+            guard self.pipeline.publicationGateRemaining() <= 0 else { return nil }
+            return env.clipboardString()
+        }
+        trace?.markClipboardReadCompleted()
+        return clipboard
+    }
+
+    /// Hands a clipboard-macro snippet to `TextInjectionPipeline` with a deferred render closure
+    /// that runs inside `injectOnMain` only after `BoardHoldOff.untilFree` completes.
+    private func finishDeferredClipboardInject(
+        snippet: SnippetModel,
+        triggerUTF16Length: Int,
+        lastEventUTF16Count: Int,
+        swallowed: SwallowedKey,
+        terminator: String,
+        eraseCountOverride: Int?,
+        erasePlan: ErasePlan,
+        selectedText: String,
+        quiescence: InputQuiescenceGuard,
+        armedFocusPID: pid_t?,
+        textSuffix: String = "",
+        gateFocus: AXUIElement? = nil,
+        trace: ExpansionTraceRecorder? = nil,
+        triggerCaseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:]
+    ) {
+        let env = expansionEnvironment
+        if case .abort = inputClock.decide(quiescence) {
+            refuseAfterSwallow(
+                reason: "User input after arm — expand aborted",
+                drop: .userInputAfterArm,
+                erasePlan: erasePlan,
+                swallowed: swallowed,
+                trace: trace
+            )
+            return
+        }
+
+        let mainProbe = Self.runOnMainSync { () -> (currentPID: pid_t?, shellLike: Bool) in
+            let currentPID = env.frontmostPID()
+            let shellLike = env.isFrontmostShellLikeContext(
+                gateFocus.map { .resolved($0) } ?? .live
+            )
+            return (currentPID, shellLike)
+        }
+
+        if let armedFocusPID, mainProbe.currentPID != armedFocusPID {
+            refuseAfterSwallow(
+                reason: "Focus moved — expand aborted",
+                drop: .focusMoved,
+                erasePlan: erasePlan,
+                swallowed: swallowed,
+                trace: trace
+            )
+            return
+        }
+
+        let snapshot = env.permissionSnapshot()
+        let shellLike = mainProbe.shellLike
+        let lookup = matchSnapshot.nestedResolver.lookup
+
+        let deferredRender: (_ clipboardText: String) -> TextInjectionPipeline.DeferredMacroRenderOutcome = { clipboardText in
+            let renderContext = MacroRenderContext(
+                clipboardText: clipboardText,
+                selectedText: selectedText,
+                captures: captures
+            )
+            let resolved = MacroRenderer.expand(
+                content: snippet.replacementText,
+                fillValues: [:],
+                lookup: lookup,
+                clipboardText: clipboardText,
+                context: renderContext,
+                caseShape: triggerCaseShape
+            )
+            if let failure = resolved.failure {
+                return .refuse(reason: failure.message, path: "macroPreparation")
+            }
+            if resolved.hasInlineKey, snippet.isSecret {
+                return .refuse(
+                    reason: TextInjectionPipeline.inlineKeyRefusalMessage,
+                    path: InjectRefusalKind.inlineKeyRefusalPath
+                )
+            }
+            let needsCursor = InjectionPlanner.needsCursorHID(
+                cursorOffset: resolved.cursorOffset,
+                totalUTF16Length: resolved.text.utf16.count
+            )
+            let plan = InjectionPlanner().plan(
+                snapshot: snapshot,
+                isTerminal: shellLike,
+                needsCursorHID: needsCursor,
+                isMultiLine: resolved.text.contains(where: \.isNewline),
+                hasKeySegments: resolved.hasKeySegments
+            )
+            if case .refuse(let reason) = plan {
+                return .refuse(reason: reason, path: "plannerRefused")
+            }
+            let keptDelimiterAction = TextInjectionPipeline.KeptDelimiterAction.plan(
+                mode: snippet.resolvedDelimiterMode,
+                terminator: terminator,
+                swallowed: swallowed,
+                cursorOffset: resolved.cursorOffset,
+                totalUTF16Length: resolved.text.utf16.count
+            )
+            let injectedText: String
+            let appendedTail: String
+            let replayKeptDelimiter: Bool
+            switch keptDelimiterAction {
+            case .none:
+                injectedText = resolved.text + textSuffix
+                appendedTail = textSuffix
+                replayKeptDelimiter = false
+            case .appendText(let kept):
+                injectedText = resolved.text + kept + textSuffix
+                appendedTail = kept + textSuffix
+                replayKeptDelimiter = false
+            case .replaySwallowedKey:
+                injectedText = resolved.text + textSuffix
+                appendedTail = textSuffix
+                replayKeptDelimiter = true
+            }
+            var injectedSegments = resolved.segments
+            if !appendedTail.isEmpty {
+                if case .text(let lastText, let lastRanges)? = injectedSegments.last {
+                    injectedSegments[injectedSegments.count - 1] = .text(lastText + appendedTail, literalRanges: lastRanges)
+                } else {
+                    injectedSegments.append(.text(appendedTail))
+                }
+            }
+            return .ready(
+                TextInjectionPipeline.DeferredMacroPayload(
+                    text: injectedText,
+                    cursorOffset: resolved.cursorOffset,
+                    literalRanges: resolved.literalRanges,
+                    segments: injectedSegments,
+                    trailingKeys: resolved.trailingKeys,
+                    clipboardText: clipboardText,
+                    renderContext: renderContext,
+                    plan: plan,
+                    replayKeptDelimiter: replayKeptDelimiter
+                )
+            )
+        }
+
+        pipeline.inject(
+            snippet: snippet,
+            triggerLength: triggerUTF16Length,
+            swallowed: swallowed,
+            lastEventCharacterCount: lastEventUTF16Count,
+            terminator: terminator,
+            eraseCountOverride: eraseCountOverride,
+            erasePlan: erasePlan,
+            snippetLookup: lookup,
+            caseShape: triggerCaseShape,
+            captures: captures,
+            targetFocus: gateFocus.map { .resolved($0) } ?? .live,
+            trace: trace,
+            deferredMacroRender: deferredRender,
+            deferredClipboardReader: env.clipboardString
         ) { [weak self] outcome in
             self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
             self?.endExpansion()

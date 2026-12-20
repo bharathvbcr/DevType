@@ -528,7 +528,7 @@ extension AppDelegate {
     }
 
     func copyToClipboard(_ snippet: SnippetModel) {
-        let clipboard = NSPasteboard.general.string(forType: .string)
+        let clipboard = GuardedClipboardReader.readString()
         // Secrets are excluded from nested `{{snippet:…}}` lookups: resolving one here would
         // paste a password into whatever document the outer snippet lands in, with no explicit
         // gesture naming it.

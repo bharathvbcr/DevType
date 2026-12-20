@@ -61,7 +61,7 @@ extension AppDelegate {
             // Captured at panel-open; a live read here would always miss and silently
             // fall through to the clipboard, transforming the wrong text with no warning.
             let source = selection.result?.text
-                ?? NSPasteboard.general.string(forType: .string)
+                ?? GuardedClipboardReader.readString()
                 ?? ""
             guard !SelectionReader.isBlankSelection(source) else {
                 DevTypeAlert.info(

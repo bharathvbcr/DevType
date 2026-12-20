@@ -215,13 +215,49 @@ public enum MacroRenderer {
         return false
     }
 
+    /// Returns `true` when `content` (after resolving nested snippets) contains a `%clipboard`
+    /// TextExpander token or a `{{clipboard}}` Mustache tag.
+    public static func referencesClipboard(
+        _ content: String,
+        lookup: (String) -> String? = { _ in nil },
+        captures: [String: String] = [:]
+    ) -> Bool {
+        let resolved = NestedSnippetResolver.resolve(content, lookup: lookup)
+        return referencesClipboard(inResolvedContent: resolved, captures: captures)
+    }
+
+    /// Returns `true` when already-nested-resolved template content contains `%clipboard` or `{{clipboard}}`.
+    public static func referencesClipboard(
+        inResolvedContent resolved: String,
+        captures: [String: String] = [:]
+    ) -> Bool {
+        if MacroParser.parse(resolved).contains(.clipboard) {
+            return true
+        }
+        guard resolved.contains("{{") else { return false }
+        let captureNames = Set(captures.keys)
+        var doc = MacroDocument(resolved)
+        doc.compileMustacheTags()
+        guard doc.failure == nil else { return false }
+        let ns = doc.text as NSString
+        for op in doc.operations {
+            guard case .tag = op.kind, op.range.length >= 4 else { continue }
+            let bodyRange = NSRange(location: op.range.location + 2, length: op.range.length - 4)
+            let body = ns.substring(with: bodyRange)
+            if MustacheTagParser.parse(body: body, bodyRange: bodyRange, captureNames: captureNames) == .clipboard {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Expands snippet content through TextExpander macros and DevType mustache templates.
     ///
     /// - Parameters:
     ///   - content: Raw snippet replacement text.
     ///   - fillValues: User-provided fill-in values keyed by `FillField.id`.
     ///   - lookup: Resolves nested snippet triggers to replacement text.
-    ///   - clipboardText: Pre-snapshot clipboard; when nil, reads pasteboard once at call time.
+    ///   - clipboardText: Pre-snapshot clipboard; when nil, uses `environment.clipboardProvider` or empty string.
     ///   - selectedText: Captured selection text substituted for `{{selection}}` and `%selection`.
     ///   - now: Date used for `%date:` and mustache date tags.
     ///   - caseShape: the typed trigger's case (enhancement plan 1.4), applied to template text
@@ -271,8 +307,9 @@ public enum MacroRenderer {
         guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
             return MacroExpansionResult(text: "", cursorOffset: nil, trailingKeys: [], fillFields: [], needsFillIn: false, failure: .sizeLimit)
         }
+        let resolvedClipboard = clipboardText ?? environment.clipboardProvider?() ?? ""
         let context = context ?? MacroRenderContext(
-            clipboardText: clipboardText ?? (NSPasteboard.general.string(forType: .string) ?? ""),
+            clipboardText: resolvedClipboard,
             selectedText: selectedText,
             now: now,
             environment: environment,
