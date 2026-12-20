@@ -323,4 +323,79 @@ final class AXCaretVerificationAndPostMutationFocusTests: XCTestCase {
             "finishPasteDelivery PostPasteActionCoordinator hook must use phase: .afterMutation"
         )
     }
+
+    /// The secure clipboard paste places `{{cursor}}` through the same AX caret move as the
+    /// ordinary path, so a `(bundle, role)` already condemned as a false-success AX host must be
+    /// skipped there too: straight to HID arrows, with no AXSelectedTextRange write first. Covers
+    /// the Unicode route and the unverified clipboard route (opted into post-paste actions).
+    func testSecureClipboardPasteSkipsCondemnedAXCaretMove() throws {
+        let condemnedBundle = "dev.devtype.condemned-secure-caret-host"
+        let routes: [(name: String, policy: AppInjectionPolicy, landUnicode: Bool)] = [
+            ("unicode", AppInjectionPolicy(backend: .unicode), true),
+            ("unverified clipboard", AppInjectionPolicy(backend: .clipboard, postPasteActions: .cursorAndTrailingKeys), false)
+        ]
+        for route in routes {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("DevTypeCondemnedCaret-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let policyStore = AppInjectionPolicyStore(fileURL: dir.appendingPathComponent("policies.json"))
+            policyStore.setPolicy(route.policy, for: condemnedBundle)
+
+            let store = AXWriteCapabilityStore()
+            store.recordFalseSuccess(bundleID: condemnedBundle, role: "AXTextArea")
+            var caretWrites = 0
+            let writer = AXTextWriter(
+                access: .init(
+                    role: { _ in "AXTextArea" },
+                    selectedRange: { _ in CFRange(location: 11, length: 0) },
+                    setSelectedRange: { _, _ in
+                        caretWrites += 1
+                        return .success
+                    },
+                    value: { _ in "hello world" },
+                    setSelectedText: { _, _ in .failure },
+                    selectedText: { _ in nil }
+                ),
+                capabilityStore: store
+            )
+            let harness = try InjectionHarness(policyStore: policyStore, ax: writer)
+            harness.frontmostBundleID = condemnedBundle
+            harness.landUnicodeKeys = route.landUnicode
+            harness.seed("")
+
+            let snippet = SnippetModel(title: "Condemned", triggerKeyword: "", replacementText: "hello {{cursor}}world")
+            var outcome: PermissionCoordinator.InjectOutcome?
+            var finished = false
+            harness.pipeline.injectSecureClipboardPasteOnMain(
+                snippet: snippet,
+                clipboardOverride: nil,
+                swallowed: .notSwallowed,
+                preResolvedText: "hello world",
+                preResolvedCursorOffset: 6,
+                trailingKeys: [],
+                snippetLookup: nil,
+                focus: .resolved(harness.field),
+                replacesSelection: false,
+                shouldContinue: { true },
+                operationIsCurrent: { true },
+                completion: {
+                    outcome = $0
+                    finished = true
+                }
+            )
+            harness.pump(in: self, timeout: 10, "secure paste into a condemned caret host (\(route.name))") { finished }
+
+            XCTAssertEqual(outcome, .postedUnverified, "\(route.name): \(harness.timeline)")
+            XCTAssertEqual(
+                caretWrites, 0,
+                "\(route.name): a condemned (bundle, role) must not get an AX caret write: \(harness.timeline)"
+            )
+            XCTAssertEqual(
+                harness.log.filter { $0 == .key(kVK_LeftArrow) }.count,
+                5,
+                "\(route.name): the caret still lands, by HID arrows past 'world': \(harness.timeline)"
+            )
+        }
+    }
 }

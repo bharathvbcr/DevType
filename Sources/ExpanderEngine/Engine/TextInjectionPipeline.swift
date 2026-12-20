@@ -3697,6 +3697,7 @@ public final class TextInjectionPipeline {
                         cursorOffset: effectiveCursorOffset,
                         totalUTF16Length: totalUTF16,
                         allowHID: true,
+                        bundleID: frontBundleID,
                         focus: focus,
                         shouldContinue: shouldContinue
                     ) { _ in
@@ -3793,6 +3794,7 @@ public final class TextInjectionPipeline {
                     cursorOffset: effectiveCursorOffset,
                     totalUTF16Length: totalUTF16,
                     allowHID: true,
+                    bundleID: frontBundleID,
                     focus: focus,
                     shouldContinue: shouldContinue
                 ) { _ in
@@ -3838,6 +3840,7 @@ public final class TextInjectionPipeline {
                     cursorOffset: placesCursor ? effectiveCursorOffset : nil,
                     totalUTF16Length: totalUTF16,
                     allowHID: true,
+                    bundleID: frontBundleID,
                     focus: focus,
                     shouldContinue: shouldContinue
                 ) { _ in
