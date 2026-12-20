@@ -277,6 +277,8 @@ final class InjectionHarness {
     var targetMovedAfterPaste = false
     /// What the focus query answers; `nil` answers the page's focused element.
     var focusAnswer: (Int) -> AXContextChecker.FocusQueryResult? = { _ in nil }
+    /// Whether the given focused element is a shell-like terminal context.
+    var shellLikeContext: (FocusedElementSource) -> Bool = { _ in false }
 
     // MARK: - The wired system
 
@@ -411,7 +413,9 @@ final class InjectionHarness {
         }
         environment.acceptsTextMutation = { _ in nil }
         environment.imeMarkedText = { _ in false }
-        environment.shellLikeContext = { _ in box.harness?.shellLike ?? false }
+        environment.shellLikeContext = { focus in
+            (box.harness?.shellLike ?? false) || (box.harness?.shellLikeContext(focus) ?? false)
+        }
         environment.expandGate = { canUseAX, _, focus in
             let allowed = canUseAX && box.harness?.trusted == true
             let reason = allowed ? "ok" : "AXIsProcessTrusted false — expand blocked (fail-closed)"

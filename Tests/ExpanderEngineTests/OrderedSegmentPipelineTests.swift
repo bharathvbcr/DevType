@@ -325,11 +325,10 @@ final class OrderedSegmentPipelineTests: XCTestCase {
         XCTAssertEqual(harness.board.string(forType: .string), userClipboard)
     }
 
-    /// A Unicode post is never read back. With the app's post-paste actions at the default
-    /// (`.disabled`), the Tab after it is not pressed and the run stops as an abandoned partial
-    /// fill — the same rule `PostPasteActionCoordinator` applies to a trailing key after an
-    /// unverified paste.
-    func testAnUnconfirmedUnicodeSegmentStopsBeforeTheNextKeyByDefault() throws {
+    /// A Unicode post is never read back, but explicit multi-segment inline `%key:` macros are
+    /// decoupled from the global `.disabled` `postPasteActions` default and proceed after the
+    /// host-aware settle delay and a fresh continuation check.
+    func testAnUnconfirmedUnicodeSegmentContinuesAfterSettleByDefault() throws {
         let (dir, store) = try makeTempPolicyStore()
         defer { try? FileManager.default.removeItem(at: dir) }
         let harness = try InjectionHarness(policyStore: store)
@@ -340,10 +339,10 @@ final class OrderedSegmentPipelineTests: XCTestCase {
 
         let outcome = runFormFill(harness, trigger: ";uform")
 
-        XCTAssertEqual(outcome, .failedSilent, "a stop before the last segment is an abandoned partial fill")
+        XCTAssertEqual(outcome, .postedUnverified, "an unconfirmed segment never reports a confirmed success")
         XCTAssertEqual(harness.page.value(of: harness.field), "Jane")
-        XCTAssertEqual(harness.page.value(of: harness.elsewhere), "", "the key after an unverified segment is not pressed")
-        XCTAssertFalse(harness.log.contains(.key(kVK_Tab)), "no Tab may follow an unconfirmed segment")
+        XCTAssertEqual(harness.page.value(of: harness.elsewhere), "Doe")
+        XCTAssertTrue(harness.log.contains(.key(kVK_Tab)), "inline Tab should follow an unconfirmed Unicode segment")
     }
 
     /// Opting the app into `.cursorAndTrailingKeys` lets the key follow an unconfirmed segment,
@@ -428,6 +427,18 @@ final class OrderedSegmentPipelineTests: XCTestCase {
         ))
         XCTAssertFalse(P.multiSegmentTextTargetAllowed(
             elementPresent: false, role: "AXTextField", isSecure: false, acceptsTextMutation: true
+        ))
+        XCTAssertTrue(P.multiSegmentTextTargetAllowed(
+            elementPresent: false, role: nil, isSecure: false, acceptsTextMutation: nil,
+            allowOpaqueNilElement: true
+        ))
+        XCTAssertFalse(P.multiSegmentTextTargetAllowed(
+            elementPresent: false, role: nil, isSecure: true, acceptsTextMutation: nil,
+            allowOpaqueNilElement: true
+        ))
+        XCTAssertFalse(P.multiSegmentTextTargetAllowed(
+            elementPresent: true, role: "AXButton", isSecure: false, acceptsTextMutation: nil,
+            allowOpaqueNilElement: true
         ))
         XCTAssertFalse(P.multiSegmentTextTargetAllowed(
             elementPresent: true, role: "AXTextField", isSecure: true, acceptsTextMutation: true
@@ -544,7 +555,7 @@ final class OrderedSegmentPipelineTests: XCTestCase {
 
     // MARK: - PostPasteActionCoordinator owns "keys after an unconfirmed segment"
 
-    func testTheCoordinatorStopsAnUnconfirmedSegmentUnlessTheAppAllowsTrailingKeys() throws {
+    func testTheCoordinatorAllowsAXUnreadableInlineKeyAndStopsOnReadableMiss() throws {
         let (dir, store) = try makeTempPolicyStore()
         defer { try? FileManager.default.removeItem(at: dir) }
         var scheduled: [TimeInterval] = []
@@ -555,33 +566,37 @@ final class OrderedSegmentPipelineTests: XCTestCase {
             legacyActionsAfterUnverifiedPasteOverride: { nil }
         )
 
-        for mode in [PostPasteActionMode.disabled, .cursorOnly] {
+        for mode in [PostPasteActionMode.disabled, .cursorOnly, .cursorAndTrailingKeys] {
             store.setPolicy(AppInjectionPolicy(postPasteActions: mode), for: "com.example.app")
             var result: String?
             coordinator.continueAfterUnverifiedSegment(
                 bundleID: "com.example.app",
+                unverifiedReason: .axUnreadable,
                 canContinue: { true },
                 proceed: { result = "proceed" },
                 stop: { result = "stop" }
             )
-            XCTAssertEqual(result, "stop", "\(mode) must not press a key after an unconfirmed segment")
+            XCTAssertEqual(result, "proceed", "\(mode) must still allow inline key after .axUnreadable segment")
         }
-        XCTAssertTrue(scheduled.isEmpty, "a refused continuation does not wait")
+        XCTAssertEqual(scheduled.count, 3, "each .axUnreadable continuation waits the host settle delay")
 
+        scheduled.removeAll()
         store.setPolicy(AppInjectionPolicy(postPasteActions: .cursorAndTrailingKeys), for: "com.example.app")
-        var allowed: String?
+        var missResult: String?
         coordinator.continueAfterUnverifiedSegment(
             bundleID: "com.example.app",
+            unverifiedReason: .axReadableMiss,
             canContinue: { true },
-            proceed: { allowed = "proceed" },
-            stop: { allowed = "stop" }
+            proceed: { missResult = "proceed" },
+            stop: { missResult = "stop" }
         )
-        XCTAssertEqual(allowed, "proceed")
-        XCTAssertEqual(scheduled.count, 1, "the key waits the host settle delay first")
+        XCTAssertEqual(missResult, "stop", "an AX-readable delivery miss must stop immediately")
+        XCTAssertTrue(scheduled.isEmpty, "an AX-readable miss does not wait")
 
         var recheck: String?
         coordinator.continueAfterUnverifiedSegment(
             bundleID: "com.example.app",
+            unverifiedReason: .axUnreadable,
             canContinue: { false },
             proceed: { recheck = "proceed" },
             stop: { recheck = "stop" }
