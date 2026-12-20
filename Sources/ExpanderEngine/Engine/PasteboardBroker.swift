@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import OSLog
 
 /// §8.1 / §1.7: the whole clipboard snapshot → paste → restore invariant, in one place.
 ///
@@ -193,6 +194,7 @@ public final class PasteboardBroker {
         let generation: UInt64
         /// The `changeCount` we produced. Anything else means someone else wrote the board.
         var targetChangeCount: Int
+        var bundleID: String?
     }
 
     /// One outer clipboard save/restore session spanning multiple sequential text segments.
@@ -251,10 +253,13 @@ public final class PasteboardBroker {
 
     // MARK: - State
 
+    private static let signposter = OSSignposter(logger: DevTypeLog.inject)
+
     private let hid: HIDKeyPoster
     private let verifier: DeliveryVerifier
     private let timing: InjectTimingStore
     private let policyStore: AppInjectionPolicyStore
+    private let telemetry: InjectTelemetryLog
     private let now: () -> TimeInterval
     private let environment: Environment
 
@@ -306,6 +311,7 @@ public final class PasteboardBroker {
         verifier: DeliveryVerifier = DeliveryVerifier.shared,
         timing: InjectTimingStore = InjectTimingStore.shared,
         policyStore: AppInjectionPolicyStore = AppInjectionPolicyStore.shared,
+        telemetry: InjectTelemetryLog = InjectTelemetryLog.shared,
         now: @escaping () -> TimeInterval = InputClock.monotonicNow
     ) {
         self.init(
@@ -313,6 +319,7 @@ public final class PasteboardBroker {
             verifier: verifier,
             timing: timing,
             policyStore: policyStore,
+            telemetry: telemetry,
             now: now,
             environment: .live
         )
@@ -323,6 +330,7 @@ public final class PasteboardBroker {
         verifier: DeliveryVerifier = DeliveryVerifier.shared,
         timing: InjectTimingStore = InjectTimingStore.shared,
         policyStore: AppInjectionPolicyStore = AppInjectionPolicyStore.shared,
+        telemetry: InjectTelemetryLog = InjectTelemetryLog.shared,
         now: @escaping () -> TimeInterval = InputClock.monotonicNow,
         environment: Environment
     ) {
@@ -330,6 +338,7 @@ public final class PasteboardBroker {
         self.verifier = verifier
         self.timing = timing
         self.policyStore = policyStore
+        self.telemetry = telemetry
         self.now = now
         self.environment = environment
     }
@@ -1283,6 +1292,7 @@ public final class PasteboardBroker {
         residencyAfterHold: TimeInterval = 0,
         additionalRepresentations: [(NSPasteboard.PasteboardType, Data)] = [],
         clipboardSession: ClipboardSession? = nil,
+        trace: ExpansionTraceRecorder? = nil,
         shouldContinue: @escaping () -> Bool = { true },
         completion: @escaping (PasteDeliveryReport) -> Void
     ) {
@@ -1338,6 +1348,7 @@ public final class PasteboardBroker {
                 residencyAfterHold: residencyAfterHold,
                 additionalRepresentations: additionalRepresentations,
                 clipboardSession: clipboardSession,
+                trace: trace,
                 shouldContinue: shouldContinue,
                 completion: completion
             )
@@ -1354,15 +1365,21 @@ public final class PasteboardBroker {
             reps.append((.string, Data(text.utf8)))
             representations = reps
         }
-        guard let ticket = publishPayload(
+        trace?.beginClipboardSnapshot()
+        let publishedTicket = publishPayload(
             on: pasteboard,
             representations: representations,
             sessionSnapshot: clipboardSession?.userSnapshot,
             useSessionSnapshot: clipboardSession != nil
-        ) else {
+        )
+        trace?.endClipboardSnapshot()
+        guard var mutableTicket = publishedTicket else {
             completion(PasteDeliveryReport(result: .notPosted))
             return
         }
+        mutableTicket.bundleID = bundleID
+        let ticket = mutableTicket
+        trace?.beginPasteHold()
 
         let payloadBytes = representations.reduce(0) { $0 + $1.1.count }
         let baseRestoreDelay = Self.effectiveRestoreDelay(
@@ -1595,6 +1612,7 @@ public final class PasteboardBroker {
         bundleID: String? = nil,
         focus: FocusedElementSource,
         publicationGate: PublicationGate = .wait,
+        trace: ExpansionTraceRecorder? = nil,
         shouldContinue: @escaping () -> Bool = { true },
         completion: @escaping (PasteDeliveryResult) -> Void
     ) {
@@ -1630,7 +1648,7 @@ public final class PasteboardBroker {
         if deferForPublicationGate(publicationGate, {
             self.pasteImageViaClipboard(
                 image: image, imagePath: imagePath, bundleID: bundleID, focus: focus,
-                publicationGate: publicationGate,
+                publicationGate: publicationGate, trace: trace,
                 shouldContinue: shouldContinue, completion: completion
             )
         }) {
@@ -1648,10 +1666,16 @@ public final class PasteboardBroker {
         // Published exactly like a text payload: one item with the markers first (the board must
         // not hold image bytes a clipboard manager could read before it holds the markers that
         // tell it to skip them), re-snapshotted if the user copies mid-publication.
-        guard let ticket = publishPayload(on: environment.pasteboard(), representations: representations) else {
+        trace?.beginClipboardSnapshot()
+        let publishedTicket = publishPayload(on: environment.pasteboard(), representations: representations)
+        trace?.endClipboardSnapshot()
+        guard var mutableTicket = publishedTicket else {
             completion(.notPosted)
             return
         }
+        mutableTicket.bundleID = bundleID
+        let ticket = mutableTicket
+        trace?.beginPasteHold()
         let restoreDelayValue = calculateImageRestoreDelay(payloadBytes: payloadBytes)
         let holdTimeoutValue = max(restoreDelayValue, InjectTiming.imageDeliveryHoldTimeout)
         // §8.12: an image snippet that pastes the user's old clipboard is the same defect wearing
@@ -2096,7 +2120,11 @@ public final class PasteboardBroker {
                 heldFor: (now() - residency.postedAt)
             )
         }
-        restore(ticket)
+        var restoreTicket = ticket
+        if restoreTicket.bundleID == nil {
+            restoreTicket.bundleID = residency?.bundleID
+        }
+        restore(restoreTicket)
         onReleased?()
     }
 
@@ -2544,6 +2572,14 @@ public final class PasteboardBroker {
             DevTypeLog.inject.notice("[Inject] clipboard restoration superseded by another writer")
             clearPendingTicket(generation: ticket.generation)
             return
+        }
+        let restoreSignpostID = Self.signposter.makeSignpostID()
+        let restoreSignpostState = Self.signposter.beginInterval("ExpansionClipboardRestore", id: restoreSignpostID)
+        let restoreStartedAt = now()
+        defer {
+            let elapsed = max(0, now() - restoreStartedAt)
+            Self.signposter.endInterval("ExpansionClipboardRestore", restoreSignpostState)
+            telemetry.recordClipboardRestoreDuration(elapsed, bundleID: ticket.bundleID)
         }
         guard let oldItems = ticket.oldItems, !oldItems.isEmpty else {
             Self.publicationLock.lock()

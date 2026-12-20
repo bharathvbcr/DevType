@@ -31,7 +31,7 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
 
     // MARK: - Headless end-to-end harness
 
-    private final class HeadlessExpansionDriver {
+    final class HeadlessExpansionDriver {
         let harness: InjectionHarness
         let engine: EventTapEngine
         var clipboardText: String = "clipboard-value"
@@ -487,7 +487,9 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
         trace.rtfCompileCompletedAt = 100.047
         trace.eraseStartedAt = 100.048
         trace.eraseCompletedAt = 100.066
-        trace.pasteHoldStartedAt = 100.068
+        trace.clipboardSnapshotStartedAt = 100.066
+        trace.clipboardSnapshotCompletedAt = 100.070
+        trace.pasteHoldStartedAt = 100.070
         trace.pasteHoldCompletedAt = 100.128
         trace.deliveredAt = 100.130
 
@@ -500,7 +502,8 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
         XCTAssertEqual(durations.boardHoldOff, 0.010, accuracy: 1e-6)
         XCTAssertEqual(durations.rtfCompile, 0.015, accuracy: 1e-6)
         XCTAssertEqual(durations.erase, 0.018, accuracy: 1e-6)
-        XCTAssertEqual(durations.pasteHold, 0.060, accuracy: 1e-6)
+        XCTAssertEqual(durations.clipboardSnapshot, 0.004, accuracy: 1e-6)
+        XCTAssertEqual(durations.pasteHold, 0.058, accuracy: 1e-6)
         XCTAssertEqual(durations.total, 0.130, accuracy: 1e-6)
         XCTAssertEqual(durations.componentSum, durations.total, accuracy: 1e-6)
 
@@ -519,6 +522,7 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(recorded.durations.boardHoldOff, 0)
         XCTAssertGreaterThanOrEqual(recorded.durations.rtfCompile, 0)
         XCTAssertGreaterThanOrEqual(recorded.durations.erase, 0)
+        XCTAssertGreaterThanOrEqual(recorded.durations.clipboardSnapshot, 0)
         XCTAssertGreaterThanOrEqual(recorded.durations.pasteHold, 0)
         XCTAssertGreaterThanOrEqual(recorded.durations.overhead, 0)
         XCTAssertGreaterThan(recorded.durations.total, 0)
@@ -682,6 +686,7 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
         XCTAssertTrue(rendered.contains("macro="), rendered)
         XCTAssertTrue(rendered.contains("rtf="), rendered)
         XCTAssertTrue(rendered.contains("erase="), rendered)
+        XCTAssertTrue(rendered.contains("snap="), rendered)
         XCTAssertTrue(rendered.contains("paste="), rendered)
         XCTAssertLessThanOrEqual(projection.retainedLines.count, DiagnosticReport.headerProjectionItemLimit)
         XCTAssertLessThanOrEqual(projection.retainedUTF8Bytes, DiagnosticReport.headerProjectionByteLimit)
@@ -704,5 +709,108 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
         XCTAssertLessThanOrEqual(cappedProjection.retainedLines.count, 8)
         XCTAssertLessThanOrEqual(cappedProjection.retainedUTF8Bytes, 512)
         XCTAssertGreaterThan(cappedProjection.droppedCount, 0)
+    }
+
+    func testExpansionTraceSeparatesClipboardSnapshotFromPasteHoldAndRecordsRestoreTelemetry() throws {
+        // 1. Deterministic clock check: clipboardSnapshot is disjoint from pasteHold and
+        //    reconciles with total elapsed time.
+        var now: TimeInterval = 400.000
+        let recorder = ExpansionTraceRecorder(tapMatchedAt: now, clock: { now })
+        now = 400.005
+        recorder.markAXGateCompleted()
+        now = 400.007
+        recorder.markClipboardReadCompleted()
+        now = 400.010
+        recorder.markMacroRenderCompleted()
+        now = 400.012
+        recorder.beginErase()
+        now = 400.022
+        recorder.endErase()
+        now = 400.024
+        recorder.beginClipboardSnapshot()
+        now = 400.039
+        recorder.endClipboardSnapshot()
+        now = 400.040
+        recorder.beginPasteHold()
+        now = 400.095
+        recorder.endPasteHold()
+        now = 400.098
+
+        let synthetic = try XCTUnwrap(recorder.finishDelivery())
+        XCTAssertEqual(synthetic.clipboardSnapshot, 0.015, accuracy: 1e-6)
+        XCTAssertEqual(synthetic.pasteHold, 0.055, accuracy: 1e-6)
+        XCTAssertEqual(synthetic.total, 0.098, accuracy: 1e-6)
+        XCTAssertEqual(synthetic.componentSum, synthetic.total, accuracy: 1e-6)
+
+        // 2. End-to-end populated-board expansion: snapshot is separated from pasteHold,
+        //    restore executes makeRestoredItems + writeObjects and records bounded restore
+        //    telemetry, and DiagnosticReport leaks zero clipboard content.
+        let secretPlain = "SENTINEL_CLIPBOARD_PLAIN_4455"
+        let secretHTML = "<p>SENTINEL_CLIPBOARD_HTML_6677</p>"
+        let secretRTF = "{\\rtf1\\ansi SENTINEL_CLIPBOARD_RTF_8899}"
+        let secretSnippet = "SENTINEL_SNIPPET_BODY_1122"
+        let secretTrigger = ";snappriv"
+
+        let snippet = makeSnippet(
+            title: "Snapshot privacy",
+            trigger: secretTrigger,
+            replacement: secretSnippet
+        )
+        let driver = try HeadlessExpansionDriver(snippets: [snippet], bundleID: "com.example.populated")
+        let populated = InjectionHarness.richTextClipboardFixture(
+            plainText: secretPlain,
+            htmlText: secretHTML,
+            rtfText: secretRTF
+        )
+        XCTAssertTrue(driver.harness.seedUserClipboardItems(populated))
+        let beforeBoard = driver.harness.snapshotCurrentClipboardRepresentations()
+        XCTAssertEqual(beforeBoard, populated)
+
+        let restoresBefore = driver.harness.telemetry.recentClipboardRestoreDurations().count
+        XCTAssertTrue(driver.expand(trigger: secretTrigger))
+        driver.harness.pump(in: self, timeout: 3.0, "populated clipboard restore") {
+            driver.harness.telemetry.recentClipboardRestoreDurations().count > restoresBefore
+                && !driver.harness.broker.holdsPublishedPayload()
+        }
+
+        // Restore rebuilt and wrote back every original multi-item representation.
+        XCTAssertEqual(driver.harness.snapshotCurrentClipboardRepresentations(), beforeBoard)
+
+        let stageEntry = try XCTUnwrap(driver.harness.telemetry.recentStageLatencies().last)
+        XCTAssertEqual(stageEntry.bundleID, "com.example.populated")
+        XCTAssertGreaterThan(stageEntry.durations.clipboardSnapshot, 0)
+        XCTAssertGreaterThan(stageEntry.durations.pasteHold, 0)
+        XCTAssertEqual(
+            stageEntry.durations.componentSum,
+            stageEntry.durations.total,
+            accuracy: 0.001
+        )
+
+        let restoreEntry = try XCTUnwrap(driver.harness.telemetry.recentClipboardRestoreDurations().last)
+        XCTAssertEqual(restoreEntry.bundleID, "com.example.populated")
+        XCTAssertGreaterThanOrEqual(restoreEntry.duration, 0)
+        let restoreRollup = try XCTUnwrap(
+            driver.harness.telemetry.clipboardRestoreRollupsByBundle()["com.example.populated"]
+        )
+        XCTAssertEqual(restoreRollup.sampleCount, 1)
+
+        let projection = driver.harness.telemetry.diagnosticSummaryProjection(
+            itemLimit: DiagnosticReport.headerProjectionItemLimit,
+            byteLimit: DiagnosticReport.headerProjectionByteLimit
+        )
+        let rendered = projection.retainedLines.joined(separator: "\n")
+        XCTAssertTrue(rendered.contains("snap="), rendered)
+        XCTAssertTrue(rendered.contains("Clipboard restore latency (p50/p90/max ms; apps=1):"), rendered)
+        XCTAssertTrue(rendered.contains("com.example.populated (n=1): restore="), rendered)
+
+        // Zero clipboard bytes, representation types, snippet bodies, or triggers in DiagnosticReport.
+        XCTAssertFalse(rendered.contains(secretPlain), "DiagnosticReport must never leak plain clipboard text")
+        XCTAssertFalse(rendered.contains(secretHTML), "DiagnosticReport must never leak HTML clipboard text")
+        XCTAssertFalse(rendered.contains(secretRTF), "DiagnosticReport must never leak RTF clipboard text")
+        XCTAssertFalse(rendered.contains("public.rtf"), "DiagnosticReport must never leak representation types")
+        XCTAssertFalse(rendered.contains("public.html"), "DiagnosticReport must never leak representation types")
+        XCTAssertFalse(rendered.contains("public.png"), "DiagnosticReport must never leak representation types")
+        XCTAssertFalse(rendered.contains(secretSnippet), "DiagnosticReport must never leak snippet body")
+        XCTAssertFalse(rendered.contains(secretTrigger), "DiagnosticReport must never leak trigger text")
     }
 }

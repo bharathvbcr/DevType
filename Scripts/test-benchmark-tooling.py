@@ -87,6 +87,11 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
         provisional_ids = (
             "audit.tap_callback_scoped_1000",
             "expansion.s6_image_attachment",
+            "pasteboard.e2e_populated_near_cap_expansion",
+            "pasteboard.e2e_populated_rich_text_expansion",
+            "pasteboard.snapshot_over_cap_filtered",
+            "pasteboard.snapshot_restore_near_cap_4mib",
+            "pasteboard.snapshot_restore_rich_text",
             "post_paste.coordinator_dispatch_1000",
         )
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
@@ -187,6 +192,7 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             "AuditBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
+            "PasteboardSnapshotBenchmarkTests",
             "SelectionMonitorBenchmarkTests",
             "TriggerConflictTests",
         }
@@ -353,6 +359,11 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
         expected = {
             "audit.tap_callback_scoped_1000": "AuditBenchmarkTests",
             "expansion.s6_image_attachment": "ExpansionHotPathBenchmarkTests",
+            "pasteboard.e2e_populated_near_cap_expansion": "PasteboardSnapshotBenchmarkTests",
+            "pasteboard.e2e_populated_rich_text_expansion": "PasteboardSnapshotBenchmarkTests",
+            "pasteboard.snapshot_over_cap_filtered": "PasteboardSnapshotBenchmarkTests",
+            "pasteboard.snapshot_restore_near_cap_4mib": "PasteboardSnapshotBenchmarkTests",
+            "pasteboard.snapshot_restore_rich_text": "PasteboardSnapshotBenchmarkTests",
             "post_paste.coordinator_dispatch_1000": "PostPasteActionCoordinatorTests",
         }
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
@@ -503,6 +514,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
         "LocalAITransformBenchmarkTests",
         "MarkdownCompilerBenchmarkTests",
         "PaletteSearchBenchmarkTests",
+        "PasteboardSnapshotBenchmarkTests",
         "PostPasteActionCoordinatorTests",
         "SelectionMonitorBenchmarkTests",
         "SnippetStoreAsyncMutationTests",
@@ -606,6 +618,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
             "AuditBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
+            "PasteboardSnapshotBenchmarkTests",
             "SelectionMonitorBenchmarkTests",
             "TriggerConflictTests",
         )
@@ -979,6 +992,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             "AuditBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
+            "PasteboardSnapshotBenchmarkTests",
             "SelectionMonitorBenchmarkTests",
             "TriggerConflictTests",
         }
@@ -1135,8 +1149,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
-            # 48 rows from #367's calibration plus #364's three provisional rows.
-            self.assertEqual(len(baseline["metrics"]), 51)
+            # 48 rows from #367's calibration plus #364's 3 provisional rows and 5 pasteboard rows.
+            self.assertEqual(len(baseline["metrics"]), 56)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)

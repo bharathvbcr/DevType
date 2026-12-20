@@ -373,6 +373,7 @@ class DocClaimsTests(unittest.TestCase):
                 "LocalAITransformBenchmarkTests",
                 "MarkdownCompilerBenchmarkTests",
                 "PaletteSearchBenchmarkTests",
+                "PasteboardSnapshotBenchmarkTests",
                 "PostPasteActionCoordinatorTests",
                 "SelectionMonitorBenchmarkTests",
                 "SnippetStoreAsyncMutationTests",

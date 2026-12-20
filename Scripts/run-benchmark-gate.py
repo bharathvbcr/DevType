@@ -27,6 +27,7 @@ SUITE_TO_TEST_FILTER: dict[str, str] = {
     "LocalAITransformBenchmarkTests": "LocalAITransformBenchmarkTests",
     "MarkdownCompilerBenchmarkTests": "MarkdownCompilerBenchmarkTests",
     "PaletteSearchBenchmarkTests": "PaletteSearchBenchmarkTests",
+    "PasteboardSnapshotBenchmarkTests": "PasteboardSnapshotBenchmarkTests",
     "SelectionMonitorBenchmarkTests": "SelectionMonitorBenchmarkTests",
     "SnippetStoreAsyncMutationTests": "SnippetStoreAsyncMutationBenchmarkTests",
     "TriggerConflictTests": "TriggerConflictBenchmarkTests",

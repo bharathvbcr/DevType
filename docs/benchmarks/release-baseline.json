@@ -328,6 +328,41 @@
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=5.0 ms, noise_floor=0.5 ms)"
     },
+    "pasteboard.e2e_populated_near_cap_expansion": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 180.0,
+      "ceiling_ms": 500.0,
+      "provenance": "Calibrated initial release baseline for end-to-end expansion on a near-cap 4 MiB / 8-item clipboard pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "pasteboard.e2e_populated_rich_text_expansion": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 140.0,
+      "ceiling_ms": 320.0,
+      "provenance": "Calibrated initial release baseline for end-to-end expansion on a populated rich-text clipboard pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "pasteboard.snapshot_over_cap_filtered": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 20.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial release baseline for over-cap and promised-type snapshot filtering pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "pasteboard.snapshot_restore_near_cap_4mib": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 35.0,
+      "ceiling_ms": 250.0,
+      "provenance": "Calibrated initial release baseline for near-cap 4 MiB / 8-item PasteboardBroker snapshot and restore cycle pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "pasteboard.snapshot_restore_rich_text": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 120.0,
+      "provenance": "Calibrated initial release baseline for 10 rich-text PasteboardBroker snapshot and restore cycles pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "post_paste.coordinator_dispatch_1000": {
       "suite": "PostPasteActionCoordinatorTests",
       "baseline_ms": 5.0,

@@ -178,19 +178,77 @@ public final class InjectTelemetryLog {
         public var rtfCompileP90Millis: Int { percentileMillis(0.9, stage: \.rtfCompile) }
         public var eraseP50Millis: Int { percentileMillis(0.5, stage: \.erase) }
         public var eraseP90Millis: Int { percentileMillis(0.9, stage: \.erase) }
+        public var clipboardSnapshotP50Millis: Int { percentileMillis(0.5, stage: \.clipboardSnapshot) }
+        public var clipboardSnapshotP90Millis: Int { percentileMillis(0.9, stage: \.clipboardSnapshot) }
         public var pasteHoldP50Millis: Int { percentileMillis(0.5, stage: \.pasteHold) }
         public var pasteHoldP90Millis: Int { percentileMillis(0.9, stage: \.pasteHold) }
         public var totalP50Millis: Int { percentileMillis(0.5, stage: \.total) }
         public var totalP90Millis: Int { percentileMillis(0.9, stage: \.total) }
     }
 
+    /// One asynchronous clipboard restore duration (`PasteboardBroker.restore(_:attempt:)`),
+    /// stored in the bounded ring. Carries only numeric duration and target bundle ID — never
+    /// clipboard bytes, representation types, snippet bodies, or triggers.
+    public struct ClipboardRestoreEntry: Equatable, Sendable {
+        public let timestamp: Date
+        public let bundleID: String?
+        public let duration: TimeInterval
+
+        public init(
+            timestamp: Date = Date(),
+            bundleID: String?,
+            duration: TimeInterval
+        ) {
+            self.timestamp = timestamp
+            self.bundleID = bundleID
+            self.duration = (duration.isFinite && duration > 0) ? duration : 0
+        }
+    }
+
+    /// Bounded per-bundle sample window for asynchronous clipboard restore durations in
+    /// `DiagnosticReport`, kept outside `ExpansionTrace.StageDurations` because restore can run
+    /// after `finishDelivery()`.
+    public struct ClipboardRestoreRollup: Equatable, Sendable {
+        public static let maxSamplesPerBundle = 32
+
+        public private(set) var sampleCount: Int = 0
+        public private(set) var samples: [TimeInterval] = []
+
+        public init() {}
+
+        public var isEmpty: Bool { samples.isEmpty }
+
+        public mutating func record(_ seconds: TimeInterval) {
+            let clamped = (seconds.isFinite && seconds > 0) ? seconds : 0
+            sampleCount = Saturating.incrementing(sampleCount)
+            samples.append(clamped)
+            if samples.count > Self.maxSamplesPerBundle {
+                samples.removeFirst(samples.count - Self.maxSamplesPerBundle)
+            }
+        }
+
+        public func percentileMillis(_ fraction: Double) -> Int {
+            guard let seconds = InjectTimingStore.percentile(fraction, of: samples) else { return 0 }
+            return InjectTelemetryLog.boundedMilliseconds(seconds)
+        }
+
+        public var p50Millis: Int { percentileMillis(0.5) }
+        public var p90Millis: Int { percentileMillis(0.9) }
+        public var maxMillis: Int {
+            guard let peak = samples.max() else { return 0 }
+            return InjectTelemetryLog.boundedMilliseconds(peak)
+        }
+    }
+
     public let capacity: Int
     private let lock = UnfairLock()
     private var entries: [Entry] = []
     private var stageLatencies: [StageLatencyEntry] = []
+    private var clipboardRestoreDurations: [ClipboardRestoreEntry] = []
     private var duplicateRisk: [String: DuplicateRiskCounters] = [:]
     private var clipboardHolds: [String: ClipboardHoldCounters] = [:]
     private var stageLatencyByBundle: [String: StageLatencyRollup] = [:]
+    private var clipboardRestoreByBundle: [String: ClipboardRestoreRollup] = [:]
     /// Shared LRU across all aggregate families. Sharing the key budget prevents independent
     /// maps from retaining multiples of hostile/one-off application identities.
     private var aggregateRecency: [String] = []
@@ -203,6 +261,7 @@ public final class InjectTelemetryLog {
         self.capacity = max(1, capacity)
         entries.reserveCapacity(self.capacity)
         stageLatencies.reserveCapacity(self.capacity)
+        clipboardRestoreDurations.reserveCapacity(self.capacity)
         aggregateRecency.reserveCapacity(self.capacity)
     }
 
@@ -361,6 +420,46 @@ public final class InjectTelemetryLog {
         return stageLatencyByBundle
     }
 
+    // MARK: - Clipboard restore telemetry
+
+    public func recordClipboardRestoreDuration(
+        _ seconds: TimeInterval,
+        bundleID: String?,
+        at timestamp: Date = Date()
+    ) {
+        let key = Self.aggregateKey(bundleID)
+        let entry = ClipboardRestoreEntry(
+            timestamp: timestamp,
+            bundleID: bundleID,
+            duration: seconds
+        )
+        lock.lock()
+        clipboardRestoreDurations.append(entry)
+        if clipboardRestoreDurations.count > capacity {
+            clipboardRestoreDurations.removeFirst(clipboardRestoreDurations.count - capacity)
+        }
+        admitAggregateKeyLocked(key)
+        var rollup = clipboardRestoreByBundle[key] ?? ClipboardRestoreRollup()
+        rollup.record(entry.duration)
+        clipboardRestoreByBundle[key] = rollup
+        lock.unlock()
+    }
+
+    /// Newest-last. `limit` keeps the most recent N clipboard restore duration entries.
+    public func recentClipboardRestoreDurations(limit: Int? = nil) -> [ClipboardRestoreEntry] {
+        lock.lock()
+        let all = clipboardRestoreDurations
+        lock.unlock()
+        guard let limit, limit < all.count else { return all }
+        return Array(all.suffix(max(0, limit)))
+    }
+
+    public func clipboardRestoreRollupsByBundle() -> [String: ClipboardRestoreRollup] {
+        lock.lock()
+        defer { lock.unlock() }
+        return clipboardRestoreByBundle
+    }
+
     private func mutateClipboardHold(bundleID: String?, _ body: (inout ClipboardHoldCounters) -> Void) {
         let key = Self.aggregateKey(bundleID)
         lock.lock()
@@ -405,6 +504,7 @@ public final class InjectTelemetryLog {
             duplicateRisk.removeValue(forKey: evicted)
             clipboardHolds.removeValue(forKey: evicted)
             stageLatencyByBundle.removeValue(forKey: evicted)
+            clipboardRestoreByBundle.removeValue(forKey: evicted)
             aggregateDroppedCount = Saturating.incrementing(aggregateDroppedCount)
         }
         aggregateRecency.append(key)
@@ -585,7 +685,34 @@ public final class InjectTelemetryLog {
                         + "macro=\(rollup.macroRenderP50Millis)/\(rollup.macroRenderP90Millis) "
                         + "rtf=\(rollup.rtfCompileP50Millis)/\(rollup.rtfCompileP90Millis) "
                         + "erase=\(rollup.eraseP50Millis)/\(rollup.eraseP90Millis) "
+                        + "snap=\(rollup.clipboardSnapshotP50Millis)/\(rollup.clipboardSnapshotP90Millis) "
                         + "paste=\(rollup.pasteHoldP50Millis)/\(rollup.pasteHoldP90Millis)"
+                )
+            }
+        }
+
+        let restoreCount = clipboardRestoreByBundle.values.lazy.filter { !$0.isEmpty }.count
+        if restoreCount > 0 {
+            builder.observe(
+                "Clipboard restore latency (p50/p90/max ms; apps=\(restoreCount)):"
+            )
+            let rankedRestores = clipboardRestoreByBundle.lazy
+                .filter { !$0.value.isEmpty }
+                .sorted { lhs, rhs in
+                    let lhsP90 = lhs.value.p90Millis
+                    let rhsP90 = rhs.value.p90Millis
+                    return lhsP90 == rhsP90 ? lhs.key < rhs.key : lhsP90 > rhsP90
+                }
+            for (bundle, rollup) in rankedRestores {
+                let safeBundle = DiagnosticPrivacy.boundedIdentifier(
+                    bundle,
+                    label: "injectBundleID",
+                    domain: "inject-telemetry-bundle-id"
+                )
+                builder.observe(
+                    "  \(safeBundle) (n=\(rollup.sampleCount)): "
+                        + "restore=\(rollup.p50Millis)/\(rollup.p90Millis) "
+                        + "max=\(rollup.maxMillis)ms"
                 )
             }
         }
@@ -652,9 +779,11 @@ public final class InjectTelemetryLog {
         lock.lock()
         entries.removeAll(keepingCapacity: true)
         stageLatencies.removeAll(keepingCapacity: true)
+        clipboardRestoreDurations.removeAll(keepingCapacity: true)
         duplicateRisk.removeAll(keepingCapacity: true)
         clipboardHolds.removeAll(keepingCapacity: true)
         stageLatencyByBundle.removeAll(keepingCapacity: true)
+        clipboardRestoreByBundle.removeAll(keepingCapacity: true)
         aggregateRecency.removeAll(keepingCapacity: true)
         aggregateObservedCount = 0
         aggregateDroppedCount = 0
