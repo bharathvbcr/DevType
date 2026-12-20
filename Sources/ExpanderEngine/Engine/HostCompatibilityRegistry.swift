@@ -117,7 +117,9 @@ public enum HostCompatibilityRegistry {
     /// (for example, Cursor's exact ToDesktop bundle ID appears before the generic `com.todesktop.`
     /// Electron prefix).
     public static let profiles: [HostProfile] = [
+
         // MARK: VS Code Family & Forks (swallow synthetic ⌘V, Electron timing, integrated terminal)
+
         HostProfile(
             id: "cursor",
             matchers: [.exact("com.todesktop.230313mzl4w4u92")],
@@ -167,6 +169,7 @@ public enum HostCompatibilityRegistry {
         ),
 
         // MARK: Native & JVM IDEs
+
         HostProfile(
             id: "jetbrains",
             matchers: [
@@ -201,6 +204,7 @@ public enum HostCompatibilityRegistry {
         ),
 
         // MARK: Dedicated Terminals
+
         HostProfile(
             id: "terminals",
             matchers: [
@@ -223,6 +227,7 @@ public enum HostCompatibilityRegistry {
         ),
 
         // MARK: Browsers — Tier 1 (Apple Events)
+
         HostProfile(
             id: "safari",
             matchers: [
@@ -299,6 +304,7 @@ public enum HostCompatibilityRegistry {
         ),
 
         // MARK: Browsers — Tier 2 (Accessibility Fallback)
+
         HostProfile(
             id: "firefox",
             matchers: [
@@ -326,6 +332,7 @@ public enum HostCompatibilityRegistry {
         ),
 
         // MARK: Electron Apps (non-paste-swallowing)
+
         HostProfile(
             id: "electron-apps",
             matchers: [
@@ -349,6 +356,7 @@ public enum HostCompatibilityRegistry {
         ),
 
         // MARK: Office Suites
+
         HostProfile(
             id: "office",
             matchers: [

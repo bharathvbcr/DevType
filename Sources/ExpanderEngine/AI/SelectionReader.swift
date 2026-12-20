@@ -213,8 +213,7 @@ public enum SelectionReader {
         /// Whether `pid` is the active app *now*; safe off main (`NSRunningApplication`).
         var isProcessFrontmost: (pid_t) -> Bool
         /// Reads selection text and attribute capability from a focused AX element; safe off main.
-        var readElementSelection: (AXUIElement, Bool, Bool, Date?) -> ElementRead = {
-            element, allowSlowRetry, allowFallbackAttributes, deadline in
+        var readElementSelection: (AXUIElement, Bool, Bool, Date?) -> ElementRead = { element, allowSlowRetry, allowFallbackAttributes, deadline in
             SelectionReader.readSelectedText(
                 from: element,
                 allowSlowRetry: allowSlowRetry,
