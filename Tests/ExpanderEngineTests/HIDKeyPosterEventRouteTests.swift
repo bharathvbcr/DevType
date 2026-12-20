@@ -297,4 +297,48 @@ final class HIDKeyPosterEventRouteTests: XCTestCase {
         XCTAssertEqual(revokedResult, false)
         XCTAssertEqual(recorder.events.count, 2)
     }
+
+    func testPostCmdZKeyEventsAsyncPostsTaggedCommandZChordAndHonorsGates() {
+        let recorder = Recorder()
+        let hid = poster(recorder)
+
+        let postedExpectation = expectation(description: "cmd+z posted")
+        var postedResult = false
+        hid.postCmdZKeyEventsAsync { posted in
+            postedResult = posted
+            postedExpectation.fulfill()
+        }
+        wait(for: [postedExpectation], timeout: 5)
+        XCTAssertTrue(postedResult)
+        XCTAssertEqual(recorder.keyCodes, [kVK_Command, kVK_ANSI_Z, kVK_ANSI_Z, kVK_Command])
+        for event in recorder.events {
+            XCTAssertEqual(
+                event.getIntegerValueField(.eventSourceUserData),
+                SyntheticEventMarker.magicUserData
+            )
+        }
+
+        recorder.events.removeAll()
+        recorder.canPost = false
+        let deniedExpectation = expectation(description: "cmd+z refused when Post Events missing")
+        var deniedResult = true
+        hid.postCmdZKeyEventsAsync { posted in
+            deniedResult = posted
+            deniedExpectation.fulfill()
+        }
+        wait(for: [deniedExpectation], timeout: 5)
+        XCTAssertFalse(deniedResult)
+        XCTAssertTrue(recorder.events.isEmpty)
+
+        recorder.canPost = true
+        let cancelledExpectation = expectation(description: "cmd+z refused when shouldContinue is false")
+        var cancelledResult = true
+        hid.postCmdZKeyEventsAsync(shouldContinue: { false }) { posted in
+            cancelledResult = posted
+            cancelledExpectation.fulfill()
+        }
+        wait(for: [cancelledExpectation], timeout: 5)
+        XCTAssertFalse(cancelledResult)
+        XCTAssertTrue(recorder.events.isEmpty)
+    }
 }

@@ -276,4 +276,37 @@ final class AIUndoStoreLifecycleTests: XCTestCase {
         XCTAssertFalse(AIUndoStore.hasUndo)
         XCTAssertNil(AIUndoStore.peekEntry())
     }
+
+    func testPeekEntryInspectsWithoutConsumingAndHonorsTTL() {
+        var now = Date(timeIntervalSince1970: 2_000_000)
+        AIUndoStore.nowProvider = { now }
+
+        XCTAssertNil(AIUndoStore.peekEntry())
+
+        let expectedPID: pid_t = ProcessInfo.processInfo.processIdentifier + 1000
+        AIUndoStore.stash("external selection", sourcePID: expectedPID)
+        if case .externalApp(let original, _, let sourcePID) = AIUndoStore.peekEntry()?.entry {
+            XCTAssertEqual(original, "external selection")
+            XCTAssertEqual(sourcePID, expectedPID)
+        } else {
+            XCTFail("Expected .externalApp entry from peekEntry()")
+        }
+        XCTAssertTrue(AIUndoStore.hasUndo, "peekEntry() must not consume the stashed entry")
+
+        var inAppCalled = false
+        AIUndoStore.stashInAppEditor("sandbox selection") {
+            inAppCalled = true
+        }
+        if case .inAppEditor(let original, _) = AIUndoStore.peekEntry()?.entry {
+            XCTAssertEqual(original, "sandbox selection")
+        } else {
+            XCTFail("Expected .inAppEditor entry from peekEntry()")
+        }
+        XCTAssertFalse(inAppCalled)
+        XCTAssertTrue(AIUndoStore.hasUndo, "peekEntry() must not consume in-app editor undo")
+
+        now = now.addingTimeInterval(AIUndoStore.ttl)
+        XCTAssertNil(AIUndoStore.peekEntry(), "peekEntry() must expire at TTL")
+        XCTAssertFalse(AIUndoStore.hasUndo)
+    }
 }

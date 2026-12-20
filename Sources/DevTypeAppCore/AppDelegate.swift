@@ -157,6 +157,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             )
         }
     }
+    /// Injectable seam for the native ⌘Z external-app AI undo, used for an entry that carries no
+    /// transformed text for `aiUndoDeliverer` to erase (`performUndoLastAI`).
+    var externalAIUndoEnvironment: ExternalAIUndoEnvironment = .live
+    /// Guards against overlapping external-app AI undo activations / ⌘Z chords. Main-thread only.
+    var isPerformingExternalAIUndo = false
     /// The selection-capture hotkey trigger whose async selection read may still act. Main-thread only.
     var snippetCaptureSelectionGeneration: UInt64 = 0
     /// Selection reader closure used by the New Snippet from Selection hotkey (injectable for tests).
