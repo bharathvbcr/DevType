@@ -874,6 +874,33 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
         XCTAssertGreaterThan(cappedProjection.droppedCount, 0)
     }
 
+    func testClipboardSnapshotAccumulatesAcrossClipboardSegmentsAndReconcilesWithTotal() throws {
+        // A multi-segment expansion snapshots the board once per clipboard segment. Like
+        // pasteHold, the stage must sum those intervals instead of keeping only the last one.
+        var now: TimeInterval = 500.000
+        let recorder = ExpansionTraceRecorder(tapMatchedAt: now, clock: { now })
+        now = 500.010
+        recorder.beginClipboardSnapshot()
+        now = 500.025
+        recorder.endClipboardSnapshot()
+        recorder.beginPasteHold()
+        now = 500.045
+        recorder.endPasteHold()
+        now = 500.050
+        recorder.beginClipboardSnapshot()
+        now = 500.060
+        recorder.endClipboardSnapshot()
+        recorder.beginPasteHold()
+        now = 500.080
+        recorder.endPasteHold()
+
+        let durations = try XCTUnwrap(recorder.finishDelivery())
+        XCTAssertEqual(durations.clipboardSnapshot, 0.025, accuracy: 1e-6)
+        XCTAssertEqual(durations.pasteHold, 0.040, accuracy: 1e-6)
+        XCTAssertEqual(durations.total, 0.080, accuracy: 1e-6)
+        XCTAssertEqual(durations.componentSum, durations.total, accuracy: 1e-6)
+    }
+
     func testMultiSegmentExpansionRecordsReconciledStageLatencies() throws {
         let snippet = makeSnippet(
             title: "Multi-segment telemetry",

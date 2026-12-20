@@ -27,6 +27,7 @@ public struct ExpansionTrace: Equatable, Sendable {
     public var eraseCompletedAt: TimeInterval?
     public var clipboardSnapshotStartedAt: TimeInterval?
     public var clipboardSnapshotCompletedAt: TimeInterval?
+    public var accumulatedClipboardSnapshot: TimeInterval = 0
     public var pasteHoldStartedAt: TimeInterval?
     public var pasteHoldCompletedAt: TimeInterval?
     public var accumulatedPasteHold: TimeInterval = 0
@@ -128,7 +129,9 @@ public struct ExpansionTrace: Equatable, Sendable {
         let rtfCompile = Self.interval(from: rtfCompileStartedAt, to: rtfCompileCompletedAt)
         let imageLoad = Self.interval(from: imageLoadStartedAt, to: imageLoadCompletedAt)
         let erase = Self.interval(from: eraseStartedAt, to: eraseCompletedAt)
-        let clipboardSnapshot = Self.interval(from: clipboardSnapshotStartedAt, to: clipboardSnapshotCompletedAt)
+        let clipboardSnapshot = accumulatedClipboardSnapshot > 0
+            ? accumulatedClipboardSnapshot
+            : Self.interval(from: clipboardSnapshotStartedAt, to: clipboardSnapshotCompletedAt)
         let pasteHold = accumulatedPasteHold > 0
             ? accumulatedPasteHold
             : Self.interval(from: pasteHoldStartedAt, to: pasteHoldCompletedAt)
@@ -413,6 +416,7 @@ public final class ExpansionTraceRecorder: @unchecked Sendable {
         let now = clock()
         lock.lock()
         trace.clipboardSnapshotStartedAt = now
+        trace.clipboardSnapshotCompletedAt = nil
         if clipboardSnapshotInterval == nil {
             clipboardSnapshotInterval = Self.signposter.beginInterval("ExpansionClipboardSnapshot", id: signpostID)
         }
@@ -422,6 +426,13 @@ public final class ExpansionTraceRecorder: @unchecked Sendable {
     func endClipboardSnapshot() {
         let now = clock()
         lock.lock()
+        if trace.clipboardSnapshotCompletedAt == nil,
+           let started = trace.clipboardSnapshotStartedAt,
+           started.isFinite,
+           now.isFinite,
+           now > started {
+            trace.accumulatedClipboardSnapshot += (now - started)
+        }
         trace.clipboardSnapshotCompletedAt = now
         if let state = clipboardSnapshotInterval {
             Self.signposter.endInterval("ExpansionClipboardSnapshot", state)
