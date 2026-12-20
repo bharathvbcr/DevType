@@ -183,6 +183,7 @@ public final class TextInjectionPipeline {
         },
         environment: Environment = .live,
         hid: HIDKeyPoster = .shared,
+        ax: AXTextWriter = .shared,
         eraser: EraseExecutor = .shared,
         telemetry: InjectTelemetryLog = .shared,
         policyStore: AppInjectionPolicyStore = .shared,
@@ -194,7 +195,7 @@ public final class TextInjectionPipeline {
         self.environment = environment
         ledger = ExpansionLedger(defaults: defaults)
         self.hid = hid
-        ax = AXTextWriter.shared
+        self.ax = ax
         self.verifier = verifier
         self.clipboard = clipboard
         self.eraser = eraser
@@ -1226,7 +1227,8 @@ public final class TextInjectionPipeline {
         let utf16AfterCursor = record.utf16AfterCursor
         if utf16AfterCursor > 0, let cursorOffset = record.cursorOffset {
             let focus = FocusedElementSource.resolved(environment.focusedElement() ?? attempt.target.element)
-            if ax.attemptAXAdvanceCaret(byUTF16Offset: utf16AfterCursor, focus: focus) {
+            let undoBundleID = record.bundleID ?? environment.frontmostApp().bundleIdentifier
+            if ax.attemptAXAdvanceCaret(byUTF16Offset: utf16AfterCursor, bundleID: undoBundleID, focus: focus) {
                 enqueuePreparedUndo(field: readFieldForUndo())
                 return
             }
@@ -2171,8 +2173,9 @@ public final class TextInjectionPipeline {
                         cursorOffset: cursorOffset,
                         totalUTF16Length: totalUTF16,
                         allowHID: false,
+                        bundleID: context.frontBundleID,
                         focus: focus,
-                        shouldContinue: canProceed
+                        shouldContinue: canProceedAfterMutation
                     ) { placement in
                         self.finishSucceeded(
                             outcome: .degradedAXOnly,
@@ -2244,10 +2247,11 @@ public final class TextInjectionPipeline {
                 cursorOffset: cursorOffset,
                 totalUTF16Length: totalUTF16,
                 allowHID: true,
+                bundleID: context.frontBundleID,
                 focus: focus,
-                shouldContinue: canProceed
+                shouldContinue: canProceedAfterMutation
             ) { placement in
-                self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceed)
+                self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceedAfterMutation)
                 self.finishSucceeded(
                     outcome: .succeeded,
                     path: "axRange",
@@ -2445,6 +2449,7 @@ public final class TextInjectionPipeline {
                         cursorOffset: cursorOffset,
                         totalUTF16Length: totalUTF16,
                         allowHID: true,
+                        bundleID: context.frontBundleID,
                         focus: focus,
                         shouldContinue: canProceedAfterMutation
                     ) { placement in
@@ -2540,6 +2545,7 @@ public final class TextInjectionPipeline {
                                 cursorOffset: deliveryRoute.allowsCursorPlacement ? cursorOffset : nil,
                                 totalUTF16Length: totalUTF16,
                                 allowHID: true,
+                                bundleID: context.frontBundleID,
                                 focus: focus,
                                 shouldContinue: canProceedAfterMutation
                             ) { placement in
@@ -4036,7 +4042,7 @@ public final class TextInjectionPipeline {
         // trigger back, and the restore has to follow the swap exactly as the paste would have.
         // A paste that did land replaced the node with text the pre-erase picture does not predict,
         // so the vouching read refuses it and it falls through to the abandoned path as before.
-        let stillOurs = { self.canContinue(context) || self.followsVouchedReplacement(context) }
+        let stillOurs = { self.canContinue(context, phase: .afterMutation) || self.followsVouchedReplacement(context) }
         guard stillOurs() else {
             finishAbandonedPaste(result: result, path: "clipboardAbandoned", completion: completion)
             // The usual cause in a WebKit field is the paste itself replacing the focused node:
@@ -4094,7 +4100,7 @@ public final class TextInjectionPipeline {
         )
         var placement = CursorPlacement.atEnd
         let hooks = PostPasteActionCoordinator.Hooks(
-            canContinue: { self.canContinue(context) },
+            canContinue: { self.canContinue(context, phase: .afterMutation) },
             operationIsCurrent: operationCurrent,
             readDeferredDelivery: readDeferred,
             positionCursor: { shouldContinue, done in
@@ -4103,6 +4109,7 @@ public final class TextInjectionPipeline {
                     cursorOffset: cursorOffset,
                     totalUTF16Length: totalUTF16Length,
                     allowHID: true,
+                    bundleID: context.frontBundleID,
                     focus: focus,
                     shouldContinue: shouldContinue
                 ) { applied in
@@ -4415,6 +4422,7 @@ public final class TextInjectionPipeline {
         cursorOffset: Int?,
         totalUTF16Length: Int,
         allowHID: Bool,
+        bundleID: String? = nil,
         focus: FocusedElementSource,
         shouldContinue: @escaping () -> Bool,
         completion: @escaping (CursorPlacement) -> Void
@@ -4431,7 +4439,7 @@ public final class TextInjectionPipeline {
         // Prefer AX caret (works for AX-only Finish-without-Post); HID arrows only when allowed.
         // The AX path is unit-correct: AX ranges and `utf16FromEnd` are both UTF-16 code units.
         if shouldContinue(), environment.isProcessTrusted(),
-           ax.attemptAXCaretPosition(utf16OffsetFromEnd: utf16FromEnd, focus: focus) {
+           ax.attemptAXCaretPosition(utf16OffsetFromEnd: utf16FromEnd, bundleID: bundleID, focus: focus) {
             completion(.placed(offset))
             return
         }

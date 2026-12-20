@@ -308,7 +308,8 @@ final class InjectionHarness {
         trusted: Bool = true,
         secureInput: Bool = false,
         telemetry: InjectTelemetryLog = InjectTelemetryLog(),
-        policyStore: AppInjectionPolicyStore = .shared
+        policyStore: AppInjectionPolicyStore = .shared,
+        ax: AXTextWriter = .shared
     ) throws {
         self.trusted = trusted
         self.secureInput = secureInput
@@ -437,6 +438,7 @@ final class InjectionHarness {
             deliveryTrust: { _, _ in true },
             environment: environment,
             hid: poster,
+            ax: ax,
             eraser: eraser,
             telemetry: telemetry,
             policyStore: policyStore,
@@ -594,6 +596,7 @@ final class InjectionHarness {
         erasing: Bool = true,
         swallowed: SwallowedKey = .notSwallowed,
         cursorFromEnd: Int? = nil,
+        trailingKeys: [String] = [],
         operationStillOurs: @escaping () -> Bool = { true },
         timeout: TimeInterval = 10
     ) -> Run {
@@ -608,6 +611,7 @@ final class InjectionHarness {
             erasePlan: erasing ? ErasePlan(text: trigger) : .empty,
             preResolvedText: result,
             preResolvedCursorOffset: cursorFromEnd.map { (result as NSString).length - $0 },
+            trailingKeys: trailingKeys,
             shouldContinue: { [weak self] in
                 guard let self else { return false }
                 return !self.targetMovedAfterPaste && operationStillOurs()
