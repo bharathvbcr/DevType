@@ -142,6 +142,10 @@ public final class EventTapEngine {
 
     var _isEnabled: Bool = true
     var _isTapRunning: Bool = false
+    /// Desired tap state set by `start()` and cleared only by an explicit `stop()`. Keeps the
+    /// health monitor retrying with backoff after a transient `start()` failure instead of
+    /// permanently halting recovery when `_isTapRunning` drops to `false`.
+    var _wantsTapRunning: Bool = false
     /// Latched by the first `start()`, never cleared: the question it answers is "has this
     /// process ever asked?", and a later stop does not make the answer no again.
     var _hasAttemptedTapStart: Bool = false
@@ -289,12 +293,22 @@ public final class EventTapEngine {
     public static let tapDisableEscalationWindow: TimeInterval = 10.0
     public static let tapReinstallInitialBackoff: TimeInterval = 5.0
     public static let tapReinstallMaxBackoff: TimeInterval = 60.0
+    public static let healthReinstallInitialBackoff: TimeInterval = 2.0
+    public static let healthReinstallMaxBackoff: TimeInterval = 60.0
 
     let counterLock = UnfairLock()
     var _tapDisableCounters = TapDisableCounters()
     var _recentTimeoutStamps: [Date] = []
     var _nextReinstallAllowedAt: Date?
     var _reinstallBackoff: TimeInterval = EventTapEngine.tapReinstallInitialBackoff
+    /// Guarded by `lock`: exponential backoff for health-monitor reinstall retries after transient
+    /// `start()` failures.
+    var _nextHealthReinstallAllowedAt: Date?
+    var _healthReinstallBackoff: TimeInterval = EventTapEngine.healthReinstallInitialBackoff
+    /// Optional test seam overriding `start()` during health-monitor reinstall attempts.
+    var reinstallTapStarter: (() -> Bool)?
+    /// Optional test seam overriding `PermissionCoordinator.shared.cachedSnapshot.blocksDefaultEventTap`.
+    var blocksDefaultEventTapProbe: (() -> Bool)?
 
     /// §2.10: public so `DiagnosticReport` can print them.
     public var tapDisableCounters: TapDisableCounters {

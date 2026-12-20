@@ -23,6 +23,13 @@ extension EventTapEngine {
             processID: app?.processIdentifier,
             executablePath: app?.executableURL?.path
         )
+        if let pid = app?.processIdentifier,
+           pid > 0,
+           pid != ProcessInfo.processInfo.processIdentifier {
+            DispatchQueue.main.async {
+                AXContextChecker.shared.ensureManualAccessibility(pid: pid)
+            }
+        }
     }
 
     func updateFrontmostContext(
@@ -37,6 +44,7 @@ extension EventTapEngine {
         let canonical = bundleID.map { AXWriteCapabilityStore.canonicalBundleID($0) }
         contextLock.lock()
         let previousMuted = _frontmostContext.isMuted
+        let previousPID = _frontmostContext.processID
         let sameApp = _frontmostContext.bundleID == bundleID && _frontmostContext.processID == processID
         let retainedTitle = sameApp ? _frontmostContext.windowTitle : nil
         let retainedURL = sameApp ? _frontmostContext.browserURL : nil
@@ -54,6 +62,9 @@ extension EventTapEngine {
         )
         _frontmostContext = updated
         contextLock.unlock()
+        if !sameApp, let previousPID, previousPID > 0 {
+            browserURLBridge.invalidate(processID: previousPID)
+        }
         if muted != previousMuted {
             notifyMutedContextChanged(muted)
         }
@@ -91,6 +102,10 @@ extension EventTapEngine {
         _frontmostContext.windowTitle = normalizedTitle
         let key = _frontmostContext.urlCacheKey
         contextLock.unlock()
+
+        if titleChanged {
+            browserURLBridge.invalidate(processID: pid)
+        }
 
         let cachedURL = browserURLBridge.cachedURL(for: key)
 
@@ -154,11 +169,30 @@ extension EventTapEngine {
         engine.handleAXWindowNotification(element: element, notification: name)
     }
 
+    func handleFocusedElementChange(pid: pid_t) {
+        guard pid > 0 else { return }
+        browserURLBridge.invalidate(processID: pid)
+        contextLock.lock()
+        guard _frontmostContext.processID == pid else {
+            contextLock.unlock()
+            return
+        }
+        _frontmostContext.browserURL = nil
+        let updated = _frontmostContext
+        contextLock.unlock()
+        scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot)
+    }
+
     private func handleAXWindowNotification(element: AXUIElement, notification: String) {
         guard let pid = axObservedPID else { return }
         if notification == kAXFocusedWindowChangedNotification as String
             || notification == kAXMainWindowChangedNotification as String {
+            browserURLBridge.invalidate(processID: pid)
             attachTitleNotificationToFocusedWindow(pid: pid)
+            return
+        }
+        if notification == kAXFocusedUIElementChangedNotification as String {
+            handleFocusedElementChange(pid: pid)
             return
         }
         if notification == kAXTitleChangedNotification as String {
@@ -199,6 +233,7 @@ extension EventTapEngine {
         let refcon = Unmanaged.passUnretained(self).toOpaque()
         _ = AXObserverAddNotification(observer, appElement, kAXFocusedWindowChangedNotification as CFString, refcon)
         _ = AXObserverAddNotification(observer, appElement, kAXMainWindowChangedNotification as CFString, refcon)
+        _ = AXObserverAddNotification(observer, appElement, kAXFocusedUIElementChangedNotification as CFString, refcon)
 
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         axWindowObserver = observer
