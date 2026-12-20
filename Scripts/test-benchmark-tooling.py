@@ -95,6 +95,11 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             "library_dir.write_full_2000",
             "multi_segment.key_sequence_8_segments",
             "multi_segment.tab_form_3_fields",
+            "pasteboard.e2e_populated_near_cap_expansion",
+            "pasteboard.e2e_populated_rich_text_expansion",
+            "pasteboard.snapshot_over_cap_filtered",
+            "pasteboard.snapshot_restore_near_cap_4mib",
+            "pasteboard.snapshot_restore_rich_text",
             "post_paste.coordinator_dispatch_1000",
             "rtfd.compile_attachments_4",
             "rtfd.e2e_expansion",
@@ -243,6 +248,7 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             "LibraryDirectoryBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
             "MultiSegmentExpansionBenchmarkTests",
+            "PasteboardSnapshotBenchmarkTests",
             "RTFDCompilerBenchmarkTests",
             "SelectionMonitorBenchmarkTests",
             "TriggerAliasScalingBenchmarkTests",
@@ -414,6 +420,11 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             "audit.tap_callback_repetition_1000": "AuditBenchmarkTests",
             "audit.tap_callback_scoped_1000": "AuditBenchmarkTests",
             "expansion.s6_image_attachment": "ExpansionHotPathBenchmarkTests",
+            "pasteboard.e2e_populated_near_cap_expansion": "PasteboardSnapshotBenchmarkTests",
+            "pasteboard.e2e_populated_rich_text_expansion": "PasteboardSnapshotBenchmarkTests",
+            "pasteboard.snapshot_over_cap_filtered": "PasteboardSnapshotBenchmarkTests",
+            "pasteboard.snapshot_restore_near_cap_4mib": "PasteboardSnapshotBenchmarkTests",
+            "pasteboard.snapshot_restore_rich_text": "PasteboardSnapshotBenchmarkTests",
             "post_paste.coordinator_dispatch_1000": "PostPasteActionCoordinatorTests",
         }
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
@@ -793,6 +804,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
         "MarkdownCompilerBenchmarkTests",
         "MultiSegmentExpansionBenchmarkTests",
         "PaletteSearchBenchmarkTests",
+        "PasteboardSnapshotBenchmarkTests",
         "PostPasteActionCoordinatorTests",
         "RTFDCompilerBenchmarkTests",
         "SelectionMonitorBenchmarkTests",
@@ -901,6 +913,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
             "LibraryDirectoryBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
             "MultiSegmentExpansionBenchmarkTests",
+            "PasteboardSnapshotBenchmarkTests",
             "RTFDCompilerBenchmarkTests",
             "SelectionMonitorBenchmarkTests",
             "TriggerAliasScalingBenchmarkTests",
@@ -1289,6 +1302,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             "LibraryDirectoryBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
             "MultiSegmentExpansionBenchmarkTests",
+            "PasteboardSnapshotBenchmarkTests",
             "RTFDCompilerBenchmarkTests",
             "SelectionMonitorBenchmarkTests",
             "TriggerAliasScalingBenchmarkTests",
@@ -1411,9 +1425,9 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
 
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
             baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(baseline["metrics"]), 79, baseline_path.name)
+            self.assertEqual(len(baseline["metrics"]), 84, baseline_path.name)
             emitted_suites = sorted({entry["suite"] for entry in baseline["metrics"].values()})
-            self.assertEqual(len(emitted_suites), 17, baseline_path.name)
+            self.assertEqual(len(emitted_suites), 18, baseline_path.name)
             for suite in emitted_suites:
                 self.assertIn(
                     suite,
@@ -1549,8 +1563,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             # 48 rows from #367's calibration, 3 provisional rows from #364, 3 Markdown
             # preview/Mermaid rows, #427's 7 provisional hot-path rows, #434's 11
             # feature benchmark rows, #488's 4 voice_finish.* provisional rows, and #504's
-            # 3 typed-repetition provisional rows.
-            self.assertEqual(len(baseline["metrics"]), 79)
+            # 3 typed-repetition provisional rows, and #505's 5 pasteboard.* provisional rows.
+            self.assertEqual(len(baseline["metrics"]), 84)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)
@@ -1684,8 +1698,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         mapping: dict[str, str] = gate_module.SUITE_TO_TEST_FILTER
         # 12 suites before #434, plus its LibraryDirectory, MultiSegmentExpansion,
         # RTFDCompiler and TriggerAliasScaling benchmark suites, plus #488's
-        # VoiceDictationFinish suite.
-        self.assertEqual(len(mapping), 17)
+        # VoiceDictationFinish suite, plus #505's PasteboardSnapshot suite.
+        self.assertEqual(len(mapping), 18)
         self.assertEqual(
             mapping["PostPasteActionCoordinatorTests"],
             "PostPasteActionCoordinatorBenchmarkTests",

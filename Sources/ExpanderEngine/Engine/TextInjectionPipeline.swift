@@ -2473,7 +2473,6 @@ public final class TextInjectionPipeline {
                 }
 
                 let hidPasteBaseline = self.verifier.captureFocusedTextObservation(focus: focus)
-                context.trace?.beginPasteHold()
                 self.clipboard.pasteViaClipboardDetailed(
                     text: recoveryText,
                     expectedText: recoveryText,
@@ -2484,6 +2483,7 @@ public final class TextInjectionPipeline {
                     followVouchedReplacement: { self.vouchedPasteTarget(context) },
                     publicationGate: context.request.publicationGate,
                     additionalRepresentations: resolved.richRepresentations,
+                    trace: context.trace,
                     shouldContinue: canProceedAfterMutation,
                     completion: { report in
                         context.trace?.endPasteHold()
@@ -3206,7 +3206,6 @@ public final class TextInjectionPipeline {
                         }
 
                         let baseline = self.verifier.captureFocusedTextObservation(focus: liveFocus)
-                        context.trace?.beginPasteHold()
                         self.clipboard.pasteViaClipboardDetailed(
                             text: segText,
                             expectedText: segText,
@@ -3217,6 +3216,7 @@ public final class TextInjectionPipeline {
                             publicationGate: .supersedesOwnPayload,
                             additionalRepresentations: segRich,
                             clipboardSession: session,
+                            trace: context.trace,
                             shouldContinue: segmentContinue
                         ) { report in
                             context.trace?.endPasteHold()
@@ -3407,13 +3407,13 @@ public final class TextInjectionPipeline {
                     }
                 }
                 let focus = FocusedElementSource.resolved(context.focusedElement)
-                context.trace?.beginPasteHold()
                 self.clipboard.pasteImageViaClipboard(
                     image: image,
                     imagePath: context.snippet.imagePath,
                     bundleID: context.frontBundleID,
                     focus: focus,
                     publicationGate: context.request.publicationGate,
+                    trace: context.trace,
                     shouldContinue: canProceedAfterMutation
                 ) { result in
                     context.trace?.endPasteHold()

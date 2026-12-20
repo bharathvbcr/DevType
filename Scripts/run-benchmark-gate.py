@@ -35,6 +35,7 @@ SUITE_TO_TEST_FILTER: dict[str, str] = {
     "MarkdownCompilerBenchmarkTests": "MarkdownCompilerBenchmarkTests",
     "MultiSegmentExpansionBenchmarkTests": "MultiSegmentExpansionBenchmarkTests",
     "PaletteSearchBenchmarkTests": "PaletteSearchBenchmarkTests",
+    "PasteboardSnapshotBenchmarkTests": "PasteboardSnapshotBenchmarkTests",
     "PostPasteActionCoordinatorTests": "PostPasteActionCoordinatorBenchmarkTests",
     "RTFDCompilerBenchmarkTests": "RTFDCompilerBenchmarkTests",
     "SelectionMonitorBenchmarkTests": "SelectionMonitorBenchmarkTests",

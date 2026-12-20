@@ -433,6 +433,7 @@ class DocClaimsTests(unittest.TestCase):
                 "MarkdownCompilerBenchmarkTests",
                 "MultiSegmentExpansionBenchmarkTests",
                 "PaletteSearchBenchmarkTests",
+                "PasteboardSnapshotBenchmarkTests",
                 "PostPasteActionCoordinatorTests",
                 "RTFDCompilerBenchmarkTests",
                 "SelectionMonitorBenchmarkTests",

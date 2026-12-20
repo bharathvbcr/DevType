@@ -443,6 +443,41 @@
       "provenance": "Calibrated initial hosted macos-26 baseline for alias-dense 2,000-snippet palette narrowing search pending first hosted runner measurement.",
       "provisional": true
     },
+    "pasteboard.e2e_populated_near_cap_expansion": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 220.0,
+      "ceiling_ms": 500.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for end-to-end expansion on a near-cap 4 MiB / 8-item clipboard pending first hosted runner measurement.",
+      "provisional": true
+    },
+    "pasteboard.e2e_populated_rich_text_expansion": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 160.0,
+      "ceiling_ms": 320.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for end-to-end expansion on a populated rich-text clipboard pending first hosted runner measurement.",
+      "provisional": true
+    },
+    "pasteboard.snapshot_over_cap_filtered": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 30.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for over-cap and promised-type snapshot filtering pending first hosted runner measurement.",
+      "provisional": true
+    },
+    "pasteboard.snapshot_restore_near_cap_4mib": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 50.0,
+      "ceiling_ms": 250.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for near-cap 4 MiB / 8-item PasteboardBroker snapshot and restore cycle pending first hosted runner measurement.",
+      "provisional": true
+    },
+    "pasteboard.snapshot_restore_rich_text": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 20.0,
+      "ceiling_ms": 120.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for 10 rich-text PasteboardBroker snapshot and restore cycles pending first hosted runner measurement.",
+      "provisional": true
+    },
     "post_paste.coordinator_dispatch_1000": {
       "suite": "PostPasteActionCoordinatorTests",
       "baseline_ms": 10.0,
