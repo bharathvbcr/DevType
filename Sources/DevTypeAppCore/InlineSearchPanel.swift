@@ -1,5 +1,4 @@
 import AppKit
-import DevTypeSafety
 import ExpanderEngine
 
 /// Spotlight-style glass palette for snippets, AI tools, and instant commands (⌥/ by default).
@@ -208,10 +207,8 @@ enum InlineSearchPanel {
 
     private static var panel: FormKeyablePanel?
     private static var controller: InlineSearchController?
+    private static var activeSessionID: UUID?
     private static var activeSourceApp: NSRunningApplication?
-    /// This panel's claim on matching being suspended — see `EventTapEngine.MatchingSuspension`.
-    private static var suspension: EventTapEngine.MatchingSuspension?
-    private static let dismissWatchers = PanelDismissWatchers()
 
     /// Test hooks for deterministic verification of source-app reactivation on `toggle` close.
     static var sourceAppProviderForTesting: (() -> NSRunningApplication?)?
@@ -236,8 +233,17 @@ enum InlineSearchPanel {
         // the panel is up — not a second palette queued behind the first.
         if isOpen || isOpening {
             let priorApp = activeSourceApp
-            close()
-            reactivateSourceApp(priorApp)
+            let sessionID = activeSessionID
+            openGeneration &+= 1
+            isOpening = false
+            clearLocalState()
+            InteractiveOverlayCoordinator.shared.dismissAndRestoreFocus(
+                sessionID: sessionID,
+                kind: .inlineSearch,
+                mode: .cancel,
+                sourceApp: priorApp,
+                sourceAppActivator: sourceAppActivatorForTesting
+            )
         } else {
             open(store: store, loc: loc, mode: mode, onPick: onPick)
         }
@@ -246,25 +252,19 @@ enum InlineSearchPanel {
     static func close() {
         openGeneration &+= 1
         isOpening = false
-        activeSourceApp = nil
-        removeDismissWatchers()
-        panel?.close()
-        panel = nil
-        controller = nil
-        // `toggle` calls this on the "already open" branch, and dismiss watchers can call it again
-        // afterwards. Releasing our own token makes the second call a no-op instead of stealing
-        // whatever suspension is live by then.
-        suspension?.release()
-        suspension = nil
+        let sessionID = activeSessionID
+        clearLocalState()
+        InteractiveOverlayCoordinator.shared.dismiss(
+            sessionID: sessionID,
+            kind: .inlineSearch
+        )
     }
 
-    private static func reactivateSourceApp(_ app: NSRunningApplication?) {
-        guard let app else { return }
-        if let activator = sourceAppActivatorForTesting {
-            activator(app)
-        } else {
-            app.activate()
-        }
+    private static func clearLocalState() {
+        activeSourceApp = nil
+        activeSessionID = nil
+        panel = nil
+        controller = nil
     }
 
     /// Selection state, reduced to what ranking needs.
@@ -297,8 +297,8 @@ enum InlineSearchPanel {
         let effectiveMode = resolvedMode(requested: mode, sourceApp: sourceApp)
         let isSourceAppMuted = sourceApp?.bundleIdentifier.map { AppMuteStore.shared.isMuted($0) } ?? false
         let scopeContext = capturedScopeContext(sourceApp: sourceApp)
-        // Read the selection HERE, before `NSApp.activate(ignoringOtherApps:)` in `present` makes
-        // DevType frontmost. `SelectionReader` resolves the *system-wide* focused element,
+        // Read the selection HERE, before the floating panel takes key focus in `present`.
+        // `SelectionReader` resolves the *system-wide* focused element,
         // so once our own panel is key it reads the search field — never the user's text.
         // Any later read from a palette command is therefore guaranteed to return nil.
         //
@@ -341,19 +341,13 @@ enum InlineSearchPanel {
         isSourceAppMuted: Bool,
         onPick: @escaping (Pick, NSRunningApplication?, SelectionReader.Outcome) -> Void
     ) {
-        suspension = EventTapEngine.shared.suspendMatching(reason: "InlineSearchPanel")
-
-        let panel = FormKeyablePanel(
+        let panel = InteractiveOverlayCoordinator.shared.makePanel(
             contentRect: NSRect(x: 0, y: 0, width: collapsedPanelWidth, height: panelHeight),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
+            keyboardPolicy: .inlineSearchPalette,
+            title: loc.s(mode.titleKey)
         )
-        panel.keyboardPolicy = .inlineSearchPalette
-        DevTypeTheme.styleFloatingPanel(panel)
-        panel.configureTitle(loc.s(mode.titleKey))
-        panel.becomesKeyOnlyIfNeeded = false
 
+        var presentedSessionID: UUID?
         let controller = InlineSearchController(
             store: store,
             loc: loc,
@@ -366,8 +360,17 @@ enum InlineSearchPanel {
                 onPick(pick, sourceApp, sourceSelection)
             },
             onCancel: {
-                close()
-                reactivateSourceApp(sourceApp)
+                openGeneration &+= 1
+                isOpening = false
+                let sessionID = presentedSessionID ?? activeSessionID
+                clearLocalState()
+                InteractiveOverlayCoordinator.shared.dismissAndRestoreFocus(
+                    sessionID: sessionID,
+                    kind: .inlineSearch,
+                    mode: .cancel,
+                    sourceApp: sourceApp,
+                    sourceAppActivator: sourceAppActivatorForTesting
+                )
             }
         )
         panel.contentView = controller.view
@@ -395,55 +398,34 @@ enum InlineSearchPanel {
         panel.commitModalPopoverSelectionHandler = { [weak controller] in
             controller?.commitSelectedPopoverAction()
         }
-        controller.rebuildKeyViewLoop(in: panel)
         FloatingPanelChrome.positionNearTop(panel)
-
-        NSApp.activate(ignoringOtherApps: true)
-
-        // §8.7: this is the line the crash reports die on. Ordering the panel posts
-        // `_NSWindowWillBecomeVisible`, and AppKit fans it out to every registered
-        // observer — including the out-of-process `NSRemoteView`s described above,
-        // which we neither created nor can unregister. When one of them raises, the
-        // exception unwinds into Swift, and that is an unconditional `abort()`.
-        //
-        // The palette is a global-hotkey surface reached from inside any app; a
-        // stranger's observer must not be able to take the process down with it.
-        if let raised = DTMakeKeyAndOrderFrontCatchingException(panel) {
-            DevTypeLog.app.error(
-                """
-                [Palette] window ordering raised \(DevTypeLog.boundedPublicIdentifier(raised.name.rawValue, label: "exceptionName"), privacy: .public): \
-                \(DevTypeLog.publicTextMetadata(raised.reason), privacy: .public)
-                stackFrames=\(raised.callStackReturnAddresses.count, privacy: .public)
-                """
-            )
-        }
-
-        controller.focusSearch()
-        FloatingPanelChrome.animateIn(panel)
 
         self.panel = panel
         self.controller = controller
-        OnboardingChecklistStore.shared.markSearchPaletteOpened()
-        installDismissWatchers(for: panel)
-    }
-
-    // MARK: - Session-aware dismissal
-
-    private static func installDismissWatchers(for panel: NSPanel) {
-        dismissWatchers.install(
-            for: panel,
-            isStillCurrent: { self.panel === panel },
-            dismiss: dismissFromOutsideInteraction
+        let session = InteractiveOverlayCoordinator.shared.present(
+            kind: .inlineSearch,
+            panel: panel,
+            sourceApp: sourceApp,
+            accessibleController: controller,
+            afterOrder: {
+                controller.focusSearch()
+                FloatingPanelChrome.animateIn(panel)
+            },
+            onOutsideDismiss: {
+                close()
+            },
+            onSuperseded: {
+                clearLocalState()
+            },
+            onWindowClosed: {
+                clearLocalState()
+            }
         )
-    }
-
-    private static func removeDismissWatchers() {
-        dismissWatchers.removeAll()
-    }
-
-    private static func dismissFromOutsideInteraction() {
-        guard panel != nil else { return }
-        close()
+        presentedSessionID = session.id
+        if self.panel === panel {
+            activeSessionID = session.id
+        }
+        OnboardingChecklistStore.shared.markSearchPaletteOpened()
     }
 }
 

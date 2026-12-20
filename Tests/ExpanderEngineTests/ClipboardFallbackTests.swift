@@ -214,7 +214,7 @@ final class ClipboardFallbackTests: XCTestCase {
         XCTAssertLessThanOrEqual(
             Double(SelectionReader.sourceFocusMaxPolls)
                 * SelectionReader.sourceFocusPollInterval,
-            0.5
+            1.0
         )
     }
 

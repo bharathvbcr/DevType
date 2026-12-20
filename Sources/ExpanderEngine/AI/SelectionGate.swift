@@ -445,8 +445,38 @@ public extension SelectionReader {
         return nil
     }
 
-    static let sourceFocusMaxPolls = 25
+    static let sourceFocusMaxPolls = 50
     static let sourceFocusPollInterval: TimeInterval = 0.02
+
+    /// Classify an AX focus reading for the focus wait. `elementRole` is the focused element's
+    /// `kAXRoleAttribute`; nil when the host did not answer it. Pure so every branch is reachable
+    /// in tests without a window server.
+    static func classifyAXFocus(
+        elementOwner: pid_t?,
+        elementIdentity: UInt64?,
+        ownPID: pid_t,
+        elementRole: String? = nil
+    ) -> AXFocusObservation {
+        guard let elementIdentity else { return .unfocused }
+        guard elementOwner != ownPID else { return .ownProcess }
+        if AXContextChecker.isWindowLevelContainer(role: elementRole) { return .unfocused }
+        return .external(element: elementIdentity)
+    }
+
+    /// Probes the live system-wide AX focused element and classifies it for focus settlement.
+    static func observeLiveAXFocus(
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) -> AXFocusObservation {
+        guard let element = AXContextChecker.shared.focusedElement() else {
+            return classifyAXFocus(elementOwner: nil, elementIdentity: nil, ownPID: ownPID)
+        }
+        return classifyAXFocus(
+            elementOwner: SelectionMonitor.pid(owning: element),
+            elementIdentity: UInt64(CFHash(element)),
+            ownPID: ownPID,
+            elementRole: AXContextChecker.shared.focusedElementRole(element: element)
+        )
+    }
 
     /// What a caller observed about system-wide AX focus while waiting for activation.
     ///

@@ -48,6 +48,7 @@ enum SourceAppDelivery {
     static func perform(
         sourceApp: NSRunningApplication?,
         allowInitialThirdApp: Bool = false,
+        maxPolls: Int = SelectionReader.sourceFocusMaxPolls,
         onUnavailable: @escaping (SelectionReader.SourceUnavailability) -> Void,
         operation: @escaping (@escaping @Sendable () -> Bool) -> Void
     ) {
@@ -56,6 +57,7 @@ enum SourceAppDelivery {
             sourcePID: sourceApp?.processIdentifier ?? 0,
             ownPID: ownPID,
             allowInitialThirdApp: allowInitialThirdApp,
+            maxPolls: maxPolls,
             environment: Environment(
                 frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
                 sourceTerminated: { sourceApp?.isTerminated ?? true },
@@ -70,15 +72,7 @@ enum SourceAppDelivery {
                 // The element identity is what lets the poll tell those two apart; see
                 // `sourceFocusRetryDecision`.
                 axFocus: {
-                    guard let element = AXContextChecker.shared.focusedElement() else {
-                        return classifyFocus(elementOwner: nil, elementIdentity: nil, ownPID: ownPID)
-                    }
-                    return classifyFocus(
-                        elementOwner: SelectionMonitor.pid(owning: element),
-                        elementIdentity: UInt64(CFHash(element)),
-                        ownPID: ownPID,
-                        elementRole: AXContextChecker.shared.focusedElementRole(element: element)
-                    )
+                    SelectionReader.observeLiveAXFocus(ownPID: ownPID)
                 }
             ),
             onUnavailable: onUnavailable,
@@ -100,25 +94,19 @@ enum SourceAppDelivery {
         ownPID: pid_t,
         elementRole: String? = nil
     ) -> SelectionReader.AXFocusObservation {
-        // No element at all: focus has not been published yet, by anyone.
-        guard let elementIdentity else { return .unfocused }
-        // An unreadable pid resolves to "not ours", the same way
-        // `SelectionReader.makeCandidate` resolves it. Stalling a delivery that is perfectly
-        // safe costs the user an already-generated payload, and the inject's own entry gate
-        // still verifies the target before anything is written.
-        guard elementOwner != ownPID else { return .ownProcess }
-        // A window-level container is focus that has not arrived: Safari answers with its stable
-        // AXWindow while WebKit restores the page, and a wait keyed on identity alone settles on
-        // it after two polls and captures it as the paste target. Not stalled on forever — the
-        // budget still ends in a read — and an unreadable role is not a container.
-        if AXContextChecker.isWindowLevelContainer(role: elementRole) { return .unfocused }
-        return .external(element: elementIdentity)
+        SelectionReader.classifyAXFocus(
+            elementOwner: elementOwner,
+            elementIdentity: elementIdentity,
+            ownPID: ownPID,
+            elementRole: elementRole
+        )
     }
 
     static func perform(
         sourcePID: pid_t,
         ownPID: pid_t,
         allowInitialThirdApp: Bool = false,
+        maxPolls: Int = SelectionReader.sourceFocusMaxPolls,
         environment: Environment,
         onUnavailable: @escaping (SelectionReader.SourceUnavailability) -> Void,
         operation: @escaping (@escaping @Sendable () -> Bool) -> Void
@@ -137,6 +125,7 @@ enum SourceAppDelivery {
             !sourceTerminated() && frontmostPID() == sourcePID
         }
         let initialFrontmostPID = allowInitialThirdApp ? frontmostPID() : nil
+        let effectiveMaxPolls = min(max(0, maxPolls), SelectionReader.sourceFocusMaxPolls)
 
         func poll(remainingPolls: Int, previousFocus: SelectionReader.AXFocusObservation) {
             let currentPID = frontmostPID()
@@ -172,7 +161,7 @@ enum SourceAppDelivery {
                 // how long the source app took to publish a field after `activate()`, and whether
                 // the wait settled on one or ran out and read anyway.
                 let elapsed = Int(Date().timeIntervalSince(activatedAt) * 1000)
-                let polls = SelectionReader.sourceFocusMaxPolls - remainingPolls
+                let polls = effectiveMaxPolls - remainingPolls
                 DevTypeLog.inject.info(
                     "[SourceFocus] read after \(elapsed, privacy: .public) ms, \(polls, privacy: .public) polls — \(label(focus, previous: previousFocus), privacy: .public)"
                 )
@@ -193,6 +182,6 @@ enum SourceAppDelivery {
 
         let activatedAt = Date()
         environment.activate()
-        poll(remainingPolls: SelectionReader.sourceFocusMaxPolls, previousFocus: .notObserved)
+        poll(remainingPolls: effectiveMaxPolls, previousFocus: .notObserved)
     }
 }

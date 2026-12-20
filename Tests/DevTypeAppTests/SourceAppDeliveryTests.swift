@@ -55,7 +55,7 @@ final class SourceAppDeliveryTests: XCTestCase {
         @discardableResult
         func drain() -> Int {
             var count = 0
-            while !pending.isEmpty, count < 30 {
+            while !pending.isEmpty, count < SelectionReader.sourceFocusMaxPolls + 5 {
                 count += 1
                 pending.removeFirst()()
             }
@@ -298,7 +298,7 @@ final class SourceAppDeliveryTests: XCTestCase {
     func testFocusThatNeverSettlesStillDeliversWithinTheBudget() {
         let h = Harness()
         h.frontmost = 20
-        h.axFocus = (0..<40).map { .external(element: UInt64($0)) }
+        h.axFocus = (0..<(SelectionReader.sourceFocusMaxPolls + 10)).map { .external(element: UInt64($0)) }
         h.start()
         let polls = h.drain()
         XCTAssertLessThanOrEqual(polls, SelectionReader.sourceFocusMaxPolls)
