@@ -24,12 +24,27 @@ enum SourceAppDelivery {
 
     struct Environment {
         var frontmostPID: @Sendable () -> pid_t?
+        var frontmostBundleID: @Sendable () -> String? = { nil }
         var sourceTerminated: @Sendable () -> Bool
         var activate: () -> Void
         var schedule: (TimeInterval, @escaping () -> Void) -> Void
         /// Owner of the system-wide AX focused element. Defaults to `.notObserved` so a caller
         /// that builds an `Environment` without it keeps the pre-focus-wait behaviour.
         var axFocus: @Sendable () -> SelectionReader.AXFocusObservation = { .notObserved }
+    }
+
+    /// Known macOS authentication UI agents that may remain briefly frontmost while dismissing
+    /// after Touch ID or password authorization.
+    static let authenticationAgentBundleIDs: Set<String> = [
+        "com.apple.localauthentication.uiagent",
+        "com.apple.coreauthui",
+        "com.apple.coreauthenticationui",
+        "com.apple.securityagent"
+    ]
+
+    static func isAuthenticationAgent(bundleID: String?) -> Bool {
+        guard let bundleID, !bundleID.isEmpty else { return false }
+        return authenticationAgentBundleIDs.contains(bundleID.lowercased())
     }
 
     /// Whether a delivery aimed at `sourceApp` would be refused before it ever activates
@@ -48,6 +63,7 @@ enum SourceAppDelivery {
     static func perform(
         sourceApp: NSRunningApplication?,
         allowInitialThirdApp: Bool = false,
+        allowInitialAuthAgent: Bool = false,
         onUnavailable: @escaping (SelectionReader.SourceUnavailability) -> Void,
         operation: @escaping (@escaping @Sendable () -> Bool) -> Void
     ) {
@@ -56,8 +72,10 @@ enum SourceAppDelivery {
             sourcePID: sourceApp?.processIdentifier ?? 0,
             ownPID: ownPID,
             allowInitialThirdApp: allowInitialThirdApp,
+            allowInitialAuthAgent: allowInitialAuthAgent,
             environment: Environment(
                 frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+                frontmostBundleID: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier },
                 sourceTerminated: { sourceApp?.isTerminated ?? true },
                 activate: { sourceApp?.activate() },
                 schedule: { delay, action in
@@ -119,6 +137,7 @@ enum SourceAppDelivery {
         sourcePID: pid_t,
         ownPID: pid_t,
         allowInitialThirdApp: Bool = false,
+        allowInitialAuthAgent: Bool = false,
         environment: Environment,
         onUnavailable: @escaping (SelectionReader.SourceUnavailability) -> Void,
         operation: @escaping (@escaping @Sendable () -> Bool) -> Void
@@ -132,11 +151,20 @@ enum SourceAppDelivery {
             return
         }
         let frontmostPID = environment.frontmostPID
+        let frontmostBundleID = environment.frontmostBundleID
         let sourceTerminated = environment.sourceTerminated
         let shouldContinue: @Sendable () -> Bool = {
             !sourceTerminated() && frontmostPID() == sourcePID
         }
-        let initialFrontmostPID = allowInitialThirdApp ? frontmostPID() : nil
+        let initialPID = (allowInitialThirdApp || allowInitialAuthAgent) ? frontmostPID() : nil
+        let initialFrontmostPID = allowInitialThirdApp ? initialPID : nil
+        let initialAuthAgentPID: pid_t? = (
+            allowInitialAuthAgent
+                && initialPID != nil
+                && initialPID != ownPID
+                && initialPID != sourcePID
+                && Self.isAuthenticationAgent(bundleID: frontmostBundleID())
+        ) ? initialPID : nil
 
         func poll(remainingPolls: Int, previousFocus: SelectionReader.AXFocusObservation) {
             let currentPID = frontmostPID()
@@ -147,10 +175,18 @@ enum SourceAppDelivery {
             // the user was copying from may still be frontmost until `activate()`
             // lands — tolerate that initial PID while still aborting if the user
             // switches to a different app mid-activation.
+            // When returning from Touch ID / biometric secret authorization, tolerate
+            // only a known macOS authentication UI agent while it finishes dismissing,
+            // and abort immediately for any other third-party app.
             let isToleratedInitialThirdApp = allowInitialThirdApp
                 && initialFrontmostPID != nil
                 && currentPID == initialFrontmostPID
-            if let currentPID, currentPID != ownPID, currentPID != sourcePID, !isToleratedInitialThirdApp {
+            let isToleratedAuthAgent = allowInitialAuthAgent
+                && initialAuthAgentPID != nil
+                && currentPID == initialAuthAgentPID
+                && Self.isAuthenticationAgent(bundleID: frontmostBundleID())
+            if let currentPID, currentPID != ownPID, currentPID != sourcePID,
+               !isToleratedInitialThirdApp, !isToleratedAuthAgent {
                 onUnavailable(.replacedByAnotherApp)
                 return
             }

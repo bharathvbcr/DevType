@@ -141,7 +141,8 @@ extension AppDelegate {
                             fillFields: [],
                             needsFillIn: false
                         ),
-                        sourceApp: sourceApp
+                        sourceApp: sourceApp,
+                        allowInitialAuthAgent: true
                     )
                 case .success(.plainText):
                     // Only reachable under `snippet.isSecret`: a resolver that hands back plain
@@ -387,6 +388,7 @@ extension AppDelegate {
         resolved: MacroExpansionResult,
         sourceApp: NSRunningApplication?,
         allowInitialThirdApp: Bool = false,
+        allowInitialAuthAgent: Bool = false,
         replacingSelection: SelectionReplacement? = nil
     ) {
         if let failure = resolved.failure {
@@ -409,6 +411,7 @@ extension AppDelegate {
         SourceAppDelivery.perform(
             sourceApp: sourceApp,
             allowInitialThirdApp: allowInitialThirdApp,
+            allowInitialAuthAgent: allowInitialAuthAgent,
             onUnavailable: { [self] cause in
                 reportDeliveryTargetUnavailable(cause, path: "searchExpansionDelivery")
             },
