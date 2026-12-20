@@ -198,6 +198,71 @@ final class InjectionContinuationTests: XCTestCase {
         XCTAssertEqual(harness.chords, 1)
     }
 
+    // MARK: - Where `.axReadableMiss` comes from
+
+    /// One verified clipboard paste into the harness field, hold capped so the test stays short.
+    private func pasteReport(
+        _ harness: InjectionHarness, payload: String = "PAYLOAD"
+    ) throws -> PasteboardBroker.PasteDeliveryReport {
+        let baseline = try XCTUnwrap(harness.verifier.captureFocusedTextObservation(focus: .resolved(harness.field)))
+        var report: PasteboardBroker.PasteDeliveryReport?
+        harness.broker.pasteViaClipboardDetailed(
+            text: payload,
+            expectedText: payload,
+            baseline: baseline,
+            focus: .resolved(harness.field),
+            holdTimeoutOverride: 0.3
+        ) { report = $0 }
+        harness.pump(in: self, timeout: 5, "paste report") { report != nil }
+        return try XCTUnwrap(report)
+    }
+
+    /// The broker is the only producer of `.axReadableMiss` that the multi-segment guard sees. A
+    /// field that stays readable and still reads exactly as it did before ⌘V is a host that ignored
+    /// the paste, and has to be reported as such rather than as unreadable.
+    func testReadableFieldThatIgnoresThePasteReportsAReadableMiss() throws {
+        let harness = try InjectionHarness()
+        harness.seed("see ")
+        harness.hostPastes = false
+
+        let report = try pasteReport(harness)
+
+        XCTAssertEqual(report, .init(result: .unavailable, unverifiedReason: .axReadableMiss))
+    }
+
+    func testUnreadableFieldReportsAxUnreadableNotAReadableMiss() throws {
+        let harness = try InjectionHarness()
+        harness.seed("see ")
+        harness.page.unreadable.insert(harness.page.key(harness.field))
+        harness.hostPastes = false
+
+        let report = try pasteReport(harness)
+
+        XCTAssertEqual(report, .init(result: .unavailable, unverifiedReason: .axUnreadable))
+    }
+
+    func testReadableFieldThatTakesThePasteIsDelivered() throws {
+        let harness = try InjectionHarness()
+        harness.seed("see ")
+
+        let report = try pasteReport(harness)
+
+        XCTAssertEqual(report, .init(result: .delivered))
+        XCTAssertEqual(harness.page.value(of: harness.field), "see PAYLOAD")
+    }
+
+    /// A selection that already holds the payload reads the same whether ⌘V landed or not, so an
+    /// unchanged field there is no evidence of a miss.
+    func testUnchangedFieldIsNoMissWhenALandedPasteWouldReadTheSame() throws {
+        let harness = try InjectionHarness()
+        harness.seed("see PAYLOAD", caret: 4, selection: 7)
+        harness.hostPastes = false
+
+        let report = try pasteReport(harness)
+
+        XCTAssertEqual(report, .init(result: .unavailable, unverifiedReason: .axUnreadable))
+    }
+
     /// Activating Secure Input or receiving user typing before the inline key fires must abort
     /// the multi-segment expansion during the post-segment settle check.
     func testMultiSegmentAbortsWhenSecureInputOrUserInputOccursBeforeKeyMacro() throws {

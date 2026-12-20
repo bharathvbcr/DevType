@@ -1596,11 +1596,15 @@ public final class PasteboardBroker {
                 completion(PasteDeliveryReport(result: .unavailable, unverifiedReason: reason))
                 return
             }
-            let delivery = self.verifier.verifyFocusedTextDelivery(
+            let reading = self.verifier.readFocusedTextDelivery(
                 expectedText: expectedText,
                 baseline: baseline
             )
+            let delivery = reading.verification
+            // The verifier stopped answering `.failed`; "readable and nothing landed" is now its
+            // own unavailable reason, and it is the only evidence of a readable miss.
             let sawReadableMiss = observedReadableMiss || delivery == .failed
+                || reading.unavailableReason == .fieldUnchanged
             let elapsed = (self.now() - holdStarted)
             let decision = PasteboardBroker.decidePasteHold(
                 delivery: delivery, elapsed: elapsed, holdTimeout: holdTimeout

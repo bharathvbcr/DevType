@@ -4043,6 +4043,10 @@ public final class TextInjectionPipeline {
                 DevTypeLog.inject.info(
                     "[Inject] paste re-verify: no focused element to read — delivery stays unverified (app=\(safeBundleID, privacy: .public))"
                 )
+            case .fieldUnchanged:
+                DevTypeLog.inject.info(
+                    "[Inject] paste re-verify: field still reads as before the paste — delivery stays unverified (app=\(safeBundleID, privacy: .public))"
+                )
             case .fieldUnreadable, nil:
                 DevTypeLog.inject.info(
                     "[Inject] paste re-verify: field unreadable — delivery stays unverified (app=\(safeBundleID, privacy: .public))"
