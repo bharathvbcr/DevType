@@ -156,7 +156,7 @@ extension SnippetEditorController {
         updateListenButtonState()
         refreshScriptTrustState()
 
-        let isMarkdownMode = !(plainChip?.isOn ?? true)
+        let isMarkdownMode = !(plainChip?.isOn ?? true) && !isRichTextMode
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             stage.updatePreview("", fillInsText: nil)
@@ -244,7 +244,7 @@ extension SnippetEditorController {
     private func applyCompiledMarkdownPreview(_ result: MarkdownPreviewCompilationResult) {
         guard previewRevision == result.revision else { return }
         previewCompilationWorkItem = nil
-        guard selectedAITransformKind == nil, !hasImage, !(plainChip?.isOn ?? true) else { return }
+        guard selectedAITransformKind == nil, !hasImage, !(plainChip?.isOn ?? true), !isRichTextMode else { return }
 
         if let previewHTML = result.previewHTML, isMarkdownPreviewActive {
             markdownPreviewController.update(
