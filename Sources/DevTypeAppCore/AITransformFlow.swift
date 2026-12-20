@@ -861,7 +861,7 @@ enum AITransformFlow {
                     sourceApp?.activate()
                     return
                 }
-                AIUndoStore.stash(input, sourcePID: sourceApp?.processIdentifier)
+                AIUndoStore.stash(input, transformedText: text, sourcePID: sourceApp?.processIdentifier)
                 onInject(text, sourceApp)
             case .failure(let error):
                 if case .discarded = error { return }
@@ -985,7 +985,7 @@ enum AITransformFlow {
                     sourceApp?.activate()
                     return
                 }
-                AIUndoStore.stash(input, sourcePID: sourceApp?.processIdentifier)
+                AIUndoStore.stash(input, transformedText: text, sourcePID: sourceApp?.processIdentifier)
                 onInject(text, sourceApp)
             case .failure(let error):
                 if case .discarded = error { return }

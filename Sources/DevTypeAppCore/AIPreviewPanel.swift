@@ -202,7 +202,7 @@ enum AIPreviewPanel {
                 pendingOnCancel = nil
                 switch deliveryContext {
                 case .externalApp(let contextApp):
-                    AIUndoStore.stash(input, sourcePID: (app ?? contextApp)?.processIdentifier)
+                    AIUndoStore.stash(input, transformedText: text, sourcePID: (app ?? contextApp)?.processIdentifier)
                     ToastPanel.show(loc.s("ai.preview.undoToast"), symbol: "arrow.uturn.backward.circle")
                 case .inAppEditor(let undoAction):
                     AIUndoStore.stashInAppEditor(input, undoAction: undoAction)

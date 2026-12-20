@@ -234,13 +234,46 @@ final class AIUndoStoreLifecycleTests: XCTestCase {
         XCTAssertFalse(AIUndoStore.hasUndo)
 
         // ...but leaves .externalApp entries untouched.
-        AIUndoStore.stash("external text", sourcePID: ProcessInfo.processInfo.processIdentifier + 1_000)
+        AIUndoStore.stash(
+            "external text",
+            transformedText: "rewritten external text",
+            sourcePID: ProcessInfo.processInfo.processIdentifier + 1_000
+        )
         AIUndoStore.clearInAppEditorUndo()
         XCTAssertTrue(AIUndoStore.hasUndo)
-        if case .externalApp(let original, _) = AIUndoStore.consumeEntry() {
+        if case .externalApp(let original, let transformed, _) = AIUndoStore.consumeEntry() {
             XCTAssertEqual(original, "external text")
+            XCTAssertEqual(transformed, "rewritten external text")
         } else {
             XCTFail("Expected .externalApp entry to survive clearInAppEditorUndo")
         }
+    }
+
+    func testPeekEntryPreservesStashAndConsumeIfMatchingChecksGeneration() throws {
+        let sourcePID: pid_t = ProcessInfo.processInfo.processIdentifier + 1_500
+        AIUndoStore.stash("first original", transformedText: "first output", sourcePID: sourcePID)
+
+        let firstSnapshot = try XCTUnwrap(AIUndoStore.peekEntry())
+        XCTAssertTrue(AIUndoStore.hasUndo, "peekEntry must not consume the stash")
+        if case .externalApp(let original, let transformed, let pid) = firstSnapshot.entry {
+            XCTAssertEqual(original, "first original")
+            XCTAssertEqual(transformed, "first output")
+            XCTAssertEqual(pid, sourcePID)
+        } else {
+            XCTFail("Expected .externalApp entry from peekEntry")
+        }
+
+        // A newer stash invalidates the older generation so a late undo completion cannot clear it.
+        AIUndoStore.stash("second original", transformedText: "second output", sourcePID: sourcePID)
+        let secondSnapshot = try XCTUnwrap(AIUndoStore.peekEntry())
+        XCTAssertNotEqual(firstSnapshot.generation, secondSnapshot.generation)
+
+        XCTAssertFalse(AIUndoStore.consumeIfMatching(generation: firstSnapshot.generation))
+        XCTAssertTrue(AIUndoStore.hasUndo)
+        XCTAssertEqual(AIUndoStore.stashedOriginal(), "second original")
+
+        XCTAssertTrue(AIUndoStore.consumeIfMatching(generation: secondSnapshot.generation))
+        XCTAssertFalse(AIUndoStore.hasUndo)
+        XCTAssertNil(AIUndoStore.peekEntry())
     }
 }

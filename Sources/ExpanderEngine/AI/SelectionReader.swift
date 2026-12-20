@@ -131,8 +131,20 @@ public enum SelectionReader {
         /// What a delivery that replaces this selection must still find selected when it pastes.
         /// A ⌘C capture came from an app AX cannot see into, so nothing there can be confirmed.
         public var replacement: SelectionReplacement? {
-            SelectionReplacement(
-                original: text, requiresEvidence: source != .clipboard, capturedElement: element
+            let provenance: SelectionReplacement.ReadProvenance
+            switch via {
+            case .ancestor(let hops):
+                provenance = .ancestor(hops)
+            case .applicationElement:
+                provenance = .applicationElement
+            default:
+                provenance = .focused
+            }
+            return SelectionReplacement(
+                original: text,
+                requiresEvidence: source != .clipboard,
+                capturedElement: element,
+                provenance: provenance
             )
         }
     }
