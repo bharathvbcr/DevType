@@ -56,10 +56,7 @@ enum FillInPanel {
         panel.configureTitle(resolvedTitle)
         panel.becomesKeyOnlyIfNeeded = false
         panel.autorecalculatesKeyViewLoop = false
-        if let aboveWindow {
-            panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
-            panel.worksWhenModal = true
-        }
+        FloatingPanelChrome.configureInteractiveOverlay(panel, aboveWindow: aboveWindow)
 
         var finished = false
         let finish: ([Int: String]?) -> Void = { values in
@@ -120,8 +117,7 @@ enum FillInPanel {
         controller.rebuildKeyViewLoop(in: panel)
         panel.center()
 
-        NSApp.activate(ignoringOtherApps: true)
-        WindowOrdering.makeKeyAndOrderFront(panel, context: "FillIn")
+        WindowOrdering.presentInteractivePanel(panel, aboveWindow: aboveWindow, context: "FillIn")
         controller.focusFirstField()
 
         activePanel = panel

@@ -1854,7 +1854,11 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             XCTAssertTrue(focusManager.contains("let coordinator = KeyViewLoopCoordinator()"))
             XCTAssertTrue(inlineSearch.contains("override var keyViewLoopSections: [[NSView]]"))
         }
-        XCTAssertTrue(inlineSearch.contains("DTMakeKeyAndOrderFrontCatchingException(panel)"))
+        XCTAssertTrue(inlineSearch.contains("WindowOrdering.presentInteractivePanel("))
+        let windowOrdering = try SourceTree.text("Sources/DevTypeAppCore/WindowOrdering.swift")
+        XCTAssertTrue(windowOrdering.contains("DTOrderFrontRegardlessCatchingException(panel)"))
+        XCTAssertTrue(windowOrdering.contains("DTMakeKeyCatchingException(panel)"))
+        XCTAssertTrue(windowOrdering.contains("DTMakeKeyAndOrderFrontCatchingException(window)"))
         XCTAssertTrue(inlineSearch.contains("setAccessibilityExpanded("))
         XCTAssertTrue(inlineSearch.contains("setAccessibilityRole(.menu)"))
         XCTAssertTrue(inlineSearch.contains("setAccessibilitySelected("))

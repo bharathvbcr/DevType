@@ -624,19 +624,19 @@ final class SourceContractTests: XCTestCase {
                     + "Without it, palette commands have no selection to act on."
             )
         }
-        guard let activateOffset = offset(of: "NSApp.activate(", in: text) else {
-            return XCTFail("Expected InlineSearchPanel to activate the app when opening.")
+        guard let presentPanelOffset = offset(of: "WindowOrdering.presentInteractivePanel(", in: text) else {
+            return XCTFail("Expected InlineSearchPanel to present through WindowOrdering.presentInteractivePanel.")
         }
 
         XCTAssertLessThan(
             readOffset,
-            activateOffset,
-            "InlineSearchPanel must read the selection BEFORE NSApp.activate(...). "
-                + "After activation the system-wide focused element is DevType's own search "
+            presentPanelOffset,
+            "InlineSearchPanel must read the selection BEFORE presenting/making the panel key. "
+                + "After presentation the system-wide focused element is DevType's own search "
                 + "field, so the read returns nil and every palette AI/text command fails."
         )
 
-        // The read completes off main, so textual order is not enough: an activation placed
+        // The read completes off main, so textual order is not enough: a presentation placed
         // after the call in `open` would run before the read lands. It must live in `present`,
         // which `open` reaches only from the read's completion.
         guard let openStart = offset(of: "static func open(", in: text),
@@ -648,8 +648,8 @@ final class SourceContractTests: XCTestCase {
             text[text.index(text.startIndex, offsetBy: openStart)..<text.index(text.startIndex, offsetBy: presentStart)]
         )
         XCTAssertFalse(
-            openBody.contains("NSApp.activate("),
-            "open must not activate DevType; only the read's completion may build and show the panel."
+            openBody.contains("NSApp.activate(") || openBody.contains("WindowOrdering.presentInteractivePanel("),
+            "open must not activate DevType or present the panel; only the read's completion may build and show the panel."
         )
         guard let completionOffset = offset(of: "SelectionReader.readSelection {", in: openBody),
               let presentCall = offset(of: "present(", in: openBody) else {

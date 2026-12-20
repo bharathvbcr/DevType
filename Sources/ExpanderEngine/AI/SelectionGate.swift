@@ -445,8 +445,25 @@ public extension SelectionReader {
         return nil
     }
 
-    static let sourceFocusMaxPolls = 25
+    static let sourceFocusMaxPolls = 50
     static let sourceFocusPollInterval: TimeInterval = 0.02
+
+    /// Probes the current system-wide AX focused element and classifies it for focus settlement.
+    static func currentAXFocusObservation(
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) -> AXFocusObservation {
+        guard let element = AXContextChecker.shared.focusedElement() else {
+            return .unfocused
+        }
+        if SelectionMonitor.pid(owning: element) == ownPID {
+            return .ownProcess
+        }
+        let role = AXContextChecker.shared.focusedElementRole(element: element)
+        if AXContextChecker.isWindowLevelContainer(role: role) {
+            return .unfocused
+        }
+        return .external(element: UInt64(CFHash(element)))
+    }
 
     /// What a caller observed about system-wide AX focus while waiting for activation.
     ///

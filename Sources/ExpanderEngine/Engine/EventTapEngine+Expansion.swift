@@ -235,6 +235,7 @@ extension EventTapEngine {
                 guard let self else { return }
                 let targetApp = armedFocusPID.flatMap { NSRunningApplication(processIdentifier: $0) }
                     ?? NSWorkspace.shared.frontmostApplication
+                let targetPID = armedFocusPID ?? targetApp?.processIdentifier
                 let presenter = self.presentFillIn
                 guard let presenter else {
                     self.refuseAfterSwallow(
@@ -257,26 +258,50 @@ extension EventTapEngine {
                 }
                 presenter(snippet.displayTitle, fields, preview) { values in
                     guard let values else {
-                        self.processingQueue.async {
-                            self.refuseAfterSwallow(
-                                reason: "Fill-in cancelled",
-                                drop: .fillInAborted,
-                                erasePlan: erasePlan,
-                                swallowed: swallowed
-                            )
-                        }
+                        Self.reactivateFillInTarget(
+                            targetPID: targetPID,
+                            isTerminated: { targetApp?.isTerminated ?? true },
+                            activate: { targetApp?.activate() },
+                            completion: { reactivation in
+                                self.processingQueue.async {
+                                    self.refuseAfterSwallow(
+                                        reason: "Fill-in cancelled",
+                                        drop: .fillInAborted,
+                                        erasePlan: erasePlan,
+                                        swallowed: swallowed,
+                                        reinjectSwallowed: reactivation == .ready
+                                    )
+                                }
+                            }
+                        )
                         return
                     }
                     // When the user pinned the fill-in panel and switched to another app to
                     // copy values, closing the panel returns focus to that other app instead
-                    // of the original target. Reactivate the captured target app first so
-                    // `finishDeferredInject` does not abort with `.focusMoved`.
+                    // of the original target. Reactivate the captured target app and wait for
+                    // Accessibility focus to settle; fail closed if focus never returns.
                     Self.reactivateFillInTarget(
-                        targetPID: armedFocusPID,
+                        targetPID: targetPID,
                         isTerminated: { targetApp?.isTerminated ?? true },
                         activate: { targetApp?.activate() },
-                        completion: {
+                        completion: { reactivation in
                             self.processingQueue.async {
+                                guard case .ready = reactivation else {
+                                    let reason: String
+                                    if case .failed(let unavailability) = reactivation {
+                                        reason = "Fill-in target focus unavailable: \(unavailability.reason)"
+                                    } else {
+                                        reason = "Fill-in target focus unavailable"
+                                    }
+                                    self.refuseAfterSwallow(
+                                        reason: reason,
+                                        drop: .focusMoved,
+                                        erasePlan: erasePlan,
+                                        swallowed: swallowed,
+                                        reinjectSwallowed: false
+                                    )
+                                    return
+                                }
                                 // Double-arm quiescence on panel close (panel Return must not abort).
                                 let postPanel = self.inputClock.arm()
                                 if !scriptCommands.isEmpty {
@@ -466,6 +491,7 @@ extension EventTapEngine {
                 guard let self else { return }
                 let targetApp = armedFocusPID.flatMap { NSRunningApplication(processIdentifier: $0) }
                     ?? NSWorkspace.shared.frontmostApplication
+                let targetPID = armedFocusPID ?? targetApp?.processIdentifier
                 guard let presenter = self.presentFillIn else {
                     self.processingQueue.async {
                         self.refuseAfterSwallow(
@@ -488,22 +514,46 @@ extension EventTapEngine {
                 }
                 presenter(snippet.displayTitle, fields, preview) { values in
                     guard let values else {
-                        self.processingQueue.async {
-                            self.refuseAfterSwallow(
-                                reason: "Fill-in cancelled",
-                                drop: .fillInAborted,
-                                erasePlan: erasePlan,
-                                swallowed: swallowed
-                            )
-                        }
+                        Self.reactivateFillInTarget(
+                            targetPID: targetPID,
+                            isTerminated: { targetApp?.isTerminated ?? true },
+                            activate: { targetApp?.activate() },
+                            completion: { reactivation in
+                                self.processingQueue.async {
+                                    self.refuseAfterSwallow(
+                                        reason: "Fill-in cancelled",
+                                        drop: .fillInAborted,
+                                        erasePlan: erasePlan,
+                                        swallowed: swallowed,
+                                        reinjectSwallowed: reactivation == .ready
+                                    )
+                                }
+                            }
+                        )
                         return
                     }
                     Self.reactivateFillInTarget(
-                        targetPID: armedFocusPID,
+                        targetPID: targetPID,
                         isTerminated: { targetApp?.isTerminated ?? true },
                         activate: { targetApp?.activate() },
-                        completion: {
+                        completion: { reactivation in
                             self.processingQueue.async {
+                                guard case .ready = reactivation else {
+                                    let reason: String
+                                    if case .failed(let unavailability) = reactivation {
+                                        reason = "Fill-in target focus unavailable: \(unavailability.reason)"
+                                    } else {
+                                        reason = "Fill-in target focus unavailable"
+                                    }
+                                    self.refuseAfterSwallow(
+                                        reason: reason,
+                                        drop: .focusMoved,
+                                        erasePlan: erasePlan,
+                                        swallowed: swallowed,
+                                        reinjectSwallowed: false
+                                    )
+                                    return
+                                }
                                 let postPanel = self.inputClock.arm()
                                 switch AIPromptTemplateRenderer.resolve(
                                     template: snippet.replacementText,
@@ -1051,6 +1101,7 @@ extension EventTapEngine {
         drop: MatchDropReason,
         erasePlan: ErasePlan,
         swallowed: SwallowedKey,
+        reinjectSwallowed: Bool = true,
         refuseContext: PermissionCoordinator.InjectRefuseProvenance? = nil,
         refusePath: String? = nil,
         trace: ExpansionTraceRecorder? = nil
@@ -1064,7 +1115,7 @@ extension EventTapEngine {
         // §8.2: the key's own `didSwallow` decides. This was a hard-coded `didSwallow: true`, and
         // the prefix-debounce fire — which swallows nothing — avoided a replay only because its
         // empty payload happened to fail `hasPayload` inside `reinjectSwallowedKey`.
-        if swallowed.mustReinjectOnRefuse {
+        if reinjectSwallowed, swallowed.mustReinjectOnRefuse {
             _ = pipeline.reinjectSwallowedKey(swallowed)
         }
         let recordOutcome = expansionEnvironment.recordInjectOutcome
@@ -1077,36 +1128,96 @@ extension EventTapEngine {
         endExpansion()
     }
 
+    /// Outcome of returning frontmost status and Accessibility focus to the fill-in panel's
+    /// originating target app.
+    enum FillInTargetReactivationResult: Equatable, Sendable {
+        case ready
+        case failed(SelectionReader.SourceUnavailability)
+    }
+
+    /// Whether cancelling a fill-in panel may safely reinject a swallowed trigger key.
+    static func shouldReinjectSwallowedKey(
+        afterFillInReactivation result: FillInTargetReactivationResult,
+        swallowed: SwallowedKey
+    ) -> Bool {
+        result == .ready && swallowed.mustReinjectOnRefuse
+    }
+
     /// Reactivates `targetPID` when focus moved away while a fill-in panel was open (for example,
-    /// after pinning the panel and switching to another app to copy text), polling until the
-    /// original target app is frontmost or the retry budget expires before invoking `completion`.
+    /// after pinning the panel and switching to another app to copy text), polling through
+    /// `SelectionReader.sourceFocusRetryDecision` until the original target app is frontmost and
+    /// Accessibility focus has settled (two consecutive matching `.external` readings) or the
+    /// retry budget expires. Reports `.ready` or `.failed(...)` so callers can fail closed.
     static func reactivateFillInTarget(
         targetPID: pid_t?,
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+        allowInitialThirdApp: Bool = true,
         frontmostPID: @escaping () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
         isTerminated: @escaping () -> Bool,
         activate: @escaping () -> Void,
+        axFocus: @escaping () -> SelectionReader.AXFocusObservation = {
+            SelectionReader.currentAXFocusObservation()
+        },
         schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, action in
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
         },
         maxPolls: Int = SelectionReader.sourceFocusMaxPolls,
         pollInterval: TimeInterval = SelectionReader.sourceFocusPollInterval,
-        completion: @escaping () -> Void
+        completion: @escaping (FillInTargetReactivationResult) -> Void
     ) {
-        guard let targetPID, frontmostPID() != targetPID, !isTerminated() else {
-            completion()
+        guard let targetPID, targetPID > 0 else {
+            completion(.failed(.noSourceApp))
             return
         }
-        activate()
-        func poll(remaining: Int) {
-            if frontmostPID() == targetPID || isTerminated() || remaining <= 0 {
-                completion()
+        guard targetPID != ownPID else {
+            completion(.failed(.ownProcess))
+            return
+        }
+        guard !isTerminated() else {
+            completion(.failed(.sourceTerminated))
+            return
+        }
+
+        let startingFrontmostPID = frontmostPID()
+        let initialFrontmostPID = allowInitialThirdApp ? startingFrontmostPID : nil
+        if startingFrontmostPID != targetPID {
+            activate()
+        }
+
+        let budget = min(max(0, maxPolls), SelectionReader.sourceFocusMaxPolls)
+
+        func poll(remaining: Int, previousFocus: SelectionReader.AXFocusObservation) {
+            let currentPID = frontmostPID()
+            let isToleratedInitialThirdApp = allowInitialThirdApp
+                && initialFrontmostPID != nil
+                && currentPID == initialFrontmostPID
+            if let currentPID, currentPID != ownPID, currentPID != targetPID, !isToleratedInitialThirdApp {
+                completion(.failed(.replacedByAnotherApp))
                 return
             }
-            schedule(pollInterval) {
-                poll(remaining: remaining - 1)
+            let focus = currentPID == targetPID
+                ? axFocus()
+                : SelectionReader.AXFocusObservation.notObserved
+            switch SelectionReader.sourceFocusRetryDecision(
+                sourcePID: targetPID,
+                frontmostPID: currentPID,
+                sourceTerminated: isTerminated(),
+                remainingPolls: remaining,
+                axFocus: focus,
+                previousAXFocus: previousFocus
+            ) {
+            case .read:
+                completion(.ready)
+            case .wait(let next):
+                schedule(pollInterval) {
+                    poll(remaining: next, previousFocus: focus)
+                }
+            case .fail:
+                completion(.failed(isTerminated() ? .sourceTerminated : .focusNeverReturned))
             }
         }
-        poll(remaining: max(0, maxPolls))
+
+        poll(remaining: budget, previousFocus: .notObserved)
     }
 
     /// Whether a script expansion that failed after `_isExpanding` was released puts the swallowed

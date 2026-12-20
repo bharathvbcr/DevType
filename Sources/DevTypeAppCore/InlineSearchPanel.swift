@@ -1,5 +1,4 @@
 import AppKit
-import DevTypeSafety
 import ExpanderEngine
 
 /// Spotlight-style glass palette for snippets, AI tools, and instant commands (⌥/ by default).
@@ -353,6 +352,7 @@ enum InlineSearchPanel {
         DevTypeTheme.styleFloatingPanel(panel)
         panel.configureTitle(loc.s(mode.titleKey))
         panel.becomesKeyOnlyIfNeeded = false
+        FloatingPanelChrome.configureInteractiveOverlay(panel, aboveWindow: nil)
 
         let controller = InlineSearchController(
             store: store,
@@ -398,25 +398,12 @@ enum InlineSearchPanel {
         controller.rebuildKeyViewLoop(in: panel)
         FloatingPanelChrome.positionNearTop(panel)
 
-        NSApp.activate(ignoringOtherApps: true)
-
-        // §8.7: this is the line the crash reports die on. Ordering the panel posts
-        // `_NSWindowWillBecomeVisible`, and AppKit fans it out to every registered
-        // observer — including the out-of-process `NSRemoteView`s described above,
-        // which we neither created nor can unregister. When one of them raises, the
-        // exception unwinds into Swift, and that is an unconditional `abort()`.
-        //
-        // The palette is a global-hotkey surface reached from inside any app; a
-        // stranger's observer must not be able to take the process down with it.
-        if let raised = DTMakeKeyAndOrderFrontCatchingException(panel) {
-            DevTypeLog.app.error(
-                """
-                [Palette] window ordering raised \(DevTypeLog.boundedPublicIdentifier(raised.name.rawValue, label: "exceptionName"), privacy: .public): \
-                \(DevTypeLog.publicTextMetadata(raised.reason), privacy: .public)
-                stackFrames=\(raised.callStackReturnAddresses.count, privacy: .public)
-                """
-            )
-        }
+        // §8.7: ordering the panel posts `_NSWindowWillBecomeVisible`, which AppKit fans out
+        // to out-of-process `NSRemoteView` observers that can raise Objective-C exceptions.
+        // Delegate through `WindowOrdering.presentInteractivePanel` so every ordering and
+        // key-focus send stays behind the ObjC exception catches and avoids activating NSApp
+        // over full-screen Spaces in `.accessory` mode.
+        WindowOrdering.presentInteractivePanel(panel, aboveWindow: nil, context: "Palette")
 
         controller.focusSearch()
         FloatingPanelChrome.animateIn(panel)

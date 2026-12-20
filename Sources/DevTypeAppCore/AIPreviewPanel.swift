@@ -174,10 +174,7 @@ enum AIPreviewPanel {
         panel.setAccessibilityTitle(panelTitle)
         panel.setAccessibilityLabel(panelTitle)
         panel.becomesKeyOnlyIfNeeded = false
-        if let aboveWindow {
-            panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
-            panel.worksWhenModal = true
-        }
+        FloatingPanelChrome.configureInteractiveOverlay(panel, aboveWindow: aboveWindow)
 
         // Consumed once: the request the previous panel abandoned, so this one queues
         // behind its unwind instead of colliding with it.
@@ -241,8 +238,7 @@ enum AIPreviewPanel {
         self.controller = controller
         installDismissWatchers(for: panel)
 
-        NSApp.activate(ignoringOtherApps: true)
-        WindowOrdering.makeKeyAndOrderFront(panel, context: "AIPreview")
+        WindowOrdering.presentInteractivePanel(panel, aboveWindow: aboveWindow, context: "AIPreview")
         FloatingPanelChrome.animateIn(panel)
         controller.startGeneration()
         controller.applyInitialFocus(in: panel)

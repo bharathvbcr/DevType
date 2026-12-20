@@ -470,6 +470,32 @@ enum FloatingPanelChrome {
         }
     }
 
+    /// Full-screen-compatible collection behavior for free-floating interactive overlay panels.
+    static let fullScreenOverlayCollectionBehavior: NSWindow.CollectionBehavior = [
+        .canJoinAllSpaces,
+        .fullScreenAuxiliary,
+        .transient
+    ]
+
+    /// Configures overlay space behavior and window level for an interactive floating panel.
+    ///
+    /// When presented free-floating (`aboveWindow == nil`), sets
+    /// `[.canJoinAllSpaces, .fullScreenAuxiliary, .transient]` so the panel can appear over
+    /// full-screen apps without triggering a macOS Space switch. When anchored above a
+    /// window-modal sheet (`aboveWindow != nil`), omits `.canJoinAllSpaces`, elevates the
+    /// window level above `aboveWindow`, and enables `worksWhenModal`.
+    static func configureInteractiveOverlay(
+        _ panel: NSPanel,
+        aboveWindow: NSWindow? = nil
+    ) {
+        if let aboveWindow {
+            panel.level = elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
+            panel.worksWhenModal = true
+        } else {
+            panel.collectionBehavior = fullScreenOverlayCollectionBehavior
+        }
+    }
+
     /// Returns a window level strictly above `window` (and above `.modalPanel`) when a
     /// floating panel is presented over a window-modal sheet, or `defaultLevel` otherwise.
     static func elevatedLevel(

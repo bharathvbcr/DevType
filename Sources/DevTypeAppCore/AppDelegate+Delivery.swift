@@ -353,7 +353,10 @@ extension AppDelegate {
                 fields: resolved.fillFields,
                 preview: preview
             ) { values in
-                guard let values else { return }
+                guard let values else {
+                    sourceApp?.activate()
+                    return
+                }
                 let filled = MacroRenderer.expand(
                     content: snippet.replacementText,
                     fillValues: values,

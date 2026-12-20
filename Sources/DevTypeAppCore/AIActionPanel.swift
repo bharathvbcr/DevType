@@ -227,10 +227,7 @@ enum AIActionPanel {
         panel.setAccessibilityTitle(panelTitle)
         panel.setAccessibilityLabel(panelTitle)
         panel.becomesKeyOnlyIfNeeded = false
-        if let aboveWindow {
-            panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
-            panel.worksWhenModal = true
-        }
+        FloatingPanelChrome.configureInteractiveOverlay(panel, aboveWindow: aboveWindow)
 
         let controller = AIActionController(
             input: input,
@@ -272,8 +269,7 @@ enum AIActionPanel {
         controller.rebuildKeyViewLoop(in: panel)
         FloatingPanelChrome.positionNearTop(panel)
 
-        NSApp.activate(ignoringOtherApps: true)
-        WindowOrdering.makeKeyAndOrderFront(panel, context: "AIAction")
+        WindowOrdering.presentInteractivePanel(panel, aboveWindow: aboveWindow, context: "AIAction")
         controller.focusSearch()
         FloatingPanelChrome.animateIn(panel)
 
