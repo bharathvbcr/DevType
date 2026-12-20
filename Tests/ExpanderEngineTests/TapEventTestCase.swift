@@ -92,11 +92,15 @@ class TapEventTestCase: XCTestCase {
             return nil
         }
         event.flags = flags
-        if !text.isEmpty {
-            let units = Array(text.utf16)
-            units.withUnsafeBufferPointer {
-                event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress)
-            }
+        // Always set the string, even an empty one. Left unset, a constructed event reports the
+        // current layout's character for `keyCode` (Option-E reads back as "e"), so `key("")`
+        // could never model a dead key, whose keystroke carries a zero-length string.
+        let units = text.isEmpty ? [UniChar(0)] : Array(text.utf16)
+        units.withUnsafeBufferPointer {
+            event.keyboardSetUnicodeString(
+                stringLength: text.isEmpty ? 0 : units.count,
+                unicodeString: $0.baseAddress
+            )
         }
         event.setIntegerValueField(.keyboardEventAutorepeat, value: autorepeat ? 1 : 0)
         stamp(event)
