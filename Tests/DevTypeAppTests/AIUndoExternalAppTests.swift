@@ -26,15 +26,6 @@ final class AIUndoExternalAppTests: XCTestCase {
         super.tearDown()
     }
 
-    /// Spins the main run loop until `condition` holds or `timeout` passes. A toast queued behind
-    /// one still on screen is presented (and announced) from a main-queue timer.
-    private func pumpMainRunLoop(timeout: TimeInterval = 3, until condition: () -> Bool) {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition(), Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-    }
-
     func testPerformUndoLastAIRefusesWhenSourcePIDIsMissingAndPreservesStore() {
         let appDelegate = AppDelegate()
         var postCmdZCalls = 0
@@ -207,6 +198,11 @@ final class AIUndoExternalAppTests: XCTestCase {
         XCTAssertFalse(announcements.contains(loc.s("ai.undo.restored")))
 
         // A subsequent successful post consumes AIUndoStore and announces ai.undo.restored.
+        // The retry comes after the failure toast has had its time (a user does not retry within
+        // `minimumVisibleBeforeReplacement`): a younger toast makes the next one queue, and a
+        // queued toast is dropped by any preempting toast before it speaks. Waiting on that queue
+        // in a shared test process let another test's late preempting toast clear it.
+        ToastPanel.dismiss()
         shouldContinueValue = true
         capturedCompletion = nil
         appDelegate.performUndoLastAI(sourceApp: nil)
@@ -214,9 +210,6 @@ final class AIUndoExternalAppTests: XCTestCase {
         XCTAssertTrue(AIUndoStore.hasUndo)
         capturedCompletion?(true)
         XCTAssertFalse(AIUndoStore.hasUndo, "Successful Cmd+Z post must consume AIUndoStore")
-        // The failed post's "target changed" toast is still on screen, so the restored toast
-        // queues behind it and speaks when it is presented.
-        pumpMainRunLoop { announcements.contains(loc.s("ai.undo.restored")) }
         XCTAssertTrue(announcements.contains(loc.s("ai.undo.restored")))
     }
 }

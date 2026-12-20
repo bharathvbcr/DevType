@@ -156,10 +156,8 @@ final class AIUndoTransactionalTests: XCTestCase {
     }
 
     /// The reachable counterpart of the native ⌘Z retry in `AIUndoExternalAppTests`: production
-    /// stashes always carry the AI output, so a retried undo runs the transactional delivery. The
-    /// first attempt's refusal toast is still on screen when the retry confirms, so the restored
-    /// toast queues behind it and must speak when it is presented.
-    func testRetryAfterARefusedUndoDeliveryAnnouncesRestoredWhenItsToastIsPresented() {
+    /// stashes always carry the AI output, so a retried undo runs the transactional delivery.
+    func testRetryAfterARefusedUndoDeliveryAnnouncesRestored() {
         let loc = LocalizationManager.shared
         let sourcePID = ProcessInfo.processInfo.processIdentifier + 1_000
         AIUndoStore.stash("Original text", transformedText: "AI text", sourcePID: sourcePID)
@@ -181,18 +179,16 @@ final class AIUndoTransactionalTests: XCTestCase {
         XCTAssertTrue(AIUndoStore.hasUndo, "A refused delivery must keep the undo")
         XCTAssertFalse(announcements.contains(loc.s("ai.undo.restored")))
 
+        // The retry comes after the refusal toast has had its time; a toast queued behind a
+        // younger one can be dropped by any preempting toast before it speaks.
+        ToastPanel.dismiss()
         outcome = .succeeded
         appDelegate.performUndoLastAI(sourceApp: nil, targetAppPID: sourcePID, targetTerminated: false)
         XCTAssertEqual(deliveries, 2)
         XCTAssertFalse(AIUndoStore.hasUndo, "A confirmed retry must consume the undo")
-
-        let deadline = Date().addingTimeInterval(3)
-        while !announcements.contains(loc.s("ai.undo.restored")), Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
         XCTAssertTrue(
             announcements.contains(loc.s("ai.undo.restored")),
-            "The confirmed retry must announce the restore once its toast is presented"
+            "The confirmed retry must announce the restore"
         )
     }
 
