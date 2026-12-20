@@ -272,7 +272,7 @@ public enum MacroRenderer {
             return MacroExpansionResult(text: "", cursorOffset: nil, trailingKeys: [], fillFields: [], needsFillIn: false, failure: .sizeLimit)
         }
         let context = context ?? MacroRenderContext(
-            clipboardText: clipboardText ?? (NSPasteboard.general.string(forType: .string) ?? ""),
+            clipboardText: clipboardText ?? (templateEngine.readUserClipboardString() ?? ""),
             selectedText: selectedText,
             now: now,
             environment: environment,

@@ -180,7 +180,19 @@ public final class SafeMathParser {
 
 public final class DynamicTemplateEngine {
     public static let shared = DynamicTemplateEngine()
-    public init() {}
+    private let pasteboardBroker: PasteboardBroker
+
+    public init() {
+        pasteboardBroker = .shared
+    }
+
+    init(pasteboardBroker: PasteboardBroker) {
+        self.pasteboardBroker = pasteboardBroker
+    }
+
+    func readUserClipboardString() -> String? {
+        pasteboardBroker.readUserClipboardString()
+    }
 
     public struct ExpansionResult: Equatable {
         public let text: String
@@ -223,7 +235,7 @@ public final class DynamicTemplateEngine {
         environment: MacroEnvironment
     ) -> ExpansionResult {
         let clipboard = clipboardText ?? (Self.templateNeedsClipboard(template)
-            ? NSPasteboard.general.string(forType: .string) ?? "" : "")
+            ? pasteboardBroker.readUserClipboardString() ?? "" : "")
         let document = render(
             MacroDocument(template),
             currentDate: currentDate,
