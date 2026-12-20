@@ -85,6 +85,9 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
 
     def test_provisional_rows_regress_as_advisory_but_still_fail_their_ceiling(self) -> None:
         provisional_ids = (
+            "audit.repeated_phrase_lookup_2000",
+            "audit.repetition_detector_eviction_500",
+            "audit.tap_callback_repetition_1000",
             "audit.tap_callback_scoped_1000",
             "expansion.s6_image_attachment",
             "post_paste.coordinator_dispatch_1000",
@@ -351,6 +354,9 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
 
     def test_tap_image_and_post_paste_metrics_are_baselined(self) -> None:
         expected = {
+            "audit.repeated_phrase_lookup_2000": "AuditBenchmarkTests",
+            "audit.repetition_detector_eviction_500": "AuditBenchmarkTests",
+            "audit.tap_callback_repetition_1000": "AuditBenchmarkTests",
             "audit.tap_callback_scoped_1000": "AuditBenchmarkTests",
             "expansion.s6_image_attachment": "ExpansionHotPathBenchmarkTests",
             "post_paste.coordinator_dispatch_1000": "PostPasteActionCoordinatorTests",
@@ -1079,7 +1085,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             self.assertEqual(fail_res.returncode, 1, fail_res.stdout + fail_res.stderr)
             self.assertIn("after bounded single retry", fail_res.stderr)
 
-    def test_calibration_helper_generates_51_metrics_with_empirical_noise_floors_and_provenance(self) -> None:
+    def test_calibration_helper_generates_54_metrics_with_empirical_noise_floors_and_provenance(self) -> None:
         baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory(prefix="devtype-bench-cal-") as tmp:
             root = Path(tmp)
@@ -1135,8 +1141,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
-            # 48 rows from #367's calibration plus #364's three provisional rows.
-            self.assertEqual(len(baseline["metrics"]), 51)
+            # 48 rows from #367's calibration, #364's three provisional rows, and three typed-repetition provisional rows.
+            self.assertEqual(len(baseline["metrics"]), 54)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)
