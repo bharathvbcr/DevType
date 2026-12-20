@@ -573,6 +573,11 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         _ = controller.view
         defer { controller.tearDownMarkdownPreview() }
 
+        // The stage speaks its preview only as "<trigger> expands to <preview>"; with no trigger
+        // it says "No trigger yet" and nothing else. Give the snippet a trigger so the stage's
+        // accessibility value can show whether the compiled preview reached it.
+        controller.triggerField.stringValue = ":async"
+        controller.triggerDidChange()
         controller.plainChip.isOn = false
         controller.updateMarkdownBarVisibility()
         controller.isMarkdownPreviewActive = true
@@ -599,6 +604,7 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         XCTAssertTrue(controller.markdownPreviewController.lastRenderedHTML.contains("<strong>Preview</strong>"))
         XCTAssertEqual(controller.markdownPreviewController.lastRenderedPlainText, "Async Preview")
         let stageAX = controller.stage.accessibilityValue() as? String ?? ""
+        XCTAssertTrue(stageAX.contains(":async"), "Expected the stage to name its trigger, got: \(stageAX)")
         XCTAssertTrue(stageAX.contains("Async Preview"), "Expected stage preview to reflect compiled text, got: \(stageAX)")
     }
 
