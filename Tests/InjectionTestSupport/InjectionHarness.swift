@@ -34,10 +34,21 @@ final class InjectionHarness {
         /// of the same control from another control at the same frame. See `ControlIdentity`.
         var attributes: [String: ControlIdentity.Attributes] = [:]
         var unreadable: Set<String> = []
+        /// Runs after the verifier reads an element's text (count, range, substring or whole
+        /// observation) and before the next read: where a test lets the host change the tree only
+        /// once DevType has seen what is there. Handed the page, so it never retains the harness.
+        var onRead: (Page, AXUIElement) -> Void = { _, _ in }
 
         func key(_ element: AXUIElement) -> String { String(describing: element) }
 
         func value(of element: AXUIElement) -> String? { values[key(element)] }
+
+        /// Answers one text read of `element`, then tells `onRead` it happened.
+        private func reading<T>(_ element: AXUIElement, _ answer: () -> T) -> T {
+            let result = answer()
+            onRead(self, element)
+            return result
+        }
 
         /// What a reader of `element` sees right now.
         func access() -> DeliveryVerifier.TextAccess {
@@ -47,31 +58,41 @@ final class InjectionHarness {
             .init(
                 focusedElement: { [weak self] in self?.focused },
                 numberOfCharacters: { [weak self] element in
-                    guard let self, !self.unreadable.contains(self.key(element)) else { return nil }
-                    return self.values[self.key(element)].map { ($0 as NSString).length }
+                    guard let self else { return nil }
+                    return self.reading(element) {
+                        guard !self.unreadable.contains(self.key(element)) else { return nil }
+                        return self.values[self.key(element)].map { ($0 as NSString).length }
+                    }
                 },
                 selectedRange: { [weak self] element in
                     guard let self else { return nil }
-                    return self.unreadable.contains(self.key(element)) ? nil : self.selections[self.key(element)]
+                    return self.reading(element) {
+                        self.unreadable.contains(self.key(element)) ? nil : self.selections[self.key(element)]
+                    }
                 },
                 stringForRange: { [weak self] element, range in
-                    guard let self, !self.unreadable.contains(self.key(element)),
-                          let value = self.values[self.key(element)] else { return nil }
-                    let text = value as NSString
-                    guard range.location >= 0, NSMaxRange(range) <= text.length else { return nil }
-                    return text.substring(with: range)
+                    guard let self else { return nil }
+                    return self.reading(element) {
+                        guard !self.unreadable.contains(self.key(element)),
+                              let value = self.values[self.key(element)] else { return nil }
+                        let text = value as NSString
+                        guard range.location >= 0, NSMaxRange(range) <= text.length else { return nil }
+                        return text.substring(with: range)
+                    }
                 },
                 observation: { [weak self] element in
                     guard let self else {
                         return .init(value: nil, selectedText: nil, selectedRange: nil, target: element)
                     }
-                    let k = self.key(element)
-                    if self.unreadable.contains(k) {
-                        return .init(value: nil, selectedText: nil, selectedRange: nil, target: element)
+                    return self.reading(element) {
+                        let k = self.key(element)
+                        if self.unreadable.contains(k) {
+                            return .init(value: nil, selectedText: nil, selectedRange: nil, target: element)
+                        }
+                        let range = self.selections[k]
+                        return .init(value: self.values[k], selectedText: nil,
+                                     caretLocation: range?.location, selectedRange: range, target: element)
                     }
-                    let range = self.selections[k]
-                    return .init(value: self.values[k], selectedText: nil,
-                                 caretLocation: range?.location, selectedRange: range, target: element)
                 },
                 frame: { [weak self] element in
                     guard let self else { return nil }

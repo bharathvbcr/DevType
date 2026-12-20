@@ -260,20 +260,38 @@ final class AXCaretVerificationAndPostMutationFocusTests: XCTestCase {
         let replacementKey = harness.page.key(harness.replacementNode)
         harness.page.roles[fieldKey] = "AXComboBox"
         harness.page.roles[replacementKey] = "AXComboBox"
-        // Simulate a host swapping the focused node after the paste lands, preserving the pasted text.
-        harness.afterPaste = { harness in
-            harness.page.values[replacementKey] = harness.page.values[fieldKey]
-            harness.page.selections[replacementKey] = harness.page.selections[fieldKey]
-            harness.page.focused = harness.replacementNode
+        // A combo box re-renders its node once the pasted value has committed: DevType reads the
+        // landed paste on the captured node, then the host swaps the focused node (keeping the
+        // text) before the cursor placement and trailing keys run. That window is what the
+        // `.afterMutation` continue-checks in `finishPasteDelivery` exist for.
+        //
+        // This test used to swap the node at ⌘V key-up, before any read. The paste-hold tick
+        // compares the focused node strictly, so it never confirmed delivery and the paste finished
+        // `.postedUnverified` with no actions, which is correct for an unconfirmed paste and
+        // unrelated to the post-mutation checks this test is about.
+        let pasted = "Sincerely, Slim"
+        let replacementNode = harness.replacementNode
+        var logCountAtSwap: Int?
+        harness.page.onRead = { [weak harness] page, element in
+            guard logCountAtSwap == nil, page.key(element) == fieldKey,
+                  page.values[fieldKey]?.contains(pasted) == true else { return }
+            page.values[replacementKey] = page.values[fieldKey]
+            page.selections[replacementKey] = page.selections[fieldKey]
+            page.focused = replacementNode
+            logCountAtSwap = harness?.log.count ?? 0
         }
 
         let run = harness.typeExpansion(
             in: self,
+            result: pasted,
             cursorFromEnd: 4,
             trailingKeys: ["enter"]
         )
 
+        let swapAt = try XCTUnwrap(logCountAtSwap, "the host must swap the node after the paste was read: \(harness.timeline)")
         XCTAssertEqual(run.outcome, .succeeded, harness.timeline)
+        let firstLeftArrow = try XCTUnwrap(harness.log.firstIndex(of: .key(kVK_LeftArrow)), harness.timeline)
+        XCTAssertGreaterThanOrEqual(firstLeftArrow, swapAt, "the cursor placement must run after the swap: \(harness.timeline)")
         let leftArrows = harness.log.filter { $0 == .key(kVK_LeftArrow) }.count
         let returns = harness.log.filter { $0 == .key(kVK_Return) }.count
         XCTAssertEqual(leftArrows, 4, "Unstable-role node swap after paste must not abort cursor placement: \(harness.timeline)")
