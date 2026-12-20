@@ -5530,6 +5530,52 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(backend.stopCount, 1)
     }
 
+    /// Deterministic form of the rapid-restart race: a superseded start Task that was already
+    /// cancelled reaches the coordinator after a newer utterance became active. It must not take
+    /// over (preempt the newer utterance, stop the backend, or return the coordinator to idle).
+    func testCoordinatorIgnoresCancelledCallerReachingItAfterNewerUtteranceStarted() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        let lock = UnfairLock()
+        var currentUtteranceStates: [SpeechUtteranceLifecycleState] = []
+        let currentID = UUID()
+        await coordinator.registerUtteranceObserver(for: currentID) { state in
+            lock.withLock { currentUtteranceStates.append(state) }
+        }
+        _ = try await coordinator.speak("Current utterance", utteranceID: currentID)
+        XCTAssertEqual(backend.spokenCalls.map(\.text), ["Current utterance"])
+
+        // The caller is cancelled before it ever reaches the coordinator; no sleeps or timing.
+        let staleStart = Task { () -> SessionGeneration in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await coordinator.speak("Stale utterance", utteranceID: UUID())
+        }
+        let staleResult = await staleStart.result
+        XCTAssertThrowsError(try staleResult.get()) { error in
+            XCTAssertTrue(error is CancellationError, "A cancelled caller must fail with CancellationError, got \(error)")
+        }
+
+        XCTAssertEqual(backend.spokenCalls.map(\.text), ["Current utterance"])
+        XCTAssertEqual(backend.stopCount, 0, "A cancelled caller must not stop the active utterance")
+        let state = await coordinator.currentState
+        XCTAssertTrue(state.isActive, "A cancelled caller must not return the coordinator to idle")
+        let observed = lock.withLock { currentUtteranceStates }
+        XCTAssertFalse(
+            observed.contains(where: { $0 == .preempted || $0 == .finished }),
+            "The current utterance must not be preempted or finished by a cancelled caller: \(observed)"
+        )
+        let stopped = await coordinator.stop(utteranceID: currentID)
+        XCTAssertTrue(stopped, "The current utterance must still own the coordinator")
+    }
+
     func testAVSpeechOutputServiceStopImmediatelyAfterRapidRestartsSilencesCoordinator() async throws {
         let backend = FakeSpeechSynthesizerBackend()
         let coordinator = SpeechSynthesisCoordinator(

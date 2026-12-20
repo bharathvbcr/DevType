@@ -380,6 +380,15 @@ public actor SpeechSynthesisCoordinator {
     ) async throws -> SessionGeneration {
         await ensureBackendWired()
 
+        // A caller cancelled before it reached the actor has already been superseded or stopped
+        // (`AVSpeechOutputService` cancels the start Task of every utterance it replaces). Taking
+        // over below would preempt the utterance that replaced it and then unwind to idle, leaving
+        // nothing playing. There is no suspension point between this check and the takeover, so a
+        // caller that passes it owns the coordinator until a later call supersedes it.
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+
         guard isEnabledProvider() else {
             recordFailure(.disabled)
             failUtterance(utteranceID, failure: .disabled)
