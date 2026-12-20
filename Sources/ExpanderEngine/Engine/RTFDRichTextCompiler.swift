@@ -5,12 +5,14 @@ import UniformTypeIdentifiers
 
 /// Resolves DevType macros and fill-ins in place inside an `NSAttributedString` (RTFD document)
 /// while preserving surrounding text attributes and `NSTextAttachment` runs, and compiles the
-/// result into `.rtfd`, `.html` (with inline base64 images), and `.string` pasteboard payloads.
+/// result into `.rtfd`, `.rtf` (when attachment-free), `.html` (with inline base64 images), and
+/// `.string` pasteboard payloads.
 public enum RTFDRichTextCompiler {
 
     public struct CompiledOutput {
         public let attributedString: NSAttributedString
         public let rtfd: Data
+        public let rtf: Data
         public let html: Data
         public let plainText: String
         public let cursorOffset: Int?
@@ -24,6 +26,9 @@ public enum RTFDRichTextCompiler {
             var reps: [(NSPasteboard.PasteboardType, Data)] = []
             if !rtfd.isEmpty {
                 reps.append((.rtfd, rtfd))
+            }
+            if !rtf.isEmpty {
+                reps.append((.rtf, rtf))
             }
             if !html.isEmpty {
                 reps.append((.html, html))
@@ -131,12 +136,14 @@ public enum RTFDRichTextCompiler {
         var cursorOffset: Int?
         var trailingKeys: [String] = []
         var hasInlineKey = false
+        var hasAttachments = false
         var firstFailure: MacroRenderFailure?
         var effectiveDate = resolvedNow
 
         for (segIdx, entry) in segmentSpans.enumerated() {
             switch entry.segment {
             case .attachment(let attachmentRun):
+                hasAttachments = true
                 if !trailingKeys.isEmpty {
                     hasInlineKey = true
                     trailingKeys = []
@@ -288,11 +295,21 @@ public enum RTFDRichTextCompiler {
             from: fullRange,
             documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
         )) ?? Data()
+        let rtfData: Data
+        if hasAttachments {
+            rtfData = Data()
+        } else {
+            rtfData = (try? resolvedAttributed.data(
+                from: fullRange,
+                documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+            )) ?? Data()
+        }
         let htmlData = buildSelfContainedHTML(from: resolvedAttributed)
 
         return CompiledOutput(
             attributedString: resolvedAttributed,
             rtfd: rtfdData,
+            rtf: rtfData,
             html: htmlData,
             plainText: plainText,
             cursorOffset: cursorOffset,
