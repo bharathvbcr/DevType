@@ -8,17 +8,31 @@ final class AIUndoExternalAppTests: XCTestCase {
     private let sourcePID: pid_t = 4_242
     private let otherAppPID: pid_t = 9_999
 
+    // A toast shown less than `ToastPanel.minimumVisibleBeforeReplacement` ago makes the next
+    // one queue, and a queued toast announces only when it is presented. `ToastPanel` is
+    // process-wide, so each test starts and ends with nothing on screen.
     override func setUp() {
         super.setUp()
+        ToastPanel.dismiss()
         AIUndoStore.clear()
         PermissionCoordinator.shared.clearLastInjectOutcome()
     }
 
     override func tearDown() {
+        ToastPanel.dismiss()
         AIUndoStore.clear()
         DevTypeAccessibility.announcementObserverForTesting = nil
         PermissionCoordinator.shared.clearLastInjectOutcome()
         super.tearDown()
+    }
+
+    /// Spins the main run loop until `condition` holds or `timeout` passes. A toast queued behind
+    /// one still on screen is presented (and announced) from a main-queue timer.
+    private func pumpMainRunLoop(timeout: TimeInterval = 3, until condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
     }
 
     func testPerformUndoLastAIRefusesWhenSourcePIDIsMissingAndPreservesStore() {
@@ -200,6 +214,9 @@ final class AIUndoExternalAppTests: XCTestCase {
         XCTAssertTrue(AIUndoStore.hasUndo)
         capturedCompletion?(true)
         XCTAssertFalse(AIUndoStore.hasUndo, "Successful Cmd+Z post must consume AIUndoStore")
+        // The failed post's "target changed" toast is still on screen, so the restored toast
+        // queues behind it and speaks when it is presented.
+        pumpMainRunLoop { announcements.contains(loc.s("ai.undo.restored")) }
         XCTAssertTrue(announcements.contains(loc.s("ai.undo.restored")))
     }
 }

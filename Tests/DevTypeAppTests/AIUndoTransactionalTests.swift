@@ -7,13 +7,17 @@ import XCTest
 final class AIUndoTransactionalTests: XCTestCase {
     private var priorOutcome: PermissionCoordinator.InjectOutcome?
 
+    // `ToastPanel` is process-wide: a toast shown less than `minimumVisibleBeforeReplacement` ago
+    // makes the next one queue, and a queued toast announces only when it is presented.
     override func setUp() {
         super.setUp()
+        ToastPanel.dismiss()
         AIUndoStore.clear()
         priorOutcome = PermissionCoordinator.shared.lastRecordedInjectOutcome
     }
 
     override func tearDown() {
+        ToastPanel.dismiss()
         DevTypeAccessibility.announcementObserverForTesting = nil
         AIUndoStore.clear()
         if priorOutcome == nil {
@@ -144,6 +148,51 @@ final class AIUndoTransactionalTests: XCTestCase {
         XCTAssertFalse(
             announcements.contains(loc.s("ai.undo.restored")),
             "No restored toast may appear when target PID does not match"
+        )
+        XCTAssertTrue(
+            announcements.contains(loc.s("voice.error.targetChanged")),
+            "A PID mismatch must say the target changed"
+        )
+    }
+
+    /// The reachable counterpart of the native ⌘Z retry in `AIUndoExternalAppTests`: production
+    /// stashes always carry the AI output, so a retried undo runs the transactional delivery. The
+    /// first attempt's refusal toast is still on screen when the retry confirms, so the restored
+    /// toast queues behind it and must speak when it is presented.
+    func testRetryAfterARefusedUndoDeliveryAnnouncesRestoredWhenItsToastIsPresented() {
+        let loc = LocalizationManager.shared
+        let sourcePID = ProcessInfo.processInfo.processIdentifier + 1_000
+        AIUndoStore.stash("Original text", transformedText: "AI text", sourcePID: sourcePID)
+
+        var announcements: [String] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, _ in
+            announcements.append(message)
+        }
+
+        let appDelegate = AppDelegate()
+        var outcome = PermissionCoordinator.InjectOutcome.refused("Erase precondition failed — text changed")
+        var deliveries = 0
+        appDelegate.aiUndoDeliverer = { _, _, _, _, completion in
+            deliveries += 1
+            completion(outcome)
+        }
+
+        appDelegate.performUndoLastAI(sourceApp: nil, targetAppPID: sourcePID, targetTerminated: false)
+        XCTAssertTrue(AIUndoStore.hasUndo, "A refused delivery must keep the undo")
+        XCTAssertFalse(announcements.contains(loc.s("ai.undo.restored")))
+
+        outcome = .succeeded
+        appDelegate.performUndoLastAI(sourceApp: nil, targetAppPID: sourcePID, targetTerminated: false)
+        XCTAssertEqual(deliveries, 2)
+        XCTAssertFalse(AIUndoStore.hasUndo, "A confirmed retry must consume the undo")
+
+        let deadline = Date().addingTimeInterval(3)
+        while !announcements.contains(loc.s("ai.undo.restored")), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertTrue(
+            announcements.contains(loc.s("ai.undo.restored")),
+            "The confirmed retry must announce the restore once its toast is presented"
         )
     }
 
