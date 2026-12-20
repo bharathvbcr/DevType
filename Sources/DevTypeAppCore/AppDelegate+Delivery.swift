@@ -210,7 +210,8 @@ extension AppDelegate {
             lookup: lookup
         )
         if referencesSelection,
-           case .failure(.noFocusedElement) = selection,
+           case .failure(let failure) = selection,
+           failure == .noFocusedElement || failure == .selectionAttributeUnsupported,
            let sourceApp {
             // Weak-AX / AX-invisible app: Inline Search's initial AX-only read could not see
             // a focused element. Return focus to the source app and run the brokered copy

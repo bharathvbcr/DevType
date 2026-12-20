@@ -200,6 +200,16 @@ public enum SelectionReader {
         var isElementSecure: (AXContextChecker, AXUIElement) -> Bool = { $0.isFocusedElementSecure(element: $1) }
         /// Whether `pid` is the active app *now*; safe off main (`NSRunningApplication`).
         var isProcessFrontmost: (pid_t) -> Bool
+        /// Reads selection text and attribute capability from a focused AX element; safe off main.
+        var readElementSelection: (AXUIElement, Bool, Bool, Date?) -> ElementRead = {
+            element, allowSlowRetry, allowFallbackAttributes, deadline in
+            SelectionReader.readSelectedText(
+                from: element,
+                allowSlowRetry: allowSlowRetry,
+                allowFallbackAttributes: allowFallbackAttributes,
+                deadline: deadline
+            )
+        }
 
         static let live = Platform(
             frontmostApp: {
@@ -429,11 +439,11 @@ public enum SelectionReader {
                     break
                 }
 
-                let read = readSelectedText(
-                    from: element,
-                    allowSlowRetry: index == 0 && !stalling,
-                    allowFallbackAttributes: !stalling,
-                    deadline: deadline
+                let read = platform.readElementSelection(
+                    element,
+                    index == 0 && !stalling,
+                    !stalling,
+                    deadline
                 )
                 if read.timedOut { stalling = true }
                 candidates.append(
@@ -442,7 +452,8 @@ public enum SelectionReader {
                         via: read.via,
                         element: element,
                         ownPID: ownPID,
-                        oversizedCharacterCount: read.oversizedCharacterCount
+                        oversizedCharacterCount: read.oversizedCharacterCount,
+                        supportsSelectionAttributes: read.supportsSelectionAttributes
                     )
                 )
                 // Deliberately no early exit on the first non-blank read. Whether a candidate is
@@ -615,7 +626,8 @@ public enum SelectionReader {
         via: ReadVia,
         element: AXUIElement,
         ownPID: pid_t,
-        oversizedCharacterCount: Int? = nil
+        oversizedCharacterCount: Int? = nil,
+        supportsSelectionAttributes: Bool = true
     ) -> Candidate {
         var pid: pid_t = 0
         let pidStatus = AXUIElementGetPid(element, &pid)
@@ -631,6 +643,7 @@ public enum SelectionReader {
             bundleID: elementBundleID,
             via: via,
             oversizedCharacterCount: oversizedCharacterCount,
+            supportsSelectionAttributes: supportsSelectionAttributes,
             element: element
         )
     }
@@ -737,18 +750,25 @@ public enum SelectionReader {
         public let via: ReadVia
         /// Set only when a non-blank body was over `maxSelectionCharacters` and released.
         public let oversizedCharacterCount: Int?
+        /// True when the element answered at least one selection attribute (`AXSelectedText`,
+        /// `AXSelectedTextRange`, `AXSelectedTextRanges`, or `AXSelectedTextMarkerRange`) with
+        /// `.success`, confirming that a blank/nil result represents an empty selection rather
+        /// than an unsupported accessibility surface.
+        public let supportsSelectionAttributes: Bool
 
         public init(
             text: String?,
             timedOut: Bool,
             via: ReadVia = .unknown,
-            oversizedCharacterCount: Int? = nil
+            oversizedCharacterCount: Int? = nil,
+            supportsSelectionAttributes: Bool = true
         ) {
             // A count means the body was released. Never keep both.
             self.text = oversizedCharacterCount == nil ? text : nil
             self.timedOut = timedOut
             self.via = via
             self.oversizedCharacterCount = oversizedCharacterCount
+            self.supportsSelectionAttributes = supportsSelectionAttributes
         }
     }
 
@@ -825,6 +845,7 @@ public enum SelectionReader {
         AXContextChecker.applyMessagingTimeout(to: element)
 
         let (text, status) = copyAttributeString(element, kAXSelectedTextAttribute as String)
+        var supportsSelectionAttributes = status == .success
         if let text, let read = elementRead(bounding: text, via: .selectedText, timedOut: false) {
             return read
         }
@@ -839,6 +860,7 @@ public enum SelectionReader {
             AXContextChecker.applyMessagingTimeout(to: element, seconds: slowReadTimeoutSeconds)
             let (retry, retryStatus) = copyAttributeString(element, kAXSelectedTextAttribute as String)
             AXContextChecker.applyMessagingTimeout(to: element)
+            if retryStatus == .success { supportsSelectionAttributes = true }
             timedOut = retryStatus == .cannotComplete
             if let retry, let read = elementRead(bounding: retry, via: .selectedTextSlow, timedOut: timedOut) {
                 return read
@@ -846,18 +868,30 @@ public enum SelectionReader {
         }
 
         guard allowFallbackAttributes else {
-            return ElementRead(text: nil, timedOut: timedOut, via: .unknown)
+            return ElementRead(
+                text: nil,
+                timedOut: timedOut,
+                via: .unknown,
+                supportsSelectionAttributes: supportsSelectionAttributes
+            )
         }
 
         // `AXSelectedTextRange` is read once and reused by the three rungs that need it: an app
         // that does not implement it drops out of all three after a single round-trip.
-        if let rangeValue = copySelectedRangeValue(element) {
+        let rangeProbe = copySelectedRangeValue(element)
+        if rangeProbe.supported { supportsSelectionAttributes = true }
+        if let rangeValue = rangeProbe.value {
             if let ranged = copyStringForRange(element, rangeValue, attributed: false),
                let read = elementRead(bounding: ranged, via: .stringForRange, timedOut: timedOut) {
                 return read
             }
             guard deadline.map({ Date() < $0 }) ?? true else {
-                return ElementRead(text: nil, timedOut: timedOut, via: .unknown)
+                return ElementRead(
+                    text: nil,
+                    timedOut: timedOut,
+                    via: .unknown,
+                    supportsSelectionAttributes: supportsSelectionAttributes
+                )
             }
             // Apple documents `accessibilityAttributedString(for:)` separately from
             // `accessibilityString(for:)`, and rich-text views (Mail, Notes, TextEdit RTF)
@@ -878,16 +912,28 @@ public enum SelectionReader {
         }
 
         guard deadline.map({ Date() < $0 }) ?? true else {
-            return ElementRead(text: nil, timedOut: timedOut, via: .unknown)
+            return ElementRead(
+                text: nil,
+                timedOut: timedOut,
+                via: .unknown,
+                supportsSelectionAttributes: supportsSelectionAttributes
+            )
         }
 
-        if let plural = copySelectedTextByRanges(element, deadline: deadline, allowValueSlice: allowValueSlice) {
+        let pluralProbe = copySelectedTextByRanges(
+            element,
+            deadline: deadline,
+            allowValueSlice: allowValueSlice
+        )
+        if pluralProbe.supported { supportsSelectionAttributes = true }
+        if let plural = pluralProbe.selection {
             if let count = plural.oversizedCharacterCount {
                 return ElementRead(
                     text: nil,
                     timedOut: false,
                     via: .selectedTextRanges,
-                    oversizedCharacterCount: count
+                    oversizedCharacterCount: count,
+                    supportsSelectionAttributes: true
                 )
             }
             if let text = plural.text,
@@ -897,12 +943,25 @@ public enum SelectionReader {
         }
 
         guard deadline.map({ Date() < $0 }) ?? true else {
-            return ElementRead(text: nil, timedOut: timedOut, via: .unknown)
+            return ElementRead(
+                text: nil,
+                timedOut: timedOut,
+                via: .unknown,
+                supportsSelectionAttributes: supportsSelectionAttributes
+            )
         }
 
-        if let marked = copySelectedTextByTextMarker(element) {
+        let markerProbe = copySelectedTextByTextMarker(element)
+        if markerProbe.supported { supportsSelectionAttributes = true }
+        if let marked = markerProbe.selection {
             if let count = marked.oversizedCharacterCount {
-                return ElementRead(text: nil, timedOut: false, via: .textMarker, oversizedCharacterCount: count)
+                return ElementRead(
+                    text: nil,
+                    timedOut: false,
+                    via: .textMarker,
+                    oversizedCharacterCount: count,
+                    supportsSelectionAttributes: true
+                )
             }
             if let text = marked.text,
                let read = elementRead(bounding: text, via: .textMarker, timedOut: timedOut) {
@@ -910,10 +969,20 @@ public enum SelectionReader {
             }
             if marked.text == nil {
                 // Blank and over the cap: the body is gone, and later rungs do not exist.
-                return ElementRead(text: nil, timedOut: timedOut, via: .textMarker)
+                return ElementRead(
+                    text: nil,
+                    timedOut: timedOut,
+                    via: .textMarker,
+                    supportsSelectionAttributes: supportsSelectionAttributes
+                )
             }
         }
-        return ElementRead(text: nil, timedOut: timedOut, via: .unknown)
+        return ElementRead(
+            text: nil,
+            timedOut: timedOut,
+            via: .unknown,
+            supportsSelectionAttributes: supportsSelectionAttributes
+        )
     }
 
     private static func copyAttributeString(
@@ -926,21 +995,22 @@ public enum SelectionReader {
         return (ref as? String, status)
     }
 
-    /// `kAXSelectedTextRange` as an `AXValue`, rejecting carets and absurd ranges.
-    private static func copySelectedRangeValue(_ element: AXUIElement) -> AXValue? {
+    /// `kAXSelectedTextRange` as an `AXValue`, rejecting carets and absurd ranges while
+    /// preserving whether the attribute itself was supported (`.success`).
+    private static func copySelectedRangeValue(_ element: AXUIElement) -> (value: AXValue?, supported: Bool) {
         var rangeRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
+        let status = AXUIElementCopyAttributeValue(
             element,
             kAXSelectedTextRangeAttribute as CFString,
             &rangeRef
-        ) == .success,
-            let rangeRef,
-            CFGetTypeID(rangeRef) == AXValueGetTypeID() else {
-            return nil
+        )
+        guard status == .success else { return (nil, false) }
+        guard let rangeRef, CFGetTypeID(rangeRef) == AXValueGetTypeID() else {
+            return (nil, true)
         }
         let axValue = unsafeBitCast(rangeRef, to: AXValue.self)
-        guard isUsableSelectedRange(axValue) else { return nil }
-        return axValue
+        guard isUsableSelectedRange(axValue) else { return (nil, true) }
+        return (axValue, true)
     }
 
     /// A zero-length range is a caret, not a selection: asking for the string of an empty range
@@ -1121,15 +1191,16 @@ public enum SelectionReader {
         _ element: AXUIElement,
         deadline: Date?,
         allowValueSlice: Bool
-    ) -> BoundedSelection? {
+    ) -> (selection: BoundedSelection?, supported: Bool) {
         var rangesRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
+        let status = AXUIElementCopyAttributeValue(
             element,
             selectedTextRangesAttribute as CFString,
             &rangesRef
-        ) == .success,
-            let values = rangesRef as? [AnyObject], !values.isEmpty else {
-            return nil
+        )
+        guard status == .success else { return (nil, false) }
+        guard let values = rangesRef as? [AnyObject], !values.isEmpty else {
+            return (nil, true)
         }
 
         let gathered = gatherSelectionPieces(values, deadline: deadline) { value in
@@ -1140,8 +1211,8 @@ public enum SelectionReader {
                 ?? copyStringForRange(element, axValue, attributed: true)
                 ?? (allowValueSlice ? copyValueSubstring(element, axValue) : nil)
         }
-        guard gathered.text != nil || gathered.oversizedCharacterCount != nil else { return nil }
-        return gathered
+        guard gathered.text != nil || gathered.oversizedCharacterCount != nil else { return (nil, true) }
+        return (gathered, true)
     }
 
     /// Owns aggregation separately from AX I/O so partial reads and stalled hosts can be tested.
@@ -1190,15 +1261,17 @@ public enum SelectionReader {
     ///
     /// Chromium does not implement `AXStringForRange` at all, so for the entire Electron
     /// ecosystem this rung is not a fallback — it is the only one that ever answers.
-    private static func copySelectedTextByTextMarker(_ element: AXUIElement) -> BoundedSelection? {
+    private static func copySelectedTextByTextMarker(
+        _ element: AXUIElement
+    ) -> (selection: BoundedSelection?, supported: Bool) {
         var markerRange: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
+        let status = AXUIElementCopyAttributeValue(
             element,
             selectedTextMarkerRangeAttribute as CFString,
             &markerRange
-        ) == .success, let markerRange else {
-            return nil
-        }
+        )
+        guard status == .success else { return (nil, false) }
+        guard let markerRange else { return (nil, true) }
         var stringRef: CFTypeRef?
         guard AXUIElementCopyParameterizedAttributeValue(
             element,
@@ -1206,7 +1279,7 @@ public enum SelectionReader {
             markerRange,
             &stringRef
         ) == .success else {
-            return nil
+            return (nil, true)
         }
         let raw: String?
         if let plain = stringRef as? String {
@@ -1214,8 +1287,8 @@ public enum SelectionReader {
         } else {
             raw = (stringRef as? NSAttributedString)?.string
         }
-        guard let raw else { return nil }
+        guard let raw else { return (nil, true) }
         // The marker API has already copied the whole string. Count it and drop it if over cap.
-        return boundSelectionBody(raw)
+        return (boundSelectionBody(raw), true)
     }
 }
