@@ -622,7 +622,8 @@ extension SnippetStore {
     }
 
     private enum SecretSyncVaultStageOutcome {
-        case staged(migrated: Bool, removedStale: Bool, rollback: () -> Void)
+        /// `rollback` puts the destination vault back and returns the failure when it could not.
+        case staged(migrated: Bool, removedStale: Bool, rollback: () -> SecretSyncVaultRestoreFailure?)
         case failed(message: String, failureKind: RelocationFailureKind)
     }
 
@@ -979,7 +980,7 @@ extension SnippetStore {
                 imageMigration: imageResult
             )
         }
-        var rollbackVault: () -> Void = {}
+        var rollbackVault: () -> SecretSyncVaultRestoreFailure? = { nil }
         var migratedSecretSyncVault = false
         var removedStaleSecretSyncVault = false
         if shouldStageSecretSyncVault, let targetPackageURL {
@@ -1005,43 +1006,48 @@ extension SnippetStore {
                 )
             }
         }
-        let rollbackStagedAssets: () -> Void = {
-            rollbackVault()
+        // Every staged asset is rolled back even when the vault restore fails; that failure is
+        // returned so each failed result below can carry it to the caller.
+        let rollbackStagedAssets: () -> SecretSyncVaultRestoreFailure? = {
+            let vaultRestoreFailure = rollbackVault()
             rollbackRTFD()
             rollbackImages()
+            return vaultRestoreFailure
         }
 
         reportProgress(.committing, to: progress)
         return withRMWLock {
             if cancellation?.isCancelled == true {
-                rollbackStagedAssets()
+                let vaultRestoreFailure = rollbackStagedAssets()
                 return (
                     RelocationResult(
                         success: false,
                         backupURL: nil,
                         message: "Library relocation was cancelled.",
                         activeLocation: fileURL,
-                        failureKind: .cancelled
+                        failureKind: .cancelled,
+                        secretSyncVaultRestoreFailure: vaultRestoreFailure
                     ),
                     nil
                 )
             }
 
             if let blocked = preflightHealthLocked() {
-                rollbackStagedAssets()
-                return (blocked, nil)
+                let vaultRestoreFailure = rollbackStagedAssets()
+                return (blocked.attachingSecretSyncVaultRestoreFailure(vaultRestoreFailure), nil)
             }
 
             // Re-verify location and source digest under rmwLock to catch concurrent edits.
             guard libraryLocation == snapshot.sourceLocation else {
-                rollbackStagedAssets()
+                let vaultRestoreFailure = rollbackStagedAssets()
                 return (
                     RelocationResult(
                         success: false,
                         backupURL: nil,
                         message: "The library location changed while relocation was in progress.",
                         activeLocation: fileURL,
-                        failureKind: .concurrentModification
+                        failureKind: .concurrentModification,
+                        secretSyncVaultRestoreFailure: vaultRestoreFailure
                     ),
                     nil
                 )
@@ -1049,28 +1055,30 @@ extension SnippetStore {
             let liveDigest = Self.currentDigest(at: sourceFileURL)
             if snapshot.sourceWasEvicted {
                 guard liveDigest == expectedDigest else {
-                    rollbackStagedAssets()
+                    let vaultRestoreFailure = rollbackStagedAssets()
                     return (
                         RelocationResult(
                             success: false,
                             backupURL: nil,
                             message: "The library changed while iCloud files were downloading. Try again.",
                             activeLocation: fileURL,
-                            failureKind: .concurrentModification
+                            failureKind: .concurrentModification,
+                            secretSyncVaultRestoreFailure: vaultRestoreFailure
                         ),
                         nil
                     )
                 }
             } else {
                 guard lastKnownDigest() == expectedDigest, liveDigest == expectedDigest else {
-                    rollbackStagedAssets()
+                    let vaultRestoreFailure = rollbackStagedAssets()
                     return (
                         RelocationResult(
                             success: false,
                             backupURL: nil,
                             message: "The library changed while relocation was in progress. Try again.",
                             activeLocation: fileURL,
-                            failureKind: .concurrentModification
+                            failureKind: .concurrentModification,
+                            secretSyncVaultRestoreFailure: vaultRestoreFailure
                         ),
                         nil
                     )
@@ -1088,14 +1096,15 @@ extension SnippetStore {
 
             switch replaceForRelocation(groups: groupsToWrite, at: targetLocation, kind: backupKind) {
             case .failure(let message):
-                rollbackStagedAssets()
+                let vaultRestoreFailure = rollbackStagedAssets()
                 return (
                     RelocationResult(
                         success: false,
                         backupURL: nil,
                         message: message,
                         activeLocation: fileURL,
-                        failureKind: .writeFailed
+                        failureKind: .writeFailed,
+                        secretSyncVaultRestoreFailure: vaultRestoreFailure
                     ),
                     nil
                 )
@@ -1106,14 +1115,15 @@ extension SnippetStore {
                         let sourceBytes = try Self.encodeLibrary(groupsToWrite)
                         effectiveBackup = try backups.backUp(sourceBytes, kind: .preSaveAs).url
                     } catch {
-                        rollbackStagedAssets()
+                        let vaultRestoreFailure = rollbackStagedAssets()
                         return (
                             RelocationResult(
                                 success: false,
                                 backupURL: nil,
                                 message: "Could not back up the legacy library before migrating: \(error.localizedDescription)",
                                 activeLocation: fileURL,
-                                failureKind: .writeFailed
+                                failureKind: .writeFailed,
+                                secretSyncVaultRestoreFailure: vaultRestoreFailure
                             ),
                             nil
                         )
@@ -1172,7 +1182,7 @@ extension SnippetStore {
 
         let targetHadVault = SecretSyncVault.hasSyncVault(in: targetPackageURL)
         if sourceVaultBytes == nil && !targetHadVault {
-            return .staged(migrated: false, removedStale: false, rollback: {})
+            return .staged(migrated: false, removedStale: false, rollback: { nil })
         }
 
         let targetVaultURL = SecretSyncVault.vaultURL(in: targetPackageURL)
@@ -1194,31 +1204,40 @@ extension SnippetStore {
             }
         }
 
-        let restoreTargetVault: () -> Void = {
-            if targetHadVault {
-                if let existingTargetBytes {
-                    try? SecretSyncVault.writeEncryptedVault(existingTargetBytes, in: targetPackageURL)
-                } else if let vaultBackupURL {
-                    let fm = FileManager.default
-                    if fm.fileExists(atPath: targetVaultURL.path) {
-                        try? fm.removeItem(at: targetVaultURL)
-                    }
-                    try? fm.copyItem(at: vaultBackupURL, to: targetVaultURL)
+        // Puts the destination vault back through the same coordinated, atomic writer the move
+        // used. The backup is discarded only once that worked; on failure it is kept, the
+        // destination is locked so no session trusts what is now there, and the caller is told.
+        let restoreTargetVault: () -> SecretSyncVaultRestoreFailure? = { [backups] in
+            do {
+                if let vaultBackupURL {
+                    let previousBytes = try existingTargetBytes ?? LibraryPackage.coordinatedReadMember(
+                        at: vaultBackupURL,
+                        maxBytes: SecretSyncVault.maximumVaultBytes
+                    )
+                    try SecretSyncVault.writeEncryptedVault(previousBytes, in: targetPackageURL)
+                } else {
+                    try SecretSyncVault.removeVaultFile(in: targetPackageURL)
                 }
-            } else {
-                try? SecretSyncVault.removeVaultFile(in: targetPackageURL)
+            } catch {
+                SecretSyncVault.lock(packageURL: targetPackageURL)
+                DevTypeLog.store.error(
+                    "[Store] Could not restore the destination secret sync vault after a failed relocation; kept backup=\(vaultBackupURL?.lastPathComponent ?? "none", privacy: .public) \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
+                return SecretSyncVaultRestoreFailure(vaultURL: targetVaultURL, backupURL: vaultBackupURL)
             }
             if let vaultBackupURL {
-                try? FileManager.default.removeItem(at: vaultBackupURL)
+                backups.discard(vaultBackupURL)
             }
+            return nil
         }
 
         if let sourceVaultBytes {
             do {
                 try SecretSyncVault.writeEncryptedVault(sourceVaultBytes, in: targetPackageURL)
             } catch {
+                // The atomic write left the destination vault as it was, so its backup is spare.
                 if let vaultBackupURL {
-                    try? FileManager.default.removeItem(at: vaultBackupURL)
+                    backups.discard(vaultBackupURL)
                 }
                 DevTypeLog.store.error(
                     "[Store] Could not stage secret sync vault at destination \(DevTypeLog.errorMetadata(error), privacy: .public)"
@@ -1234,8 +1253,9 @@ extension SnippetStore {
         do {
             try SecretSyncVault.removeVaultFile(in: targetPackageURL)
         } catch {
+            // The stale vault is still in place, so its backup is spare.
             if let vaultBackupURL {
-                try? FileManager.default.removeItem(at: vaultBackupURL)
+                backups.discard(vaultBackupURL)
             }
             DevTypeLog.store.error(
                 "[Store] Could not remove stale destination secret sync vault \(DevTypeLog.errorMetadata(error), privacy: .public)"
@@ -1702,5 +1722,25 @@ extension SnippetStore {
             secretSyncVaultMigrated: migratedSecretSyncVault && hasLockedSecretSyncVault
         )
         return (result, notify)
+    }
+}
+
+private extension SnippetStore.RelocationResult {
+    /// This failed result, also carrying the rollback's vault restore failure when there was one.
+    func attachingSecretSyncVaultRestoreFailure(
+        _ failure: SnippetStore.SecretSyncVaultRestoreFailure?
+    ) -> Self {
+        guard let failure else { return self }
+        return Self(
+            success: success,
+            backupURL: backupURL,
+            message: message,
+            activeLocation: activeLocation,
+            failureKind: failureKind,
+            imageMigration: imageMigration,
+            hasLockedSecretSyncVault: hasLockedSecretSyncVault,
+            secretSyncVaultMigrated: secretSyncVaultMigrated,
+            secretSyncVaultRestoreFailure: failure
+        )
     }
 }

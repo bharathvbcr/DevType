@@ -1032,3 +1032,7 @@
 "ax.announce.manager.groupMovedPosition" = "グループ「%1$@」を %3$d 件中 %2$d 番目に移動しました。";
 "ax.announce.manager.groupMovedToParent" = "グループ「%1$@」を「%2$@」の中に移動しました。";
 "ax.announce.manager.groupPromotedToTopLevel" = "グループ「%@」をトップレベルに移動しました。";
+
+/* Library relocation: failed secret sync vault restore */
+"library.relocation.secretSyncVaultRestoreFailed.backup" = "移動を取り消す際に、移動先にあった暗号化シークレット同期ボールトを元に戻せませんでした。移動先のボールトはロックされています。元のボールトのバックアップの保存先:\n%@";
+"library.relocation.secretSyncVaultRestoreFailed.staged" = "移動を取り消す際に、移動先にコピーした暗号化シークレット同期ボールトを削除できませんでした。ボールトはロックされ、次の場所に残っています:\n%@";

@@ -661,6 +661,21 @@ public final class SnippetStore {
         }
     }
 
+    /// A relocation that was rolled back could not put the destination's secret sync vault back
+    /// the way it was. The destination is locked, and `backupURL`, when the destination had a
+    /// vault before the move, is the device-local copy of it that was kept.
+    public struct SecretSyncVaultRestoreFailure: Equatable {
+        /// The destination `secrets.syncvault` that is not in its pre-move state.
+        public let vaultURL: URL
+        /// The kept backup of the destination's previous vault; `nil` when it had none.
+        public let backupURL: URL?
+
+        public init(vaultURL: URL, backupURL: URL?) {
+            self.vaultURL = vaultURL
+            self.backupURL = backupURL
+        }
+    }
+
     /// `message` explains a failure, or — on success — something the user should still know,
     /// such as a local backup that could not be written before a link.
     public struct RelocationResult: Equatable {
@@ -672,6 +687,8 @@ public final class SnippetStore {
         public let imageMigration: ImageAttachmentStore.ImageMigrationResult?
         public let hasLockedSecretSyncVault: Bool
         public let secretSyncVaultMigrated: Bool
+        /// Set when the failed relocation's rollback could not restore the destination's vault.
+        public let secretSyncVaultRestoreFailure: SecretSyncVaultRestoreFailure?
 
         public init(
             success: Bool,
@@ -681,7 +698,8 @@ public final class SnippetStore {
             failureKind: RelocationFailureKind? = nil,
             imageMigration: ImageAttachmentStore.ImageMigrationResult? = nil,
             hasLockedSecretSyncVault: Bool = false,
-            secretSyncVaultMigrated: Bool = false
+            secretSyncVaultMigrated: Bool = false,
+            secretSyncVaultRestoreFailure: SecretSyncVaultRestoreFailure? = nil
         ) {
             self.success = success
             self.backupURL = backupURL
@@ -691,6 +709,7 @@ public final class SnippetStore {
             self.imageMigration = imageMigration
             self.hasLockedSecretSyncVault = hasLockedSecretSyncVault
             self.secretSyncVaultMigrated = secretSyncVaultMigrated
+            self.secretSyncVaultRestoreFailure = secretSyncVaultRestoreFailure
         }
     }
 

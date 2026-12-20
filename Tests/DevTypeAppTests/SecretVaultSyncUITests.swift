@@ -964,6 +964,76 @@ final class SecretVaultSyncUITests: XCTestCase {
         XCTAssertEqual(launchedUnlockPackages, [pkg, pkg])
     }
 
+    /// #482: when undoing a failed move could not restore the destination's vault, the failure
+    /// alert says so and names the kept backup, whatever the failure kind, a cancel included.
+    func testPreferencesReportRelocationNamesTheKeptVaultBackupWhenTheRollbackCouldNotRestoreIt() throws {
+        defer { DevTypeAlert.presenterOverride = nil }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let pkg = LibraryPackage.packageURL(in: directory)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let snippetStore = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            watcherFactory: { _ in nil },
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
+        )
+        let loc = LocalizationManager.shared
+        let prefsVC = SnippetsPreferencesViewController(store: snippetStore)
+        prefsVC.loadView()
+
+        var shown: [(title: String, message: String)] = []
+        DevTypeAlert.presenterOverride = { title, message, _, _, _, handler in
+            shown.append((title: title, message: message))
+            handler?(0)
+        }
+        let destinationVault = directory.appendingPathComponent("Elsewhere.devtype/secrets.syncvault")
+        let keptBackup = directory.appendingPathComponent("Backups/secrets-syncvault-preSaveAs-kept.bak")
+        func failedMove(
+            _ kind: SnippetStore.RelocationFailureKind,
+            restoreFailure: SnippetStore.SecretSyncVaultRestoreFailure?
+        ) -> SnippetStore.RelocationResult {
+            SnippetStore.RelocationResult(
+                success: false,
+                backupURL: nil,
+                message: "store detail",
+                activeLocation: LibraryPackage.snippetsFileURL(in: pkg),
+                failureKind: kind,
+                secretSyncVaultRestoreFailure: restoreFailure
+            )
+        }
+
+        // A cancelled move is informational only while undoing it worked.
+        prefsVC.reportRelocation(failedMove(.cancelled, restoreFailure: nil))
+        XCTAssertEqual(shown.last?.title, loc.s("prefs.snippets.library.cancelled.title"))
+
+        prefsVC.reportRelocation(failedMove(
+            .cancelled,
+            restoreFailure: .init(vaultURL: destinationVault, backupURL: keptBackup)
+        ))
+        XCTAssertEqual(shown.last?.title, loc.s("prefs.snippets.library.failed.title"))
+        XCTAssertEqual(
+            shown.last?.message,
+            loc.s("prefs.snippets.library.cancelled.body") + "\n\n"
+                + loc.s("library.relocation.secretSyncVaultRestoreFailed.backup", keptBackup.path)
+        )
+        XCTAssertTrue(shown.last?.message.contains(keptBackup.path) == true, "the alert must name the kept backup")
+
+        // A kind whose wording ignores the store's message still carries the restore line; with no
+        // previous vault there is no backup, so it names the copy left at the destination.
+        prefsVC.reportRelocation(failedMove(
+            .concurrentModification,
+            restoreFailure: .init(vaultURL: destinationVault, backupURL: nil)
+        ))
+        XCTAssertEqual(
+            shown.last?.message,
+            loc.s("prefs.snippets.library.failed.concurrent") + "\n\n"
+                + loc.s("library.relocation.secretSyncVaultRestoreFailed.staged", destinationVault.path)
+        )
+        XCTAssertTrue(shown.last?.message.contains(destinationVault.path) == true)
+        XCTAssertEqual(shown.count, 3)
+    }
+
     func testRelocationGuidedUnlockRunsThroughTheSharedVaultCoordinatorSingleFlight() throws {
         defer { DevTypeAlert.presenterOverride = nil }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

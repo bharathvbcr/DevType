@@ -1032,3 +1032,7 @@
 "ax.announce.manager.groupMovedPosition" = "그룹 “%1$@”을(를) %3$d개 중 %2$d번째 위치로 이동했습니다.";
 "ax.announce.manager.groupMovedToParent" = "그룹 “%1$@”을(를) “%2$@” 아래로 이동했습니다.";
 "ax.announce.manager.groupPromotedToTopLevel" = "그룹 “%@”을(를) 최상위로 이동했습니다.";
+
+/* Library relocation: failed secret sync vault restore */
+"library.relocation.secretSyncVaultRestoreFailed.backup" = "이동을 취소하는 중에 대상 위치에 있던 암호화된 비밀 동기화 보관함을 되돌리지 못했습니다. 대상 위치의 보관함은 잠겨 있습니다. 이전 보관함의 백업 저장 위치:\n%@";
+"library.relocation.secretSyncVaultRestoreFailed.staged" = "이동을 취소하는 중에 대상 위치에 복사한 암호화된 비밀 동기화 보관함을 삭제하지 못했습니다. 보관함은 잠긴 상태로 다음 위치에 남아 있습니다:\n%@";

@@ -1076,3 +1076,7 @@
 "ax.announce.manager.groupMovedPosition" = "Moved group “%1$@” to position %2$d of %3$d.";
 "ax.announce.manager.groupMovedToParent" = "Moved group “%1$@” into “%2$@”.";
 "ax.announce.manager.groupPromotedToTopLevel" = "Moved group “%@” to Top Level.";
+
+/* Library relocation: failed secret sync vault restore */
+"library.relocation.secretSyncVaultRestoreFailed.backup" = "Undoing the move could not put back the encrypted secret sync vault that was already at the destination. It is locked there. A backup of it was kept at:\n%@";
+"library.relocation.secretSyncVaultRestoreFailed.staged" = "Undoing the move could not remove the encrypted secret sync vault it had copied to the destination. It is locked and is still at:\n%@";

@@ -915,7 +915,8 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             return
         }
 
-        if result.failureKind == .cancelled {
+        // A cancelled move is only informational while nothing went wrong undoing it.
+        if result.failureKind == .cancelled, result.secretSyncVaultRestoreFailure == nil {
             DevTypeAlert.info(
                 title: loc.s("prefs.snippets.library.cancelled.title"),
                 message: loc.s("prefs.snippets.library.cancelled.body"),
@@ -926,7 +927,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
         DevTypeAlert.warn(
             title: loc.s("prefs.snippets.library.failed.title"),
-            message: localizedFailureMessage(for: result),
+            message: Self.relocationFailureMessage(for: result, loc: loc),
             window: view.window
         )
     }
@@ -971,7 +972,24 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
     }
 
-    private func localizedFailureMessage(for result: SnippetStore.RelocationResult) -> String {
+    /// The failed-move alert body: why the move failed, then, when undoing it could not put the
+    /// destination's secret sync vault back, where its kept backup is.
+    static func relocationFailureMessage(
+        for result: SnippetStore.RelocationResult,
+        loc: LocalizationManager = .shared
+    ) -> String {
+        var message = failureReason(for: result, loc: loc)
+        if let restoreFailure = result.secretSyncVaultRestoreFailure {
+            if let backup = restoreFailure.backupURL {
+                message += "\n\n" + loc.s("library.relocation.secretSyncVaultRestoreFailed.backup", backup.path)
+            } else {
+                message += "\n\n" + loc.s("library.relocation.secretSyncVaultRestoreFailed.staged", restoreFailure.vaultURL.path)
+            }
+        }
+        return message
+    }
+
+    private static func failureReason(for result: SnippetStore.RelocationResult, loc: LocalizationManager) -> String {
         switch result.failureKind {
         case .healthBlocked:
             return loc.s("prefs.snippets.library.failed.health")

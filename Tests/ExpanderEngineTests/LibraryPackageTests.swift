@@ -1879,6 +1879,98 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertTrue(orphanedBackups.isEmpty)
     }
 
+    /// #482 backs up a destination vault it cannot read as a hard link. If the move is then rolled
+    /// back, the restore cannot read that backup either. The move must say so, keep the backup and
+    /// lock the destination, instead of reporting a plain failure and deleting the only copy.
+    func testMoveLibraryRollbackThatCannotRestoreTheDestinationVaultKeepsTheBackupAndSaysSo() throws {
+        let fastIterations = SecretSyncVault.minimumIterations
+        let passphrase = "restore-failure-passphrase"
+
+        let dirA = try makeSubdir("restore-failure-src")
+        let pkgA = LibraryPackage.packageURL(in: dirA)
+        try LibraryPackage.ensurePackageStructure(at: pkgA)
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let store = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkgA), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+        let secretA = SecretModel(id: UUID(), title: "Src", label: "s")
+        _ = secretStore.store("src-secret", for: secretA.id)
+        _ = store.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = [secretA]
+            groups = doc.transactionGroups
+            return true
+        }
+        _ = try SecretSyncVault.enableSync(
+            in: pkgA,
+            passphrase: passphrase,
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: fastIterations
+        )
+
+        // The destination holds a vault this session unlocked, which then becomes unreadable.
+        let existingDir = try makeSubdir("restore-failure-dst")
+        let existingPkg = LibraryPackage.packageURL(in: existingDir)
+        try LibraryPackage.ensurePackageStructure(at: existingPkg)
+        try SnippetStore.encodeLibrary([]).write(to: LibraryPackage.snippetsFileURL(in: existingPkg))
+        _ = try SecretSyncVault.enableSync(
+            in: existingPkg,
+            passphrase: passphrase,
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: fastIterations
+        )
+        XCTAssertTrue(SecretSyncVault.isUnlocked(for: existingPkg))
+        let destinationVault = SecretSyncVault.vaultURL(in: existingPkg)
+        let previousDestinationBytes = try SecretSyncVault.readEncryptedVault(in: existingPkg)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: destinationVault.path)
+
+        let done = expectation(description: "rolled-back move finished")
+        var result: SnippetStore.RelocationResult?
+        store.saveSnippetsAsAsync(
+            toDirectory: existingDir,
+            afterMaterializationHook: {
+                _ = store.mutateGroups { groups in
+                    groups.append(SnippetGroup(name: "Concurrent", snippets: []))
+                    return true
+                }
+            },
+            completion: { res in
+                result = res
+                done.fulfill()
+            }
+        )
+        wait(for: [done], timeout: 5.0)
+        let outcome = try XCTUnwrap(result)
+        XCTAssertFalse(outcome.success)
+        XCTAssertEqual(outcome.failureKind, .concurrentModification)
+        XCTAssertEqual(outcome.activeLocation.standardizedFileURL, LibraryPackage.snippetsFileURL(in: pkgA).standardizedFileURL)
+
+        // The backup of the destination's previous vault is kept, unchanged, and the result names it.
+        let backupDir = root.appendingPathComponent("Backups", isDirectory: true)
+        let keptBackups = ((try? FileManager.default.contentsOfDirectory(atPath: backupDir.path)) ?? [])
+            .filter { $0.hasPrefix("secrets-syncvault-") }
+        XCTAssertEqual(keptBackups.count, 1, "a failed restore must not delete the only copy of the previous vault")
+        if let name = keptBackups.first {
+            let keptURL = backupDir.appendingPathComponent(name)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keptURL.path)
+            XCTAssertEqual(try Data(contentsOf: keptURL), previousDestinationBytes)
+            let failure = try XCTUnwrap(outcome.secretSyncVaultRestoreFailure, "the failed restore must reach the caller")
+            XCTAssertEqual(failure.backupURL?.lastPathComponent, name)
+            XCTAssertEqual(failure.vaultURL.standardizedFileURL, destinationVault.standardizedFileURL)
+        }
+
+        // What is at the destination is no longer the vault this session unlocked, so it is locked.
+        // The library that stayed active keeps its session.
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: existingPkg))
+        XCTAssertTrue(SecretSyncVault.isUnlocked(for: pkgA))
+    }
+
     func testStopSyncingAndLinkToSnippetsLeaveSecretSyncVaultUntouched() throws {
         let fastIterations = SecretSyncVault.minimumIterations
         let passphrase = "isolation-vault-passphrase"
