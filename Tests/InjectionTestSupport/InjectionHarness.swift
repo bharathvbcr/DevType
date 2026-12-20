@@ -622,6 +622,7 @@ final class InjectionHarness {
         swallowed: SwallowedKey = .notSwallowed,
         cursorFromEnd: Int? = nil,
         trailingKeys: [String] = [],
+        replayKeptDelimiter: Bool = false,
         operationStillOurs: @escaping () -> Bool = { true },
         timeout: TimeInterval = 10
     ) -> Run {
@@ -642,6 +643,7 @@ final class InjectionHarness {
                 return !self.targetMovedAfterPaste && operationStillOurs()
             },
             targetFocus: .resolved(field),
+            replayKeptDelimiter: replayKeptDelimiter,
             completion: { outcome = $0; finished = true }
         )
         pump(in: test, timeout: timeout, "the typed expansion to finish") { finished }

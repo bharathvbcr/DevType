@@ -4071,7 +4071,15 @@ public final class TextInjectionPipeline {
         // trigger back, and the restore has to follow the swap exactly as the paste would have.
         // A paste that did land replaced the node with text the pre-erase picture does not predict,
         // so the vouching read refuses it and it falls through to the abandoned path as before.
-        let stillOurs = { self.canContinue(context, phase: .afterMutation) || self.followsVouchedReplacement(context) }
+        //
+        // `followsVouchedReplacement` is the whole check, and the only one. For an unstable role
+        // (a combo box) a bare `canContinue(context, phase: .afterMutation)` skips the element
+        // comparison and is a pid-only check, keyed to the *captured* control's role: any control
+        // in the app that took focus after the paste would pass it, and the cursor arrows and
+        // trailing keys below would be typed into that control. `followsVouchedReplacement` asks
+        // the same question and, when identity was skipped, requires the focused element to be
+        // the captured one or a vouched replacement of it.
+        let stillOurs = { self.followsVouchedReplacement(context) }
         guard stillOurs() else {
             finishAbandonedPaste(result: result, path: "clipboardAbandoned", completion: completion)
             // The usual cause in a WebKit field is the paste itself replacing the focused node:
@@ -4129,7 +4137,9 @@ public final class TextInjectionPipeline {
         )
         var placement = CursorPlacement.atEnd
         let hooks = PostPasteActionCoordinator.Hooks(
-            canContinue: { self.canContinue(context, phase: .afterMutation) },
+            // Gates the cursor arrows and trailing keys: the same control, or a vouched
+            // replacement of it, never merely the same app (see `stillOurs`).
+            canContinue: stillOurs,
             operationIsCurrent: operationCurrent,
             readDeferredDelivery: readDeferred,
             positionCursor: { shouldContinue, done in
@@ -4331,7 +4341,10 @@ public final class TextInjectionPipeline {
             )
             return
         }
-        if context.replayKeptDelimiter, case .expansion = context.purpose {
+        // The guard above is pid-only for an unstable role, which is enough to record where the
+        // text went but not to type into whatever is focused now: the kept delimiter goes back
+        // only into the control that received the expansion (or a vouched replacement of it).
+        if context.replayKeptDelimiter, case .expansion = context.purpose, followsVouchedReplacement(context) {
             _ = reinjectSwallowedKey(context.swallowed)
         }
         PermissionCoordinator.shared.recordInjectOutcome(

@@ -298,6 +298,108 @@ final class AXCaretVerificationAndPostMutationFocusTests: XCTestCase {
         XCTAssertEqual(returns, 1, "Unstable-role node swap after paste must not abort trailing keys: \(harness.timeline)")
     }
 
+    /// The other half of the combo-box swap above: once the paste has been read, focus moves to a
+    /// *different* control in the same app (here a text field 300 pt lower holding its own text).
+    /// The `.afterMutation` gate skips the element comparison for an unstable captured role, so
+    /// on its own it is a pid-only check; the post-paste keys must still go only to the control
+    /// the paste targeted, or to a vouched replacement of it. None reach the other control.
+    func testAControlThatTookFocusAfterThePasteGetsNoCaretKeysOrTrailingKeys() throws {
+        let harness = try InjectionHarness()
+        let fieldKey = harness.page.key(harness.field)
+        let otherKey = harness.page.key(harness.elsewhere)
+        harness.page.roles[fieldKey] = "AXComboBox"
+        harness.page.roles[otherKey] = "AXTextField"
+        harness.page.frames[otherKey] = harness.frame.offsetBy(dx: 0, dy: 300)
+        harness.page.values[otherKey] = "other form"
+        harness.page.selections[otherKey] = NSRange(location: 10, length: 0)
+        let pasted = "Sincerely, Slim"
+        let other = harness.elsewhere
+        var logCountAtSwap: Int?
+        harness.page.onRead = { [weak harness] page, element in
+            guard logCountAtSwap == nil, page.key(element) == fieldKey,
+                  page.values[fieldKey]?.contains(pasted) == true else { return }
+            page.focused = other
+            logCountAtSwap = harness?.log.count ?? 0
+        }
+
+        let run = harness.typeExpansion(in: self, result: pasted, cursorFromEnd: 4, trailingKeys: ["enter"])
+
+        let swapAt = try XCTUnwrap(logCountAtSwap, "focus must move after the paste was read: \(harness.timeline)")
+        XCTAssertTrue(harness.log.contains(.paste(landed: true)), harness.timeline)
+        let keysAfterSwap = harness.log[swapAt...].filter {
+            $0 == .key(kVK_LeftArrow) || $0 == .key(kVK_RightArrow) || $0 == .key(kVK_Return)
+        }
+        XCTAssertEqual(keysAfterSwap, [], "a control that took focus must get no caret or trailing keys: \(harness.timeline)")
+        XCTAssertEqual(harness.page.value(of: other), "other form")
+        XCTAssertNotEqual(run.outcome, .succeeded, "the post-paste work was not done: \(harness.timeline)")
+    }
+
+    /// Focus moves to the other control *during* cursor placement, after the paste guard passed:
+    /// the check before each remaining arrow, and before the trailing keys, is what stops them.
+    func testAControlThatTookFocusDuringCursorPlacementGetsNoFurtherKeys() throws {
+        let harness = try InjectionHarness()
+        let fieldKey = harness.page.key(harness.field)
+        let otherKey = harness.page.key(harness.elsewhere)
+        harness.page.roles[fieldKey] = "AXComboBox"
+        harness.page.roles[otherKey] = "AXTextField"
+        harness.page.frames[otherKey] = harness.frame.offsetBy(dx: 0, dy: 300)
+        harness.page.values[otherKey] = "other form"
+        var logCountAtMove: Int?
+        harness.onPostedKey = { harness, code in
+            guard code == kVK_LeftArrow, logCountAtMove == nil else { return }
+            harness.page.focused = harness.elsewhere
+            logCountAtMove = harness.log.count
+        }
+
+        _ = harness.typeExpansion(in: self, cursorFromEnd: 4, trailingKeys: ["enter"])
+
+        let movedAt = try XCTUnwrap(logCountAtMove, "the first cursor arrow must be posted: \(harness.timeline)")
+        let keysAfterMove = harness.log[movedAt...].filter {
+            $0 == .key(kVK_LeftArrow) || $0 == .key(kVK_RightArrow) || $0 == .key(kVK_Return)
+        }
+        XCTAssertEqual(keysAfterMove, [], "no further caret or trailing keys after focus moved: \(harness.timeline)")
+        XCTAssertEqual(harness.page.value(of: harness.elsewhere), "other form")
+    }
+
+    /// The kept delimiter is typed back after the expansion. Its gate (`finishSucceeded`) is the
+    /// same pid-only check for an unstable role, so it must not type the delimiter into a control
+    /// that took focus while the cursor was being placed. The first run, with no move, shows the
+    /// replay is observable here.
+    func testTheKeptDelimiterIsNotTypedIntoAControlThatTookFocusDuringCursorPlacement() throws {
+        let space = SwallowedKey(didSwallow: true, unicode: " ", keyCode: Int64(kVK_Space), flags: [])
+
+        func run(movingFocusAfterTheCursor moveFocus: Bool) throws -> (spaces: Int, other: String?) {
+            let harness = try InjectionHarness()
+            let fieldKey = harness.page.key(harness.field)
+            let otherKey = harness.page.key(harness.elsewhere)
+            harness.page.roles[fieldKey] = "AXComboBox"
+            harness.page.roles[otherKey] = "AXTextField"
+            harness.page.frames[otherKey] = harness.frame.offsetBy(dx: 0, dy: 300)
+            harness.page.values[otherKey] = "other form"
+            harness.landUnicodeKeys = true
+            var leftArrows = 0
+            harness.onPostedKey = { harness, code in
+                guard moveFocus, code == kVK_LeftArrow else { return }
+                leftArrows += 1
+                if leftArrows == 4 { harness.page.focused = harness.elsewhere }
+            }
+            harness.pipeline.oweSwallowedKey(space)
+            _ = harness.typeExpansion(
+                in: self, swallowed: space, cursorFromEnd: 4, replayKeptDelimiter: true
+            )
+            if moveFocus {
+                XCTAssertEqual(leftArrows, 4, "the cursor must be placed before focus moves: \(harness.timeline)")
+            }
+            return (harness.log.filter { $0 == .key(kVK_Space) }.count, harness.page.value(of: harness.elsewhere))
+        }
+
+        let stayed = try run(movingFocusAfterTheCursor: false)
+        XCTAssertEqual(stayed.spaces, 1, "with focus kept, the kept delimiter is typed back once")
+        let moved = try run(movingFocusAfterTheCursor: true)
+        XCTAssertEqual(moved.spaces, 0, "the kept delimiter must not be typed into the control that took focus")
+        XCTAssertEqual(moved.other, "other form")
+    }
+
     func testFinishPasteDeliveryNotPostedAbortsRestoreOnUnrelatedAppSwitch() throws {
         let harness = try InjectionHarness()
         let fieldKey = harness.page.key(harness.field)
@@ -331,14 +433,22 @@ final class AXCaretVerificationAndPostMutationFocusTests: XCTestCase {
             2,
             "finishAXRange must pass canProceedAfterMutation to both positionCursorIfNeeded and postTrailingKeys"
         )
+        // After the paste the post-mutation owner is `followsVouchedReplacement`: the
+        // `.afterMutation` relaxation for an unstable role, with the focused control still
+        // required to be the captured one or its vouched replacement. A bare
+        // `canContinue(context, phase: .afterMutation)` here is pid-only for a combo box.
         let finishPaste = try SourceTree.functionBody("private func finishPasteDelivery(", in: pipeline)
         XCTAssertTrue(
-            finishPaste.contains("self.canContinue(context, phase: .afterMutation) || self.followsVouchedReplacement(context)"),
-            "finishPasteDelivery stillOurs guard must use phase: .afterMutation"
+            finishPaste.contains("let stillOurs = { self.followsVouchedReplacement(context) }"),
+            "finishPasteDelivery stillOurs guard must be followsVouchedReplacement"
         )
         XCTAssertTrue(
-            finishPaste.contains("canContinue: { self.canContinue(context, phase: .afterMutation) }"),
-            "finishPasteDelivery PostPasteActionCoordinator hook must use phase: .afterMutation"
+            finishPaste.contains("canContinue: stillOurs"),
+            "finishPasteDelivery PostPasteActionCoordinator hook must use the same guard"
+        )
+        XCTAssertFalse(
+            finishPaste.contains("canContinue(context, phase: .afterMutation)"),
+            "finishPasteDelivery must not gate post-paste keys on a pid-only continue-check"
         )
     }
 
