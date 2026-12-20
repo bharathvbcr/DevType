@@ -424,9 +424,9 @@ extension EventTapEngine {
         // hash of it. Runs on Return / Enter / Tab, so this is not a per-keystroke cost.
         if KeyClassifier.endsPhrase(keyCode: Int(keyCode)),
            TypedRepetitionPreferences.isActive,
-           !AXContextChecker.isSecureEventInputEnabledLive() {
+           !liveSecureInputProbe() {
             let phrase = String(bufferCharacters)
-            if let candidate = TypedRepetitionDetector.shared.record(
+            if let candidate = repetitionDetector.record(
                 phrase: phrase, bundleID: context.bundleID
             ) {
                 let handler = onRepetitionNoticed

@@ -544,6 +544,10 @@ public final class EventTapEngine {
     /// stage "the flag says secure, the system says otherwise" without owning the real state.
     var liveSecureInputProbe: () -> Bool = { AXContextChecker.isSecureEventInputEnabledLive() }
 
+    /// Detector fed on phrase-ending keys when typed-repetition detection is active. Injectable
+    /// so benchmarks and tests isolate state without mutating `TypedRepetitionDetector.shared`.
+    var repetitionDetector: TypedRepetitionDetector = .shared
+
     /// External system reads made on the deferred expansion path (permissions, AX focus, expand
     /// gate, clipboard, frontmost PID, retry policy, clock, telemetry). Injectable for headless
     /// end-to-end benchmarks and tests.

@@ -181,6 +181,27 @@
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=4.0 ms, noise_floor=0.5 ms)"
     },
+    "audit.repeated_phrase_lookup_2000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 100.0,
+      "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "audit.repetition_detector_eviction_500": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 60.0,
+      "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "audit.tap_callback_repetition_1000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 20.0,
+      "ceiling_ms": 100.0,
+      "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "audit.tap_callback_scoped_1000": {
       "suite": "AuditBenchmarkTests",
       "baseline_ms": 15.0,

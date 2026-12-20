@@ -85,6 +85,9 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
 
     def test_provisional_rows_regress_as_advisory_but_still_fail_their_ceiling(self) -> None:
         provisional_ids = (
+            "audit.repeated_phrase_lookup_2000",
+            "audit.repetition_detector_eviction_500",
+            "audit.tap_callback_repetition_1000",
             "audit.tap_callback_scoped_1000",
             "expansion.s6_image_attachment",
             "library_dir.read_full_2000",
@@ -406,6 +409,9 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
 
     def test_tap_image_and_post_paste_metrics_are_baselined(self) -> None:
         expected = {
+            "audit.repeated_phrase_lookup_2000": "AuditBenchmarkTests",
+            "audit.repetition_detector_eviction_500": "AuditBenchmarkTests",
+            "audit.tap_callback_repetition_1000": "AuditBenchmarkTests",
             "audit.tap_callback_scoped_1000": "AuditBenchmarkTests",
             "expansion.s6_image_attachment": "ExpansionHotPathBenchmarkTests",
             "post_paste.coordinator_dispatch_1000": "PostPasteActionCoordinatorTests",
@@ -1405,7 +1411,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
 
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
             baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(baseline["metrics"]), 76, baseline_path.name)
+            self.assertEqual(len(baseline["metrics"]), 79, baseline_path.name)
             emitted_suites = sorted({entry["suite"] for entry in baseline["metrics"].values()})
             self.assertEqual(len(emitted_suites), 17, baseline_path.name)
             for suite in emitted_suites:
@@ -1542,8 +1548,9 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
             # 48 rows from #367's calibration, 3 provisional rows from #364, 3 Markdown
             # preview/Mermaid rows, #427's 7 provisional hot-path rows, #434's 11
-            # feature benchmark rows, and #488's 4 voice_finish.* provisional rows.
-            self.assertEqual(len(baseline["metrics"]), 76)
+            # feature benchmark rows, #488's 4 voice_finish.* provisional rows, and #504's
+            # 3 typed-repetition provisional rows.
+            self.assertEqual(len(baseline["metrics"]), 79)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)
