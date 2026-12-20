@@ -5,8 +5,8 @@ import XCTest
 @MainActor
 final class AIUndoExternalAppTests: XCTestCase {
     private let ownPID: pid_t = 100
-    private let sourcePID: pid_t = 4242
-    private let otherAppPID: pid_t = 9999
+    private let sourcePID: pid_t = 4_242
+    private let otherAppPID: pid_t = 9_999
 
     override func setUp() {
         super.setUp()

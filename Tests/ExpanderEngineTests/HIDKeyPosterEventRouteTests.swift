@@ -333,10 +333,10 @@ final class HIDKeyPosterEventRouteTests: XCTestCase {
         recorder.canPost = true
         let cancelledExpectation = expectation(description: "cmd+z refused when shouldContinue is false")
         var cancelledResult = true
-        hid.postCmdZKeyEventsAsync(shouldContinue: { false }) { posted in
+        hid.postCmdZKeyEventsAsync(shouldContinue: { false }, completion: { posted in
             cancelledResult = posted
             cancelledExpectation.fulfill()
-        }
+        })
         wait(for: [cancelledExpectation], timeout: 5)
         XCTAssertFalse(cancelledResult)
         XCTAssertTrue(recorder.events.isEmpty)

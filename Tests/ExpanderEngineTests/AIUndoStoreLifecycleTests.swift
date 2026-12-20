@@ -283,7 +283,7 @@ final class AIUndoStoreLifecycleTests: XCTestCase {
 
         XCTAssertNil(AIUndoStore.peekEntry())
 
-        let expectedPID: pid_t = ProcessInfo.processInfo.processIdentifier + 1000
+        let expectedPID: pid_t = ProcessInfo.processInfo.processIdentifier + 1_000
         AIUndoStore.stash("external selection", sourcePID: expectedPID)
         if case .externalApp(let original, _, let sourcePID) = AIUndoStore.peekEntry()?.entry {
             XCTAssertEqual(original, "external selection")
