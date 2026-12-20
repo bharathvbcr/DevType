@@ -217,6 +217,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Cancels active voice dictation and speech playback on system sleep, display sleep,
     /// user switch, or screen lock.
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
+    /// Invalidates standing `BiometricGate` authorization on system sleep, display sleep,
+    /// user switch, screen lock, or switching to a different active application.
+    private var biometricLifecycleObserver: BiometricSystemLifecycleObserver?
     /// Applies app-layer runtime side effects for typed `SyncedPreferencesStore` diffs.
     var syncedPreferencesRuntimeCoordinator: SyncedPreferencesRuntimeCoordinator?
     /// Periodic daily timer and wake-from-sleep trigger for automatic update checks.
@@ -383,6 +386,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 PreferencesWindowController.shared.stopSpeechPreview()
             }
         }
+        biometricLifecycleObserver = BiometricSystemLifecycleObserver {
+            BiometricGate.shared.invalidate()
+        }
 
         PermissionCoordinator.shared.start(
             onStatusChanged: { [weak self] status in
@@ -450,6 +456,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         stopResourceGovernance()
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
+        biometricLifecycleObserver?.invalidate()
+        biometricLifecycleObserver = nil
         syncedPreferencesRuntimeCoordinator?.stop()
         syncedPreferencesRuntimeCoordinator = nil
         MainActor.assumeIsolated {
