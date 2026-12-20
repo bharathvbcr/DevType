@@ -3820,15 +3820,24 @@ public final class TextInjectionPipeline {
                     completion(.postedUnverified)
                     return
                 }
+                // The field could not confirm the paste, so the caret move and the trailing keys
+                // follow the same per-app post-paste action mode as an unverified paste on the
+                // ordinary path: an arrow or a Return must not act on a field that may never have
+                // received the text unless the user opted in.
+                let postPasteMode = self.postPasteCoordinator.effectivePostPasteActionMode(for: frontBundleID)
+                let placesCursor = postPasteMode != .disabled
+                let pressesTrailingKeys = postPasteMode == .cursorAndTrailingKeys
                 self.positionCursorIfNeeded(
                     text: textToInject,
-                    cursorOffset: effectiveCursorOffset,
+                    cursorOffset: placesCursor ? effectiveCursorOffset : nil,
                     totalUTF16Length: totalUTF16,
                     allowHID: true,
                     focus: focus,
                     shouldContinue: shouldContinue
                 ) { _ in
-                    self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
+                    if pressesTrailingKeys {
+                        self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
+                    }
                     PermissionCoordinator.shared.recordInjectOutcome(
                         .postedUnverified,
                         refuseContext: nil,

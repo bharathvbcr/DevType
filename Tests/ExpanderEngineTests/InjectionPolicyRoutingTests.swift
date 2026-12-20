@@ -707,4 +707,61 @@ final class InjectionPolicyRoutingTests: XCTestCase {
         )
         XCTAssertEqual(harness.page.value(of: harness.field), "s3cr3t")
     }
+
+    /// A secure clipboard paste the field cannot read back (`.unavailable`, not Secure Input) is
+    /// unverified: the caret move and the trailing `%key:`s obey the app's post-paste action mode,
+    /// exactly as they do after an unverified paste on the ordinary path. `.disabled` (the default)
+    /// presses nothing, `.cursorOnly` places the caret only, `.cursorAndTrailingKeys` does both.
+    func testUnverifiedSecureClipboardPasteHonorsPostPasteActionMode() throws {
+        let cases: [(mode: PostPasteActionMode, arrows: Int, tabs: Int)] = [
+            (.disabled, 0, 0),
+            (.cursorOnly, 5, 0),
+            (.cursorAndTrailingKeys, 5, 1)
+        ]
+        for entry in cases {
+            let (dir, store) = try makeTempStore()
+            defer { try? FileManager.default.removeItem(at: dir) }
+
+            let harness = try InjectionHarness(policyStore: store)
+            let bundleID = try XCTUnwrap(harness.frontmostBundleID)
+            store.setPolicy(AppInjectionPolicy(backend: .clipboard, postPasteActions: entry.mode), for: bundleID)
+            harness.seed("")
+            harness.page.unreadable.insert(harness.page.key(harness.field))
+
+            let snippet = SnippetModel(title: "Unverified", triggerKeyword: "", replacementText: "hello {{cursor}}world")
+            var outcome: PermissionCoordinator.InjectOutcome?
+            var finished = false
+            harness.pipeline.injectSecureClipboardPasteOnMain(
+                snippet: snippet,
+                clipboardOverride: nil,
+                swallowed: .notSwallowed,
+                preResolvedText: "hello world",
+                preResolvedCursorOffset: 6,
+                trailingKeys: ["tab"],
+                snippetLookup: nil,
+                focus: .resolved(harness.field),
+                replacesSelection: false,
+                shouldContinue: { true },
+                operationIsCurrent: { true },
+                completion: {
+                    outcome = $0
+                    finished = true
+                }
+            )
+            harness.pump(in: self, timeout: 10, "unverified secure paste (\(entry.mode))") { finished }
+
+            XCTAssertEqual(outcome, .postedUnverified, "mode \(entry.mode)")
+            XCTAssertEqual(harness.chords, 1, "mode \(entry.mode): the paste itself is still posted")
+            XCTAssertEqual(
+                harness.log.filter { $0 == .key(kVK_LeftArrow) }.count,
+                entry.arrows,
+                "mode \(entry.mode): caret placement after an unverified paste"
+            )
+            XCTAssertEqual(
+                harness.log.filter { $0 == .key(kVK_Tab) }.count,
+                entry.tabs,
+                "mode \(entry.mode): trailing keys after an unverified paste"
+            )
+        }
+    }
 }
