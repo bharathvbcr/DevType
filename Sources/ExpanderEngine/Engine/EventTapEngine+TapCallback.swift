@@ -322,6 +322,26 @@ extension EventTapEngine {
             return nil   // swallow: the undo replaces this backspace
         }
 
+        // Dead-key composition (`length == 0` on a real `.literal` key): disarm blind undo
+        // immediately so Backspace cannot erase a prior expansion mid-composition, while keeping
+        // `ringBuffer` intact for a single pending dead key so an accented letter followed by a
+        // trigger still matches cleanly. A chained dead key clears `ringBuffer`.
+        if keyAction == .literal, length == 0 {
+            noteBypassedRealKey()
+            pipeline.clearLastExpansion()
+            if heldCoordinator.cancelAll(reason: .unobservedInput) {
+                DevTypeLog.debounce.debug("[Debounce] hold cancelled — dead-key composition started")
+            }
+            let eventTime = now()
+            let deadKeyOutcome = lock.withLock {
+                deadKeyComposition.recordDeadKey(at: eventTime)
+            }
+            if deadKeyOutcome == .clearBuffer {
+                resetBuffer()
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
         // §3.1: any real key that mutates the field invalidates the "caret sits right after the
         // injected text" premise a *blind* (AX-opaque) undo rests on. Counted, not cleared:
         // readable fields can still widen over the typed tail; only the unverifiable blind path
@@ -341,11 +361,23 @@ extension EventTapEngine {
         let allowPhysical = _allowPhysicalFallback
         contextLock.unlock()
 
+        let eventTime = now()
         lock.lock()
         if keyAction == .deleteLast {
-            ringBuffer.removeLast()
-            lastEventUTF16Count = 1
+            if deadKeyComposition.recordDelete() == .clearBuffer {
+                ringBuffer.removeAll()
+                layoutBuffer.clear()
+                lastEventUTF16Count = 1
+            } else {
+                ringBuffer.removeLast()
+                lastEventUTF16Count = 1
+            }
         } else if length > 0 {
+            if deadKeyComposition.recordCommittedText(at: eventTime) == .clearBuffer {
+                ringBuffer.removeAll()
+                layoutBuffer.clear()
+                lastEventUTF16Count = 1
+            }
             // §2.3: the ring evicts its own oldest entry — no O(n) `removeFirst` memmove per key.
             ringBuffer.append(contentsOf: unicodeStr)
             // AX ranges are UTF-16; keep erase math in the same units.
