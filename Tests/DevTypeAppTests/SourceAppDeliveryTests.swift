@@ -374,6 +374,25 @@ final class SourceAppDeliveryTests: XCTestCase {
         XCTAssertEqual(h.causes, [.replacedByAnotherApp])
     }
 
+    /// Residual macOS Space transitions (400-700 ms) must not exhaust the focus-return budget.
+    func testSpaceAnimationDurationDeliversWithin1000msBudget() {
+        let h = Harness()
+        h.frontmost = 10
+        h.axFocus = [.external(element: 42)]
+        h.start()
+
+        for _ in 0..<35 {
+            XCTAssertEqual(h.deliveries, 0)
+            XCTAssertEqual(h.failures, 0)
+            h.pending.removeFirst()()
+        }
+
+        h.frontmost = 20
+        h.drain()
+        XCTAssertEqual(h.deliveries, 1)
+        XCTAssertEqual(h.failures, 0)
+    }
+
     // MARK: - Authentication agent handoff tolerance
 
     func testAllowInitialAuthAgentToleratesKnownMacOSAuthAgentsUntilSourceReactivates() {

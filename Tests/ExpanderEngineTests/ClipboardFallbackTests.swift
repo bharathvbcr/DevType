@@ -220,7 +220,7 @@ final class ClipboardFallbackTests: XCTestCase {
         XCTAssertEqual(failures, Array(repeating: .fail, count: failures.count))
     }
 
-    func testFocusRecoveryBudgetIsPositiveAndCappedAtHalfASecond() {
+    func testFocusRecoveryBudgetIsPositiveAndCappedAtOneSecond() {
         XCTAssertGreaterThan(SelectionReader.sourceFocusMaxPolls, 0)
         XCTAssertGreaterThan(SelectionReader.sourceFocusPollInterval, 0)
         XCTAssertLessThanOrEqual(

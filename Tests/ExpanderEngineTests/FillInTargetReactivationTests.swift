@@ -175,6 +175,54 @@ final class FillInTargetReactivationTests: XCTestCase {
         XCTAssertEqual(timeoutOutcome, .unavailable(.focusNeverReturned))
     }
 
+    func testReactivateFillInTargetSurvivesSpaceAnimationAndAbortsOnThirdAppTakeover() {
+        // Survives a 35-poll (700 ms) full-screen Space transition that previously timed out at 500 ms.
+        var frontmost: pid_t? = 10
+        var scheduled: [() -> Void] = []
+        var outcome: EventTapEngine.FillInFocusRestoreOutcome?
+
+        EventTapEngine.reactivateFillInTarget(
+            targetPID: 20,
+            ownPID: 10,
+            frontmostPID: { frontmost },
+            isTerminated: { false },
+            activate: {},
+            schedule: { _, action in scheduled.append(action) },
+            axFocus: { .external(element: 77) },
+            completion: { outcome = $0 }
+        )
+
+        for _ in 0..<35 {
+            XCTAssertNil(outcome)
+            scheduled.removeFirst()()
+        }
+        frontmost = 20
+        scheduled.removeFirst()() // first .external(77)
+        XCTAssertNil(outcome)
+        scheduled.removeFirst()() // second .external(77)
+        XCTAssertEqual(outcome, .restored)
+
+        // Third-app takeover mid-activation fails immediately with .replacedByAnotherApp.
+        var takeoverFrontmost: pid_t? = 10
+        var takeoverScheduled: [() -> Void] = []
+        var takeoverOutcome: EventTapEngine.FillInFocusRestoreOutcome?
+        EventTapEngine.reactivateFillInTarget(
+            targetPID: 20,
+            ownPID: 10,
+            frontmostPID: { takeoverFrontmost },
+            isTerminated: { false },
+            activate: {},
+            schedule: { _, action in takeoverScheduled.append(action) },
+            axFocus: { .notObserved },
+            completion: { takeoverOutcome = $0 }
+        )
+        XCTAssertNil(takeoverOutcome)
+        takeoverFrontmost = 40
+        takeoverScheduled.removeFirst()()
+        XCTAssertEqual(takeoverOutcome, .unavailable(.replacedByAnotherApp))
+        XCTAssertTrue(takeoverScheduled.isEmpty)
+    }
+
     func testExpansionFillInCancelAndSubmitBothRouteThroughReactivateFillInTarget() throws {
         let expansion = try SourceTree.text("Sources/ExpanderEngine/Engine/EventTapEngine+Expansion.swift")
         let reactivateCalls = expansion.components(separatedBy: "Self.reactivateFillInTarget(").count - 1
