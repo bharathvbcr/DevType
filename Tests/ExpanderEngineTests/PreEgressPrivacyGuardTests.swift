@@ -215,6 +215,72 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
         XCTAssertEqual(context.redactedCount, 0)
     }
 
+    func testGuardBlocksPunctuatedSecrets() {
+        let ledger = RecentSecretFingerprintLedger()
+        let secrets = [
+            "k9X!mP2#qR7$vL4@nW8^zB3&yC6*",
+            "Tq7#vK2!pZ9@mX4$wR8%",
+            "password=Jf3&dN8*sQ1^hL6@cV0!",
+            "\"apiSecret\":\"Wz5~Yb2|Gt8{Mk4}Pr7?\"",
+            "(hG4)Ds9;Qa2,Lp6.Xc1<Vn8>",
+            "x7#k2!q9$m4@p8%z3^w6&r1*",
+            "!Rk8#Tm2$Vb5@Nq9^Lc3&Hz7."
+        ]
+        for secret in secrets {
+            XCTAssertEqual(
+                PreEgressPrivacyGuard.evaluate(input: "Please tidy this: \(secret) thanks", ledger: ledger),
+                .blocked(.highEntropyCredential),
+                secret
+            )
+        }
+    }
+
+    func testGuardBlocksGeneratedPunctuatedPasswords() {
+        let alphabet = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*-_=+?~")
+        var state: UInt64 = 0x5EED
+        var blocked = 0
+        let total = 500
+        for _ in 0..<total {
+            let password = String((0..<28).map { _ -> Character in
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                return alphabet[Int((state >> 33) % UInt64(alphabet.count))]
+            })
+            if PreEgressPrivacyGuard.containsHighEntropyCredential(in: password) {
+                blocked += 1
+            }
+        }
+        XCTAssertGreaterThanOrEqual(blocked, total * 95 / 100)
+    }
+
+    func testGuardAllowsPunctuatedProseCodeAndLinks() {
+        let ledger = RecentSecretFingerprintLedger()
+        let ordinary = [
+            "Wait... what?! That's 100% on-device (since v2.0) & it's #1 for us, isn't it?",
+            "for(i=0;i<n;i++){x[i]=a[i]*2;}",
+            "array[i+1]=Buffer[j-2];",
+            "let value: Dictionary<String,Array<Int64>> = [:]",
+            "Map<T1,U2,V3,W4,X5>",
+            "XCTAssertEqual(results2.count,expected.count);",
+            "^\\d{3}-[A-Z]{2}\\.[a-z0-9]+@$",
+            "[A-Z0-9a-z._%+-]+@[A-Za-z0-9.-]+",
+            "https://example.com/search?q=Swift6&page=2&sort=Desc#Results",
+            "[Guide](https://Example.com/docs/v2/Setup.md?ref=A1)",
+            "docs/releases/v1.6.1.md",
+            "/Users/someone/Library/Application-Support/DevType2/snippets.json",
+            "2026-12-21T14:32:24.351+05:30",
+            "v2.0.0-RC1+sha.5114f85a",
+            "--max-tokens=4096 --output-format=JSON",
+            "id:550e8400-e29b-41d4-a716-446655440000",
+            "self.items.map{$0.identifier2}"
+        ]
+        for text in ordinary {
+            guard case .allowed = PreEgressPrivacyGuard.evaluate(input: text, ledger: ledger) else {
+                XCTFail("Ordinary text must not be blocked: \(text)")
+                continue
+            }
+        }
+    }
+
     // MARK: - Deterministic Redaction & Restoration
 
     func testGuardRedactsAndRestoresEmailSSNCardAndPhone() {

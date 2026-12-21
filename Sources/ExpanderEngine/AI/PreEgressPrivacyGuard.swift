@@ -133,6 +133,22 @@ public enum PreEgressPrivacyGuard {
         options: []
     )
 
+    /// Runs that read like words: `calculate`, `Buffer`, `HTTP`.
+    private static let wordRunRegex = try? NSRegularExpression(
+        pattern: #"[A-Z]?[a-z]{2,}|[A-Z]{3,}"#,
+        options: []
+    )
+
+    /// Whitespace-free code and patterns: calls, subscripts, generics, character classes,
+    /// regex escapes, ISO 8601 timestamps and semantic versions.
+    private static let codeShapeRegex = try? NSRegularExpression(
+        pattern: #"[A-Za-z_]\w*(?:\([^()]*\)|\[[^\[\]]*\])|[A-Za-z_]\w*<[A-Za-z0-9_,:.<>?\[\]]+>|\[[^\[\]]+\](?:[+*?]|\{\d)|\\[dwsbDWSB]|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}|^v?\d+\.\d+\.\d+[-+]"#,
+        options: []
+    )
+
+    /// Punctuation that password generators use and identifiers, paths, hashes and dates do not.
+    private static let passwordPunctuation = Set("!@#$%^&*~".utf8)
+
     // MARK: - Evaluation
 
     /// Evaluates `input` and optional `customInstructions` before cloud dispatch.
@@ -194,21 +210,72 @@ public enum PreEgressPrivacyGuard {
 
         // Scan whitespace-delimited tokens for generic high-entropy secrets (API keys, bearer tokens).
         for rawToken in text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }) {
-            let cleaned = stripWrappingPunctuation(String(rawToken))
+            let raw = String(rawToken)
+            let cleaned = stripWrappingPunctuation(raw)
+            // The raw token too: a password may legitimately begin or end with wrapping punctuation.
+            var candidates = [raw, cleaned]
             // Also inspect RHS of key=value or token:value assignments.
-            let candidates: [String]
             if let sepIdx = cleaned.firstIndex(where: { $0 == "=" || $0 == ":" }) {
-                let rhs = stripWrappingPunctuation(String(cleaned[cleaned.index(after: sepIdx)...]))
-                candidates = [cleaned, rhs]
-            } else {
-                candidates = [cleaned]
+                let rhs = String(cleaned[cleaned.index(after: sepIdx)...])
+                candidates.append(rhs)
+                candidates.append(stripWrappingPunctuation(rhs))
             }
 
-            for candidate in candidates where isHighEntropyToken(candidate) {
+            for candidate in candidates where isHighEntropyToken(candidate) || isPunctuatedSecret(candidate) {
                 return true
             }
         }
         return false
+    }
+
+    /// Passwords and secrets that carry punctuation outside the token alphabet that
+    /// `isHighEntropyToken` accepts.
+    private static func isPunctuatedSecret(_ token: String) -> Bool {
+        let length = token.utf8.count
+        guard length >= 20, length <= 512, !token.contains("://") else { return false }
+
+        var hasUpper = false
+        var hasLower = false
+        var hasDigit = false
+        var symbols = Set<UInt8>()
+        var counts: [UInt8: Int] = [:]
+
+        for byte in token.utf8 {
+            switch byte {
+            case 65...90:
+                hasUpper = true
+            case 97...122:
+                hasLower = true
+            case 48...57:
+                hasDigit = true
+            case 33...126:
+                symbols.insert(byte)
+            default:
+                return false
+            }
+            counts[byte, default: 0] += 1
+        }
+
+        let classCount = (hasUpper ? 1 : 0) + (hasLower ? 1 : 0) + (hasDigit ? 1 : 0) + (symbols.isEmpty ? 0 : 1)
+        guard !symbols.isEmpty,
+              classCount == 4 || (classCount == 3 && symbols.intersection(passwordPunctuation).count >= 2),
+              shannonEntropy(counts: counts, total: length) >= 3.8 else {
+            return false
+        }
+
+        let range = NSRange(token.startIndex..<token.endIndex, in: token)
+        // Email addresses are redacted as PII rather than blocked.
+        if let emailRegex, emailRegex.firstMatch(in: token, options: [], range: range)?.range == range {
+            return false
+        }
+        if let codeShapeRegex, codeShapeRegex.firstMatch(in: token, options: [], range: range) != nil {
+            return false
+        }
+        // Identifiers, paths and prose are mostly words; generated secrets are not.
+        let wordLength = wordRunRegex?
+            .matches(in: token, options: [], range: range)
+            .reduce(0) { $0 + $1.range.length } ?? 0
+        return wordLength * 20 < length * 7
     }
 
     private static func isHighEntropyToken(_ token: String) -> Bool {
