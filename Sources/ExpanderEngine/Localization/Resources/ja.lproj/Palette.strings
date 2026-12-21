@@ -319,3 +319,16 @@
 "search.preview.secretNotice" = "シークレットの値はマスクされており、プレビューには表示されません。";
 "ax.announce.previewShown" = "プレビューペインを表示しました";
 "ax.announce.previewHidden" = "プレビューペインを非表示にしました";
+
+/* PR #43: visual fill-in pills */
+"fillin.inspector.text" = "1行テキストフィールド";
+"fillin.inspector.area" = "複数行エリア";
+"fillin.inspector.popup" = "ポップアップメニュー";
+"fillin.inspector.part" = "オプションセクション";
+"fillin.inspector.name" = "フィールド名";
+"fillin.inspector.default" = "デフォルト値";
+"fillin.inspector.options" = "選択肢（1行に1つ）";
+"fillin.inspector.content" = "セクション内容";
+"fillin.inspector.includeByDefault" = "デフォルトで含める";
+"fillin.inspector.invalidPartContent" = "内容に %fillpartend%、%fillpart:、%case:、%caseend% は含められません。";
+"fillin.inspector.apply" = "適用";

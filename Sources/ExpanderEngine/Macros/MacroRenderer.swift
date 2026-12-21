@@ -41,6 +41,7 @@ public struct MacroExpansionResult: Equatable {
     public let hasInlineKey: Bool
     public let fillFields: [FillField]
     public let needsFillIn: Bool
+    public let fillInDocument: FillInDocument?
     public let failure: MacroRenderFailure?
     /// UTF-16 ranges in `text` produced by substituted macro outputs (fill-ins, clipboard, dates,
     /// generated values). Used by `MarkdownRichTextCompiler` to escape Markdown metacharacters
@@ -60,6 +61,7 @@ public struct MacroExpansionResult: Equatable {
         trailingKeys: [String],
         fillFields: [FillField],
         needsFillIn: Bool,
+        fillInDocument: FillInDocument? = nil,
         failure: MacroRenderFailure? = nil,
         literalRanges: [NSRange] = [],
         segments: [ExpansionSegment]? = nil,
@@ -71,6 +73,7 @@ public struct MacroExpansionResult: Equatable {
         self.hasInlineKey = hasInlineKey
         self.fillFields = fillFields
         self.needsFillIn = needsFillIn
+        self.fillInDocument = fillInDocument
         self.failure = failure
         self.literalRanges = literalRanges
         if let segments {
@@ -369,6 +372,106 @@ public enum MacroRenderer {
         )
     }
 
+
+    /// Renders a structured `FillInDocument` from `MacroRenderContext` without advancing counters.
+    public static func renderFillInDocument(
+        content: String,
+        lookup: @escaping (String) -> String? = { _ in nil },
+        clipboardText: String? = nil,
+        now: Date = Date(),
+        templateEngine: DynamicTemplateEngine = .shared,
+        environment: MacroEnvironment = .default,
+        context: MacroRenderContext? = nil
+    ) -> FillInDocument {
+        guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
+            return FillInDocument(segments: [], fields: [])
+        }
+        let resolvedContext = context ?? MacroRenderContext(
+            clipboardText: clipboardText ?? "",
+            now: now,
+            environment: environment
+        )
+        let tokens: [MacroToken]
+        switch resolvedContext.tokens(for: content, lookup: lookup) {
+        case .success(let compiled): tokens = compiled
+        case .failure: return FillInDocument(segments: [], fields: [])
+        }
+        let fields = MacroParser.fillFields(in: tokens)
+        let segments = resolveFillInSegments(
+            tokens: tokens,
+            clipboard: resolvedContext.clipboardText,
+            selectedText: resolvedContext.selectedText,
+            now: resolvedContext.now,
+            templateEngine: templateEngine,
+            environment: resolvedContext.environment
+        )
+        return FillInDocument(segments: segments, fields: fields)
+    }
+
+    private static func resolveFillInSegments(
+        tokens: [MacroToken],
+        clipboard: String,
+        selectedText: String,
+        now: Date,
+        templateEngine: DynamicTemplateEngine,
+        environment: MacroEnvironment
+    ) -> [FillInSegment] {
+        let rawSegments = MacroParser.renderFillInSegments(
+            tokens: tokens,
+            clipboard: clipboard,
+            selectedText: selectedText,
+            now: now,
+            environment: environment
+        )
+        return resolveMustacheText(
+            in: rawSegments,
+            clipboard: clipboard,
+            selectedText: selectedText,
+            now: now,
+            templateEngine: templateEngine,
+            environment: environment
+        )
+    }
+
+    private static func resolveMustacheText(
+        in segments: [FillInSegment],
+        clipboard: String,
+        selectedText: String,
+        now: Date,
+        templateEngine: DynamicTemplateEngine,
+        environment: MacroEnvironment
+    ) -> [FillInSegment] {
+        segments.map { segment in
+            switch segment {
+            case .text(let text):
+                guard text.contains("{{"), !text.lowercased().contains("{{counter") else {
+                    return .text(text)
+                }
+                let rendered = templateEngine.render(
+                    MacroDocument(text),
+                    currentDate: now,
+                    clipboardText: clipboard,
+                    selectedText: selectedText,
+                    environment: environment
+                )
+                return .text(rendered.failure == nil ? rendered.text : text)
+            case .field(let field):
+                return .field(field)
+            case .optionalSection(let field, let children):
+                return .optionalSection(
+                    field: field,
+                    children: resolveMustacheText(
+                        in: children,
+                        clipboard: clipboard,
+                        selectedText: selectedText,
+                        now: now,
+                        templateEngine: templateEngine,
+                        environment: environment
+                    )
+                )
+            }
+        }
+    }
 
     /// Returns `true` when `rawDefault` contains at least one supported dynamic macro token
     /// eligible for pre-panel fill-in default evaluation (excluding scripts, nested snippets,

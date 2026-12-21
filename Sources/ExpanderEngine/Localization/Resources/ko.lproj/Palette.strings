@@ -319,3 +319,16 @@
 "search.preview.secretNotice" = "비밀 값은 마스킹되어 미리보기에 표시되지 않습니다.";
 "ax.announce.previewShown" = "미리보기 패널 표시됨";
 "ax.announce.previewHidden" = "미리보기 패널 숨겨짐";
+
+/* PR #43: visual fill-in pills */
+"fillin.inspector.text" = "한 줄 입력 필드";
+"fillin.inspector.area" = "여러 줄 영역";
+"fillin.inspector.popup" = "팝업 메뉴";
+"fillin.inspector.part" = "선택 섹션";
+"fillin.inspector.name" = "필드 이름";
+"fillin.inspector.default" = "기본값";
+"fillin.inspector.options" = "옵션 (한 줄에 하나)";
+"fillin.inspector.content" = "섹션 내용";
+"fillin.inspector.includeByDefault" = "기본으로 포함";
+"fillin.inspector.invalidPartContent" = "내용에 %fillpartend%, %fillpart:, %case:, %caseend%를 포함할 수 없습니다.";
+"fillin.inspector.apply" = "적용";
