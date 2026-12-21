@@ -14,6 +14,7 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
     let defaultField = GlassTextField()
     let multilineTextView = NSTextView()
     let includeByDefaultSwitch = NSSwitch()
+    let rememberLastValueSwitch = NSSwitch()
     let validationLabel = DevTypeTheme.makeLabel(
         "",
         font: DevTypeTheme.font(10.5, .medium),
@@ -82,7 +83,7 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
 
         // Type-specific fields
         switch initialToken {
-        case .fillText(_, let defaultValue):
+        case .fillText(_, let defaultValue, _):
             let defCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.inspector.default"))
             defaultField.stringValue = defaultValue
             defaultField.delegate = self
@@ -91,14 +92,14 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
             stack.addArrangedSubview(defaultField)
             defaultField.widthAnchor.constraint(equalToConstant: width - 32).isActive = true
 
-        case .fillArea(_, let defaultValue):
+        case .fillArea(_, let defaultValue, _):
             let defCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.inspector.default"))
             let box = makeMultilineBox(initialText: defaultValue, width: width - 32, height: 72)
             multilineTextView.setAccessibilityLabel(loc.s("fillin.inspector.default"))
             stack.addArrangedSubview(defCaption)
             stack.addArrangedSubview(box)
 
-        case .fillPopup(_, let options, let defaultValue):
+        case .fillPopup(_, let options, let defaultValue, _):
             let optsCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.inspector.options"))
             let box = makeMultilineBox(initialText: options.joined(separator: "\n"), width: width - 32, height: 72)
             multilineTextView.setAccessibilityLabel(loc.s("fillin.inspector.options"))
@@ -113,7 +114,7 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
             stack.addArrangedSubview(defaultField)
             defaultField.widthAnchor.constraint(equalToConstant: width - 32).isActive = true
 
-        case .fillPart(_, let defaultOn, let content):
+        case .fillPart(_, let defaultOn, let content, _):
             let toggleRow = NSStackView()
             toggleRow.orientation = .horizontal
             toggleRow.alignment = .centerY
@@ -142,6 +143,25 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
             validationLabel.isHidden = true
             stack.addArrangedSubview(validationLabel)
         }
+
+        // Remember last value toggle
+        let rememberRow = NSStackView()
+        rememberRow.orientation = .horizontal
+        rememberRow.alignment = .centerY
+        rememberRow.spacing = 8
+        rememberLastValueSwitch.controlSize = .small
+        rememberLastValueSwitch.state = initialToken.rememberLastValue ? .on : .off
+        rememberLastValueSwitch.setAccessibilityLabel(loc.s("fillin.inspector.rememberLastValue"))
+        rememberLastValueSwitch.identifier = NSUserInterfaceItemIdentifier("fillin.inspector.rememberLastValueSwitch")
+        let rememberLabel = DevTypeTheme.makeLabel(
+            loc.s("fillin.inspector.rememberLastValue"),
+            font: DevTypeTheme.font(11.5, .medium),
+            color: DevTypeTheme.textPrimary
+        )
+        rememberLabel.setAccessibilityElement(false)
+        rememberRow.addArrangedSubview(rememberLastValueSwitch)
+        rememberRow.addArrangedSubview(rememberLabel)
+        stack.addArrangedSubview(rememberRow)
 
         // Actions
         let buttonRow = NSStackView()
@@ -224,18 +244,24 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
         }
 
         let name = nameField.stringValue
+        let remember = rememberLastValueSwitch.state == .on
         let updated: FillInTokenKind
         switch initialToken {
         case .fillText:
-            updated = .fillText(name: name, defaultValue: defaultField.stringValue)
+            updated = .fillText(name: name, defaultValue: defaultField.stringValue, rememberLastValue: remember)
         case .fillArea:
-            updated = .fillArea(name: name, defaultValue: multilineTextView.string)
+            updated = .fillArea(name: name, defaultValue: multilineTextView.string, rememberLastValue: remember)
         case .fillPopup:
             let options = multilineTextView.string
                 .components(separatedBy: .newlines)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }
-            updated = .fillPopup(name: name, options: options, defaultValue: defaultField.stringValue)
+            updated = .fillPopup(
+                name: name,
+                options: options,
+                defaultValue: defaultField.stringValue,
+                rememberLastValue: remember
+            )
         case .fillPart:
             let content = multilineTextView.string
             guard FillInBuilder.contentIsRepresentable(content) else {
@@ -245,7 +271,8 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
             updated = .fillPart(
                 name: name,
                 defaultOn: includeByDefaultSwitch.state == .on,
-                content: content
+                content: content,
+                rememberLastValue: remember
             )
         }
 
@@ -319,10 +346,10 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
 
     private func initialName(for token: FillInTokenKind) -> String {
         switch token {
-        case .fillText(let name, _),
-             .fillArea(let name, _),
-             .fillPopup(let name, _, _),
-             .fillPart(let name, _, _):
+        case .fillText(let name, _, _),
+             .fillArea(let name, _, _),
+             .fillPopup(let name, _, _, _),
+             .fillPart(let name, _, _, _):
             return name
         }
     }

@@ -547,7 +547,12 @@ extension AppDelegate {
         ) { [weak self] result in
             guard let self else { return }
             if case .failure(.needsFillIn(let fields)) = result {
-                FillInPanel.present(title: snippet.displayTitle, fields: fields, loc: self.loc) { [weak self] values in
+                FillInPanel.present(
+                    title: snippet.displayTitle,
+                    fields: fields,
+                    loc: self.loc,
+                    allowsValueRetention: false
+                ) { [weak self] values in
                     guard let self, let values else { return }
                     let filled = SecretMenuFlow.resolveForCopy(
                         snippet,

@@ -697,7 +697,8 @@ public enum RTFDRichTextCompiler {
             kind: field.kind,
             defaultValue: field.defaultValue,
             rawDefaultValue: field.rawDefaultValue,
-            visibilityPaths: shiftedPaths
+            visibilityPaths: shiftedPaths,
+            rememberLastValue: field.rememberLastValue
         )
     }
 

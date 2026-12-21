@@ -22,6 +22,8 @@ enum FillInPanel {
         fields: [FillField],
         loc: LocalizationManager = .shared,
         draftStore: FillInDraftStore = .shared,
+        historyStore: FillInHistoryStore = .shared,
+        allowsValueRetention: Bool = true,
         aboveWindow: NSWindow? = nil,
         sourceApp: NSRunningApplication? = nil,
         armedFocusPID: pid_t? = nil,
@@ -34,6 +36,10 @@ enum FillInPanel {
 
         let draftKey = FillInDraftStore.Key(title: title, fields: fields)
         let restoredDraft = draftStore.restore(for: draftKey)
+        let historyKey = FillInHistoryStore.Key(title: title, fields: fields)
+        let rememberedValues: [Int: String]? = (allowsValueRetention && restoredDraft == nil)
+            ? historyStore.restore(for: historyKey, fields: fields)
+            : nil
 
         let initialWidth = preview == nil ? singlePaneWidth : splitPaneWidth
         let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -72,15 +78,24 @@ enum FillInPanel {
             title: resolvedTitle,
             fields: fields,
             restoredDraft: restoredDraft,
+            rememberedValues: rememberedValues,
             loc: loc,
             preview: preview,
             onSubmit: { values in
                 draftStore.clear(for: draftKey)
+                if allowsValueRetention {
+                    historyStore.save(values, for: historyKey, fields: fields)
+                }
                 finish(values)
             },
             onCancel: { finish(nil) },
             onClearDraft: {
                 draftStore.clear(for: draftKey)
+            },
+            onClearRemembered: {
+                if allowsValueRetention {
+                    historyStore.clear(for: historyKey)
+                }
             }
         )
         panel.contentView = controller.view
@@ -191,17 +206,20 @@ final class FillInFormController: AccessiblePanelController,
     private let formTitle: String
     private let fields: [FillField]
     private let restoredDraft: [Int: String]?
+    private let rememberedValues: [Int: String]?
     private let loc: LocalizationManager
     private let previewProvider: (([Int: String]) -> FillInPreview)?
     private let onSubmit: ([Int: String]) -> Void
     private let onCancel: () -> Void
     private let onClearDraft: () -> Void
+    private let onClearRemembered: () -> Void
     private var lastPreviewFailureMessage: String?
 
     let sheetScrollContainer = ThemedSheetScrollContainer()
     weak var sizeLock: WindowContentSizeLock?
 
     private var defaultValues: [Int: String] = [:]
+    private var initialValues: [Int: String] = [:]
     private var values: [Int: String] = [:]
     private var textFields: [Int: GlassTextField] = [:]
     private var textViews: [Int: FocusObservableTextView] = [:]
@@ -223,6 +241,8 @@ final class FillInFormController: AccessiblePanelController,
     private var pinButton: GlassIconButton?
     private var draftBanner: FillInDraftBannerView?
     private var clearDraftButton: NSButton?
+    private var rememberedBanner: FillInDraftBannerView?
+    private var clearRememberedButton: NSButton?
     private var cancelButton: CapsuleButton?
     private var insertButton: CapsuleButton?
     private var formScrollTopToHeader: NSLayoutConstraint?
@@ -230,6 +250,8 @@ final class FillInFormController: AccessiblePanelController,
 
     private(set) var isPinned = false
     var hadRestoredDraft: Bool { restoredDraft != nil }
+    var hadRememberedValues: Bool { !(rememberedValues?.isEmpty ?? true) }
+    private var activeBanner: FillInDraftBannerView? { draftBanner ?? rememberedBanner }
 
     var firstFocusableControl: NSView? {
         for field in fields {
@@ -251,7 +273,7 @@ final class FillInFormController: AccessiblePanelController,
 
     override var keyViewLoopSections: [[NSView]] {
         let footerControls = [cancelButton, insertButton, pinButton].compactMap { $0 as NSView? }
-        let bannerControls = [clearDraftButton].compactMap { $0 as NSView? }
+        let bannerControls = [clearDraftButton, clearRememberedButton].compactMap { $0 as NSView? }
         return [orderedControls, footerControls, bannerControls]
     }
 
@@ -260,7 +282,8 @@ final class FillInFormController: AccessiblePanelController,
     }
 
     var isDirty: Bool {
-        collectValues() != defaultValues
+        let baseline = hadRestoredDraft ? defaultValues : initialValues
+        return collectValues() != baseline
     }
 
     var sizingPolicy: WindowContentSizeLock.FittingPolicy {
@@ -275,21 +298,25 @@ final class FillInFormController: AccessiblePanelController,
         title: String,
         fields: [FillField],
         restoredDraft: [Int: String]?,
+        rememberedValues: [Int: String]? = nil,
         loc: LocalizationManager,
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         preview: (([Int: String]) -> FillInPreview)?,
         onSubmit: @escaping ([Int: String]) -> Void,
         onCancel: @escaping () -> Void,
-        onClearDraft: @escaping () -> Void
+        onClearDraft: @escaping () -> Void,
+        onClearRemembered: @escaping () -> Void = {}
     ) {
         self.formTitle = title
         self.fields = fields
         self.restoredDraft = restoredDraft
+        self.rememberedValues = rememberedValues
         self.loc = loc
         self.previewProvider = preview
         self.onSubmit = onSubmit
         self.onCancel = onCancel
         self.onClearDraft = onClearDraft
+        self.onClearRemembered = onClearRemembered
         self.activeFieldID = fields.first?.id
         super.init(announcementCoordinator: announcementCoordinator)
     }
@@ -301,8 +328,8 @@ final class FillInFormController: AccessiblePanelController,
         guard showsPreview, let fieldsStack else { return 0 }
         fieldsStack.layoutSubtreeIfNeeded()
         let stackHeight = fieldsStack.fittingSize.height
-        let bannerHeight = (draftBanner?.isHidden == false)
-            ? ((draftBanner?.fittingSize.height ?? 30) + 24)
+        let bannerHeight = (activeBanner?.isHidden == false)
+            ? ((activeBanner?.fittingSize.height ?? 30) + 24)
             : 0
         // Header (badge + padding + hairline) + top/bottom form insets.
         return stackHeight + bannerHeight + 96
@@ -373,10 +400,20 @@ final class FillInFormController: AccessiblePanelController,
         body.addSubview(headerText)
         body.addSubview(pin)
 
-        // Optional inline "Draft restored" banner
-        let banner: FillInDraftBannerView? = restoredDraft != nil ? makeDraftBanner() : nil
+        // Optional inline "Draft restored" or "Remembered values" banner
+        let banner: FillInDraftBannerView?
+        if restoredDraft != nil {
+            let draft = makeDraftBanner()
+            draftBanner = draft
+            banner = draft
+        } else if hadRememberedValues {
+            let remembered = makeRememberedBanner()
+            rememberedBanner = remembered
+            banner = remembered
+        } else {
+            banner = nil
+        }
         if let banner {
-            draftBanner = banner
             body.addSubview(banner)
         }
 
@@ -399,7 +436,8 @@ final class FillInFormController: AccessiblePanelController,
         for field in fields {
             let baseline = canonicalDefaultValue(for: field)
             defaultValues[field.id] = baseline
-            let initialValue = restoredDraft?[field.id] ?? baseline
+            let initialValue = restoredDraft?[field.id] ?? rememberedValues?[field.id] ?? baseline
+            initialValues[field.id] = initialValue
             values[field.id] = initialValue
             let fieldView = makeFieldView(field, initialValue: initialValue)
             fieldContainers[field.id] = fieldView
@@ -697,22 +735,8 @@ final class FillInFormController: AccessiblePanelController,
         for field in fields {
             let baseline = defaultValues[field.id] ?? canonicalDefaultValue(for: field)
             values[field.id] = baseline
-            switch field.kind {
-            case .text:
-                textFields[field.id]?.stringValue = baseline
-            case .area:
-                textViews[field.id]?.string = baseline
-            case .popup(let options), .conditional(let options):
-                if let popup = popups[field.id] {
-                    if let idx = options.firstIndex(of: baseline) {
-                        popup.selectItem(at: idx)
-                    } else if !options.isEmpty {
-                        popup.selectItem(at: 0)
-                    }
-                }
-            case .part:
-                toggles[field.id]?.state = (baseline.lowercased() != "no") ? .on : .off
-            }
+            initialValues[field.id] = baseline
+            applyControlValue(baseline, for: field)
             updateResetButtonVisibility(for: field.id)
         }
         updateConditionalFieldVisibility(resize: true)
@@ -727,29 +751,74 @@ final class FillInFormController: AccessiblePanelController,
         announceImmediate(loc.s("ax.announce.fillin.draftCleared"), deduplicate: false)
     }
 
+    @objc func clearRememberedTapped() {
+        onClearRemembered()
+        for field in fields where field.rememberLastValue || rememberedValues?[field.id] != nil {
+            let baseline = defaultValues[field.id] ?? canonicalDefaultValue(for: field)
+            values[field.id] = baseline
+            initialValues[field.id] = baseline
+            applyControlValue(baseline, for: field)
+            updateResetButtonVisibility(for: field.id)
+        }
+        updateConditionalFieldVisibility(resize: true)
+        if let banner = rememberedBanner, !banner.isHidden {
+            formScrollTopToBanner?.isActive = false
+            formScrollTopToHeader?.isActive = true
+            setViewVisibility(banner, isHidden: true)
+            view.needsLayout = true
+            sizeLock?.recalculateSize()
+        }
+        refreshPreview()
+        announceImmediate(loc.s("ax.announce.fillin.rememberedCleared"), deduplicate: false)
+    }
+
+    @discardableResult
+    private func applyControlValue(_ value: String, for field: FillField) -> NSView? {
+        switch field.kind {
+        case .text:
+            textFields[field.id]?.stringValue = value
+            return textFields[field.id]
+        case .area:
+            textViews[field.id]?.string = value
+            return textViews[field.id]
+        case .popup(let options), .conditional(let options):
+            if let popup = popups[field.id] {
+                if let idx = options.firstIndex(of: value) {
+                    popup.selectItem(at: idx)
+                } else if !options.isEmpty {
+                    popup.selectItem(at: 0)
+                }
+                return popup
+            }
+            return nil
+        case .part:
+            toggles[field.id]?.state = (value.lowercased() != "no") ? .on : .off
+            return toggles[field.id]
+        }
+    }
+
     @objc func resetFieldTapped(_ sender: NSButton) {
         let fieldID = sender.tag
         guard let field = fields.first(where: { $0.id == fieldID }),
               let baseline = defaultValues[fieldID] else { return }
         values[fieldID] = baseline
-        let targetControl: NSView?
-        switch field.kind {
-        case .text:
-            textFields[fieldID]?.stringValue = baseline
-            targetControl = textFields[fieldID]
-        case .area:
-            textViews[fieldID]?.string = baseline
-            targetControl = textViews[fieldID]
-        case .popup, .conditional, .part:
-            return
-        }
+        let targetControl = applyControlValue(baseline, for: field)
         activeFieldID = fieldID
         updateResetButtonVisibility(for: fieldID)
+        switch field.kind {
+        case .popup, .conditional, .part:
+            updateConditionalFieldVisibility(resize: true)
+        case .text, .area:
+            break
+        }
         if let targetControl, isViewLoaded {
             view.window?.makeFirstResponder(targetControl)
         }
         refreshPreview()
-        announceImmediate(loc.s("ax.announce.fillin.fieldReset", field.name), deduplicate: false)
+        let announcementKey = field.hasDynamicDefault
+            ? "ax.announce.fillin.fieldReset"
+            : "ax.announce.fillin.fieldResetDefault"
+        announceImmediate(loc.s(announcementKey, field.name), deduplicate: false)
     }
 
     private func updateResetButtonVisibility(for fieldID: Int) {
@@ -760,6 +829,10 @@ final class FillInFormController: AccessiblePanelController,
             current = textField.stringValue
         } else if let textView = textViews[fieldID] {
             current = textView.string
+        } else if let popup = popups[fieldID] {
+            current = popup.titleOfSelectedItem ?? ""
+        } else if let toggle = toggles[fieldID] {
+            current = toggle.state == .on ? "yes" : "no"
         } else {
             return
         }
@@ -771,12 +844,14 @@ final class FillInFormController: AccessiblePanelController,
 
     @objc private func popupChanged(_ sender: NSPopUpButton) {
         activeFieldID = sender.tag
+        updateResetButtonVisibility(for: sender.tag)
         updateConditionalFieldVisibility(resize: true)
         refreshPreview()
     }
 
     @objc private func toggleChanged(_ sender: NSSwitch) {
         activeFieldID = sender.tag
+        updateResetButtonVisibility(for: sender.tag)
         updateConditionalFieldVisibility(resize: true)
         refreshPreview()
     }
@@ -1003,6 +1078,67 @@ final class FillInFormController: AccessiblePanelController,
         return banner
     }
 
+    private func makeRememberedBanner() -> FillInDraftBannerView {
+        let banner = FillInDraftBannerView()
+        banner.translatesAutoresizingMaskIntoConstraints = false
+        banner.identifier = NSUserInterfaceItemIdentifier("fillin.rememberedBanner")
+
+        let icon = NSImageView()
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.image = DevTypeTheme.tintedSymbol(
+            "clock.arrow.circlepath",
+            size: 12,
+            weight: .semibold,
+            color: DevTypeTheme.accentBright
+        )
+        icon.dtSetAccessibilityElement(false)
+
+        let label = DevTypeTheme.makeLabel(
+            loc.s("fillin.remembered.applied"),
+            style: .caption, weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let clear = DevTypeTheme.makeButton(
+            title: loc.s("fillin.remembered.clear"),
+            target: self,
+            action: #selector(clearRememberedTapped),
+            style: .caption2,
+            weight: .semibold
+        )
+        clear.translatesAutoresizingMaskIntoConstraints = false
+        clear.bezelStyle = .rounded
+        clear.controlSize = .small
+        clear.setContentHuggingPriority(.required, for: .horizontal)
+        clear.setContentCompressionResistancePriority(.required, for: .horizontal)
+        clear.setAccessibilityLabel(loc.s("ax.fillin.clearRemembered"))
+        clear.identifier = NSUserInterfaceItemIdentifier("fillin.clearRememberedButton")
+        clearRememberedButton = clear
+
+        banner.addSubview(icon)
+        banner.addSubview(label)
+        banner.addSubview(clear)
+
+        NSLayoutConstraint.activate([
+            banner.heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
+            icon.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 10),
+            icon.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            label.topAnchor.constraint(greaterThanOrEqualTo: banner.topAnchor, constant: 6),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: banner.bottomAnchor, constant: -6),
+            label.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: clear.leadingAnchor, constant: -8),
+            clear.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -8),
+            clear.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            clear.topAnchor.constraint(greaterThanOrEqualTo: banner.topAnchor, constant: 4),
+            clear.bottomAnchor.constraint(lessThanOrEqualTo: banner.bottomAnchor, constant: -4)
+        ])
+        return banner
+    }
+
     private func makeFooterHintsRow() -> NSStackView {
         var views: [NSView] = [
             KeyCapView("⌘↩"),
@@ -1047,6 +1183,30 @@ final class FillInFormController: AccessiblePanelController,
         container.translatesAutoresizingMaskIntoConstraints = false
 
         var fieldResetButton: GlassIconButton?
+        let isRemembered = rememberedValues?[field.id] != nil
+        let showsReset = field.hasDynamicDefault || isRemembered
+
+        func makeResetButton() -> GlassIconButton {
+            let accessibilityLabel = field.hasDynamicDefault
+                ? loc.s("ax.fillin.resetField", field.name)
+                : loc.s("ax.fillin.resetRememberedField", field.name)
+            let reset = GlassIconButton(
+                symbol: "arrow.counterclockwise",
+                accessibilityLabel: accessibilityLabel,
+                diameter: 20,
+                target: self,
+                action: #selector(resetFieldTapped(_:))
+            )
+            reset.tag = field.id
+            reset.toolTip = field.hasDynamicDefault
+                ? loc.s("fillin.resetField.tooltip", field.rawDefaultValue)
+                : loc.s("fillin.resetRememberedField.tooltip")
+            reset.identifier = NSUserInterfaceItemIdentifier("fillin.resetFieldButton.\(field.id)")
+            reset.isHidden = initialValue == defaultValues[field.id]
+            resetButtons[field.id] = reset
+            controlFieldIDs[ObjectIdentifier(reset)] = field.id
+            return reset
+        }
 
         if field.kind != .part {
             let caption = DevTypeTheme.makeLabel(
@@ -1062,49 +1222,65 @@ final class FillInFormController: AccessiblePanelController,
             caption.lineBreakMode = .byTruncatingTail
             caption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-            if field.hasDynamicDefault {
+            if showsReset {
                 let headerRow = NSView()
                 headerRow.translatesAutoresizingMaskIntoConstraints = false
 
-                let indicator = NSImageView()
-                indicator.translatesAutoresizingMaskIntoConstraints = false
-                indicator.image = DevTypeTheme.tintedSymbol(
-                    "sparkles",
-                    size: 11,
-                    weight: .medium,
-                    color: DevTypeTheme.accentBright
-                )
-                indicator.toolTip = loc.s("fillin.dynamicDefault.tooltip", field.rawDefaultValue)
-                indicator.identifier = NSUserInterfaceItemIdentifier("fillin.dynamicDefaultIndicator.\(field.id)")
-                indicator.dtSetAccessibilityElement(false)
-                indicator.setContentHuggingPriority(.required, for: .horizontal)
-                indicator.setContentCompressionResistancePriority(.required, for: .horizontal)
+                var indicators: [NSView] = []
+                if field.hasDynamicDefault {
+                    let indicator = NSImageView()
+                    indicator.translatesAutoresizingMaskIntoConstraints = false
+                    indicator.image = DevTypeTheme.tintedSymbol(
+                        "sparkles",
+                        size: 11,
+                        weight: .medium,
+                        color: DevTypeTheme.accentBright
+                    )
+                    indicator.toolTip = loc.s("fillin.dynamicDefault.tooltip", field.rawDefaultValue)
+                    indicator.identifier = NSUserInterfaceItemIdentifier("fillin.dynamicDefaultIndicator.\(field.id)")
+                    indicator.dtSetAccessibilityElement(false)
+                    indicator.setContentHuggingPriority(.required, for: .horizontal)
+                    indicator.setContentCompressionResistancePriority(.required, for: .horizontal)
+                    indicators.append(indicator)
+                }
+                if isRemembered {
+                    let rememberedIndicator = NSImageView()
+                    rememberedIndicator.translatesAutoresizingMaskIntoConstraints = false
+                    rememberedIndicator.image = DevTypeTheme.tintedSymbol(
+                        "clock.arrow.circlepath",
+                        size: 11,
+                        weight: .medium,
+                        color: DevTypeTheme.accentBright
+                    )
+                    rememberedIndicator.toolTip = loc.s("fillin.remembered.tooltip")
+                    rememberedIndicator.identifier = NSUserInterfaceItemIdentifier("fillin.rememberedIndicator.\(field.id)")
+                    rememberedIndicator.dtSetAccessibilityElement(false)
+                    rememberedIndicator.setContentHuggingPriority(.required, for: .horizontal)
+                    rememberedIndicator.setContentCompressionResistancePriority(.required, for: .horizontal)
+                    indicators.append(rememberedIndicator)
+                }
 
-                let reset = GlassIconButton(
-                    symbol: "arrow.counterclockwise",
-                    accessibilityLabel: loc.s("ax.fillin.resetField", field.name),
-                    diameter: 20,
-                    target: self,
-                    action: #selector(resetFieldTapped(_:))
-                )
-                reset.tag = field.id
-                reset.toolTip = loc.s("fillin.resetField.tooltip", field.rawDefaultValue)
-                reset.identifier = NSUserInterfaceItemIdentifier("fillin.resetFieldButton.\(field.id)")
-                reset.isHidden = initialValue == defaultValues[field.id]
-                resetButtons[field.id] = reset
-                controlFieldIDs[ObjectIdentifier(reset)] = field.id
+                let indicatorStack = NSStackView(views: indicators)
+                indicatorStack.orientation = .horizontal
+                indicatorStack.alignment = .centerY
+                indicatorStack.spacing = 4
+                indicatorStack.translatesAutoresizingMaskIntoConstraints = false
+                indicatorStack.setContentHuggingPriority(.required, for: .horizontal)
+                indicatorStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+                let reset = makeResetButton()
                 fieldResetButton = reset
 
                 headerRow.addSubview(caption)
-                headerRow.addSubview(indicator)
+                headerRow.addSubview(indicatorStack)
                 headerRow.addSubview(reset)
                 NSLayoutConstraint.activate([
                     headerRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
                     caption.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
                     caption.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
-                    indicator.leadingAnchor.constraint(equalTo: caption.trailingAnchor, constant: 4),
-                    indicator.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
-                    indicator.trailingAnchor.constraint(lessThanOrEqualTo: reset.leadingAnchor, constant: -6),
+                    indicatorStack.leadingAnchor.constraint(equalTo: caption.trailingAnchor, constant: 4),
+                    indicatorStack.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+                    indicatorStack.trailingAnchor.constraint(lessThanOrEqualTo: reset.leadingAnchor, constant: -6),
                     reset.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
                     reset.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
                     reset.topAnchor.constraint(greaterThanOrEqualTo: headerRow.topAnchor),
@@ -1235,6 +1411,9 @@ final class FillInFormController: AccessiblePanelController,
             popups[field.id] = popup
             controlFieldIDs[ObjectIdentifier(popup)] = field.id
             orderedControls.append(popup)
+            if let fieldResetButton {
+                orderedControls.append(fieldResetButton)
+            }
             container.addArrangedSubview(popup)
             popup.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
         case .part:
@@ -1268,19 +1447,54 @@ final class FillInFormController: AccessiblePanelController,
 
             row.addSubview(label)
             row.addSubview(toggle)
-            NSLayoutConstraint.activate([
+            var rowConstraints: [NSLayoutConstraint] = [
                 row.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
                 label.leadingAnchor.constraint(equalTo: row.leadingAnchor),
                 label.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor, constant: 2),
                 label.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor, constant: -2),
                 label.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-                label.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -10),
                 toggle.trailingAnchor.constraint(equalTo: row.trailingAnchor),
                 toggle.centerYAnchor.constraint(equalTo: row.centerYAnchor)
-            ])
+            ]
+            if isRemembered {
+                let rememberedIndicator = NSImageView()
+                rememberedIndicator.translatesAutoresizingMaskIntoConstraints = false
+                rememberedIndicator.image = DevTypeTheme.tintedSymbol(
+                    "clock.arrow.circlepath",
+                    size: 11,
+                    weight: .medium,
+                    color: DevTypeTheme.accentBright
+                )
+                rememberedIndicator.toolTip = loc.s("fillin.remembered.tooltip")
+                rememberedIndicator.identifier = NSUserInterfaceItemIdentifier("fillin.rememberedIndicator.\(field.id)")
+                rememberedIndicator.dtSetAccessibilityElement(false)
+                rememberedIndicator.setContentHuggingPriority(.required, for: .horizontal)
+                rememberedIndicator.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+                let reset = makeResetButton()
+                fieldResetButton = reset
+
+                row.addSubview(rememberedIndicator)
+                row.addSubview(reset)
+                rowConstraints.append(contentsOf: [
+                    rememberedIndicator.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 4),
+                    rememberedIndicator.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                    rememberedIndicator.trailingAnchor.constraint(lessThanOrEqualTo: reset.leadingAnchor, constant: -6),
+                    reset.trailingAnchor.constraint(equalTo: toggle.leadingAnchor, constant: -8),
+                    reset.centerYAnchor.constraint(equalTo: row.centerYAnchor)
+                ])
+            } else {
+                rowConstraints.append(
+                    label.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -10)
+                )
+            }
+            NSLayoutConstraint.activate(rowConstraints)
             toggles[field.id] = toggle
             controlFieldIDs[ObjectIdentifier(toggle)] = field.id
             orderedControls.append(toggle)
+            if let fieldResetButton {
+                orderedControls.append(fieldResetButton)
+            }
             container.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
         }

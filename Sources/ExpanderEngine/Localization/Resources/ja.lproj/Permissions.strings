@@ -136,10 +136,14 @@
 "ax.announce.expansion.mutedAppResumed" = "このアプリで展開が有効になりました";
 "ax.manager.density" = "行の間隔";
 "ax.announce.fillin.draftCleared" = "下書きをクリアしました。デフォルト値を復元しました。";
+"ax.announce.fillin.rememberedCleared" = "記憶した値をクリアしました。デフォルト値を復元しました。";
 "ax.announce.fillin.fieldReset" = "%@ の動的デフォルトを復元しました。";
+"ax.announce.fillin.fieldResetDefault" = "%@ のデフォルト値を復元しました。";
 "ax.fillin.builder.insertDynamicDefault" = "動的デフォルトマクロを挿入";
 "ax.fillin.builder.resolvedDefaultPreview" = "デフォルト値の展開プレビュー";
 "ax.fillin.resetField" = "%@ を動的デフォルトにリセット";
+"ax.fillin.resetRememberedField" = "%@ をデフォルト値にリセット";
+"ax.fillin.clearRemembered" = "記憶した値をすべてリセット";
 "ax.announce.editor.tagRejected" = "タグを追加できませんでした。カンマを含まない一意のタグを入力してください。";
 "onboarding.title" = "DevType セットアップ";
 "onboarding.subtitle" = "アクセスを許可して即時展開を有効にします";

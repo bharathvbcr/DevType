@@ -29,12 +29,12 @@ import Foundation
 /// Unknown %-sequences (e.g. URL-encoded text like %EC%B0%A8) are left as-is.
 public enum MacroToken: Equatable {
     case text(String)
-    case fillText(name: String, defaultValue: String)
-    case fillArea(name: String, defaultValue: String)
-    case fillPopup(name: String, options: [String], defaultValue: String)
-    case fillPartStart(name: String, defaultOn: Bool)
+    case fillText(name: String, defaultValue: String, rememberLastValue: Bool = false)
+    case fillArea(name: String, defaultValue: String, rememberLastValue: Bool = false)
+    case fillPopup(name: String, options: [String], defaultValue: String, rememberLastValue: Bool = false)
+    case fillPartStart(name: String, defaultOn: Bool, rememberLastValue: Bool = false)
     case fillPartEnd
-    case fillCondStart(name: String, options: [String], defaultValue: String)
+    case fillCondStart(name: String, options: [String], defaultValue: String, rememberLastValue: Bool = false)
     case fillBranch(name: String)
     case fillCondEnd
     case snippet(abbreviation: String)
@@ -94,6 +94,8 @@ public struct FillField: Identifiable, Equatable {
     /// Disjunction of condition conjunctions under which this field is active/visible.
     /// Empty means the field is unconditionally visible (appears at top level at least once).
     public let visibilityPaths: [[FillFieldCondition]]
+    /// True when the snippet author explicitly opted this field into remembering its last submitted value (`remember=yes`).
+    public let rememberLastValue: Bool
 
     public init(
         id: Int,
@@ -101,7 +103,8 @@ public struct FillField: Identifiable, Equatable {
         kind: Kind,
         defaultValue: String,
         rawDefaultValue: String? = nil,
-        visibilityPaths: [[FillFieldCondition]] = []
+        visibilityPaths: [[FillFieldCondition]] = [],
+        rememberLastValue: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -109,6 +112,7 @@ public struct FillField: Identifiable, Equatable {
         self.defaultValue = defaultValue
         self.rawDefaultValue = rawDefaultValue ?? defaultValue
         self.visibilityPaths = visibilityPaths
+        self.rememberLastValue = rememberLastValue
     }
 
     /// True when this `.text` or `.area` field's authored default contains a dynamic macro expression.
@@ -570,17 +574,28 @@ public enum MacroParser {
             return .script(command: body)
         case "fillpopup":
             let parsed = parseFillPopupBody(body)
-            return .fillPopup(name: parsed.name, options: parsed.options, defaultValue: parsed.defaultValue)
+            return .fillPopup(
+                name: parsed.name,
+                options: parsed.options,
+                defaultValue: parsed.defaultValue,
+                rememberLastValue: parsed.rememberLastValue
+            )
         case "fillcond":
             // Same header grammar as a popup; a header that lists only a default
             // (`name=T:default=A`) still takes its options from the `%fillbranch:` labels.
             let parsed = parseFillPopupBody(body, isConditionalHeader: true)
-            return .fillCondStart(name: parsed.name, options: parsed.options, defaultValue: parsed.defaultValue)
+            return .fillCondStart(
+                name: parsed.name,
+                options: parsed.options,
+                defaultValue: parsed.defaultValue,
+                rememberLastValue: parsed.rememberLastValue
+            )
         case "fillbranch":
             return .fillBranch(name: body)
         case "filltext", "fillarea", "fillpart":
             var name = ""
             var defaultValue = ""
+            var rememberLastValue = false
             let beforeDefault: String
             if let clause = rangeOfDefaultClause(in: body) {
                 defaultValue = String(body[clause.upperBound...])
@@ -591,6 +606,8 @@ public enum MacroParser {
             for part in beforeDefault.components(separatedBy: ":") {
                 if part.hasPrefix("name=") {
                     name = String(part.dropFirst("name=".count))
+                } else if part.hasPrefix("remember=") {
+                    rememberLastValue = String(part.dropFirst("remember=".count)).lowercased() == "yes"
                 } else if part.hasPrefix("width=") || part.hasPrefix("height=") {
                     // Sizing hints are not modeled; `resolveNested` no longer re-serializes
                     // from the token model, so they survive nesting untouched (§3.6).
@@ -598,11 +615,13 @@ public enum MacroParser {
                 }
             }
             switch keyword {
-            case "filltext": return .fillText(name: name, defaultValue: defaultValue)
-            case "fillarea": return .fillArea(name: name, defaultValue: defaultValue)
+            case "filltext":
+                return .fillText(name: name, defaultValue: defaultValue, rememberLastValue: rememberLastValue)
+            case "fillarea":
+                return .fillArea(name: name, defaultValue: defaultValue, rememberLastValue: rememberLastValue)
             case "fillpart":
                 let on = defaultValue.lowercased() != "no"
-                return .fillPartStart(name: name, defaultOn: on)
+                return .fillPartStart(name: name, defaultOn: on, rememberLastValue: rememberLastValue)
             default: return nil
             }
         default:
@@ -621,9 +640,10 @@ public enum MacroParser {
     static func parseFillPopupBody(
         _ body: String,
         isConditionalHeader: Bool = false
-    ) -> (name: String, options: [String], defaultValue: String) {
+    ) -> (name: String, options: [String], defaultValue: String, rememberLastValue: Bool) {
         var name = ""
         var defaultValue = ""
+        var rememberLastValue = false
         var options: [String] = []
         var seenOptions: Set<String> = []
         var listsExplicitOptions = false
@@ -631,6 +651,8 @@ public enum MacroParser {
         for part in body.components(separatedBy: ":") {
             if part.hasPrefix("name=") {
                 name = String(part.dropFirst("name=".count))
+            } else if part.hasPrefix("remember=") {
+                rememberLastValue = String(part.dropFirst("remember=".count)).lowercased() == "yes"
             } else if part.hasPrefix("width=") || part.hasPrefix("height=") {
                 // Sizing hints are not modeled; `resolveNested` no longer re-serializes
                 // from the token model, so they survive nesting untouched (§3.6).
@@ -655,7 +677,7 @@ public enum MacroParser {
         if isConditionalHeader, !listsExplicitOptions {
             options = []
         }
-        return (name, options, defaultValue)
+        return (name, options, defaultValue, rememberLastValue)
     }
 
     private static func rangeOfDefaultClause(in body: String) -> Range<String.Index>? {
@@ -771,17 +793,31 @@ public enum MacroParser {
     public static func literal(of token: MacroToken) -> String {
         switch token {
         case .text(let s): return s
-        case .fillText(let n, let d): return d.isEmpty ? "%filltext:name=\(n)%" : "%filltext:name=\(n):default=\(d)%"
-        case .fillArea(let n, let d): return d.isEmpty ? "%fillarea:name=\(n)%" : "%fillarea:name=\(n):default=\(d)%"
-        case .fillPopup(let n, let opts, let d):
+        case .fillText(let n, let d, let remember):
             var body = "name=\(n)"
+            if remember { body += ":remember=yes" }
+            if !d.isEmpty { body += ":default=\(d)" }
+            return "%filltext:\(body)%"
+        case .fillArea(let n, let d, let remember):
+            var body = "name=\(n)"
+            if remember { body += ":remember=yes" }
+            if !d.isEmpty { body += ":default=\(d)" }
+            return "%fillarea:\(body)%"
+        case .fillPopup(let n, let opts, let d, let remember):
+            var body = "name=\(n)"
+            if remember { body += ":remember=yes" }
             for o in opts { body += ":\(o)" }
             if !d.isEmpty { body += ":default=\(d)" }
             return "%fillpopup:\(body)%"
-        case .fillPartStart(let n, let on): return "%fillpart:name=\(n):default=\(on ? "yes" : "no")%"
-        case .fillPartEnd: return "%fillpartend%"
-        case .fillCondStart(let n, let opts, let d):
+        case .fillPartStart(let n, let on, let remember):
             var body = "name=\(n)"
+            if remember { body += ":remember=yes" }
+            body += ":default=\(on ? "yes" : "no")"
+            return "%fillpart:\(body)%"
+        case .fillPartEnd: return "%fillpartend%"
+        case .fillCondStart(let n, let opts, let d, let remember):
+            var body = "name=\(n)"
+            if remember { body += ":remember=yes" }
             for o in opts { body += ":\(o)" }
             if !d.isEmpty { body += ":default=\(d)" }
             return "%fillcond:\(body)%"
@@ -898,6 +934,7 @@ public enum MacroParser {
             let name: String
             let kind: FillField.Kind
             let defaultValue: String
+            var rememberLastValue: Bool
             var unconditional = false
             var paths: [[FillFieldCondition]] = []
         }
@@ -956,19 +993,19 @@ public enum MacroParser {
                 break
             }
 
-            let descriptor: (name: String, kind: FillField.Kind, defaultValue: String)
+            let descriptor: (name: String, kind: FillField.Kind, defaultValue: String, rememberLastValue: Bool)
             switch token {
-            case .fillText(let name, let def):
-                descriptor = (name, .text, def)
-            case .fillArea(let name, let def):
-                descriptor = (name, .area, def)
-            case .fillPopup(let name, let options, let def):
-                descriptor = (name, .popup(options: options), def)
-            case .fillPartStart(let name, let on):
-                descriptor = (name, .part, on ? "yes" : "no")
-            case .fillCondStart(let name, let options, let def):
+            case .fillText(let name, let def, let remember):
+                descriptor = (name, .text, def, remember)
+            case .fillArea(let name, let def, let remember):
+                descriptor = (name, .area, def, remember)
+            case .fillPopup(let name, let options, let def, let remember):
+                descriptor = (name, .popup(options: options), def, remember)
+            case .fillPartStart(let name, let on, let remember):
+                descriptor = (name, .part, on ? "yes" : "no", remember)
+            case .fillCondStart(let name, let options, let def, let remember):
                 let resolvedOptions = options.isEmpty ? (inferredBranches[index] ?? []) : options
-                descriptor = (name, .conditional(options: resolvedOptions), def)
+                descriptor = (name, .conditional(options: resolvedOptions), def, remember)
             default:
                 continue
             }
@@ -980,6 +1017,7 @@ public enum MacroParser {
                 let key = FillFieldKey(kind: FillFieldKindClass(descriptor.kind), name: trimmedName)
                 if let existingID = canonicalIDByKey[key] {
                     fieldID = existingID
+                    drafts[existingID].rememberLastValue = drafts[existingID].rememberLastValue || descriptor.rememberLastValue
                     tokenFieldIDs[index] = existingID
                 } else {
                     fieldID = drafts.count
@@ -987,7 +1025,8 @@ public enum MacroParser {
                         id: fieldID,
                         name: descriptor.name,
                         kind: descriptor.kind,
-                        defaultValue: descriptor.defaultValue
+                        defaultValue: descriptor.defaultValue,
+                        rememberLastValue: descriptor.rememberLastValue
                     ))
                     canonicalIDByKey[key] = fieldID
                     tokenFieldIDs[index] = fieldID
@@ -998,7 +1037,8 @@ public enum MacroParser {
                     id: fieldID,
                     name: descriptor.name,
                     kind: descriptor.kind,
-                    defaultValue: descriptor.defaultValue
+                    defaultValue: descriptor.defaultValue,
+                    rememberLastValue: descriptor.rememberLastValue
                 ))
                 tokenFieldIDs[index] = fieldID
             }
@@ -1025,7 +1065,8 @@ public enum MacroParser {
                 name: draft.name,
                 kind: draft.kind,
                 defaultValue: draft.defaultValue,
-                visibilityPaths: paths
+                visibilityPaths: paths,
+                rememberLastValue: draft.rememberLastValue
             ))
             visibilityMap[draft.id] = paths
         }
@@ -1606,25 +1647,25 @@ public enum MacroParser {
             switch token {
             case .text(let s):
                 appendText(s)
-            case .fillText(let name, let def):
-                appendSegment(.field(FillField(id: fieldID, name: name, kind: .text, defaultValue: def)))
+            case .fillText(let name, let def, let remember):
+                appendSegment(.field(FillField(id: fieldID, name: name, kind: .text, defaultValue: def, rememberLastValue: remember)))
                 fieldID += 1
-            case .fillArea(let name, let def):
-                appendSegment(.field(FillField(id: fieldID, name: name, kind: .area, defaultValue: def)))
+            case .fillArea(let name, let def, let remember):
+                appendSegment(.field(FillField(id: fieldID, name: name, kind: .area, defaultValue: def, rememberLastValue: remember)))
                 fieldID += 1
-            case .fillPopup(let name, let options, let def):
-                appendSegment(.field(FillField(id: fieldID, name: name, kind: .popup(options: options), defaultValue: def)))
+            case .fillPopup(let name, let options, let def, let remember):
+                appendSegment(.field(FillField(id: fieldID, name: name, kind: .popup(options: options), defaultValue: def, rememberLastValue: remember)))
                 fieldID += 1
-            case .fillPartStart(let name, let defaultOn):
-                let field = FillField(id: fieldID, name: name, kind: .part, defaultValue: defaultOn ? "yes" : "no")
+            case .fillPartStart(let name, let defaultOn, let remember):
+                let field = FillField(id: fieldID, name: name, kind: .part, defaultValue: defaultOn ? "yes" : "no", rememberLastValue: remember)
                 fieldID += 1
                 sectionStack.append((field: field, segments: []))
             case .fillPartEnd:
                 if let closed = sectionStack.popLast() {
                     appendSegment(.optionalSection(field: closed.field, children: closed.segments))
                 }
-            case .fillCondStart(let name, let options, let def):
-                let field = FillField(id: fieldID, name: name, kind: .popup(options: options), defaultValue: def)
+            case .fillCondStart(let name, let options, let def, let remember):
+                let field = FillField(id: fieldID, name: name, kind: .popup(options: options), defaultValue: def, rememberLastValue: remember)
                 fieldID += 1
                 appendSegment(.field(field))
             case .fillBranch, .fillCondEnd:

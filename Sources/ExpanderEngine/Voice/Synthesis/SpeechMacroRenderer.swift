@@ -131,7 +131,7 @@ public struct SpeechMacroRenderer: Sendable {
         while i < tokens.count, document.failure == nil {
             let token = tokens[i]
             switch token {
-            case .fillCondStart(_, let options, let defaultValue):
+            case .fillCondStart(_, let options, let defaultValue, _):
                 let parentActive = condStack.last?.branchActive ?? true
                 if !parentActive {
                     if let end = condEndsByStart[i] {
@@ -162,7 +162,7 @@ public struct SpeechMacroRenderer: Sendable {
                 i += 1
                 continue
 
-            case .fillPartStart(_, let defaultOn):
+            case .fillPartStart(_, let defaultOn, _):
                 let parentActive = condStack.last?.branchActive ?? true
                 if !parentActive || !defaultOn {
                     if let end = endsByStart[i] {
@@ -192,10 +192,10 @@ public struct SpeechMacroRenderer: Sendable {
             case .text(let s):
                 document.append(s)
 
-            case .fillText(let name, let defaultValue), .fillArea(let name, let defaultValue):
+            case .fillText(let name, let defaultValue, _), .fillArea(let name, let defaultValue, _):
                 document.append(defaultValue.isEmpty ? name : defaultValue, literal: true)
 
-            case .fillPopup(let name, let options, let defaultValue):
+            case .fillPopup(let name, let options, let defaultValue, _):
                 if !defaultValue.isEmpty {
                     document.append(defaultValue, literal: true)
                 } else if let first = options.first, !first.isEmpty {

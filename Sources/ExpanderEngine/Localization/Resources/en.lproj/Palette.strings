@@ -5,10 +5,14 @@
 "fillin.pin" = "Pin panel";
 "fillin.unpin" = "Unpin panel";
 "fillin.draft.restored" = "Draft restored";
+"fillin.remembered.applied" = "Remembered values applied";
+"fillin.remembered.clear" = "Reset All";
 "fillin.hint.newline" = "New line";
 "fillin.preview" = "Live Preview";
 "fillin.dynamicDefault.tooltip" = "Dynamic default: %@";
+"fillin.remembered.tooltip" = "Pre-filled from last submission";
 "fillin.resetField.tooltip" = "Reset to dynamic default (%@)";
+"fillin.resetRememberedField.tooltip" = "Reset to default value";
 "fillin.builder.title" = "Insert Fill-In Field";
 "fillin.builder.editTitle" = "Edit Fill-In Field";
 "fillin.builder.subtitle" = "Configure the field below to generate a fill-in macro.";
@@ -37,6 +41,8 @@
 "fillin.builder.partWarning" = "Section content cannot contain reserved markers (%@).";
 "fillin.builder.branches" = "Branches (Label: Content, one per line)";
 "fillin.builder.defaultBranch" = "Default Branch";
+"fillin.builder.rememberLastValue" = "Remember last value";
+"fillin.builder.rememberLastValue.tooltip" = "Pre-fill this field with its last submitted value on future expansions";
 "fillin.builder.preview" = "Generated macro";
 "fillin.builder.update" = "Update";
 "editor.fillin" = "Fill-In";
@@ -332,5 +338,6 @@
 "fillin.inspector.options" = "Options (one per line)";
 "fillin.inspector.content" = "Section Content";
 "fillin.inspector.includeByDefault" = "Include by default";
+"fillin.inspector.rememberLastValue" = "Remember last value";
 "fillin.inspector.invalidPartContent" = "Content cannot include %fillpartend%, %fillpart:, %case:, or %caseend%.";
 "fillin.inspector.apply" = "Apply";
