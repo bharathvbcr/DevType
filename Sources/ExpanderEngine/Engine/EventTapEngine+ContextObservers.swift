@@ -23,6 +23,8 @@ extension EventTapEngine {
             processID: app?.processIdentifier,
             executablePath: app?.executableURL?.path
         )
+        // Enable Chromium/Electron manual accessibility for the already-frontmost app at startup
+        // so the very first expansion does not wait for an app switch.
         if let pid = app?.processIdentifier,
            pid > 0,
            pid != ProcessInfo.processInfo.processIdentifier {
@@ -62,11 +64,16 @@ extension EventTapEngine {
         )
         _frontmostContext = updated
         contextLock.unlock()
-        if !sameApp, let previousPID, previousPID > 0 {
-            browserURLBridge.invalidate(processID: previousPID)
-        }
         if muted != previousMuted {
             notifyMutedContextChanged(muted)
+        }
+        if !sameApp {
+            if let previousPID, previousPID > 0 {
+                browserURLBridge.invalidate(processID: previousPID)
+            }
+            if let processID, processID > 0, processID != previousPID {
+                browserURLBridge.invalidate(processID: processID)
+            }
         }
 
         installAXWindowObserver(for: processID)

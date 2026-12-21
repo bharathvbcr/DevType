@@ -22,6 +22,7 @@ extension EventTapEngine {
         if !listenGranted || !axGranted {
             lock.lock()
             _isTapRunning = false
+            _wantsTapRunning = false
             lock.unlock()
             DevTypeLog.eventTap.error(
                 "[EventTap] start refused — defaultTap requires Listen+Accessibility (listen=\(DevTypeLog.grantLabel(listenGranted), privacy: .public) ax=\(DevTypeLog.grantLabel(axGranted), privacy: .public))"
@@ -387,6 +388,9 @@ extension EventTapEngine {
             )
             lock.lock()
             _isTapRunning = false
+            _wantsTapRunning = false
+            _healthReinstallBackoff = EventTapEngine.healthReinstallInitialBackoff
+            _nextHealthReinstallAllowedAt = nil
             lock.unlock()
             notifyTapHealthChanged()
             return

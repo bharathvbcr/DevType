@@ -175,6 +175,13 @@ final class InjectTimingStoreTests: XCTestCase {
         XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.tinyspeck.slackmacgap"), .electron)
         XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.microsoft.VSCode"), .electron)
         XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.todesktop.230313mzl4w4u92"), .electron)
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.exafunction.windsurf"), .electron)
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.vscodium"), .electron)
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.jetbrains.intellij"), .jetbrains)
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.jetbrains.pycharm"), .jetbrains)
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.google.android.studio"), .jetbrains)
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "dev.zed.Zed"), .zed)
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "dev.zed.Zed-Preview"), .zed)
         XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.apple.Safari"), .safari)
         XCTAssertEqual(
             InjectTiming.postPasteHostClass(for: "com.apple.Safari.WebApp.11111111-2222-3333-4444-555555555555"),
@@ -198,6 +205,16 @@ final class InjectTimingStoreTests: XCTestCase {
         XCTAssertEqual(
             store.postPasteSettleDelay(bundleID: "com.tinyspeck.slackmacgap"),
             InjectTiming.PostPasteHostClass.electron.defaultSettleDelay,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            store.postPasteSettleDelay(bundleID: "com.jetbrains.intellij"),
+            InjectTiming.PostPasteHostClass.jetbrains.defaultSettleDelay,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            store.postPasteSettleDelay(bundleID: "dev.zed.Zed"),
+            InjectTiming.PostPasteHostClass.zed.defaultSettleDelay,
             accuracy: 1e-9
         )
         XCTAssertEqual(

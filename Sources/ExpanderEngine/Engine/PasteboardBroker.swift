@@ -2261,6 +2261,15 @@ public final class PasteboardBroker {
         }
     }
 
+    func resolveHostRespondedAtPaste(
+        baselinePresent: Bool,
+        targetPID: pid_t?
+    ) -> Bool {
+        if baselinePresent { return true }
+        guard let targetPID, targetPID > 0 else { return false }
+        return environment.appRespondsToAX(targetPID)
+    }
+
     // MARK: - Copy capture (clipboard-fallback selection read)
 
     /// How long to wait for the target app to answer a synthetic ⌘C with a pasteboard write,

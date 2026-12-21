@@ -634,4 +634,119 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         XCTAssertFalse(stillAttachedAfterReturn, "no AX callback may reach the engine after an off-main removal returns")
         XCTAssertEqual(engine.axObservedPID, getpid(), "main-only observer state is not written off main")
     }
+
+    func testSupportedBrowsersIncludeVivaldiOperaOrionAndRoutePWAsToAXFallback() {
+        XCTAssertEqual(BrowserURLBridge.SupportedBrowser(bundleID: "com.vivaldi.Vivaldi"), .vivaldi)
+        XCTAssertEqual(BrowserURLBridge.SupportedBrowser(bundleID: "com.operasoftware.Opera"), .opera)
+        XCTAssertEqual(BrowserURLBridge.SupportedBrowser(bundleID: "com.kagi.orion"), .orion)
+        XCTAssertEqual(BrowserURLBridge.SupportedBrowser.vivaldi.displayName, "Vivaldi")
+        XCTAssertEqual(BrowserURLBridge.SupportedBrowser.opera.displayName, "Opera")
+        XCTAssertEqual(BrowserURLBridge.SupportedBrowser.orion.displayName, "Orion")
+        XCTAssertTrue(BrowserURLBridge.SupportedBrowser.orion.appleScriptSource?.contains("current tab of front window") == true)
+        XCTAssertTrue(BrowserURLBridge.SupportedBrowser.vivaldi.appleScriptSource?.contains("active tab of front window") == true)
+        XCTAssertTrue(BrowserURLBridge.SupportedBrowser.opera.appleScriptSource?.contains("active tab of front window") == true)
+
+        // Installed Chromium PWAs and Safari WebApps must use Tier 2 AX fallback and never query
+        // the parent browser window via AppleScript.
+        let pwaBundles = [
+            "com.google.Chrome.app.abcdefghijklmnopabcdefghijklmnop",
+            "com.vivaldi.Vivaldi.app.abcdefghijklmnopabcdefghijklmnop",
+            "com.operasoftware.Opera.app.abcdefghijklmnopabcdefghijklmnop",
+            "com.apple.Safari.WebApp.12345678-1234-1234-1234-1234567890ab"
+        ]
+        var appleScriptQueryCount = 0
+        var axFallbackQueryCount = 0
+        let bridge = BrowserURLBridge(
+            queryExecutor: { _ in
+                appleScriptQueryCount += 1
+                return .url("https://wrong-parent-window.example.com")
+            },
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { _, _ in
+                axFallbackQueryCount += 1
+                return .url("https://pwa.example.com/app")
+            }
+        )
+        for (idx, pwa) in pwaBundles.enumerated() {
+            guard case .accessibilityFallback = BrowserURLBridge.resolutionStrategy(for: pwa) else {
+                XCTFail("Expected .accessibilityFallback for PWA \(pwa)")
+                continue
+            }
+            XCTAssertTrue(bridge.canResolveURL(for: pwa), pwa)
+            let result = bridge.resolveBlocking(
+                key: BrowserURLCacheKey(processID: pid_t(400 + idx), windowTitle: "PWA"),
+                bundleID: pwa,
+                timeout: 0.1
+            )
+            XCTAssertEqual(result, .url("https://pwa.example.com/app"), pwa)
+        }
+        XCTAssertEqual(appleScriptQueryCount, 0, "PWA bundle IDs must never trigger parent-browser AppleScript")
+        XCTAssertEqual(axFallbackQueryCount, pwaBundles.count, "PWA bundle IDs must resolve via AX fallback")
+    }
+
+    func testBrowserURLBridgeExpiresCachedSPAEntriesAfterTTL() {
+        var now = Date(timeIntervalSinceReferenceDate: 1_000.0)
+        var queryCount = 0
+        let bridge = BrowserURLBridge(
+            queryExecutor: { _ in
+                queryCount += 1
+                return .url("https://app.example.com/route/\(queryCount)")
+            },
+            permissionProbe: { _ in .authorized },
+            cacheTTL: 2.0,
+            now: { now }
+        )
+        let key = BrowserURLCacheKey(processID: 800, windowTitle: "Single Page App")
+
+        let first = bridge.resolveBlocking(key: key, bundleID: "com.vivaldi.Vivaldi", timeout: 0.2)
+        XCTAssertEqual(first, .url("https://app.example.com/route/1"))
+        XCTAssertEqual(queryCount, 1)
+
+        // Within TTL: cached URL is returned without re-querying.
+        now = now.addingTimeInterval(1.0)
+        let second = bridge.resolveBlocking(key: key, bundleID: "com.vivaldi.Vivaldi", timeout: 0.2)
+        XCTAssertEqual(second, .url("https://app.example.com/route/1"))
+        XCTAssertEqual(queryCount, 1)
+
+        // Past TTL: stale entry expires and re-queries for the fresh SPA route.
+        now = now.addingTimeInterval(1.5)
+        XCTAssertNil(bridge.cachedURL(for: key))
+        let third = bridge.resolveBlocking(key: key, bundleID: "com.vivaldi.Vivaldi", timeout: 0.2)
+        XCTAssertEqual(third, .url("https://app.example.com/route/2"))
+        XCTAssertEqual(queryCount, 2)
+    }
+
+    func testAppSwitchAndWindowTitleChangeInvalidateBrowserURLCache() {
+        let bridge = BrowserURLBridge(
+            queryExecutor: { _ in .url("https://github.com/org/repo") },
+            permissionProbe: { _ in .authorized }
+        )
+        let engine = EventTapEngine()
+        engine.browserURLBridge = bridge
+
+        let keyA = BrowserURLCacheKey(processID: 910, windowTitle: "GitHub")
+        bridge.storeURL("https://github.com/org/repo", for: keyA)
+        engine.setFrontmostContextForTesting(
+            EventTapEngine.FrontmostContext(
+                bundleID: "com.google.Chrome",
+                processID: 910,
+                windowTitle: "GitHub",
+                browserURL: "https://github.com/org/repo"
+            )
+        )
+
+        // Window title change invalidates cached entries for the browser PID.
+        engine.handleWindowTitleUpdate(pid: 910, title: "Settings")
+        XCTAssertNil(bridge.cachedURL(for: keyA))
+
+        // App switch invalidates cached entries for the departing and arriving PIDs.
+        let keyB = BrowserURLCacheKey(processID: 910, windowTitle: "Settings")
+        let keyOther = BrowserURLCacheKey(processID: 920, windowTitle: "Orion Tab")
+        bridge.storeURL("https://github.com/settings", for: keyB)
+        bridge.storeURL("https://kagi.com", for: keyOther)
+
+        engine.updateFrontmostContext(bundleID: "com.kagi.orion", processID: 920)
+        XCTAssertNil(bridge.cachedURL(for: keyB))
+        XCTAssertNil(bridge.cachedURL(for: keyOther))
+    }
 }

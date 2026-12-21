@@ -139,6 +139,25 @@ public final class AXContextChecker {
         return status != .cannotComplete
     }
 
+    /// Positive app-level AX responsiveness probe used to establish a paste-time baseline for
+    /// AX-unreadable hosts (whose focused text elements cannot be read even though the app itself
+    /// answers `kAXRoleAttribute` on its application element).
+    ///
+    /// Unlike `appRespondsToAX(pid:)` — which treats non-`.cannotComplete` errors as responding so
+    /// release-time checks never over-extend on doubt — this requires `.success` so untrusted,
+    /// dead, or non-AX processes cannot arm stall extensions.
+    public static func appRespondedToAXProbe(
+        pid: pid_t,
+        timeoutSeconds: Float = messagingTimeoutSeconds
+    ) -> Bool {
+        guard pid > 0 else { return false }
+        let appElement = AXUIElementCreateApplication(pid)
+        applyMessagingTimeout(to: appElement, seconds: timeoutSeconds)
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(appElement, kAXRoleAttribute as CFString, &value)
+        return status == .success
+    }
+
     /// System-wide AX element with messaging timeout applied.
     public func systemWideElement(timeoutSeconds: Float = messagingTimeoutSeconds) -> AXUIElement {
         let systemWide = AXUIElementCreateSystemWide()
