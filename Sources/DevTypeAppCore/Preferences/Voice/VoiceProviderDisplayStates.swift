@@ -203,3 +203,55 @@ enum LocalAIReadinessDisplayState: Equatable {
         }
     }
 }
+
+/// Typed readiness display state for the Local Neural TTS loopback card in Preferences.
+enum LocalTTSReadinessDisplayState: CaseIterable, Equatable {
+    enum TintRole: Equatable { case neutral, checking, ready, attention }
+
+    case idle
+    case checking
+    case ready
+    case unreachable
+    case invalidEndpoint
+
+    static func resolve(_ readiness: ProviderReadiness?) -> LocalTTSReadinessDisplayState {
+        guard let readiness else { return .idle }
+        switch readiness {
+        case .ready:
+            return .ready
+        case .requiresConfiguration(.invalidEndpointFormat),
+             .requiresConfiguration(.missingEndpoint):
+            return .invalidEndpoint
+        case .downloading, .requiresPermission, .requiresConfiguration,
+             .temporarilyUnavailable, .incompatible, .corrupt, .unsupported:
+            return .unreachable
+        }
+    }
+
+    var statusKey: String {
+        switch self {
+        case .idle: return "prefs.voice.localTTS.status.idle"
+        case .checking: return "status.checking"
+        case .ready: return "prefs.voice.localTTS.status.ready"
+        case .unreachable: return "prefs.voice.localTTS.status.unreachable"
+        case .invalidEndpoint: return "prefs.voice.localTTS.status.invalidEndpoint"
+        }
+    }
+
+    var tintRole: TintRole {
+        switch self {
+        case .idle: return .neutral
+        case .checking: return .checking
+        case .ready: return .ready
+        case .unreachable, .invalidEndpoint: return .attention
+        }
+    }
+
+    var tint: NSColor {
+        switch tintRole {
+        case .neutral, .checking: return DevTypeTheme.statusGray
+        case .ready: return DevTypeTheme.statusGreen
+        case .attention: return DevTypeTheme.statusOrange
+        }
+    }
+}

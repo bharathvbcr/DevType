@@ -28,9 +28,9 @@ Optional application data and asset paths:
 
 #### Local network services
 
-Local Whisper and the Local AI correction service use loopback networking and can work without the internet once configured. They are ordinary HTTP requests to a server on this machine — `127.0.0.1` for Whisper, `localhost:11434` for correction by default — so your audio and transcript text cross a loopback socket in plaintext to whatever process is listening on that port.
+Local Whisper, the Local AI correction service, and the optional Local Neural TTS adapter use loopback networking and can work without the internet once configured. They are ordinary HTTP requests to a server on this machine — `127.0.0.1` for Whisper (`:8080`) and Local Neural TTS (`:8880`), `localhost:11434` for correction by default — so your audio, transcript text, and spoken snippet text cross a loopback socket in plaintext to whatever process is listening on that port.
 
-DevType restricts these requests to loopback addresses, refuses redirects, ignores system proxies, and bounds every response. It cannot verify *which* process answers: a program running under a different account on this Mac that claims an unused configured port before your real server does would receive what is sent there. If you enable a local engine, treat the port you configure as trusted.
+DevType restricts these requests to loopback addresses, refuses URL credentials and redirects, ignores system proxies, and bounds every response in memory (with zero disk persistence for TTS audio). It cannot verify *which* process answers: a program running under a different account on this Mac that claims an unused configured port before your real server does would receive what is sent there. If you enable a local engine, treat the port you configure as trusted. `SecretModel` records, `SnippetModel` items with `isSecret == true`, and active Secure Event Input states are refused before any loopback TTS request is built.
 
 #### Lappi: optional local agent and caller records
 

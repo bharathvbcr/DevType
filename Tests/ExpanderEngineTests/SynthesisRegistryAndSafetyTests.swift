@@ -1,0 +1,235 @@
+import Foundation
+import XCTest
+@testable import ExpanderEngine
+
+final class SynthesisRegistryAndSafetyTests: XCTestCase {
+    func testRegistryEnforcesPrivacyRouteAndRefusesLoopbackWhenOnDeviceOnly() async {
+        let localLoopback = StubSpeechSynthesizer(
+            descriptor: SynthesisProviderDescriptor(
+                id: SynthesisProviderRegistry.ProviderID.localNeuralTTS,
+                displayName: "Local Neural TTS",
+                modelVersion: "kokoro",
+                privacyRoute: .localNetworkOnly
+            ),
+            readiness: .ready(ProviderEvidence(
+                providerID: SynthesisProviderRegistry.ProviderID.localNeuralTTS,
+                modelVersion: "kokoro"
+            ))
+        )
+        let onDeviceFloor = StubSpeechSynthesizer(
+            descriptor: SynthesisProviderDescriptor(
+                id: SynthesisProviderRegistry.ProviderID.appleSpeechSynthesis,
+                displayName: "Apple Speech Synthesis",
+                modelVersion: "system",
+                privacyRoute: .onDeviceOnly
+            ),
+            readiness: .ready(ProviderEvidence(
+                providerID: SynthesisProviderRegistry.ProviderID.appleSpeechSynthesis,
+                modelVersion: "system"
+            ))
+        )
+
+        let registry = SynthesisProviderRegistry(providers: [localLoopback, onDeviceFloor])
+
+        // 1. Available providers under .onDeviceOnly must exclude .localNetworkOnly
+        let onDeviceAvailable = await registry.availableProviders(for: .onDeviceOnly)
+        XCTAssertEqual(
+            onDeviceAvailable.map(\.descriptor.id),
+            [SynthesisProviderRegistry.ProviderID.appleSpeechSynthesis]
+        )
+
+        // 2. Resolving loopback provider under .onDeviceOnly must fail closed, never widen route
+        let refused = await registry.resolveActiveSynthesizer(
+            preferredID: SynthesisProviderRegistry.ProviderID.localNeuralTTS,
+            privacyRoute: .onDeviceOnly,
+            allowOnDeviceFallback: true
+        )
+        XCTAssertNil(refused.synthesizer)
+        XCTAssertEqual(refused.failure?.stage, .synthesis)
+        XCTAssertEqual(refused.failure?.code, .noReadyProvider)
+
+        // 3. Resolving loopback provider under .localNetworkOnly succeeds
+        let permitted = await registry.resolveActiveSynthesizer(
+            preferredID: SynthesisProviderRegistry.ProviderID.localNeuralTTS,
+            privacyRoute: .localNetworkOnly
+        )
+        XCTAssertEqual(
+            permitted.synthesizer?.descriptor.id,
+            SynthesisProviderRegistry.ProviderID.localNeuralTTS
+        )
+        XCTAssertNil(permitted.failure)
+    }
+
+    func testSecretModelAndSecretSnippetAreRefusedBeforeLoopbackRequest() async {
+        let transportCalls = SafetyLockedCounter()
+        let loopbackProvider = LocalNeuralTTSProvider(
+            endpointURL: URL(string: "http://127.0.0.1:8880/v1/audio/speech")!,
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            transport: { _, _ in
+                transportCalls.increment()
+                throw URLError(.badServerResponse)
+            }
+        )
+        let registry = SynthesisProviderRegistry(providers: [loopbackProvider])
+        let player = StubSynthesisPlayer()
+        let coordinator = VoiceSynthesisCoordinator(
+            registry: registry,
+            player: player,
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false })
+        )
+
+        // 1. SecretModel refusal
+        let secret = SecretModel(title: "Production API Key")
+        do {
+            try await coordinator.speak(secret: secret)
+            XCTFail("SecretModel must always be refused")
+        } catch let failure as VoiceFailure {
+            XCTAssertEqual(failure.stage, .synthesis)
+            XCTAssertEqual(failure.code, .secureInputActive)
+        } catch {
+            XCTFail("Expected VoiceFailure, got \(error)")
+        }
+
+        // 2. SnippetModel with isSecret == true refusal
+        let secretSnippet = SnippetModel(
+            title: "DB Password",
+            triggerKeyword: ";dbpw",
+            replacementText: "ignored",
+            isSecret: true
+        )
+        do {
+            try await coordinator.speak(snippet: secretSnippet)
+            XCTFail("Secret snippet must always be refused before loopback request")
+        } catch let failure as VoiceFailure {
+            XCTAssertEqual(failure.stage, .synthesis)
+            XCTAssertEqual(failure.code, .secureInputActive)
+        } catch {
+            XCTFail("Expected VoiceFailure, got \(error)")
+        }
+
+        XCTAssertEqual(transportCalls.value, 0, "No loopback request may ever be built for secrets")
+    }
+
+    func testActiveSecureEventInputIsRefusedBeforeLoopbackRequest() async {
+        let transportCalls = SafetyLockedCounter()
+        let secureGate = SynthesisSafetyGate(isSecureEventInputEnabled: { true })
+        let loopbackProvider = LocalNeuralTTSProvider(
+            endpointURL: URL(string: "http://127.0.0.1:8880/v1/audio/speech")!,
+            safetyGate: secureGate,
+            transport: { _, _ in
+                transportCalls.increment()
+                throw URLError(.badServerResponse)
+            }
+        )
+
+        do {
+            _ = try await loopbackProvider.synthesize(SynthesisRequest(text: "Normal snippet"))
+            XCTFail("Active Secure Event Input must refuse synthesis before HTTP request")
+        } catch let failure as VoiceFailure {
+            XCTAssertEqual(failure.stage, .synthesis)
+            XCTAssertEqual(failure.code, .secureInputActive)
+        } catch {
+            XCTFail("Expected VoiceFailure, got \(error)")
+        }
+        XCTAssertEqual(transportCalls.value, 0)
+    }
+
+    func testCancelActiveSynthesisAbortsInFlightHTTPRequestAndStopsPlayback() async {
+        let requestStarted = expectation(description: "Synthesis HTTP request started")
+        let requestCancelled = expectation(description: "Synthesis HTTP request cancelled")
+
+        let loopbackProvider = LocalNeuralTTSProvider(
+            endpointURL: URL(string: "http://127.0.0.1:8880/v1/audio/speech")!,
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            transport: { request, _ in
+                if request.httpMethod == "GET" {
+                    let ok = HTTPURLResponse(
+                        url: request.url!,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: nil
+                    )!
+                    return (Data("{}".utf8), ok)
+                }
+                requestStarted.fulfill()
+                do {
+                    try await Task.sleep(nanoseconds: 5_000_000_000)
+                } catch {
+                    requestCancelled.fulfill()
+                    throw CancellationError()
+                }
+                throw URLError(.timedOut)
+            }
+        )
+
+        let registry = SynthesisProviderRegistry(providers: [loopbackProvider])
+        let player = StubSynthesisPlayer()
+        let coordinator = VoiceSynthesisCoordinator(
+            registry: registry,
+            player: player,
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false })
+        )
+
+        let speakTask = Task {
+            try? await coordinator.speak(text: "Cancel me when dictation starts")
+        }
+
+        await fulfillment(of: [requestStarted], timeout: 2.0)
+        await coordinator.cancelActiveSynthesis()
+        await fulfillment(of: [requestCancelled], timeout: 2.0)
+        await speakTask.value
+        XCTAssertGreaterThanOrEqual(player.stopCount, 1)
+    }
+}
+
+private final class StubSpeechSynthesizer: SpeechSynthesizer, @unchecked Sendable {
+    let descriptor: SynthesisProviderDescriptor
+    let readiness: ProviderReadiness
+
+    init(descriptor: SynthesisProviderDescriptor, readiness: ProviderReadiness) {
+        self.descriptor = descriptor
+        self.readiness = readiness
+    }
+
+    func probe() async -> ProviderReadiness { readiness }
+    func availableVoices() async -> [SynthesisVoiceDescriptor] { [] }
+    func synthesize(_ request: SynthesisRequest) async throws -> SynthesizedAudio {
+        throw VoiceFailure(stage: .synthesis, code: .noReadyProvider, providerID: descriptor.id)
+    }
+    func cancel(sessionID: VoiceSessionID) async {}
+}
+
+private final class StubSynthesisPlayer: SynthesisPlaybackEngine, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stops = 0
+
+    var stopCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return stops
+    }
+
+    func play(_ audio: SynthesizedAudio) async throws {}
+    func stop() async {
+        lock.lock()
+        stops += 1
+        lock.unlock()
+    }
+}
+
+private final class SafetyLockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+}

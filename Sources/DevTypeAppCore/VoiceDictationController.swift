@@ -295,14 +295,25 @@ public final class VoiceDictationController: @unchecked Sendable {
     private var continuePostConsentForTesting: (@Sendable (VoiceDictationLifecycle.Attempt, DictationMode, TranscriptionEngine) -> Void)?
     private let speechHandoff: @Sendable () async -> Void
 
+    private var synthesisTask: Task<Void, Never>?
+    private let synthesisCoordinator: VoiceSynthesisCoordinator
+    private let onSynthesisCancelled: (@Sendable () -> Void)?
+    private let skipsHardwareDictationStartForTesting: Bool
+
     init(
         audioArbitrator: VoiceAudioArbitrator = .shared,
         speechHandoff: @escaping @Sendable () async -> Void = {
             await VoiceSpeechController.shared.stopForDictationHandoff()
-        }
+        },
+        synthesisCoordinator: VoiceSynthesisCoordinator = .shared,
+        skipsHardwareDictationStartForTesting: Bool = false,
+        onSynthesisCancelled: (@Sendable () -> Void)? = nil
     ) {
         self.audioArbitrator = audioArbitrator
         self.speechHandoff = speechHandoff
+        self.synthesisCoordinator = synthesisCoordinator
+        self.skipsHardwareDictationStartForTesting = skipsHardwareDictationStartForTesting
+        self.onSynthesisCancelled = onSynthesisCancelled
     }
 
     /// Preempts any active speech output lease via `VoiceAudioArbitrator` before dictation
@@ -469,6 +480,10 @@ public final class VoiceDictationController: @unchecked Sendable {
 
         switch decision {
         case .begin(let attempt):
+            cancelActiveSynthesis()
+            if skipsHardwareDictationStartForTesting {
+                return
+            }
             beginDictationAttempt(attempt: attempt, mode: .handsFree, sourceApp: sourceApp)
         case .cancelPreparation:
             EventTapEngine.shared.setVoiceSessionActive(false)
@@ -767,6 +782,149 @@ public final class VoiceDictationController: @unchecked Sendable {
             }
             return true
         }
+
+    // MARK: - Read Aloud (Speech Synthesis)
+
+    /// Cancels any in-flight Read Aloud HTTP synthesis request and stops local audio playback.
+    public func cancelActiveSynthesis() {
+        let task: Task<Void, Never>? = lock.withLock {
+            let current = synthesisTask
+            synthesisTask = nil
+            return current
+        }
+        task?.cancel()
+        onSynthesisCancelled?()
+        let coordinator = synthesisCoordinator
+        Task {
+            await coordinator.cancelActiveSynthesis()
+        }
+    }
+
+    /// Speaks plain text through the configured synthesis provider, surfacing any typed
+    /// `VoiceFailure` with its actionable remedy in `VoiceHUDPanel`.
+    @discardableResult
+    public func readAloud(
+        text: String,
+        privacyRoute: PrivacyRoute = .localNetworkOnly,
+        preferredProviderID: String? = SynthesisProviderRegistry.ProviderID.localNeuralTTS
+    ) -> Task<Void, Never> {
+        cancelActiveSynthesis()
+        let coordinator = synthesisCoordinator
+        let task = Task { [weak self] in
+            do {
+                try await coordinator.speak(
+                    text: text,
+                    privacyRoute: privacyRoute,
+                    preferredProviderID: preferredProviderID
+                )
+            } catch is CancellationError {
+                return
+            } catch let failure as VoiceFailure {
+                guard !Task.isCancelled else { return }
+                let message = Self.message(for: failure)
+                await MainActor.run {
+                    VoiceHUDPanel.shared.updateState(.error(message: message))
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                let failure = VoiceFailure(
+                    stage: .synthesis,
+                    code: .endpointUnreachable,
+                    providerID: preferredProviderID,
+                    retryClass: .afterUserAction,
+                    userAction: .configureEndpoint
+                )
+                let message = Self.message(for: failure)
+                await MainActor.run {
+                    VoiceHUDPanel.shared.updateState(.error(message: message))
+                }
+            }
+            if let self {
+                self.lock.withLock {
+                    self.synthesisTask = nil
+                }
+            }
+        }
+        lock.withLock {
+            synthesisTask = task
+        }
+        return task
+    }
+
+    /// Speaks a snippet after fail-closed secret and Secure Event Input checks.
+    @discardableResult
+    public func readAloud(
+        snippet: SnippetModel,
+        privacyRoute: PrivacyRoute = .localNetworkOnly,
+        preferredProviderID: String? = SynthesisProviderRegistry.ProviderID.localNeuralTTS
+    ) -> Task<Void, Never> {
+        cancelActiveSynthesis()
+        let coordinator = synthesisCoordinator
+        let task = Task { [weak self] in
+            do {
+                try await coordinator.speak(
+                    snippet: snippet,
+                    privacyRoute: privacyRoute,
+                    preferredProviderID: preferredProviderID
+                )
+            } catch is CancellationError {
+                return
+            } catch let failure as VoiceFailure {
+                guard !Task.isCancelled else { return }
+                let message = Self.message(for: failure)
+                await MainActor.run {
+                    VoiceHUDPanel.shared.updateState(.error(message: message))
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                let failure = VoiceFailure(
+                    stage: .synthesis,
+                    code: .endpointUnreachable,
+                    providerID: preferredProviderID,
+                    retryClass: .afterUserAction,
+                    userAction: .configureEndpoint
+                )
+                let message = Self.message(for: failure)
+                await MainActor.run {
+                    VoiceHUDPanel.shared.updateState(.error(message: message))
+                }
+            }
+            if let self {
+                self.lock.withLock {
+                    self.synthesisTask = nil
+                }
+            }
+        }
+        lock.withLock {
+            synthesisTask = task
+        }
+        return task
+    }
+
+    /// Always refuses Touch ID secrets fail-closed and reports the refusal in `VoiceHUDPanel`.
+    @discardableResult
+    public func readAloud(secret: SecretModel) -> Task<Void, Never> {
+        cancelActiveSynthesis()
+        let coordinator = synthesisCoordinator
+        let task = Task { [weak self] in
+            do {
+                try await coordinator.speak(secret: secret)
+            } catch let failure as VoiceFailure {
+                let message = Self.message(for: failure)
+                await MainActor.run {
+                    VoiceHUDPanel.shared.updateState(.error(message: message))
+                }
+            } catch {}
+            if let self {
+                self.lock.withLock {
+                    self.synthesisTask = nil
+                }
+            }
+        }
+        lock.withLock {
+            synthesisTask = task
+        }
+        return task
     }
 
     // MARK: - Start

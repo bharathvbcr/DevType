@@ -157,19 +157,25 @@ public struct SynthesisProviderDescriptor: Hashable, Codable, Sendable {
     public let modelVersion: String
     public let privacyRoute: PrivacyRoute
     public let supportsProgressCallbacks: Bool
+    public let supportsVoiceCatalog: Bool
+    public let supportsStreaming: Bool
 
     public init(
         id: String,
         displayName: String,
         modelVersion: String,
         privacyRoute: PrivacyRoute,
-        supportsProgressCallbacks: Bool = true
+        supportsProgressCallbacks: Bool = true,
+        supportsVoiceCatalog: Bool = false,
+        supportsStreaming: Bool = false
     ) {
         self.id = id
         self.displayName = displayName
         self.modelVersion = modelVersion
         self.privacyRoute = privacyRoute
         self.supportsProgressCallbacks = supportsProgressCallbacks
+        self.supportsVoiceCatalog = supportsVoiceCatalog
+        self.supportsStreaming = supportsStreaming
     }
 }
 
