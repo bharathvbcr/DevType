@@ -32,11 +32,12 @@
     ]
   },
   "importers": {
-    "count": 11,
+    "count": 12,
     "formats": [
       { "id": "textExpander", "name": "TextExpander" },
       { "id": "espanso", "name": "Espanso" },
       { "id": "typinator", "name": "Typinator" },
+      { "id": "aText", "name": "aText" },
       { "id": "devTypePackage", "name": "DevType Package" },
       { "id": "devTypeArchive", "name": "DevType Archive" },
       { "id": "devTypeJSON", "name": "DevType JSON" },

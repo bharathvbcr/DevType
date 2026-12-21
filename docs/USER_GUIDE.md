@@ -283,6 +283,7 @@ Easily migrate your entire snippet library:
    - **TextExpander**: a settings bundle (`.textexpandersettings`) or backup (`.textexpanderbackup`) — DevType auto-detects common sync locations.
    - **Espanso**: a config folder, `match` directory, package, or any `.yml` match file.
    - **Typinator**: a `Sets` folder (`~/Library/Application Support/Typinator/Sets/`), `.tyset` set, or `.typinator` archive — DevType auto-detects local Typinator libraries, adapts Typinator macros, and preserves set hierarchy and app rules.
+   - **aText**: a local aText data folder or `.atext` backup — DevType auto-detects local aText folders, preserves group hierarchy, rich text (`.rtfd`), images, delimiter/case rules, and app scopes, adapts aText placeholders, and flags scripts for explicit approval.
    - **DevType Package**: a DevType library package (`.devtype` or `.devtype.zip`).
    - **DevType Archive**: a DevType library archive (`.devtypelib`).
    - **DevType JSON**: a native DevType library export (`.json`).

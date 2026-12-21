@@ -497,4 +497,50 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         }
         XCTAssertEqual(attachmentCount, 1)
     }
+
+    // MARK: - aText Dialect
+
+    func testATextDateClipboardCursorFillInAndUnsupportedVariables() {
+        let basic = DynamicPlaceholderAdapter.adapt(
+            "Paste {clip} ({clipboard:upper}) on {YYYY}-{MM}-{DD+7} at {HH}:{mm} {|}",
+            dialect: .aText
+        )
+        XCTAssertEqual(
+            basic.text,
+            "Paste {{clipboard}} ({{upper:{{clipboard}}}}) on {{date:year}}-{{date:MM}}-{{date:day:+7d}} at {{date:HH}}:{{date:mm}} {{cursor}}"
+        )
+        XCTAssertFalse(basic.hasUnadaptedDynamicPlaceholder)
+        XCTAssertFalse(basic.hasApproximatePlaceholder)
+        XCTAssertTrue(basic.nodes.allSatisfy { $0.confidence == .exact })
+
+        let fillIns = DynamicPlaceholderAdapter.adapt(
+            "Hi {field:Name=Alex}, env={fillin:Env|dev|*staging|prod}, pick={popup:A,*B}, input={input:Role}",
+            dialect: .aText
+        )
+        let expectedFillIns = "Hi \(FillInBuilder.fillText(name: "Name", defaultValue: "Alex")), "
+            + "env=\(FillInBuilder.fillPopup(name: "Env", options: ["dev", "staging", "prod"], defaultValue: "staging")), "
+            + "pick=\(FillInBuilder.fillPopup(name: "Choice", options: ["A", "B"], defaultValue: "B")), "
+            + "input=\(FillInBuilder.fillText(name: "Role", defaultValue: ""))"
+        XCTAssertEqual(fillIns.text, expectedFillIns)
+        XCTAssertFalse(fillIns.hasUnadaptedDynamicPlaceholder)
+
+        let unsupported = DynamicPlaceholderAdapter.adapt(
+            "Run {applescript:beep} press {key:Return} wait {delay:1} env {env:USER} keep {notAMacro}",
+            dialect: .aText
+        )
+        XCTAssertEqual(
+            unsupported.text,
+            "Run {applescript:beep} press {key:Return} wait {delay:1} env {env:USER} keep {notAMacro}"
+        )
+        XCTAssertTrue(unsupported.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(
+            unsupported.unsupportedNodes.map(\.rawToken),
+            ["{applescript:beep}", "{key:Return}", "{delay:1}", "{env:USER}"]
+        )
+
+        // aText-only `{|}` cursor sigil stays untouched in non-aText dialects.
+        let otherDialect = DynamicPlaceholderAdapter.adapt("Keep {|} and {field:Name}", dialect: .alfred)
+        XCTAssertEqual(otherDialect.text, "Keep {|} and {field:Name}")
+        XCTAssertTrue(otherDialect.nodes.isEmpty)
+    }
 }

@@ -91,6 +91,10 @@ final class MergeCapabilityMaskTests: XCTestCase {
             SnippetImporter.SourceKind.textExpander.mergeFieldCapabilities,
             [.imageAttachments, .rtfdAttachments]
         )
+        XCTAssertEqual(
+            SnippetImporter.SourceKind.aText.mergeFieldCapabilities,
+            [.imageAttachments, .rtfdAttachments]
+        )
         XCTAssertEqual(SnippetImporter.SourceKind.typinator.mergeFieldCapabilities, [])
         XCTAssertEqual(SnippetImporter.SourceKind.raycastJSON.mergeFieldCapabilities, [])
         XCTAssertEqual(SnippetImporter.SourceKind.csv.mergeFieldCapabilities, [])

@@ -100,6 +100,7 @@ public enum SnippetImporter {
         case textExpander = "TextExpander"
         case espanso = "Espanso"
         case typinator = "Typinator"
+        case aText = "aText"
         case devTypePackage = "DevType Package"
         case devTypeArchive = "DevType Archive"
         case devTypeJSON = "DevType JSON"
@@ -121,7 +122,7 @@ public enum SnippetImporter {
                 return [.regexTrigger, .parameterizedTrigger]
             case .espanso:
                 return [.regexTrigger, .parameterizedTrigger, .imageAttachments]
-            case .textExpander:
+            case .textExpander, .aText:
                 return [.imageAttachments, .rtfdAttachments]
             case .typinator, .raycastJSON, .csv, .alfred, .macOSTextReplacement, .batch:
                 return []
@@ -990,7 +991,7 @@ public enum SnippetImporter {
             switch self {
             case .pathNotFound(let p): return "Path not found: \(p)"
             case .unrecognizedSource(let p):
-                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType package (.devtype or .devtype.zip), a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings) or .textexpander group file, an Espanso folder or .yml file, a Typinator Sets folder or .tyset/.typinator file, a DevType or Raycast .json file, a .csv file, an Alfred snippets folder or .alfredsnippets archive, or a macOS Text Replacement .plist file."
+                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType package (.devtype or .devtype.zip), a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings) or .textexpander group file, an Espanso folder or .yml file, a Typinator Sets folder or .tyset/.typinator file, an aText data folder or .atext file, a DevType or Raycast .json file, a .csv file, an Alfred snippets folder or .alfredsnippets archive, or a macOS Text Replacement .plist file."
             case .noImportableSnippets(let p):
                 return "No importable snippets were found at: \(p)"
             case .resourceLimitExceeded(.fileCount):
@@ -1268,6 +1269,8 @@ public enum SnippetImporter {
         if let typinatorSetsURL = TypinatorImporter.detectSetsFolder(homeDirectory: homeDirectory) {
             sources.append(DetectedSource(kind: .typinator, url: typinatorSetsURL))
         }
+        sources.append(contentsOf: ATextImporter.detectDataFolders(homeDirectory: homeDirectory)
+            .map { DetectedSource(kind: .aText, url: $0) })
         if let alfredSnippetsURL = AlfredImporter.detectSnippetsFolder(homeDirectory: homeDirectory) {
             sources.append(DetectedSource(kind: .alfred, url: alfredSnippetsURL))
         }
@@ -1301,6 +1304,8 @@ public enum SnippetImporter {
                 return .espanso
             case "tyset", "typinator":
                 return .typinator
+            case "atext":
+                return .aText
             case "csv":
                 return .csv
             case "devtypelib":
@@ -1327,6 +1332,9 @@ public enum SnippetImporter {
         if ext == "tyset" || ext == "typinator" {
             return .typinator
         }
+        if ext == "atext" {
+            return .aText
+        }
         if ext == "alfredpreferences" {
             let snippetsURL = url.appendingPathComponent("snippets", isDirectory: true)
             if let values = try? snippetsURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
@@ -1348,6 +1356,7 @@ public enum SnippetImporter {
         ) else { return nil }
         var foundTextExpander = false
         var foundTypinator = false
+        var foundAText = false
         var foundEspanso = false
         var directJSONFiles: [URL] = []
         var subdirectories: [URL] = []
@@ -1360,6 +1369,9 @@ public enum SnippetImporter {
             }
             if childExtension == "tyset" || childExtension == "typinator" {
                 foundTypinator = true
+            }
+            if childExtension == "atext" {
+                foundAText = true
             }
             if childExtension == "yml" || childExtension == "yaml" {
                 foundEspanso = true
@@ -1376,6 +1388,7 @@ public enum SnippetImporter {
         }
         if foundTextExpander { return .textExpander }
         if foundTypinator { return .typinator }
+        if foundAText { return .aText }
         if foundEspanso { return .espanso }
 
         directJSONFiles.sort {
@@ -2328,6 +2341,41 @@ public enum SnippetImporter {
             }
             return (ImportResult(
                 kind: .typinator,
+                groups: result.groups,
+                snippetCount: result.snippetCount,
+                imageCount: result.imageCount,
+                sourcePath: result.sourcePath,
+                notes: notes,
+                diagnostics: result.diagnostics,
+                skippedOversized: result.skippedOversized,
+                appRuleProposals: result.appRuleProposals
+            ), result.stagedAttachments, result.stagedRichTextDocuments)
+
+        case .aText:
+            let result = try ATextImporter.importFrom(
+                url,
+                imageStore: imageStore,
+                richTextStore: richTextStore,
+                budget: budget,
+                stageAttachments: stageAttachments,
+                stageRichTextDocuments: stageAttachments
+            )
+            var notes: [ImportNote] = []
+            if result.imageCount > 0 {
+                notes.append(.imageMatchImported(result.imageCount))
+            }
+            if result.appScopedCount > 0 {
+                notes.append(.appScopePreserved(result.appScopedCount))
+            }
+            notes.append(contentsOf: warningNotes(from: result.diagnostics))
+            if result.disabledGroupCount > 0 {
+                notes.append(.disabledGroupPreserved(result.disabledGroupCount))
+            }
+            if result.wordBoundaryCount > 0 {
+                notes.append(.wordBoundaryPreserved(result.wordBoundaryCount))
+            }
+            return (ImportResult(
+                kind: .aText,
                 groups: result.groups,
                 snippetCount: result.snippetCount,
                 imageCount: result.imageCount,
