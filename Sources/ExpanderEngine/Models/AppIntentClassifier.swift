@@ -216,13 +216,13 @@ public enum AppIntentClassifier {
         "com.microsoft.teams",
         "com.hnc.discord",
         "ru.keepcoder.telegram",
-        "net.whatsapp.whatsapp",
         "com.facebook.archon",
         "us.zoom.xos"
     ]
 
     private static let personalChatBundleIDs: Set<String> = [
         "com.apple.mobilesms",
+        "net.whatsapp.whatsapp",
         "org.whispersystems.signal-desktop"
     ]
 

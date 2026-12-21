@@ -106,12 +106,12 @@ final class BrowserURLPolicyTests: XCTestCase {
         let bridge = BrowserURLBridge(
             queryExecutor: { _ in
                 appleEventCalls += 1
-                return .url("https://mail.google.com/mail/u/0/#inbox")
+                return .url("https://should-not-run.example.com")
             },
             permissionProbe: { _ in .authorized },
             axURLResolver: { _, _ in
                 axCalls += 1
-                return .url("https://fallback.example.com")
+                return .url("https://mail.google.com/mail/u/0/#inbox")
             }
         )
 
@@ -122,9 +122,11 @@ final class BrowserURLPolicyTests: XCTestCase {
             timeout: 0.2
         )
 
+        // Supported browsers resolve over Accessibility, so even a granted Automation
+        // permission sends no Apple Event.
         XCTAssertEqual(result, .url("https://mail.google.com/mail/u/0/#inbox"))
-        XCTAssertEqual(appleEventCalls, 1)
-        XCTAssertEqual(axCalls, 0)
+        XCTAssertEqual(appleEventCalls, 0)
+        XCTAssertEqual(axCalls, 1)
     }
 
     func testNonPromptingAIFallsBackToTier2AXWhenAutomationNotDeterminedOrDenied() {
