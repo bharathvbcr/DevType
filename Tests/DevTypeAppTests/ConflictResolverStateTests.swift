@@ -426,14 +426,28 @@ final class ConflictResolverStateTests: XCTestCase {
 
         XCTAssertEqual(
             ConflictInlineRenameValidator.validate(
-                rawTrigger: "  :ty2  ",
+                rawTrigger: "  :grat  ",
                 slot: .alias(raw: ":thanks"),
                 for: aliased,
                 in: groups,
                 detectionEnabled: true
             ),
-            .valid(":ty2")
+            .valid(":grat")
         )
+
+        // The immediate primary `:ty` fires before a longer sibling alias can ever be typed.
+        if case .conflict(let shadowed) = ConflictInlineRenameValidator.validate(
+            rawTrigger: ":ty2",
+            slot: .alias(raw: ":thanks"),
+            for: aliased,
+            in: groups,
+            detectionEnabled: true
+        ) {
+            XCTAssertEqual(shadowed.kind, .prefixShadow)
+            XCTAssertEqual(shadowed.blockedTriggers, [":ty2"])
+        } else {
+            XCTFail("Expected the primary trigger to shadow a longer alias")
+        }
 
         XCTAssertEqual(
             ConflictInlineRenameValidator.validate(
