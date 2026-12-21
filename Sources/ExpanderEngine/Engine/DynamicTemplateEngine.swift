@@ -222,8 +222,14 @@ public final class DynamicTemplateEngine {
         selectedText: String = "",
         environment: MacroEnvironment
     ) -> ExpansionResult {
-        let clipboard = clipboardText ?? (Self.templateNeedsClipboard(template)
-            ? NSPasteboard.general.string(forType: .string) ?? "" : "")
+        let clipboard: String
+        if let clipboardText {
+            clipboard = clipboardText
+        } else if Self.templateNeedsClipboard(template), let provider = environment.clipboardProvider {
+            clipboard = provider() ?? ""
+        } else {
+            clipboard = ""
+        }
         let document = render(
             MacroDocument(template),
             currentDate: currentDate,

@@ -288,6 +288,53 @@ public final class TextInjectionPipeline {
     /// Async inject on a dedicated queue. Calls `completion` with the terminal outcome only after
     /// clipboard restore settles (or immediately when no pasteboard path was used). Never blocks
     /// the event-tap run loop.
+    /// Result returned by a deferred macro render closure executed inside `injectOnMain` after
+    /// `BoardHoldOff.untilFree` completes.
+    public enum DeferredMacroRenderOutcome {
+        case ready(DeferredMacroPayload)
+        case refuse(reason: String, path: String)
+    }
+
+    /// Rendered payload produced by a deferred macro render closure after `BoardHoldOff.untilFree`.
+    public struct DeferredMacroPayload {
+        public let text: String
+        public let cursorOffset: Int?
+        public let literalRanges: [NSRange]
+        public let segments: [ExpansionSegment]?
+        public let trailingKeys: [String]
+        public let clipboardText: String
+        public let renderContext: MacroRenderContext?
+        public let plan: InjectionPlan?
+        public let replayKeptDelimiter: Bool
+
+        public init(
+            text: String,
+            cursorOffset: Int? = nil,
+            literalRanges: [NSRange] = [],
+            segments: [ExpansionSegment]? = nil,
+            trailingKeys: [String] = [],
+            clipboardText: String,
+            renderContext: MacroRenderContext? = nil,
+            plan: InjectionPlan? = nil,
+            replayKeptDelimiter: Bool = false
+        ) {
+            self.text = text
+            self.cursorOffset = cursorOffset
+            self.literalRanges = literalRanges
+            self.segments = segments
+            self.trailingKeys = trailingKeys
+            self.clipboardText = clipboardText
+            self.renderContext = renderContext
+            self.plan = plan
+            self.replayKeptDelimiter = replayKeptDelimiter
+        }
+    }
+
+    /// Remaining seconds until `PasteboardBroker`'s active paste lease expires, or `0` when free.
+    public func publicationGateRemaining() -> TimeInterval {
+        clipboard.publicationGateRemaining()
+    }
+
     ///
     /// §8.2: `swallowed` is the one description of the key the event tap ate on this inject's
     /// behalf; the four-parameter legacy list it replaced is gone.
@@ -327,6 +374,13 @@ public final class TextInjectionPipeline {
         /// Stage-latency recorder for a typed expansion (`EventTapEngine+Expansion`); `nil`
         /// for every other caller.
         trace: ExpansionTraceRecorder? = nil,
+        /// Optional deferred macro render closure run on main inside `injectOnMain` after
+        /// `BoardHoldOff.untilFree` completes. Receives `""` when the hold-off was waived so
+        /// DevType never reads its own in-flight paste payload.
+        deferredMacroRender: ((_ clipboardText: String) -> DeferredMacroRenderOutcome)? = nil,
+        /// Optional clipboard reader used when `deferredMacroRender` runs after a non-waived
+        /// `BoardHoldOff`; defaults to `environment.readClipboardString`.
+        deferredClipboardReader: (() -> String?)? = nil,
         completion: InjectionCompletion? = nil
     ) {
         enqueueInjection(
@@ -343,6 +397,8 @@ public final class TextInjectionPipeline {
             replacingSelection: replacingSelection,
             replayKeptDelimiter: replayKeptDelimiter,
             trace: trace,
+            deferredMacroRender: deferredMacroRender,
+            deferredClipboardReader: deferredClipboardReader,
             completion: completion
         )
     }
@@ -375,6 +431,8 @@ public final class TextInjectionPipeline {
         replacingSelection: SelectionReplacement? = nil,
         replayKeptDelimiter: Bool = false,
         trace: ExpansionTraceRecorder? = nil,
+        deferredMacroRender: ((_ clipboardText: String) -> DeferredMacroRenderOutcome)? = nil,
+        deferredClipboardReader: (() -> String?)? = nil,
         completion: InjectionCompletion? = nil
     ) {
         let operation = InjectCompletionGuard(shouldContinue: shouldContinue)
@@ -434,7 +492,9 @@ public final class TextInjectionPipeline {
                 operation: operation, inputRevision: revision, target: target, purpose: purpose,
                 replacing: replacingSelection, replacesSelection: replacingSelection != nil,
                 replayKeptDelimiter: replayKeptDelimiter,
-                trace: trace
+                trace: trace,
+                deferredMacroRender: deferredMacroRender,
+                deferredClipboardReader: deferredClipboardReader
             )
             DispatchQueue.main.async {
                 self.injectOnMain(request) { outcome in
@@ -1330,6 +1390,10 @@ public final class TextInjectionPipeline {
         var publicationGate: PasteboardBroker.PublicationGate = .wait
         /// Per-expansion stage latency trace and `os_signpost` recorder (nil for undo / direct calls).
         let trace: ExpansionTraceRecorder?
+        /// Deferred macro render closure evaluated in `injectOnMain` after `BoardHoldOff.untilFree`.
+        let deferredMacroRender: ((_ clipboardText: String) -> DeferredMacroRenderOutcome)?
+        /// Optional clipboard reader used when `deferredMacroRender` runs on a free board.
+        let deferredClipboardReader: (() -> String?)?
 
         /// The request after its selection was confirmed. `target` is recaptured when the guard
         /// had to re-select: the range moved on purpose, and a range-gated host would otherwise
@@ -1342,6 +1406,29 @@ public final class TextInjectionPipeline {
         /// field whose node was replaced while the confirm waited.
         func retargeted(to newTarget: PasteboardBroker.PasteTarget) -> InjectRequest {
             copy(target: newTarget, replacing: replacing)
+        }
+
+        /// Applies the resolved output of `deferredMacroRender` and clears the deferred closures
+        /// so re-entry (e.g. `selectionConfirmed`) never re-runs the render.
+        func withDeferredRender(_ payload: DeferredMacroPayload) -> InjectRequest {
+            InjectRequest(
+                snippet: snippet, erasePlan: erasePlan, clipboardOverride: payload.clipboardText,
+                plan: payload.plan ?? plan, swallowed: swallowed, preResolvedText: payload.text,
+                preResolvedCursorOffset: payload.cursorOffset,
+                preResolvedLiteralRanges: payload.literalRanges,
+                preResolvedSegments: payload.segments, trailingKeys: payload.trailingKeys,
+                snippetLookup: snippetLookup, fillValues: fillValues,
+                renderContext: payload.renderContext ?? renderContext,
+                caseShape: caseShape, captures: captures, secureClipboardPaste: secureClipboardPaste,
+                eraseCaretVouched: eraseCaretVouched, operation: operation,
+                inputRevision: inputRevision, target: target, purpose: purpose,
+                replacing: replacing, replacesSelection: replacesSelection,
+                replayKeptDelimiter: payload.replayKeptDelimiter,
+                publicationGate: publicationGate,
+                trace: trace,
+                deferredMacroRender: nil,
+                deferredClipboardReader: nil
+            )
         }
 
         private func copy(target newTarget: PasteboardBroker.PasteTarget, replacing newReplacing: SelectionReplacement?) -> InjectRequest {
@@ -1358,7 +1445,9 @@ public final class TextInjectionPipeline {
                 replacing: newReplacing, replacesSelection: replacesSelection,
                 replayKeptDelimiter: replayKeptDelimiter,
                 publicationGate: publicationGate,
-                trace: trace
+                trace: trace,
+                deferredMacroRender: deferredMacroRender,
+                deferredClipboardReader: deferredClipboardReader
             )
         }
     }
@@ -1460,14 +1549,48 @@ public final class TextInjectionPipeline {
     ///   because the element held before the settle may be the stale one;
     /// * **a confirmed replace that waited**, which resolves again before re-entering, because
     ///   the focus it was handed predates the wait (see `confirmReplacementSelection`).
+    private func resolveDeferredRenderIfNeeded(
+        _ request: InjectRequest,
+        waived: Bool,
+        completion: @escaping InjectionCompletion
+    ) -> InjectRequest? {
+        guard let render = request.deferredMacroRender else {
+            return request
+        }
+        let clipboardText: String
+        if waived {
+            clipboardText = ""
+        } else {
+            clipboardText = (request.deferredClipboardReader ?? environment.readClipboardString)() ?? ""
+        }
+        request.trace?.markClipboardReadCompleted()
+        let outcome = render(clipboardText)
+        request.trace?.markMacroRenderCompleted()
+        switch outcome {
+        case .ready(let payload):
+            return request.withDeferredRender(payload)
+        case .refuse(let reason, let path):
+            refuseInject(reason, path: path, swallowed: request.swallowed, completion: completion)
+            return nil
+        }
+    }
+
     private func injectOnMain(_ request: InjectRequest, completion: @escaping InjectionCompletion) {
         // Something is about to be erased, and a previous expansion's payload may still be waiting
         // to be read: the paste's own gate would hold *this* one after the erase, past the point
         // the held type-ahead gives up. Wait first, while the field is untouched — every gate
         // below (focus, entry, precondition) then runs after the wait. See `BoardHoldOff`.
         guard !request.erasePlan.isEmpty, !request.secureClipboardPaste else {
+            let boardBusy = clipboard.publicationGateRemaining() > 0
+            guard let resolvedRequest = resolveDeferredRenderIfNeeded(
+                request,
+                waived: boardBusy,
+                completion: completion
+            ) else {
+                return
+            }
             focusQuery { focus in
-                self.injectWithFocus(request, focus: focus, completion: completion)
+                self.injectWithFocus(resolvedRequest, focus: focus, completion: completion)
             }
             return
         }
@@ -1487,8 +1610,15 @@ public final class TextInjectionPipeline {
                         "[Inject] previous payload still unread after the pre-erase budget — publishing over it"
                     )
                 }
+                guard let resolvedRequest = self.resolveDeferredRenderIfNeeded(
+                    request,
+                    waived: waived,
+                    completion: completion
+                ) else {
+                    return
+                }
                 self.focusQuery { focus in
-                    self.injectWithFocus(request, focus: focus, completion: completion)
+                    self.injectWithFocus(resolvedRequest, focus: focus, completion: completion)
                 }
             },
             abandon: {

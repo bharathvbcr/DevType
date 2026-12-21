@@ -54,6 +54,7 @@ extension TextInjectionPipeline {
         }
         var inlineKeyFocusSettleDelay: () -> TimeInterval = { InjectTiming.effectiveInlineKeyFocusSettle }
         var inlineKeyPostDelay: () -> TimeInterval = { InjectTiming.inlineKeyPostDelay }
+        var readClipboardString: () -> String? = { GuardedClipboardReader.readString() }
 
         func evaluateExpandGate(
             canUseAX: Bool, canPostEvents: Bool, focus: AXContextChecker.FocusQueryResult

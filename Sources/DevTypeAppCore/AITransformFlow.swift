@@ -262,7 +262,7 @@ enum AITransformFlow {
         replacing: SelectionReplacement?,
         modelAvailable: Bool? = nil,
         nestedSnippetLookup: @escaping (String) -> String?,
-        clipboardText: @autoclosure () -> String? = NSPasteboard.general.string(forType: .string),
+        clipboardText: @autoclosure () -> String? = GuardedClipboardReader.readString(),
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
         onSnippetUsed: ((UUID) -> Void)? = nil,

@@ -601,6 +601,9 @@ public struct MacroEnvironment {
     /// never typed into the user's document as its own source text. True only for
     /// `MacroRenderer.preview`, which shows the macro's source as a placeholder.
     public var rendersScriptPlaceholders: Bool = false
+    /// Optional explicit clipboard provider used when `clipboardText` is omitted by a caller.
+    /// Nil by default so template rendering never reads `NSPasteboard.general` implicitly.
+    public var clipboardProvider: (() -> String?)?
 
     public init(
         locale: Locale = .current,
@@ -610,7 +613,8 @@ public struct MacroEnvironment {
         memoSalt: String = UUID().uuidString,
         peekCounters: Bool = false,
         regexCaptures: [String: String] = [:],
-        scriptResolver: ((ScriptMacroKind, String) -> Result<String, ScriptExecutionFailure>)? = nil
+        scriptResolver: ((ScriptMacroKind, String) -> Result<String, ScriptExecutionFailure>)? = nil,
+        clipboardProvider: (() -> String?)? = nil
     ) {
         self.locale = locale
         self.timeZone = timeZone
@@ -620,6 +624,7 @@ public struct MacroEnvironment {
         self.peekCounters = peekCounters
         self.regexCaptures = regexCaptures
         self.scriptResolver = scriptResolver
+        self.clipboardProvider = clipboardProvider
     }
 
     public static var `default`: MacroEnvironment { MacroEnvironment() }

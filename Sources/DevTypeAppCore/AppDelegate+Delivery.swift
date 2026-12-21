@@ -120,7 +120,7 @@ extension AppDelegate {
             return
         }
         // Inline search: erase 0, no quiescence (palette typing would always abort).
-        let clipboard = NSPasteboard.general.string(forType: .string)
+        let clipboard = GuardedClipboardReader.readString()
         let lookup = nestedSnippetLookup()
         // A secret is fetched at the moment of use and injected verbatim. Never through
         // `MacroRenderer`: a password containing `{{` or `%` is not a template, and expanding
@@ -265,7 +265,7 @@ extension AppDelegate {
         case .read:
             searchSelectionReader { [weak self] outcome in
                 guard let self, self.searchSelectionGeneration == generation else { return }
-                let clipboard = NSPasteboard.general.string(forType: .string)
+                let clipboard = GuardedClipboardReader.readString()
                 self.finishSearchExpansion(
                     snippet: snippet,
                     sourceApp: sourceApp,
@@ -277,7 +277,7 @@ extension AppDelegate {
             }
 
         case .fail:
-            let clipboard = NSPasteboard.general.string(forType: .string)
+            let clipboard = GuardedClipboardReader.readString()
             finishSearchExpansion(
                 snippet: snippet,
                 sourceApp: sourceApp,

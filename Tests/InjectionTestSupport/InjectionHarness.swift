@@ -438,6 +438,9 @@ final class InjectionHarness {
         environment.shellLikeContext = { focus in
             (box.harness?.shellLike ?? false) || (box.harness?.shellLikeContext(focus) ?? false)
         }
+        environment.readClipboardString = {
+            box.harness.flatMap { GuardedClipboardReader.readString(from: $0.board) }
+        }
         environment.expandGate = { canUseAX, _, focus in
             let allowed = canUseAX && box.harness?.trusted == true
             let reason = allowed ? "ok" : "AXIsProcessTrusted false — expand blocked (fail-closed)"
