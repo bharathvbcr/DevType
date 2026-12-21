@@ -1006,6 +1006,7 @@
 "manager.bulk.findReplace.replacePlaceholder" = "例: newcorp.com";
 "manager.bulk.findReplace.caseSensitive" = "大文字と小文字を区別";
 "manager.bulk.findReplace.useRegex" = "正規表現";
+"manager.bulk.findReplace.showUnchanged" = "一致なしを表示";
 "manager.bulk.findReplace.invalidRegex" = "無効な正規表現";
 "manager.bulk.findReplace.previewSummary" = "ライブプレビュー（%1$d件のスニペット、%2$d件の置換）";
 "manager.bulk.findReplace.previewSummary.withSkipped" = "ライブプレビュー（%1$d件のスニペット、%2$d件の置換、%3$d件スキップ）";

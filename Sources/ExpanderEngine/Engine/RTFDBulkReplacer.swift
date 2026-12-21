@@ -40,11 +40,21 @@ public enum RTFDBulkReplacer {
         public let text: String
         public let matchCount: Int
         public let changed: Bool
+        public let firstChangeBeforeRange: NSRange?
+        public let firstChangeAfterRange: NSRange?
 
-        public init(text: String, matchCount: Int, changed: Bool) {
+        public init(
+            text: String,
+            matchCount: Int,
+            changed: Bool,
+            firstChangeBeforeRange: NSRange? = nil,
+            firstChangeAfterRange: NSRange? = nil
+        ) {
             self.text = text
             self.matchCount = matchCount
             self.changed = changed
+            self.firstChangeBeforeRange = firstChangeBeforeRange
+            self.firstChangeAfterRange = firstChangeAfterRange
         }
     }
 
@@ -53,17 +63,23 @@ public enum RTFDBulkReplacer {
         public let matchCount: Int
         public let changed: Bool
         public let plainTextFallback: String
+        public let firstChangeBeforeRange: NSRange?
+        public let firstChangeAfterRange: NSRange?
 
         public init(
             attributedString: NSAttributedString,
             matchCount: Int,
             changed: Bool,
-            plainTextFallback: String
+            plainTextFallback: String,
+            firstChangeBeforeRange: NSRange? = nil,
+            firstChangeAfterRange: NSRange? = nil
         ) {
             self.attributedString = attributedString
             self.matchCount = matchCount
             self.changed = changed
             self.plainTextFallback = plainTextFallback
+            self.firstChangeBeforeRange = firstChangeBeforeRange
+            self.firstChangeAfterRange = firstChangeAfterRange
         }
     }
 
@@ -110,10 +126,25 @@ public enum RTFDBulkReplacer {
             mutable.replaceCharacters(in: match.range, with: match.replacement)
         }
         let updated = mutable as String
+        let didChange = anyDiffers && updated != text
+        let firstChangeBeforeRange: NSRange?
+        let firstChangeAfterRange: NSRange?
+        if didChange, let firstChanged = matches.first(where: \.differsFromOriginal) {
+            firstChangeBeforeRange = firstChanged.range
+            firstChangeAfterRange = NSRange(
+                location: firstChanged.range.location,
+                length: (firstChanged.replacement as NSString).length
+            )
+        } else {
+            firstChangeBeforeRange = nil
+            firstChangeAfterRange = nil
+        }
         return PlainTextResult(
             text: updated,
             matchCount: matches.count,
-            changed: anyDiffers && updated != text
+            changed: didChange,
+            firstChangeBeforeRange: firstChangeBeforeRange,
+            firstChangeAfterRange: firstChangeAfterRange
         )
     }
 
@@ -189,11 +220,28 @@ public enum RTFDBulkReplacer {
 
         let updated = NSAttributedString(attributedString: mutable)
         let fallback = RTFDRichTextCompiler.plainTextFallback(from: updated)
+        let firstChangeBeforeRange: NSRange?
+        let firstChangeAfterRange: NSRange?
+        if anyDiffers, let firstChanged = matches.first(where: \.differsFromOriginal) {
+            let strippedPrefixCount = countAttachmentCharacters(before: firstChanged.range.location, in: nsString)
+            let fallbackLocation = max(0, firstChanged.range.location - strippedPrefixCount)
+            firstChangeBeforeRange = NSRange(location: fallbackLocation, length: firstChanged.range.length)
+            let strippedReplacement = firstChanged.replacement.replacingOccurrences(of: "\u{FFFC}", with: "")
+            firstChangeAfterRange = NSRange(
+                location: fallbackLocation,
+                length: (strippedReplacement as NSString).length
+            )
+        } else {
+            firstChangeBeforeRange = nil
+            firstChangeAfterRange = nil
+        }
         return AttributedResult(
             attributedString: updated,
             matchCount: matches.count,
             changed: anyDiffers,
-            plainTextFallback: fallback
+            plainTextFallback: fallback,
+            firstChangeBeforeRange: firstChangeBeforeRange,
+            firstChangeAfterRange: firstChangeAfterRange
         )
     }
 
@@ -289,6 +337,15 @@ public enum RTFDBulkReplacer {
             searchLocation = found.location + found.length
         }
         return resolved
+    }
+
+    private static func countAttachmentCharacters(before utf16Location: Int, in string: NSString) -> Int {
+        let limit = min(max(utf16Location, 0), string.length)
+        var count = 0
+        for index in 0..<limit where string.character(at: index) == NSTextAttachment.character {
+            count += 1
+        }
+        return count
     }
 
     private static func safeInsertionAttributes(

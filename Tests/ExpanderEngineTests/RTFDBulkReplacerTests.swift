@@ -224,9 +224,66 @@ final class RTFDBulkReplacerTests: XCTestCase {
         let result = try RTFDBulkReplacer.replace(in: doc, query: query)
         XCTAssertFalse(result.changed)
         XCTAssertEqual(result.matchCount, 1)
+        XCTAssertNil(result.firstChangeBeforeRange)
+        XCTAssertNil(result.firstChangeAfterRange)
 
         let plainResult = try RTFDBulkReplacer.replace(in: "Keep oldcorp.com as is", query: query)
         XCTAssertFalse(plainResult.changed)
         XCTAssertEqual(plainResult.matchCount, 1)
+        XCTAssertNil(plainResult.firstChangeBeforeRange)
+        XCTAssertNil(plainResult.firstChangeAfterRange)
+    }
+
+    func testPlainTextResultExposesFirstChangedMatchRangesIncludingDeletions() throws {
+        // First match is a no-op ("newcorp"), second match changes ("NEWCORP" -> "newcorp").
+        let text = "Prefix newcorp then later NEWCORP suffix"
+        let caseInsensitiveQuery = RTFDBulkReplacer.Query(
+            find: "newcorp",
+            replace: "newcorp",
+            caseSensitive: false
+        )
+        let result = try RTFDBulkReplacer.replace(in: text, query: caseInsensitiveQuery)
+
+        XCTAssertTrue(result.changed)
+        XCTAssertEqual(result.matchCount, 2)
+        let beforeRange = try XCTUnwrap(result.firstChangeBeforeRange)
+        let afterRange = try XCTUnwrap(result.firstChangeAfterRange)
+        XCTAssertEqual((text as NSString).substring(with: beforeRange), "NEWCORP")
+        XCTAssertEqual((result.text as NSString).substring(with: afterRange), "newcorp")
+        XCTAssertEqual(beforeRange.location, ("Prefix newcorp then later " as NSString).length)
+        XCTAssertEqual(afterRange.location, beforeRange.location)
+
+        // Deletion produces a zero-length after range at the deletion point.
+        let deleteSource = "Keep this remove-me and keep that"
+        let deleteQuery = RTFDBulkReplacer.Query(find: "remove-me ", replace: "")
+        let deleteResult = try RTFDBulkReplacer.replace(in: deleteSource, query: deleteQuery)
+        XCTAssertTrue(deleteResult.changed)
+        let deleteBefore = try XCTUnwrap(deleteResult.firstChangeBeforeRange)
+        let deleteAfter = try XCTUnwrap(deleteResult.firstChangeAfterRange)
+        XCTAssertEqual((deleteSource as NSString).substring(with: deleteBefore), "remove-me ")
+        XCTAssertEqual(deleteAfter, NSRange(location: deleteBefore.location, length: 0))
+    }
+
+    func testAttributedResultExposesFallbackAlignedRangesWithPrecedingAttachments() throws {
+        let pngData = try makePNGData()
+        let doc = NSMutableAttributedString()
+        doc.append(NSAttributedString(string: "Header "))
+        doc.append(NSAttributedString(attachment: makeImageAttachment(pngData: pngData, filename: "first.png")))
+        doc.append(NSAttributedString(string: " middle "))
+        doc.append(NSAttributedString(attachment: makeImageAttachment(pngData: pngData, filename: "second.png")))
+        doc.append(NSAttributedString(string: " visit oldcorp.com soon"))
+
+        let beforeFallback = RTFDRichTextCompiler.plainTextFallback(from: doc)
+        let query = RTFDBulkReplacer.Query(find: "oldcorp.com", replace: "newcorp.io")
+        let result = try RTFDBulkReplacer.replace(in: doc, query: query)
+
+        XCTAssertTrue(result.changed)
+        XCTAssertEqual(result.matchCount, 1)
+        let beforeRange = try XCTUnwrap(result.firstChangeBeforeRange)
+        let afterRange = try XCTUnwrap(result.firstChangeAfterRange)
+
+        XCTAssertEqual((beforeFallback as NSString).substring(with: beforeRange), "oldcorp.com")
+        XCTAssertEqual((result.plainTextFallback as NSString).substring(with: afterRange), "newcorp.io")
+        XCTAssertEqual(beforeRange.location, afterRange.location)
     }
 }

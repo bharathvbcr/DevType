@@ -1047,6 +1047,7 @@
 "manager.bulk.findReplace.replacePlaceholder" = "e.g. newcorp.com";
 "manager.bulk.findReplace.caseSensitive" = "Match case";
 "manager.bulk.findReplace.useRegex" = "Regular expression";
+"manager.bulk.findReplace.showUnchanged" = "Show unchanged";
 "manager.bulk.findReplace.invalidRegex" = "Invalid regular expression";
 "manager.bulk.findReplace.previewSummary" = "Live preview (%1$d snippets, %2$d replacements)";
 "manager.bulk.findReplace.previewSummary.withSkipped" = "Live preview (%1$d snippets, %2$d replacements, %3$d skipped)";
