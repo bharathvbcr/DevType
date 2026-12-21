@@ -42,6 +42,7 @@ public actor SpeechSynthesisCoordinator {
         let rate: Float
         let pitchMultiplier: Float
         let volume: Float
+        let privacyRoute: PrivacyRoute
         var segmentUTF16Offset: Int
         var latestUTF16Location: Int
         var routeRecoveryAttempts: Int
@@ -49,6 +50,7 @@ public actor SpeechSynthesisCoordinator {
     }
 
     public let providerDescriptor: SynthesisProviderDescriptor
+    private let providerDescriptorOverride: SynthesisProviderDescriptor?
 
     private let backend: any SpeechSynthesizingBackend
     private let admissionGate: SpeechSynthesisAdmissionGate
@@ -97,13 +99,13 @@ public actor SpeechSynthesisCoordinator {
     private var onPlaybackFailure: (@Sendable (SpeechSynthesisFailure) -> Void)?
 
     public init(
-        backend: any SpeechSynthesizingBackend = AVSpeechSynthesizerBackend(),
+        backend: any SpeechSynthesizingBackend = ProviderRoutingSpeechSynthesisBackend(),
         admissionGate: SpeechSynthesisAdmissionGate = .live(),
         audioArbitrator: VoiceAudioArbitrator = .shared,
         speechRenderer: SnippetSpeechRenderer? = nil,
         snippetLookup: (@Sendable (String) -> String?)? = nil,
         diagnosticsRecorder: VoiceDiagnosticsRecorder = .shared,
-        providerDescriptor: SynthesisProviderDescriptor = OnDeviceVoiceFilter.providerDescriptor,
+        providerDescriptor: SynthesisProviderDescriptor? = nil,
         voiceResolutionPolicy: VoiceResolutionPolicy = .shared,
         isEnabledProvider: @escaping @Sendable () -> Bool = { VoicePreferences.isSpeechSynthesisEnabled },
         preferredLanguageProvider: @escaping @Sendable () -> String = { Locale.current.identifier },
@@ -118,7 +120,8 @@ public actor SpeechSynthesisCoordinator {
         self.speechRenderer = speechRenderer
         self.snippetLookup = snippetLookup
         self.diagnosticsRecorder = diagnosticsRecorder
-        self.providerDescriptor = providerDescriptor
+        self.providerDescriptorOverride = providerDescriptor
+        self.providerDescriptor = providerDescriptor ?? backend.activeProviderDescriptor
         self.voiceResolutionPolicy = voiceResolutionPolicy
         self.isEnabledProvider = isEnabledProvider
         self.preferredLanguageProvider = preferredLanguageProvider
@@ -228,10 +231,11 @@ public actor SpeechSynthesisCoordinator {
 
     /// Returns all permitted built-in Apple voices from the backend ranked by quality descending.
     public func availableVoices(privacyRoute: PrivacyRoute = .onDeviceOnly) -> [SynthesisVoiceCandidate] {
-        voiceResolutionPolicy.admittedVoices(
+        let activeDescriptor = providerDescriptorOverride ?? backend.activeProviderDescriptor
+        return voiceResolutionPolicy.admittedVoices(
             from: backend.availableVoices(),
             privacyRoute: privacyRoute,
-            descriptor: providerDescriptor
+            descriptor: activeDescriptor
         )
     }
 
@@ -395,32 +399,42 @@ public actor SpeechSynthesisCoordinator {
             throw SpeechSynthesisFailure.disabled
         }
 
-        guard privacyRoute.permits(providerDescriptor.privacyRoute) else {
+        let activeDescriptor = providerDescriptorOverride ?? backend.activeProviderDescriptor
+        guard privacyRoute.permits(activeDescriptor.privacyRoute) else {
             recordFailure(.privacyRouteDenied)
             failUtterance(utteranceID, failure: .privacyRouteDenied)
             throw SpeechSynthesisFailure.privacyRouteDenied
         }
 
-        let outcome: VoiceResolutionOutcome
-        switch voiceResolutionPolicy.resolveConfiguredVoice(
-            explicitVoiceIdentifier: voiceIdentifier,
-            localOverride: VoicePreferences.localSpeechVoiceOverride,
-            syncedVoiceIdentifier: VoicePreferences.speechSynthesisVoiceIdentifier,
-            text: text,
-            candidates: backend.availableVoices(),
-            preferredLanguage: preferredLanguageProvider(),
-            // A voice the caller names (a Preferences preview, an audition) is the voice the user
-            // asked to hear; only the persisted default may be swapped for the text's language.
-            autoDetectLanguage: voiceIdentifier == nil && autoDetectLanguageProvider(),
-            privacyRoute: privacyRoute,
-            descriptor: providerDescriptor
-        ) {
-        case .success(let resolution):
-            outcome = resolution.outcome
-        case .failure(let failure):
-            recordFailure(failure)
-            failUtterance(utteranceID, failure: failure)
-            throw failure
+        let resolvedVoiceIdentifier: String
+        let resolvedVoiceName: String
+        if backend.requiresAppleVoiceResolution {
+            let outcome: VoiceResolutionOutcome
+            switch voiceResolutionPolicy.resolveConfiguredVoice(
+                explicitVoiceIdentifier: voiceIdentifier,
+                localOverride: VoicePreferences.localSpeechVoiceOverride,
+                syncedVoiceIdentifier: VoicePreferences.speechSynthesisVoiceIdentifier,
+                text: text,
+                candidates: backend.availableVoices(),
+                preferredLanguage: preferredLanguageProvider(),
+                // A voice the caller names (a Preferences preview, an audition) is the voice the user
+                // asked to hear; only the persisted default may be swapped for the text's language.
+                autoDetectLanguage: voiceIdentifier == nil && autoDetectLanguageProvider(),
+                privacyRoute: privacyRoute,
+                descriptor: activeDescriptor
+            ) {
+            case .success(let resolution):
+                outcome = resolution.outcome
+            case .failure(let failure):
+                recordFailure(failure)
+                failUtterance(utteranceID, failure: failure)
+                throw failure
+            }
+            resolvedVoiceIdentifier = outcome.voice.identifier
+            resolvedVoiceName = outcome.voice.name
+        } else {
+            resolvedVoiceIdentifier = voiceIdentifier ?? ""
+            resolvedVoiceName = backend.activeVoiceDisplayName(explicitVoiceIdentifier: voiceIdentifier)
         }
 
         pendingLeaseTask?.cancel()
@@ -440,8 +454,6 @@ public actor SpeechSynthesisCoordinator {
         // cleared: the identifier is a synced preference, and clearing it here would write the
         // empty value to every Mac at the next snapshot. The fallback applies to this utterance.
 
-        let resolvedVoice = outcome.voice
-
         // Advance generation and claim utterance ownership BEFORE stopping the backend or
         // awaiting output-lease release so any async `didCancel` from the superseded utterance
         // fails the generation check and never emits a spurious `.idle`.
@@ -452,7 +464,7 @@ public actor SpeechSynthesisCoordinator {
         let activeGen = advanceGeneration()
         let totalUTF16Length = text.utf16.count
         activeTotalUTF16Length = totalUTF16Length
-        activeVoiceName = resolvedVoice.name
+        activeVoiceName = resolvedVoiceName
         activeUtterance = nil
 
         if state.isActive {
@@ -568,10 +580,11 @@ public actor SpeechSynthesisCoordinator {
         activeOutputLease = lease
         activeUtterance = ActiveUtterance(
             fullText: text,
-            voiceIdentifier: resolvedVoice.identifier,
+            voiceIdentifier: resolvedVoiceIdentifier,
             rate: effectiveRate,
             pitchMultiplier: effectivePitch,
             volume: effectiveVolume,
+            privacyRoute: privacyRoute,
             segmentUTF16Offset: 0,
             latestUTF16Location: 0,
             routeRecoveryAttempts: 0,
@@ -580,10 +593,11 @@ public actor SpeechSynthesisCoordinator {
 
         let started = backend.speak(
             text: text,
-            voiceIdentifier: resolvedVoice.identifier,
+            voiceIdentifier: resolvedVoiceIdentifier,
             rate: effectiveRate,
             pitchMultiplier: effectivePitch,
             volume: effectiveVolume,
+            privacyRoute: privacyRoute,
             generation: activeGen
         )
         guard started else {
@@ -714,6 +728,7 @@ public actor SpeechSynthesisCoordinator {
                     rate: utterance.rate,
                     pitchMultiplier: utterance.pitchMultiplier,
                     volume: utterance.volume,
+                    privacyRoute: utterance.privacyRoute,
                     generation: activeGen
                 )
                 guard started else {
@@ -893,6 +908,22 @@ public actor SpeechSynthesisCoordinator {
             activeOutputLease = nil
             finishActiveUtterance(with: .finished)
             clearVolatileState()
+            transition(to: .idle)
+            if let leaseToRelease {
+                await audioArbitrator.releaseOutputLease(leaseToRelease)
+            }
+
+        case .didFail(let failure):
+            guard state.generation == eventGeneration else { return }
+            cancelTransitionWatchdog()
+            pendingControlIntent = nil
+            let leaseToRelease = activeOutputLease
+            activeOutputLease = nil
+            advanceGeneration()
+            finishActiveUtterance(with: .failed(failure))
+            clearVolatileState()
+            onPlaybackFailure?(failure)
+            recordFailure(failure)
             transition(to: .idle)
             if let leaseToRelease {
                 await audioArbitrator.releaseOutputLease(leaseToRelease)
@@ -1136,6 +1167,7 @@ public actor SpeechSynthesisCoordinator {
             rate: utterance.rate,
             pitchMultiplier: utterance.pitchMultiplier,
             volume: utterance.volume,
+            privacyRoute: utterance.privacyRoute,
             generation: recoveryGen
         )
         guard started else {

@@ -1,3 +1,5 @@
+import AppKit
+import CoreAudio
 import Foundation
 import XCTest
 import ExpanderEngine
@@ -72,7 +74,11 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
                 )
             }
             for key in [
+                "prefs.voice.speech.provider",
+                "prefs.voice.speech.provider.appleSpeech",
+                "prefs.voice.speech.provider.localNeuralTTS",
                 "prefs.voice.localTTS.card",
+                "prefs.voice.localTTS.useForReadAloud",
                 "prefs.voice.localTTS.hint",
                 "prefs.voice.localTTS.endpointLabel",
                 "prefs.voice.localTTS.modelLabel",
@@ -80,7 +86,8 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
                 "prefs.voice.localTTS.checkReadiness",
                 "prefs.voice.localTTS.endpointInvalid.title",
                 "prefs.voice.localTTS.endpointInvalid.message",
-                "prefs.voice.localTTS.privacyNote"
+                "prefs.voice.localTTS.privacyNote",
+                "voice.error.localTTSUnavailable"
             ] {
                 XCTAssertNotNil(table[key], "Missing key \(key) in \(language.rawValue)")
             }
@@ -88,6 +95,7 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
     }
 
     func testStartingDictationImmediatelyCancelsInFlightSynthesis() async {
+        VoicePreferences.speechSynthesisProvider = .localNeuralTTS
         let cancelled = expectation(description: "In-flight synthesis cancelled when dictation started")
         let synthStarted = expectation(description: "Synthesis started")
 
@@ -96,31 +104,138 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
             onCancel: { cancelled.fulfill() }
         )
         let registry = SynthesisProviderRegistry(providers: [slowSynthesizer])
-        let synthesisCoordinator = VoiceSynthesisCoordinator(
+        let localBackend = LocalNeuralTTSSynthesisBackend(
             registry: registry,
             player: NoOpSynthesisPlayer(),
-            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false })
+            voiceProvider: { "af_heart" },
+            modelProvider: { "kokoro" }
+        )
+        let router = ProviderRoutingSpeechSynthesisBackend(
+            localNeuralBackend: localBackend
+        )
+        let arbitrator = makeLocalTTSTestingArbitrator()
+        let synthesisCoordinator = SpeechSynthesisCoordinator(
+            backend: router,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            isEnabledProvider: { true }
+        )
+        let speechController = VoiceSpeechController(
+            coordinator: synthesisCoordinator,
+            hudProvider: { nil },
+            isEnabledProvider: { true },
+            privacyRouteProvider: { .localNetworkOnly }
+        )
+        let dictationController = VoiceDictationController(
+            audioArbitrator: arbitrator,
+            speechHandoff: {
+                await speechController.stopForDictationHandoff()
+            }
         )
 
-        let controller = VoiceDictationController(
-            synthesisCoordinator: synthesisCoordinator,
-            skipsHardwareDictationStartForTesting: true
-        )
-        let readTask = controller.readAloud(
-            text: "Read this snippet aloud",
-            privacyRoute: .localNetworkOnly,
-            preferredProviderID: slowSynthesizer.descriptor.id
-        )
-
+        let readTask = speechController.speak("Read this snippet aloud")
+        await readTask.value
         await fulfillment(of: [synthStarted], timeout: 2.0)
 
         // Starting dictation immediately cancels in-flight synthesis before recording.
-        controller.toggleDictation(sourceApp: nil)
+        await dictationController.performSpeechHandoff()
 
         await fulfillment(of: [cancelled], timeout: 2.0)
-        await readTask.value
-        controller.cancelDictation()
+        let finalState = await synthesisCoordinator.currentState
+        XCTAssertEqual(finalState, .idle)
     }
+
+    @MainActor
+    func testVoicePreferencesProviderSelectorPersistsAndSyncsBothControls() {
+        VoicePreferences.resetAllForTesting()
+        let vc = VoicePreferencesViewController()
+        vc.loadView()
+        vc.reload()
+
+        XCTAssertEqual(VoicePreferences.speechSynthesisProvider, .appleSpeech)
+        XCTAssertEqual(vc.voiceSpeechProviderControl.selectedSegment, 0)
+        XCTAssertEqual(vc.localTTSUseProviderSwitch.state, .off)
+
+        vc.voiceSpeechProviderControl.selectedSegment = 1
+        vc.voiceSpeechProviderControlChanged(vc.voiceSpeechProviderControl)
+        XCTAssertEqual(VoicePreferences.speechSynthesisProvider, .localNeuralTTS)
+        XCTAssertEqual(vc.localTTSUseProviderSwitch.state, .on)
+
+        vc.localTTSUseProviderSwitch.state = .off
+        vc.localTTSUseProviderSwitchChanged(vc.localTTSUseProviderSwitch)
+        XCTAssertEqual(VoicePreferences.speechSynthesisProvider, .appleSpeech)
+        XCTAssertEqual(vc.voiceSpeechProviderControl.selectedSegment, 0)
+    }
+
+    @MainActor
+    func testStopForTerminationCancelsInFlightLocalNeuralTTS() async {
+        VoicePreferences.speechSynthesisProvider = .localNeuralTTS
+        let cancelled = expectation(description: "In-flight synthesis cancelled on termination")
+        let synthStarted = expectation(description: "Synthesis started")
+
+        let slowSynthesizer = HangingSynthesizer(
+            onStart: { synthStarted.fulfill() },
+            onCancel: { cancelled.fulfill() }
+        )
+        let localBackend = LocalNeuralTTSSynthesisBackend(
+            registry: SynthesisProviderRegistry(providers: [slowSynthesizer]),
+            player: NoOpSynthesisPlayer(),
+            voiceProvider: { "af_heart" },
+            modelProvider: { "kokoro" }
+        )
+        let synthesisCoordinator = SpeechSynthesisCoordinator(
+            backend: ProviderRoutingSpeechSynthesisBackend(localNeuralBackend: localBackend),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeLocalTTSTestingArbitrator(),
+            isEnabledProvider: { true }
+        )
+        let speechController = VoiceSpeechController(
+            coordinator: synthesisCoordinator,
+            hudProvider: { nil },
+            isEnabledProvider: { true },
+            privacyRouteProvider: { .localNetworkOnly }
+        )
+
+        let readTask = speechController.speak("Terminate while fetching")
+        await readTask.value
+        await fulfillment(of: [synthStarted], timeout: 2.0)
+
+        let completed = speechController.stopForTermination(timeout: 2.0)
+        XCTAssertTrue(completed)
+        await fulfillment(of: [cancelled], timeout: 2.0)
+    }
+}
+
+private final class LocalTTSTestingOutputInspector: OutputDeviceInspecting, @unchecked Sendable {
+    func defaultOutputDevice() -> AudioObjectID? { 10 }
+    func transportType(of device: AudioObjectID) -> UInt32? {
+        _ = device
+        return kAudioDeviceTransportTypeBuiltIn
+    }
+    func currentOutputRoute() -> AudioDeviceRoute {
+        AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+    }
+    func startObservingDefaultOutputChanges(_ onChange: @escaping @Sendable (AudioDeviceRoute) -> Void) {
+        _ = onChange
+    }
+    func stopObservingDefaultOutputChanges() {}
+}
+
+private struct LocalTTSTestingCuePlayer: VoiceSoundCuePlaying {
+    func play(_ cue: VoiceSoundCue) async {
+        _ = cue
+    }
+}
+
+private func makeLocalTTSTestingArbitrator() -> VoiceAudioArbitrator {
+    VoiceAudioArbitrator(
+        outputInspector: LocalTTSTestingOutputInspector(),
+        readInputRoute: {
+            AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+        },
+        soundPlayer: LocalTTSTestingCuePlayer(),
+        startCueSettlingNanoseconds: 0
+    )
 }
 
 private final class HangingSynthesizer: SpeechSynthesizer, @unchecked Sendable {

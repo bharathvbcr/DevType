@@ -162,7 +162,7 @@ public actor VoiceSessionCoordinator {
         startStatePreparation = nil
         captureCleanupPreparation = nil
         cancelActiveSynthesisHandler = {
-            await VoiceSynthesisCoordinator.shared.cancelActiveSynthesis()
+            await SpeechSynthesisCoordinator.shared.stop()
         }
     }
 
@@ -181,7 +181,7 @@ public actor VoiceSessionCoordinator {
         startStatePreparation: (@Sendable (SessionGeneration) async -> Void)? = nil,
         captureCleanupPreparation: (@Sendable () async -> Void)? = nil,
         cancelActiveSynthesisHandler: @escaping @Sendable () async -> Void = {
-            await VoiceSynthesisCoordinator.shared.cancelActiveSynthesis()
+            await SpeechSynthesisCoordinator.shared.stop()
         }
     ) {
         self.capture = capture

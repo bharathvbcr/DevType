@@ -489,6 +489,9 @@
 "prefs.voice.speech.status.disabled" = "Disabled";
 "prefs.voice.speech.disabledNotice" = "Read Aloud is turned off. Enable it above to configure voice and speaking cadence.";
 "prefs.voice.speech.hint" = "Configure the local macOS voice and speaking cadence for on-device speech output. Nothing is sent over the network.";
+"prefs.voice.speech.provider" = "Speech Provider";
+"prefs.voice.speech.provider.appleSpeech" = "Apple Speech";
+"prefs.voice.speech.provider.localNeuralTTS" = "Local Neural TTS";
 "prefs.voice.speech.voice" = "Voice";
 "prefs.voice.speech.voice.systemDefault" = "System Default";
 "prefs.voice.speech.voice.unavailableItem" = "%@ (Not Installed)";
@@ -712,6 +715,7 @@
 "prefs.ai.localHTTP.invalidEndpoint" = "Endpoint must be a valid loopback URL (localhost, 127.0.0.1, or ::1).";
 /* Local Neural TTS */
 "prefs.voice.localTTS.card" = "Local Neural Speech (TTS)";
+"prefs.voice.localTTS.useForReadAloud" = "Use for Read Aloud";
 "prefs.voice.localTTS.hint" = "Connect a local loopback neural TTS server (such as Kokoro or Piper on 127.0.0.1) for offline Read Aloud without cloud calls.";
 "prefs.voice.localTTS.endpointLabel" = "Loopback Endpoint URL";
 "prefs.voice.localTTS.modelLabel" = "Model";

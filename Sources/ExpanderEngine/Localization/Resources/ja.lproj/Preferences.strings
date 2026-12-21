@@ -485,6 +485,9 @@
 "prefs.voice.speech.status.disabled" = "無効";
 "prefs.voice.speech.disabledNotice" = "読み上げはオフになっています。音声と読み上げ速度を設定するには上で有効にしてください。";
 "prefs.voice.speech.hint" = "オンデバイス音声出力に使用するローカル macOS 音声と話し方を設定します。ネットワークには何も送信されません。";
+"prefs.voice.speech.provider" = "音声プロバイダ";
+"prefs.voice.speech.provider.appleSpeech" = "Apple 音声";
+"prefs.voice.speech.provider.localNeuralTTS" = "ローカルニューラル TTS";
 "prefs.voice.speech.voice" = "音声";
 "prefs.voice.speech.voice.systemDefault" = "システムデフォルト";
 "prefs.voice.speech.voice.unavailableItem" = "%@（未インストール）";
@@ -708,6 +711,7 @@
 "prefs.ai.localHTTP.invalidEndpoint" = "有効なループバック URL (localhost、127.0.0.1、または ::1) を入力してください。";
 /* Local Neural TTS */
 "prefs.voice.localTTS.card" = "ローカルニューラル音声合成 (TTS)";
+"prefs.voice.localTTS.useForReadAloud" = "読み上げに使用";
 "prefs.voice.localTTS.hint" = "127.0.0.1 上のローカルループバック TTS サーバー（Kokoro や Piper など）に接続し、クラウド送信なしでオフライン読み上げを行います。";
 "prefs.voice.localTTS.endpointLabel" = "ループバックエンドポイント URL";
 "prefs.voice.localTTS.modelLabel" = "モデル";

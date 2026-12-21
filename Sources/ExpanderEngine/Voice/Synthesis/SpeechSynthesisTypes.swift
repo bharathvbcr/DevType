@@ -112,6 +112,7 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
     case noPermittedVoice
     case voiceNotPermitted
     case synthesizerUnavailable
+    case localTTSUnavailable
     case outputDeviceUnavailable
     case routeRecoveryExhausted
     case invalidState
@@ -139,6 +140,8 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
             return "voiceNotPermitted"
         case .synthesizerUnavailable:
             return "synthesizerUnavailable"
+        case .localTTSUnavailable:
+            return "localTTSUnavailable"
         case .outputDeviceUnavailable:
             return "outputDeviceUnavailable"
         case .routeRecoveryExhausted:
@@ -164,6 +167,8 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
             return .synthesisVoiceNotPermitted
         case .outputDeviceUnavailable, .routeRecoveryExhausted:
             return .deviceChangeInterrupted
+        case .localTTSUnavailable:
+            return .endpointUnreachable
         case .emptyText, .synthesizerUnavailable, .invalidState:
             return .synthesisFailed
         }
@@ -171,7 +176,8 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
 
     public var recoverability: VoiceTerminalDiagnostic.Recoverability {
         switch self {
-        case .disabled, .accessibilityUntrusted, .noPermittedVoice, .voiceNotPermitted, .outputDeviceUnavailable:
+        case .disabled, .accessibilityUntrusted, .noPermittedVoice, .voiceNotPermitted,
+             .localTTSUnavailable, .outputDeviceUnavailable:
             return .userActionRequired
         case .secretRefused, .secureInputActive, .exceedsByteLimit, .emptyText,
              .privacyRouteDenied, .synthesizerUnavailable, .routeRecoveryExhausted, .invalidState:
@@ -195,6 +201,8 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
             return "voice.error.synthesisVoiceNotPermitted"
         case .outputDeviceUnavailable, .routeRecoveryExhausted:
             return "voice.error.synthesisOutputInterrupted"
+        case .localTTSUnavailable:
+            return "voice.error.localTTSUnavailable"
         case .emptyText, .synthesizerUnavailable, .invalidState:
             return "voice.error.synthesisFailed"
         }
@@ -217,6 +225,7 @@ public enum SpeechSynthesisDelegateEvent: Equatable, Sendable {
     case didContinue
     case didFinish
     case didCancel
+    case didFail(SpeechSynthesisFailure)
 }
 
 /// Lifecycle state of a single logical speech playback handle.

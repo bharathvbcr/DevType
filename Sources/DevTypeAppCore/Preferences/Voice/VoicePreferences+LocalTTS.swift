@@ -21,6 +21,12 @@ extension VoicePreferencesViewController {
             wrapping: true
         )
 
+        let useForReadAloudRow = makeToggleRow(
+            title: loc.s("prefs.voice.localTTS.useForReadAloud"),
+            toggle: localTTSUseProviderSwitch,
+            action: #selector(localTTSUseProviderSwitchChanged(_:))
+        )
+
         let endpointLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.localTTS.endpointLabel"),
             font: DevTypeTheme.font(11.5, .medium),
@@ -96,6 +102,7 @@ extension VoicePreferencesViewController {
 
         stackInCard(card, views: [
             hint,
+            useForReadAloudRow,
             endpointLabel,
             endpointRow,
             modelRow,
@@ -192,6 +199,23 @@ extension VoicePreferencesViewController {
         localTTSProbeButton?.isEnabled = true
         localTTSReadinessDisplayState = .idle
         applyLocalTTSReadinessPresentation()
+    }
+
+    @objc func localTTSUseProviderSwitchChanged(_ sender: NSSwitch) {
+        clearSpeechPreviewError()
+        VoicePreferences.speechSynthesisProvider = sender.state == .on ? .localNeuralTTS : .appleSpeech
+        if let index = VoicePreferences.SpeechSynthesisProvider.allCases.firstIndex(
+            of: VoicePreferences.speechSynthesisProvider
+        ) {
+            voiceSpeechProviderControl.selectedSegment = index
+        }
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        restartSpeechPreviewIfActive(debounced: false)
+    }
+
+    func applyLocalTTSActiveProviderPresentation() {
+        let isLocalTTS = VoicePreferences.speechSynthesisProvider == .localNeuralTTS
+        localTTSUseProviderSwitch.state = isLocalTTS ? .on : .off
     }
 
     func applyLocalTTSReadinessPresentation() {
