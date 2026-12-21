@@ -494,7 +494,7 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertEqual(baseline.kinds.count, 24)
         XCTAssertNotNil(baseline.kinds[AITransformKind.custom.rawValue])
         XCTAssertEqual(baseline.pipelines?.count, 3)
-        XCTAssertEqual(baseline.latencyBenchmarks?.count, 5)
+        XCTAssertEqual(baseline.latencyBenchmarks?.count, StreamingLatencyMetricID.all.count)
 
         let provenance = try XCTUnwrap(baseline.provenance)
         XCTAssertFalse(provenance.gitSHA.isEmpty)
@@ -534,7 +534,9 @@ final class AIEvalCoreTests: XCTestCase {
             StreamingLatencyMetricID.singleShotColdTotal: 30_000,
             StreamingLatencyMetricID.singleShotPrewarmedTTFT: 15_000,
             StreamingLatencyMetricID.singleShotPrewarmedTotal: 30_000,
-            StreamingLatencyMetricID.multiLineProofreadTotal: 60_000
+            StreamingLatencyMetricID.multiLineProofreadTotal: 60_000,
+            StreamingLatencyMetricID.proactivePrewarmedTTFT: 1_200,
+            StreamingLatencyMetricID.speculativeKeystrokeCancelMs: 150
         ]
         for (metricID, ceiling) in expectedCeilings {
             XCTAssertEqual(baseline.latencyThreshold(for: metricID).ceilingMs, ceiling, metricID)
@@ -985,6 +987,14 @@ final class AIEvalCoreTests: XCTestCase {
         )
         XCTAssertEqual(coldTTFT.measuredMs, 185.0, accuracy: 1e-6)
         XCTAssertEqual(coldTotal.measuredMs, 640.0, accuracy: 1e-6)
+        let proactiveTTFT = try XCTUnwrap(
+            results.first { $0.id == StreamingLatencyMetricID.proactivePrewarmedTTFT }
+        )
+        let keystrokeCancel = try XCTUnwrap(
+            results.first { $0.id == StreamingLatencyMetricID.speculativeKeystrokeCancelMs }
+        )
+        XCTAssertTrue(proactiveTTFT.formatBenchResultLine().contains("\"id\":\"ai_proactive.prewarmed_ttft\""))
+        XCTAssertTrue(keystrokeCancel.formatBenchResultLine().contains("\"id\":\"ai_proactive.keystroke_cancel_ms\""))
 
         for metric in results {
             let line = metric.formatBenchResultLine()

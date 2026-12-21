@@ -78,6 +78,9 @@ extension EventTapEngine {
 
         installAXWindowObserver(for: processID)
         scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot)
+        if !sameApp {
+            dispatchFocusPrewarmOffMain(isMuted: muted)
+        }
     }
 
     /// Test seam for seeding cached frontmost context without live `NSWorkspace` / `AXObserver`.
@@ -188,6 +191,18 @@ extension EventTapEngine {
         let updated = _frontmostContext
         contextLock.unlock()
         scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot)
+        dispatchFocusPrewarmOffMain(isMuted: updated.isMuted)
+    }
+
+    func dispatchFocusPrewarmOffMain(isMuted: Bool) {
+        let isSecure = lock.withLock { _isSecureInputActive } || liveSecureInputProbe()
+        guard claimProactivePrewarmSlotIfEligible(isSecureInput: isSecure, isMuted: isMuted) else {
+            return
+        }
+        let prewarmHandler = proactivePrewarmHandler
+        Task.detached(priority: .utility) {
+            await prewarmHandler("focusChange")
+        }
     }
 
     private func handleAXWindowNotification(element: AXUIElement, notification: String) {

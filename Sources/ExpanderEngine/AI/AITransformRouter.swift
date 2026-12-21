@@ -16,6 +16,11 @@ public actor AITransformRouter: AITransformBackend {
     private let providerModeProvider: @Sendable () -> AIProviderMode
     private let endpointProvider: @Sendable () -> URL
     private let embeddedStorage: LocalModelStorageManager
+    private let nowProvider: @Sendable () -> Date
+    private let prewarmCooldown: TimeInterval
+    private let speculativePreemptionTimeout: TimeInterval
+    private let diagnosticsStore: AIDiagnosticsStore
+    private let laneCoordinator = TransformLaneCoordinator()
 
     /// Thread-safe cache of the most recent local endpoint availability probe so synchronous
     /// callers (`AITextTransformSupport.availability`) can observe live local readiness without
@@ -44,6 +49,14 @@ public actor AITransformRouter: AITransformBackend {
     /// the coalesced probe finishes asynchronously in the background.
     public static let defaultInteractiveProbeBudget: TimeInterval = 0.4
 
+    /// Minimum spacing between proactive `prewarm(promptPrefix:)` invocations so rapid keystrokes
+    /// do not rebuild `warmSession` repeatedly.
+    public static let defaultPrewarmCooldown: TimeInterval = 1.0
+
+    /// Upper bound on waiting for a discarded `.speculative` transform's `settled()` checkpoint
+    /// during preemption so a slow cancellation cannot stall an `.explicit` rewrite indefinitely.
+    public static let defaultSpeculativePreemptionTimeout: TimeInterval = 0.75
+
     public init() {
         #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
@@ -60,6 +73,10 @@ public actor AITransformRouter: AITransformBackend {
         self.providerModeProvider = { AIPreferences.providerMode }
         self.endpointProvider = { VoicePreferences.localLLMEndpoint }
         self.embeddedStorage = .shared
+        self.nowProvider = Date.init
+        self.prewarmCooldown = Self.defaultPrewarmCooldown
+        self.speculativePreemptionTimeout = Self.defaultSpeculativePreemptionTimeout
+        self.diagnosticsStore = .shared
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: Self.defaultUnavailableCacheTTL,
             now: Date.init
@@ -76,7 +93,10 @@ public actor AITransformRouter: AITransformBackend {
         isEnabledProvider: @escaping @Sendable () -> Bool = { AIPreferences.isEnabled },
         unavailableCacheTTL: TimeInterval = AITransformRouter.defaultUnavailableCacheTTL,
         nowProvider: @escaping @Sendable () -> Date = Date.init,
-        embeddedStorage: LocalModelStorageManager = .shared
+        embeddedStorage: LocalModelStorageManager = .shared,
+        prewarmCooldown: TimeInterval = AITransformRouter.defaultPrewarmCooldown,
+        speculativePreemptionTimeout: TimeInterval = AITransformRouter.defaultSpeculativePreemptionTimeout,
+        diagnosticsStore: AIDiagnosticsStore = .shared
     ) {
         self.appleBackend = appleBackend
         self.embeddedBackend = embeddedBackend
@@ -85,6 +105,10 @@ public actor AITransformRouter: AITransformBackend {
         self.providerModeProvider = providerModeProvider
         self.endpointProvider = endpointProvider
         self.embeddedStorage = embeddedStorage
+        self.nowProvider = nowProvider
+        self.prewarmCooldown = max(0, prewarmCooldown)
+        self.speculativePreemptionTimeout = max(0, speculativePreemptionTimeout)
+        self.diagnosticsStore = diagnosticsStore
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: unavailableCacheTTL,
             now: nowProvider
@@ -473,30 +497,142 @@ public actor AITransformRouter: AITransformBackend {
         return outcome
     }
 
+    /// Schedules a rate-limited proactive prewarm asynchronously on a `.utility` task when AI is
+    /// enabled and no `.explicit` transform is active. Safe to invoke from off-main hot paths
+    /// without blocking or performing synchronous actor hops.
+    public nonisolated func scheduleProactivePrewarm(
+        kind: AITransformKind = .proofread,
+        customInstructions: String? = nil,
+        trigger: String = "typingStart"
+    ) {
+        guard isEnabledProvider() else { return }
+        guard !laneCoordinator.hasActiveExplicit else { return }
+        guard laneCoordinator.canPrewarm(now: nowProvider(), cooldown: prewarmCooldown) else {
+            return
+        }
+        Task.detached(priority: .utility) {
+            await self.prewarm(
+                kind: kind,
+                customInstructions: customInstructions,
+                trigger: trigger
+            )
+        }
+    }
+
+    /// Cancels any active `.speculative` transform (for example on a new keystroke) and advances
+    /// the speculative revision token so queued/stale speculative work will not enter a backend.
+    ///
+    /// Returns the discarded handle (if any) so callers or benchmarks can await `settled()`.
+    @discardableResult
+    public nonisolated func cancelSpeculativeTransforms(
+        reason: String = "keystroke"
+    ) -> AITransformDiscardHandle? {
+        guard let previous = laneCoordinator.cancelActiveSpeculative() else {
+            return nil
+        }
+        let cancelStartNs = DispatchTime.now().uptimeNanoseconds
+        previous.discard()
+        let timeout = speculativePreemptionTimeout
+        let diagnostics = diagnosticsStore
+        Task.detached(priority: .utility) {
+            let settled = await Self.awaitSettledBounded(previous, timeout: timeout)
+            diagnostics.recordSpeculativePreemption(
+                AIDiagnosticsStore.PreemptionEvent(
+                    reason: reason,
+                    cancellationLatencyMilliseconds: Self.elapsedMilliseconds(since: cancelStartNs),
+                    timedOut: !settled
+                )
+            )
+        }
+        return previous
+    }
+
     public func prewarm(
         kind: AITransformKind = .proofread,
         customInstructions: String? = nil
     ) async {
+        await prewarm(kind: kind, customInstructions: customInstructions, trigger: "router")
+    }
+
+    public func prewarm(
+        kind: AITransformKind = .proofread,
+        customInstructions: String? = nil,
+        trigger: String
+    ) async {
+        guard isEnabledProvider() else {
+            diagnosticsStore.recordPrewarmEvent(
+                AIDiagnosticsStore.PrewarmEvent(
+                    trigger: trigger,
+                    didPrewarm: false,
+                    skipReason: "disabled"
+                )
+            )
+            return
+        }
+        guard !laneCoordinator.hasActiveExplicit else {
+            diagnosticsStore.recordPrewarmEvent(
+                AIDiagnosticsStore.PrewarmEvent(
+                    trigger: trigger,
+                    didPrewarm: false,
+                    skipReason: "explicitInFlight"
+                )
+            )
+            return
+        }
+        guard laneCoordinator.tryClaimPrewarmSlot(now: nowProvider(), cooldown: prewarmCooldown) else {
+            diagnosticsStore.recordPrewarmEvent(
+                AIDiagnosticsStore.PrewarmEvent(
+                    trigger: trigger,
+                    didPrewarm: false,
+                    skipReason: "cooldown"
+                )
+            )
+            return
+        }
+
         switch providerModeProvider() {
         case .appleIntelligence:
             if let appleBackend, case .available = await appleBackend.availability() {
                 await appleBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                diagnosticsStore.recordPrewarmEvent(
+                    AIDiagnosticsStore.PrewarmEvent(trigger: trigger, didPrewarm: true)
+                )
+                return
             }
         case .embeddedLocalLLM:
             if let embeddedBackend, case .available = await embeddedBackend.availability() {
                 await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                diagnosticsStore.recordPrewarmEvent(
+                    AIDiagnosticsStore.PrewarmEvent(trigger: trigger, didPrewarm: true)
+                )
+                return
             }
         case .localLLM:
-            return
+            break
         case .automatic:
             if let appleBackend, case .available = await appleBackend.availability() {
                 await appleBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                diagnosticsStore.recordPrewarmEvent(
+                    AIDiagnosticsStore.PrewarmEvent(trigger: trigger, didPrewarm: true)
+                )
                 return
             }
             if let embeddedBackend, case .available = await embeddedBackend.availability() {
                 await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                diagnosticsStore.recordPrewarmEvent(
+                    AIDiagnosticsStore.PrewarmEvent(trigger: trigger, didPrewarm: true)
+                )
+                return
             }
         }
+
+        diagnosticsStore.recordPrewarmEvent(
+            AIDiagnosticsStore.PrewarmEvent(
+                trigger: trigger,
+                didPrewarm: false,
+                skipReason: "unavailable"
+            )
+        )
     }
 
     public nonisolated func transform(
@@ -512,6 +648,28 @@ public actor AITransformRouter: AITransformBackend {
             input: input,
             customInstructions: customInstructions,
             after: previous,
+            priority: .explicit,
+            onPartial: nil,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        priority: AIRequestPriority,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: previous,
+            priority: priority,
             onPartial: nil,
             completionQueue: completionQueue,
             completion: completion
@@ -527,12 +685,99 @@ public actor AITransformRouter: AITransformBackend {
         completionQueue: DispatchQueue = .main,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: previous,
+            priority: .explicit,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        priority: AIRequestPriority,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
         let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
         let handle = AITransformDiscardHandle(once: once)
         let partialQueue = completionQueue
+
+        let explicitID: UInt64?
+        let speculativeRevision: UInt64?
+        let preemptedSpeculative: AITransformDiscardHandle?
+        let preemptionReason: String
+
+        switch priority {
+        case .speculative:
+            switch laneCoordinator.reserveSpeculative() {
+            case .rejectedExplicitActive:
+                once.complete(.failure(.discarded))
+                return handle
+            case .reserved(let revision, let previousSpeculative):
+                explicitID = nil
+                speculativeRevision = revision
+                preemptedSpeculative = previousSpeculative
+                preemptionReason = "newerSpeculative"
+            }
+        case .explicit:
+            let claim = laneCoordinator.beginExplicit()
+            explicitID = claim.id
+            speculativeRevision = nil
+            preemptedSpeculative = claim.preemptedSpeculative
+            preemptionReason = "explicitTakeover"
+        }
+
+        let preemptStartNs: UInt64?
+        if let preemptedSpeculative {
+            preemptStartNs = DispatchTime.now().uptimeNanoseconds
+            preemptedSpeculative.discard()
+        } else {
+            preemptStartNs = nil
+        }
+
         let task = Task {
+            defer {
+                if let explicitID {
+                    self.laneCoordinator.endExplicit(id: explicitID)
+                }
+                if let speculativeRevision {
+                    self.laneCoordinator.clearSpeculative(revision: speculativeRevision)
+                }
+            }
+
             await previous?.settled()
+
+            if let preemptedSpeculative {
+                let settled = await Self.awaitSettledBounded(
+                    preemptedSpeculative,
+                    timeout: self.speculativePreemptionTimeout
+                )
+                if let preemptStartNs {
+                    self.diagnosticsStore.recordSpeculativePreemption(
+                        AIDiagnosticsStore.PreemptionEvent(
+                            reason: preemptionReason,
+                            cancellationLatencyMilliseconds: Self.elapsedMilliseconds(since: preemptStartNs),
+                            timedOut: !settled
+                        )
+                    )
+                }
+            }
+
             guard !Task.isCancelled else {
+                once.complete(.failure(.discarded))
+                return
+            }
+            if let speculativeRevision,
+               !self.laneCoordinator.isSpeculativeCurrent(revision: speculativeRevision) {
                 once.complete(.failure(.discarded))
                 return
             }
@@ -545,7 +790,7 @@ public actor AITransformRouter: AITransformBackend {
 
             if let local = AILocalTransform.run(kind: kind, input: input) {
                 if case .success(let text) = local {
-                    AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
+                    self.diagnosticsStore.recordSuccess(kind: kind.rawValue)
                     if let onPartial {
                         partialQueue.async { onPartial(text) }
                     }
@@ -561,6 +806,11 @@ public actor AITransformRouter: AITransformBackend {
 
             let resolution = await self.resolveBackend()
             guard !Task.isCancelled else {
+                once.complete(.failure(.discarded))
+                return
+            }
+            if let speculativeRevision,
+               !self.laneCoordinator.isSpeculativeCurrent(revision: speculativeRevision) {
                 once.complete(.failure(.discarded))
                 return
             }
@@ -610,6 +860,10 @@ public actor AITransformRouter: AITransformBackend {
             once.complete(result)
         }
         handle.attach(task)
+        if let speculativeRevision,
+           !laneCoordinator.attachSpeculative(revision: speculativeRevision, handle: handle) {
+            handle.discard()
+        }
         return handle
     }
 
@@ -618,12 +872,27 @@ public actor AITransformRouter: AITransformBackend {
         input: String,
         customInstructions: String? = nil
     ) async -> Result<String, AITransformError> {
+        await transform(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            priority: .explicit
+        )
+    }
+
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        priority: AIRequestPriority
+    ) async -> Result<String, AITransformError> {
         await withCheckedContinuation { continuation in
             _ = transformStreaming(
                 kind: kind,
                 input: input,
                 customInstructions: customInstructions,
                 after: nil,
+                priority: priority,
                 onPartial: nil,
                 completionQueue: .global(qos: .userInitiated),
                 completion: { result in
@@ -631,6 +900,37 @@ public actor AITransformRouter: AITransformBackend {
                 }
             )
         }
+    }
+
+    private static func awaitSettledBounded(
+        _ handle: AITransformDiscardHandle,
+        timeout: TimeInterval
+    ) async -> Bool {
+        guard timeout > 0 else {
+            return false
+        }
+        let timeoutNanoseconds = UInt64(timeout * 1_000_000_000.0)
+        let gate = SettledRaceGate()
+
+        let observerTask = Task.detached(priority: .userInitiated) {
+            await handle.settled()
+            gate.resolve(true)
+        }
+        let timerTask = Task.detached(priority: .utility) {
+            do {
+                try await Task.sleep(nanoseconds: timeoutNanoseconds)
+                gate.resolve(false)
+            } catch {
+                // Cancelled once the discarded handle settled.
+            }
+        }
+
+        let settled = await gate.wait()
+        timerTask.cancel()
+        if !settled {
+            observerTask.cancel()
+        }
+        return settled
     }
 
     // MARK: - Resolution
@@ -826,6 +1126,157 @@ private final class ProbeRaceGate: @unchecked Sendable {
 
     func resolve(_ outcome: ProbeRaceOutcome) {
         let cont: CheckedContinuation<ProbeRaceOutcome, Never>? = lock.withLock {
+            guard !completed else { return nil }
+            completed = true
+            if let continuation {
+                self.continuation = nil
+                return continuation
+            }
+            pendingOutcome = outcome
+            return nil
+        }
+        cont?.resume(returning: outcome)
+    }
+}
+
+private final class TransformLaneCoordinator: @unchecked Sendable {
+    enum SpeculativeReservation {
+        case rejectedExplicitActive
+        case reserved(revision: UInt64, previousSpeculative: AITransformDiscardHandle?)
+    }
+
+    struct ExplicitClaim {
+        let id: UInt64
+        let preemptedSpeculative: AITransformDiscardHandle?
+    }
+
+    private struct ActiveSpeculative {
+        let revision: UInt64
+        let handle: AITransformDiscardHandle
+    }
+
+    private let lock = UnfairLock()
+    private var nextExplicitID: UInt64 = 0
+    private var activeExplicitIDs: Set<UInt64> = []
+    private var speculativeRevision: UInt64 = 0
+    private var activeSpeculative: ActiveSpeculative?
+    private var lastPrewarmAt: Date?
+
+    var hasActiveExplicit: Bool {
+        lock.withLock { !activeExplicitIDs.isEmpty }
+    }
+
+    func reserveSpeculative() -> SpeculativeReservation {
+        lock.withLock {
+            guard activeExplicitIDs.isEmpty else {
+                return .rejectedExplicitActive
+            }
+            speculativeRevision &+= 1
+            let revision = speculativeRevision
+            let previous = activeSpeculative?.handle
+            activeSpeculative = nil
+            return .reserved(revision: revision, previousSpeculative: previous)
+        }
+    }
+
+    func attachSpeculative(revision: UInt64, handle: AITransformDiscardHandle) -> Bool {
+        lock.withLock {
+            guard activeExplicitIDs.isEmpty, speculativeRevision == revision else {
+                return false
+            }
+            activeSpeculative = ActiveSpeculative(revision: revision, handle: handle)
+            return true
+        }
+    }
+
+    func isSpeculativeCurrent(revision: UInt64) -> Bool {
+        lock.withLock {
+            activeExplicitIDs.isEmpty && speculativeRevision == revision
+        }
+    }
+
+    func clearSpeculative(revision: UInt64) {
+        lock.withLock {
+            if activeSpeculative?.revision == revision {
+                activeSpeculative = nil
+            }
+        }
+    }
+
+    func cancelActiveSpeculative() -> AITransformDiscardHandle? {
+        lock.withLock {
+            speculativeRevision &+= 1
+            let previous = activeSpeculative?.handle
+            activeSpeculative = nil
+            return previous
+        }
+    }
+
+    func beginExplicit() -> ExplicitClaim {
+        lock.withLock {
+            nextExplicitID &+= 1
+            let id = nextExplicitID
+            activeExplicitIDs.insert(id)
+            speculativeRevision &+= 1
+            let previous = activeSpeculative?.handle
+            activeSpeculative = nil
+            return ExplicitClaim(id: id, preemptedSpeculative: previous)
+        }
+    }
+
+    func endExplicit(id: UInt64) {
+        lock.withLock {
+            activeExplicitIDs.remove(id)
+        }
+    }
+
+    func canPrewarm(now: Date, cooldown: TimeInterval) -> Bool {
+        lock.withLock {
+            guard let lastPrewarmAt else { return true }
+            let elapsed = now.timeIntervalSince(lastPrewarmAt)
+            return elapsed < 0 || elapsed >= cooldown
+        }
+    }
+
+    func tryClaimPrewarmSlot(now: Date, cooldown: TimeInterval) -> Bool {
+        lock.withLock {
+            if let lastPrewarmAt {
+                let elapsed = now.timeIntervalSince(lastPrewarmAt)
+                if elapsed >= 0, elapsed < cooldown {
+                    return false
+                }
+            }
+            lastPrewarmAt = now
+            return true
+        }
+    }
+}
+
+private final class SettledRaceGate: @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var pendingOutcome: Bool?
+    private var completed = false
+
+    func wait() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let immediate: Bool? = lock.withLock {
+                if let pending = pendingOutcome {
+                    completed = true
+                    pendingOutcome = nil
+                    return pending
+                }
+                self.continuation = continuation
+                return nil
+            }
+            if let immediate {
+                continuation.resume(returning: immediate)
+            }
+        }
+    }
+
+    func resolve(_ outcome: Bool) {
+        let cont: CheckedContinuation<Bool, Never>? = lock.withLock {
             guard !completed else { return nil }
             completed = true
             if let continuation {

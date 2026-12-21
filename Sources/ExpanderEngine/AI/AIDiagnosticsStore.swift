@@ -13,7 +13,7 @@ import Foundation
 ///
 /// **Privacy:** stores only whitelisted transform/failure labels and content-free shape metadata.
 /// The user's selected text, generated output, and provider descriptions are never retained.
-public final class AIDiagnosticsStore {
+public final class AIDiagnosticsStore: @unchecked Sendable {
     public static let shared = AIDiagnosticsStore(activitySink: ActivityHistoryStore.publish)
 
     /// Most recent failures retained; older entries are dropped.
@@ -187,6 +187,58 @@ public final class AIDiagnosticsStore {
         }
     }
 
+    /// Content-free record of one speculative preemption or keystroke cancellation event.
+    ///
+    /// **Privacy:** stores only whitelisted `reason` labels, numeric cancellation latency,
+    /// and a timeout boolean. User text and prompt content are never retained.
+    public struct PreemptionEvent: Equatable, Sendable {
+        public let at: Date
+        /// Whitelisted reason (`"explicitTakeover"`, `"newerSpeculative"`, `"keystroke"`, `"unknown"`).
+        public let reason: String
+        /// Wall-clock milliseconds spent waiting for the discarded speculative handle to settle.
+        public let cancellationLatencyMilliseconds: Int
+        /// Whether waiting on `settled()` hit the bounded preemption timeout.
+        public let timedOut: Bool
+
+        public init(
+            at: Date = Date(),
+            reason: String,
+            cancellationLatencyMilliseconds: Int,
+            timedOut: Bool = false
+        ) {
+            self.at = at
+            self.reason = reason
+            self.cancellationLatencyMilliseconds = cancellationLatencyMilliseconds
+            self.timedOut = timedOut
+        }
+    }
+
+    /// Content-free record of one proactive or fallback prewarm attempt.
+    ///
+    /// **Privacy:** stores only whitelisted `trigger` and `skipReason` labels plus a boolean
+    /// hit state. User text and prompt content are never retained.
+    public struct PrewarmEvent: Equatable, Sendable {
+        public let at: Date
+        /// Whitelisted trigger (`"typingStart"`, `"focusChange"`, `"actionPanel"`, `"router"`, `"unknown"`).
+        public let trigger: String
+        /// Whether `prewarm(promptPrefix:)` actually executed (true) or was skipped (false).
+        public let didPrewarm: Bool
+        /// Whitelisted skip reason (`"none"`, `"cooldown"`, `"explicitInFlight"`, `"disabled"`, `"unavailable"`, `"unknown"`).
+        public let skipReason: String
+
+        public init(
+            at: Date = Date(),
+            trigger: String,
+            didPrewarm: Bool,
+            skipReason: String = "none"
+        ) {
+            self.at = at
+            self.trigger = trigger
+            self.didPrewarm = didPrewarm
+            self.skipReason = skipReason
+        }
+    }
+
     private let lock = UnfairLock()
     private var failures: [Failure] = []
     private var failureObservedCount = 0
@@ -199,6 +251,11 @@ public final class AIDiagnosticsStore {
     private var transformRunObservedCount = 0
     private var availabilityProbes: [AvailabilityProbe] = []
     private var availabilityProbeObservedCount = 0
+    private var preemptionEvents: [PreemptionEvent] = []
+    private var preemptionObservedCount = 0
+    private var prewarmEvents: [PrewarmEvent] = []
+    private var prewarmObservedCount = 0
+    private var prewarmExecutedCount = 0
     private let activitySink: ((ActivitySignal) -> Void)?
 
     private static let allowedKinds: Set<String> = Set(AITransformKind.allCases.map(\.rawValue))
@@ -240,6 +297,27 @@ public final class AIDiagnosticsStore {
         "cacheHit",
         "invalidEndpoint",
         "superseded",
+        "unavailable",
+        "unknown"
+    ]
+    private static let allowedPreemptionReasons: Set<String> = [
+        "explicitTakeover",
+        "keystroke",
+        "newerSpeculative",
+        "unknown"
+    ]
+    private static let allowedPrewarmTriggers: Set<String> = [
+        "actionPanel",
+        "focusChange",
+        "router",
+        "typingStart",
+        "unknown"
+    ]
+    private static let allowedPrewarmSkipReasons: Set<String> = [
+        "cooldown",
+        "disabled",
+        "explicitInFlight",
+        "none",
         "unavailable",
         "unknown"
     ]
@@ -384,6 +462,41 @@ public final class AIDiagnosticsStore {
         lock.unlock()
     }
 
+    public func recordSpeculativePreemption(_ event: PreemptionEvent) {
+        let sanitized = PreemptionEvent(
+            at: event.at,
+            reason: Self.allowedPreemptionReasons.contains(event.reason) ? event.reason : "unknown",
+            cancellationLatencyMilliseconds: max(0, event.cancellationLatencyMilliseconds),
+            timedOut: event.timedOut
+        )
+        lock.lock()
+        preemptionObservedCount = Saturating.adding(preemptionObservedCount, 1)
+        preemptionEvents.append(sanitized)
+        if preemptionEvents.count > Self.capacity {
+            preemptionEvents.removeFirst(preemptionEvents.count - Self.capacity)
+        }
+        lock.unlock()
+    }
+
+    public func recordPrewarmEvent(_ event: PrewarmEvent) {
+        let sanitized = PrewarmEvent(
+            at: event.at,
+            trigger: Self.allowedPrewarmTriggers.contains(event.trigger) ? event.trigger : "unknown",
+            didPrewarm: event.didPrewarm,
+            skipReason: Self.allowedPrewarmSkipReasons.contains(event.skipReason) ? event.skipReason : "unknown"
+        )
+        lock.lock()
+        prewarmObservedCount = Saturating.adding(prewarmObservedCount, 1)
+        if sanitized.didPrewarm {
+            prewarmExecutedCount = Saturating.adding(prewarmExecutedCount, 1)
+        }
+        prewarmEvents.append(sanitized)
+        if prewarmEvents.count > Self.capacity {
+            prewarmEvents.removeFirst(prewarmEvents.count - Self.capacity)
+        }
+        lock.unlock()
+    }
+
     public func reset() {
         lock.lock()
         failures.removeAll()
@@ -397,6 +510,11 @@ public final class AIDiagnosticsStore {
         transformRunObservedCount = 0
         availabilityProbes.removeAll()
         availabilityProbeObservedCount = 0
+        preemptionEvents.removeAll()
+        preemptionObservedCount = 0
+        prewarmEvents.removeAll()
+        prewarmObservedCount = 0
+        prewarmExecutedCount = 0
         lock.unlock()
     }
 
@@ -430,6 +548,34 @@ public final class AIDiagnosticsStore {
         return snapshot
     }
 
+    public func recentPreemptionEvents() -> [PreemptionEvent] {
+        lock.lock()
+        let snapshot = preemptionEvents
+        lock.unlock()
+        return snapshot
+    }
+
+    public func preemptionCount() -> Int {
+        lock.lock()
+        let count = preemptionObservedCount
+        lock.unlock()
+        return count
+    }
+
+    public func recentPrewarmEvents() -> [PrewarmEvent] {
+        lock.lock()
+        let snapshot = prewarmEvents
+        lock.unlock()
+        return snapshot
+    }
+
+    public func prewarmHitCount() -> Int {
+        lock.lock()
+        let count = prewarmExecutedCount
+        lock.unlock()
+        return count
+    }
+
     public func successes() -> Int {
         lock.lock()
         let count = successCount
@@ -459,6 +605,11 @@ public final class AIDiagnosticsStore {
         let observedRuns = transformRunObservedCount
         let probes = availabilityProbes
         let observedProbes = availabilityProbeObservedCount
+        let preemptions = preemptionEvents
+        let observedPreemptions = preemptionObservedCount
+        let prewarms = prewarmEvents
+        let observedPrewarms = prewarmObservedCount
+        let executedPrewarms = prewarmExecutedCount
         lock.unlock()
 
         var lines = [
@@ -495,6 +646,13 @@ public final class AIDiagnosticsStore {
                 observedCount: observedProbes,
                 iso: iso
             ))
+            lines.append(contentsOf: Self.schedulerLines(
+                preemptions: preemptions,
+                observedPreemptions: observedPreemptions,
+                prewarms: prewarms,
+                observedPrewarms: observedPrewarms,
+                executedPrewarms: executedPrewarms
+            ))
             lines.append(contentsOf: Self.selectionReadLines(
                 reads,
                 observedCount: observedReads,
@@ -529,6 +687,13 @@ public final class AIDiagnosticsStore {
             probes,
             observedCount: observedProbes,
             iso: iso
+        ))
+        lines.append(contentsOf: Self.schedulerLines(
+            preemptions: preemptions,
+            observedPreemptions: observedPreemptions,
+            prewarms: prewarms,
+            observedPrewarms: observedPrewarms,
+            executedPrewarms: executedPrewarms
         ))
         lines.append(contentsOf: Self.selectionReadLines(
             reads,
@@ -620,6 +785,35 @@ public final class AIDiagnosticsStore {
             "Availability probe summary: elapsedMs=p50:\(medianElapsed)/max:\(maxElapsed) "
                 + "budgetExceeded=\(budgetHits) coalesced=\(coalescedCount)/\(probes.count)"
         )
+        return lines
+    }
+
+    /// `-- On-device AI --` summary of speculative preemptions, cancellation latency, and prewarm hits.
+    static func schedulerLines(
+        preemptions: [PreemptionEvent],
+        observedPreemptions: Int,
+        prewarms: [PrewarmEvent],
+        observedPrewarms: Int,
+        executedPrewarms: Int
+    ) -> [String] {
+        var lines: [String] = []
+        if !preemptions.isEmpty || observedPreemptions > 0 {
+            let sortedLatencies = preemptions.map(\.cancellationLatencyMilliseconds).sorted()
+            let medianMs = sortedLatencies.isEmpty ? 0 : sortedLatencies[sortedLatencies.count / 2]
+            let maxMs = sortedLatencies.last ?? 0
+            let timeouts = preemptions.filter(\.timedOut).count
+            lines.append(
+                "Speculative preemptions: \(max(preemptions.count, observedPreemptions)) "
+                    + "cancelMs=p50:\(medianMs)/max:\(maxMs) timeouts=\(timeouts)"
+            )
+        }
+        if !prewarms.isEmpty || observedPrewarms > 0 {
+            let observed = max(prewarms.count, observedPrewarms)
+            let lastTrigger = prewarms.last?.trigger ?? "unknown"
+            lines.append(
+                "Prewarm hits: \(executedPrewarms)/\(observed) lastTrigger=\(lastTrigger)"
+            )
+        }
         return lines
     }
 

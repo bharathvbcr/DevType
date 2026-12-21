@@ -9,14 +9,37 @@ public enum StreamingLatencyMetricID {
     public static let singleShotPrewarmedTTFT = "ai_transform.single_shot_prewarmed_ttft"
     public static let singleShotPrewarmedTotal = "ai_transform.single_shot_prewarmed_total"
     public static let multiLineProofreadTotal = "ai_transform.multiline_proofread_total"
+    public static let proactivePrewarmedTTFT = "ai_proactive.prewarmed_ttft"
+    public static let speculativeKeystrokeCancelMs = "ai_proactive.keystroke_cancel_ms"
 
     public static let all: [String] = [
         singleShotColdTTFT,
         singleShotColdTotal,
         singleShotPrewarmedTTFT,
         singleShotPrewarmedTotal,
-        multiLineProofreadTotal
+        multiLineProofreadTotal,
+        proactivePrewarmedTTFT,
+        speculativeKeystrokeCancelMs
     ]
+}
+
+public struct ProactivePreemptionSample: Equatable, Sendable {
+    public let prewarmedTTFTMs: Double?
+    public let keystrokeCancelMs: Double
+    public let explicitSucceeded: Bool
+    public let encounteredBusy: Bool
+
+    public init(
+        prewarmedTTFTMs: Double?,
+        keystrokeCancelMs: Double,
+        explicitSucceeded: Bool,
+        encounteredBusy: Bool
+    ) {
+        self.prewarmedTTFTMs = prewarmedTTFTMs
+        self.keystrokeCancelMs = keystrokeCancelMs
+        self.explicitSucceeded = explicitSucceeded
+        self.encounteredBusy = encounteredBusy
+    }
 }
 
 public struct StreamingTransformSample: Equatable, Sendable {
@@ -135,6 +158,48 @@ public protocol AIStreamingBenchmarkExecutor: Sendable {
         input: String,
         prewarm: Bool
     ) async -> Result<StreamingTransformSample, AITransformError>
+
+    func runProactivePreemptionRound(
+        kind: AITransformKind,
+        speculativeInput: String,
+        explicitInput: String
+    ) async -> Result<ProactivePreemptionSample, AITransformError>
+}
+
+public extension AIStreamingBenchmarkExecutor {
+    func runProactivePreemptionRound(
+        kind: AITransformKind,
+        speculativeInput _: String,
+        explicitInput: String
+    ) async -> Result<ProactivePreemptionSample, AITransformError> {
+        let cancelStartNs = DispatchTime.now().uptimeNanoseconds
+        let handle = AITransformDiscardHandle.unattached()
+        handle.discard()
+        await handle.settled()
+        let cancelFinishedNs = DispatchTime.now().uptimeNanoseconds
+        let cancelMs = cancelFinishedNs >= cancelStartNs
+            ? Double(cancelFinishedNs - cancelStartNs) / 1_000_000.0
+            : 0.0
+
+        switch await runStreaming(kind: kind, input: explicitInput, prewarm: true) {
+        case .success(let sample):
+            return .success(ProactivePreemptionSample(
+                prewarmedTTFTMs: sample.timeToFirstTokenMs,
+                keystrokeCancelMs: cancelMs,
+                explicitSucceeded: true,
+                encounteredBusy: false
+            ))
+        case .failure(.busy):
+            return .success(ProactivePreemptionSample(
+                prewarmedTTFTMs: nil,
+                keystrokeCancelMs: cancelMs,
+                explicitSucceeded: false,
+                encounteredBusy: true
+            ))
+        case .failure(let error):
+            return .failure(error)
+        }
+    }
 }
 
 /// Executes streaming latency benchmarks through any `AITransformBackend` (including
@@ -213,6 +278,84 @@ public struct BackendAIStreamingBenchmarkExecutor: AIStreamingBenchmarkExecutor 
                 policyRetries: 0,
                 chunkCount: 1,
                 usedLineRepair: false
+            ))
+        case .failure(let error):
+            return .failure(error)
+        }
+    }
+
+    public func runProactivePreemptionRound(
+        kind: AITransformKind,
+        speculativeInput: String,
+        explicitInput: String
+    ) async -> Result<ProactivePreemptionSample, AITransformError> {
+        await backend.prewarm(kind: kind, customInstructions: nil)
+
+        // 1. Measure keystroke-driven cancellation latency on an active speculative handle.
+        let cancelStartNs: UInt64
+        let speculativeHandle: AITransformDiscardHandle
+        if let router = backend as? AITransformRouter {
+            let started = router.transformStreaming(
+                kind: kind,
+                input: speculativeInput,
+                customInstructions: nil,
+                after: nil,
+                priority: .speculative,
+                onPartial: nil,
+                completionQueue: .global(qos: .userInitiated),
+                completion: { _ in }
+            )
+            cancelStartNs = DispatchTime.now().uptimeNanoseconds
+            _ = router.cancelSpeculativeTransforms(reason: "keystroke")
+            speculativeHandle = started
+        } else {
+            let started = backend.transformStreaming(
+                kind: kind,
+                input: speculativeInput,
+                customInstructions: nil,
+                after: nil,
+                onPartial: nil,
+                completionQueue: .global(qos: .userInitiated),
+                completion: { _ in }
+            )
+            cancelStartNs = DispatchTime.now().uptimeNanoseconds
+            started.discard()
+            speculativeHandle = started
+        }
+        await speculativeHandle.settled()
+        let cancelFinishedNs = DispatchTime.now().uptimeNanoseconds
+        let keystrokeCancelMs = cancelFinishedNs >= cancelStartNs
+            ? Double(cancelFinishedNs - cancelStartNs) / 1_000_000.0
+            : 0.0
+
+        // 2. Start a second speculative completion and immediately preempt with an explicit rewrite.
+        if let router = backend as? AITransformRouter {
+            _ = router.transformStreaming(
+                kind: kind,
+                input: speculativeInput,
+                customInstructions: nil,
+                after: nil,
+                priority: .speculative,
+                onPartial: nil,
+                completionQueue: .global(qos: .userInitiated),
+                completion: { _ in }
+            )
+        }
+
+        switch await runStreaming(kind: kind, input: explicitInput, prewarm: false) {
+        case .success(let sample):
+            return .success(ProactivePreemptionSample(
+                prewarmedTTFTMs: sample.timeToFirstTokenMs,
+                keystrokeCancelMs: keystrokeCancelMs,
+                explicitSucceeded: true,
+                encounteredBusy: false
+            ))
+        case .failure(.busy):
+            return .success(ProactivePreemptionSample(
+                prewarmedTTFTMs: nil,
+                keystrokeCancelMs: keystrokeCancelMs,
+                explicitSucceeded: false,
+                encounteredBusy: true
             ))
         case .failure(let error):
             return .failure(error)
@@ -299,6 +442,7 @@ public struct LiveAIStreamingBenchmarkExecutor: AIStreamingBenchmarkExecutor {
 public struct StreamingLatencyBenchmarkRunner {
     public static let singleShotInput = "Can you send me teh report by tommorow morning? its urgent."
     public static let multiLineInput = "first paragrah has a typo.\n\n\nsecond one to.\nand a third line here"
+    public static let speculativePrefixInput = "Can you send me teh report by"
 
     private let executor: any AIStreamingBenchmarkExecutor
     private let sleep: @Sendable (UInt64) async -> Void
@@ -318,6 +462,7 @@ public struct StreamingLatencyBenchmarkRunner {
         baseline: EvalBaseline,
         singleShotRounds: Int = 3,
         multiLineRounds: Int = 2,
+        proactiveRounds: Int = 2,
         maxDeferralRetries: Int = 3,
         deferralBackoffNanoseconds: UInt64 = 1_500_000_000
     ) async -> [StreamingLatencyMetricResult] {
@@ -468,6 +613,63 @@ public struct StreamingLatencyBenchmarkRunner {
             executionFailure: amplificationFailure ?? (bestMultiMs.isFinite ? nil : "No multi-line sample recorded")
         ))
 
+        // 3. Proactive prewarmed TTFT and keystroke-driven speculative cancellation latency.
+        var bestProactiveTTFTMs = Double.infinity
+        var bestKeystrokeCancelMs = Double.infinity
+        var proactiveDeferrals = 0
+        var proactiveTTFTFailure: String?
+        var proactiveCancelFailure: String?
+
+        for _ in 0..<max(1, proactiveRounds) {
+            let (roundResult, retries) = await executeProactivePreemptionWithRetries(
+                kind: .proofread,
+                speculativeInput: Self.speculativePrefixInput,
+                explicitInput: Self.singleShotInput,
+                maxRetries: maxDeferralRetries,
+                backoffNanoseconds: deferralBackoffNanoseconds
+            )
+            proactiveDeferrals += retries
+            switch roundResult {
+            case .success(let sample):
+                bestKeystrokeCancelMs = min(bestKeystrokeCancelMs, sample.keystrokeCancelMs)
+                if sample.encounteredBusy {
+                    proactiveTTFTFailure = "Explicit takeover encountered .busy while preempting speculative work"
+                    proactiveCancelFailure = "Speculative preemption did not release backend lock before explicit takeover"
+                } else if !sample.explicitSucceeded {
+                    proactiveTTFTFailure = "Explicit takeover after speculative preemption did not succeed"
+                } else if let ttft = sample.prewarmedTTFTMs {
+                    bestProactiveTTFTMs = min(bestProactiveTTFTMs, ttft)
+                } else {
+                    proactiveTTFTFailure = "Proactive prewarmed transform did not record TTFT"
+                }
+            case .failure(let error):
+                let label = EvalRunner.errorLabel(error)
+                proactiveTTFTFailure = "Proactive preemption round failed: \(label)"
+                proactiveCancelFailure = "Proactive preemption round failed: \(label)"
+            }
+        }
+
+        results.append(Self.evaluateMetric(
+            id: StreamingLatencyMetricID.proactivePrewarmedTTFT,
+            label: "AI proactive prewarmed streaming TTFT",
+            measuredMs: bestProactiveTTFTMs.isFinite ? bestProactiveTTFTMs : 0,
+            rule: baseline.latencyThreshold(for: StreamingLatencyMetricID.proactivePrewarmedTTFT),
+            enforceRegression: baseline.enforcesLatencyRegression,
+            deferralRetries: proactiveDeferrals,
+            executionFailure: proactiveTTFTFailure
+                ?? (bestProactiveTTFTMs.isFinite ? nil : "No proactive prewarmed TTFT sample recorded")
+        ))
+        results.append(Self.evaluateMetric(
+            id: StreamingLatencyMetricID.speculativeKeystrokeCancelMs,
+            label: "AI speculative keystroke cancellation latency",
+            measuredMs: bestKeystrokeCancelMs.isFinite ? bestKeystrokeCancelMs : 0,
+            rule: baseline.latencyThreshold(for: StreamingLatencyMetricID.speculativeKeystrokeCancelMs),
+            enforceRegression: baseline.enforcesLatencyRegression,
+            deferralRetries: proactiveDeferrals,
+            executionFailure: proactiveCancelFailure
+                ?? (bestKeystrokeCancelMs.isFinite ? nil : "No keystroke cancellation sample recorded")
+        ))
+
         return results
     }
 
@@ -549,6 +751,33 @@ public struct StreamingLatencyBenchmarkRunner {
         let limit = max(0, maxRetries)
         for attempt in 0...limit {
             let result = await executor.runStreaming(kind: kind, input: input, prewarm: prewarm)
+            if case .failure(.deferredBySystem) = result, attempt < limit {
+                retries += 1
+                await sleep(backoffNanoseconds)
+                continue
+            }
+            lastResult = result
+            break
+        }
+        return (lastResult, retries)
+    }
+
+    private func executeProactivePreemptionWithRetries(
+        kind: AITransformKind,
+        speculativeInput: String,
+        explicitInput: String,
+        maxRetries: Int,
+        backoffNanoseconds: UInt64
+    ) async -> (Result<ProactivePreemptionSample, AITransformError>, Int) {
+        var retries = 0
+        var lastResult: Result<ProactivePreemptionSample, AITransformError> = .failure(.deferredBySystem)
+        let limit = max(0, maxRetries)
+        for attempt in 0...limit {
+            let result = await executor.runProactivePreemptionRound(
+                kind: kind,
+                speculativeInput: speculativeInput,
+                explicitInput: explicitInput
+            )
             if case .failure(.deferredBySystem) = result, attempt < limit {
                 retries += 1
                 await sleep(backoffNanoseconds)
