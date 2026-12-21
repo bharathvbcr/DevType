@@ -22,6 +22,7 @@ public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked S
     /// writing temporary files to disk.
     public static func makePCMBuffer(from audio: SynthesizedAudio) throws -> AVAudioPCMBuffer {
         guard audio.frameCount > 0,
+              audio.channelCount > 0,
               audio.pcmDataRange.lowerBound >= 0,
               audio.pcmDataRange.upperBound <= audio.data.count else {
             throw VoiceFailure(
@@ -52,6 +53,20 @@ public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked S
             )
         }
 
+        let bytesPerSample = audio.bitsPerSample / 8
+        let (sampleCount, sampleCountOverflow) = audio.frameCount.multipliedReportingOverflow(by: audio.channelCount)
+        let (requiredBytes, byteCountOverflow) = sampleCount.multipliedReportingOverflow(by: bytesPerSample)
+        guard !sampleCountOverflow, !byteCountOverflow, audio.pcmDataRange.count >= requiredBytes else {
+            throw VoiceFailure(
+                stage: .synthesis,
+                code: .audioEncodingFailed,
+                providerID: audio.providerID,
+                retryClass: .none,
+                artifactState: .absent,
+                redactedDetail: "Truncated PCM payload for synthesis playback"
+            )
+        }
+
         guard let format = AVAudioFormat(
             commonFormat: commonFormat,
             sampleRate: audio.sampleRate,
@@ -77,32 +92,39 @@ public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked S
         let start = audio.pcmDataRange.lowerBound
 
         audio.data.withUnsafeBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else { return }
-            let pcmBase = baseAddress.advanced(by: start)
+            guard rawBuffer.count >= start + requiredBytes else { return }
 
             switch commonFormat {
             case .pcmFormatFloat32:
                 guard let channelData = buffer.floatChannelData else { return }
-                let samples = pcmBase.assumingMemoryBound(to: Float.self)
+                let stride = MemoryLayout<UInt32>.size
                 for frame in 0..<frameCount {
                     for ch in 0..<channels {
-                        channelData[ch][frame] = samples[frame * channels + ch]
+                        let byteOffset = start + (frame * channels + ch) * stride
+                        let rawBits = UInt32(
+                            littleEndian: rawBuffer.loadUnaligned(fromByteOffset: byteOffset, as: UInt32.self)
+                        )
+                        channelData[ch][frame] = Float(bitPattern: rawBits)
                     }
                 }
             case .pcmFormatInt16:
                 guard let channelData = buffer.int16ChannelData else { return }
-                let samples = pcmBase.assumingMemoryBound(to: Int16.self)
+                let stride = MemoryLayout<Int16>.size
                 for frame in 0..<frameCount {
                     for ch in 0..<channels {
-                        channelData[ch][frame] = Int16(littleEndian: samples[frame * channels + ch])
+                        let byteOffset = start + (frame * channels + ch) * stride
+                        let rawSample = rawBuffer.loadUnaligned(fromByteOffset: byteOffset, as: Int16.self)
+                        channelData[ch][frame] = Int16(littleEndian: rawSample)
                     }
                 }
             case .pcmFormatInt32:
                 guard let channelData = buffer.int32ChannelData else { return }
-                let samples = pcmBase.assumingMemoryBound(to: Int32.self)
+                let stride = MemoryLayout<Int32>.size
                 for frame in 0..<frameCount {
                     for ch in 0..<channels {
-                        channelData[ch][frame] = Int32(littleEndian: samples[frame * channels + ch])
+                        let byteOffset = start + (frame * channels + ch) * stride
+                        let rawSample = rawBuffer.loadUnaligned(fromByteOffset: byteOffset, as: Int32.self)
+                        channelData[ch][frame] = Int32(littleEndian: rawSample)
                     }
                 }
             default:
@@ -137,18 +159,30 @@ public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked S
             )
         }
 
+        if Task.isCancelled {
+            playerNode.stop()
+            engine.stop()
+            throw CancellationError()
+        }
+
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 lock.lock()
+                if Task.isCancelled {
+                    lock.unlock()
+                    playerNode.stop()
+                    engine.stop()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 activeEngine = engine
                 activeNode = playerNode
                 activeContinuation = continuation
-                lock.unlock()
-
                 playerNode.scheduleBuffer(buffer, at: nil, options: []) { [weak self] in
                     self?.completePlayback(error: nil)
                 }
                 playerNode.play()
+                lock.unlock()
             }
         } onCancel: {
             self.completePlayback(error: CancellationError())

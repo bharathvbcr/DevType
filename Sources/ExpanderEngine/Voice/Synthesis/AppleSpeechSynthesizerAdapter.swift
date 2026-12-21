@@ -7,19 +7,47 @@ import Foundation
 /// Apple system voices (`com.apple.*`), excluding third-party `AVSpeechSynthesisProviderAudioUnit`
 /// extensions so text never leaves the Apple on-device voice boundary.
 public final class AppleSpeechSynthesizerAdapter: SpeechSynthesizer, @unchecked Sendable {
+    typealias VoiceCatalogProvider = @Sendable () -> [SynthesisVoiceCandidate]
+    typealias BufferRenderer = @Sendable (
+        _ text: String,
+        _ voiceIdentifier: String,
+        _ rate: Float,
+        _ onBuffer: @escaping @Sendable (AVAudioBuffer) -> Void
+    ) -> (@Sendable () -> Void)?
+
     public let descriptor: SynthesisProviderDescriptor
 
     private let safetyGate: SynthesisSafetyGate
     private let maximumResponseBytes: Int
+    private let voiceCatalogProvider: VoiceCatalogProvider
+    private let bufferRenderer: BufferRenderer
     private let lock = NSLock()
-    private var activeSynthesizers: [VoiceSessionID: AVSpeechSynthesizer] = [:]
+    private var activeSessions: [VoiceSessionID: ActiveSynthesisSession] = [:]
 
-    public init(
+    public convenience init(
         safetyGate: SynthesisSafetyGate = .live,
         maximumResponseBytes: Int = LocalEndpointSecurity.maximumSynthesisResponseBytes
     ) {
+        self.init(
+            safetyGate: safetyGate,
+            maximumResponseBytes: maximumResponseBytes,
+            voiceCatalogProvider: {
+                AVSpeechSynthesisVoice.speechVoices().map(SynthesisVoiceCandidate.init(voice:))
+            },
+            bufferRenderer: Self.liveBufferRenderer
+        )
+    }
+
+    init(
+        safetyGate: SynthesisSafetyGate = .live,
+        maximumResponseBytes: Int = LocalEndpointSecurity.maximumSynthesisResponseBytes,
+        voiceCatalogProvider: @escaping VoiceCatalogProvider,
+        bufferRenderer: @escaping BufferRenderer
+    ) {
         self.safetyGate = safetyGate
         self.maximumResponseBytes = maximumResponseBytes
+        self.voiceCatalogProvider = voiceCatalogProvider
+        self.bufferRenderer = bufferRenderer
         self.descriptor = SynthesisProviderDescriptor(
             id: SynthesisProviderRegistry.ProviderID.appleSpeechSynthesis,
             displayName: "Apple Speech Synthesis",
@@ -33,12 +61,53 @@ public final class AppleSpeechSynthesizerAdapter: SpeechSynthesizer, @unchecked 
     /// Returns only built-in Apple voices, excluding third-party audio-unit synthesis extensions.
     public static func systemOnDeviceVoices() -> [AVSpeechSynthesisVoice] {
         AVSpeechSynthesisVoice.speechVoices().filter { voice in
-            voice.identifier.hasPrefix("com.apple.")
+            OnDeviceVoiceFilter.isPermitted(SynthesisVoiceCandidate(voice: voice))
         }
     }
 
+    /// Maps a synthesis speed multiplier (where `1.0` is normal speed) onto Apple's
+    /// `AVSpeechUtterance` rate scale, clamping to `[AVSpeechUtteranceMinimumSpeechRate,
+    /// AVSpeechUtteranceMaximumSpeechRate]`. Non-finite or non-positive speeds fall back to
+    /// `AVSpeechUtteranceDefaultSpeechRate`.
+    public static func utteranceRate(forSpeed speed: Double) -> Float {
+        guard speed.isFinite, speed > 0 else {
+            return AVSpeechUtteranceDefaultSpeechRate
+        }
+        let scaled = AVSpeechUtteranceDefaultSpeechRate * Float(speed)
+        return min(max(scaled, AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)
+    }
+
+    /// Normalizes a request's `voiceID` for `OnDeviceVoiceFilter.resolveVoice`.
+    ///
+    /// When `VoiceSynthesisCoordinator` falls back from `LocalNeuralTTSProvider`, `request.voiceID`
+    /// may carry a non-dotted neural voice name such as `af_heart` or `en_US-lessac-medium`.
+    /// Those map cleanly to `nil` so `OnDeviceVoiceFilter` picks the best admitted Apple voice for
+    /// the locale, whereas explicit reverse-DNS bundle IDs (e.g. `com.thirdparty.*`) and malformed
+    /// identifiers containing whitespace, control characters, or path separators are forwarded so
+    /// `OnDeviceVoiceFilter.resolveVoice` fails closed with `.voiceNotPermitted`.
+    static func preferredAppleVoiceIdentifier(for requestVoiceID: String) -> String? {
+        let trimmed = requestVoiceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return nil
+        }
+        let hasDisallowedCharacters = trimmed.unicodeScalars.contains { scalar in
+            CharacterSet.whitespacesAndNewlines.contains(scalar)
+                || CharacterSet.controlCharacters.contains(scalar)
+                || scalar == "/"
+                || scalar == "\\"
+        }
+        if !hasDisallowedCharacters && !trimmed.contains(".") {
+            return nil
+        }
+        return trimmed
+    }
+
     public func probe() async -> ProviderReadiness {
-        let voices = Self.systemOnDeviceVoices()
+        let voices = OnDeviceVoiceFilter.admittedVoices(
+            from: voiceCatalogProvider(),
+            privacyRoute: .onDeviceOnly,
+            descriptor: descriptor
+        )
         guard !voices.isEmpty else {
             return .incompatible(reason: .modelNotFound)
         }
@@ -52,7 +121,11 @@ public final class AppleSpeechSynthesizerAdapter: SpeechSynthesizer, @unchecked 
     }
 
     public func availableVoices() async -> [SynthesisVoiceDescriptor] {
-        Self.systemOnDeviceVoices().map { voice in
+        OnDeviceVoiceFilter.admittedVoices(
+            from: voiceCatalogProvider(),
+            privacyRoute: .onDeviceOnly,
+            descriptor: descriptor
+        ).map { voice in
             SynthesisVoiceDescriptor(
                 id: voice.identifier,
                 displayName: voice.name,
@@ -78,129 +151,81 @@ public final class AppleSpeechSynthesizerAdapter: SpeechSynthesizer, @unchecked 
         try safetyGate.validate(text: request.text, providerID: descriptor.id)
         try Task.checkCancellation()
 
-        let voices = Self.systemOnDeviceVoices()
-        let selectedVoice = voices.first(where: { $0.identifier == request.voiceID })
-            ?? voices.first(where: { $0.language == request.locale.identifier })
-            ?? voices.first
-
-        guard let voice = selectedVoice else {
+        let voice: SynthesisVoiceCandidate
+        switch OnDeviceVoiceFilter.resolveVoice(
+            preferredIdentifier: Self.preferredAppleVoiceIdentifier(for: request.voiceID),
+            candidates: voiceCatalogProvider(),
+            preferredLanguage: request.locale.identifier,
+            privacyRoute: request.privacyRoute,
+            descriptor: descriptor
+        ) {
+        case .success(let resolved):
+            voice = resolved
+        case .failure(.voiceNotPermitted):
+            throw VoiceFailure(
+                stage: .synthesis,
+                code: .synthesisVoiceNotPermitted,
+                providerID: descriptor.id,
+                retryClass: .afterUserAction,
+                artifactState: .absent,
+                userAction: .retryWithOtherProvider,
+                redactedDetail: "Requested voice identifier is not permitted for on-device synthesis"
+            )
+        case .failure(.privacyRouteDenied):
+            throw VoiceFailure(
+                stage: .synthesis,
+                code: .noReadyProvider,
+                providerID: descriptor.id,
+                retryClass: .afterUserAction,
+                artifactState: .absent,
+                userAction: .retryWithOtherProvider,
+                redactedDetail: "Active privacy route refuses on-device synthesis"
+            )
+        case .failure:
             throw VoiceFailure(
                 stage: .synthesis,
                 code: .modelNotFound,
                 providerID: descriptor.id,
                 retryClass: .afterUserAction,
                 artifactState: .absent,
+                userAction: .retryWithOtherProvider,
                 redactedDetail: "No built-in Apple on-device voice available"
             )
         }
 
         let startTime = Date()
-        let utterance = AVSpeechUtterance(string: request.text)
-        utterance.voice = voice
-        let synthesizer = AVSpeechSynthesizer()
-        register(synthesizer, for: request.sessionID)
-        defer { unregister(for: request.sessionID) }
+        let rate = Self.utteranceRate(forSpeed: request.speed)
+        let session = ActiveSynthesisSession(
+            providerID: descriptor.id,
+            maximumResponseBytes: maximumResponseBytes
+        )
+        register(session, for: request.sessionID)
+        defer { unregister(session, for: request.sessionID) }
 
-        let rendered: (data: Data, sampleRate: Double, channels: Int, isFloat: Bool, bitsPerSample: Int) =
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    let stateLock = NSLock()
-                    var accumulated = Data()
-                    var sampleRate: Double = 0
-                    var channels = 0
-                    var isFloat = true
-                    var bitsPerSample = 32
-                    var resumed = false
-
-                    func finish(_ result: Result<(Data, Double, Int, Bool, Int), Error>) {
-                        stateLock.lock()
-                        guard !resumed else {
-                            stateLock.unlock()
-                            return
-                        }
-                        resumed = true
-                        stateLock.unlock()
-                        continuation.resume(with: result)
-                    }
-
-                    synthesizer.write(utterance) { buffer in
-                        guard let pcm = buffer as? AVAudioPCMBuffer else { return }
-                        let frameLength = Int(pcm.frameLength)
-                        if frameLength == 0 {
-                            stateLock.lock()
-                            let finalData = accumulated
-                            let sr = sampleRate
-                            let ch = channels
-                            let fl = isFloat
-                            let bps = bitsPerSample
-                            stateLock.unlock()
-                            if finalData.isEmpty {
-                                finish(.failure(VoiceFailure(
-                                    stage: .synthesis,
-                                    code: .audioEncodingFailed,
-                                    providerID: self.descriptor.id,
-                                    retryClass: .none,
-                                    artifactState: .absent,
-                                    redactedDetail: "Apple synthesis produced empty audio"
-                                )))
-                            } else {
-                                finish(.success((finalData, sr, ch, fl, bps)))
-                            }
-                            return
-                        }
-
-                        let format = pcm.format
-                        let chCount = Int(format.channelCount)
-                        let sr = format.sampleRate
-
-                        var chunk = Data()
-                        if let floatChannels = pcm.floatChannelData {
-                            chunk.reserveCapacity(frameLength * chCount * MemoryLayout<Float>.size)
-                            for frame in 0..<frameLength {
-                                for ch in 0..<chCount {
-                                    var sample = floatChannels[ch][frame]
-                                    withUnsafeBytes(of: &sample) { chunk.append(contentsOf: $0) }
-                                }
-                            }
-                        } else if let int16Channels = pcm.int16ChannelData {
-                            chunk.reserveCapacity(frameLength * chCount * MemoryLayout<Int16>.size)
-                            for frame in 0..<frameLength {
-                                for ch in 0..<chCount {
-                                    var sample = int16Channels[ch][frame]
-                                    withUnsafeBytes(of: &sample) { chunk.append(contentsOf: $0) }
-                                }
-                            }
-                        } else {
-                            return
-                        }
-
-                        stateLock.lock()
-                        if sampleRate == 0 {
-                            sampleRate = sr
-                            channels = chCount
-                            isFloat = pcm.floatChannelData != nil
-                            bitsPerSample = isFloat ? 32 : 16
-                        }
-                        if accumulated.count + chunk.count > self.maximumResponseBytes {
-                            stateLock.unlock()
-                            synthesizer.stopSpeaking(at: .immediate)
-                            finish(.failure(VoiceFailure(
-                                stage: .synthesis,
-                                code: .audioEncodingFailed,
-                                providerID: self.descriptor.id,
-                                retryClass: .none,
-                                artifactState: .absent,
-                                redactedDetail: "On-device synthesis exceeded memory ceiling"
-                            )))
-                            return
-                        }
-                        accumulated.append(chunk)
-                        stateLock.unlock()
-                    }
+        let rendered: RenderedPCM = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard session.attachContinuation(continuation) else {
+                    return
                 }
-            } onCancel: {
-                synthesizer.stopSpeaking(at: .immediate)
+                guard let stopHandler = bufferRenderer(request.text, voice.identifier, rate, { buffer in
+                    session.handleBuffer(buffer)
+                }) else {
+                    session.fail(VoiceFailure(
+                        stage: .synthesis,
+                        code: .modelNotFound,
+                        providerID: descriptor.id,
+                        retryClass: .afterUserAction,
+                        artifactState: .absent,
+                        userAction: .retryWithOtherProvider,
+                        redactedDetail: "Selected Apple on-device voice is no longer available"
+                    ))
+                    return
+                }
+                session.attachStopHandler(stopHandler)
             }
+        } onCancel: {
+            session.cancel()
+        }
 
         let format: SynthesizedAudioFormat = rendered.isFloat
             ? .pcmFloat32(sampleRate: rendered.sampleRate, channels: rendered.channels)
@@ -229,23 +254,241 @@ public final class AppleSpeechSynthesizerAdapter: SpeechSynthesizer, @unchecked 
     }
 
     public func cancel(sessionID: VoiceSessionID) async {
-        let synthesizer: AVSpeechSynthesizer? = {
+        let session: ActiveSynthesisSession? = {
             lock.lock()
             defer { lock.unlock() }
-            return activeSynthesizers.removeValue(forKey: sessionID)
+            return activeSessions.removeValue(forKey: sessionID)
         }()
-        synthesizer?.stopSpeaking(at: .immediate)
+        session?.cancel()
     }
 
-    private func register(_ synthesizer: AVSpeechSynthesizer, for sessionID: VoiceSessionID) {
+    private func register(_ session: ActiveSynthesisSession, for sessionID: VoiceSessionID) {
         lock.lock()
-        activeSynthesizers[sessionID] = synthesizer
+        activeSessions[sessionID] = session
         lock.unlock()
     }
 
-    private func unregister(for sessionID: VoiceSessionID) {
+    private func unregister(_ session: ActiveSynthesisSession, for sessionID: VoiceSessionID) {
         lock.lock()
-        activeSynthesizers.removeValue(forKey: sessionID)
+        if activeSessions[sessionID] === session {
+            activeSessions.removeValue(forKey: sessionID)
+        }
         lock.unlock()
+    }
+
+    private static func liveBufferRenderer(
+        text: String,
+        voiceIdentifier: String,
+        rate: Float,
+        onBuffer: @escaping @Sendable (AVAudioBuffer) -> Void
+    ) -> (@Sendable () -> Void)? {
+        guard let voice = AVSpeechSynthesisVoice(identifier: voiceIdentifier) else {
+            return nil
+        }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = voice
+        utterance.rate = rate
+        let synthesizer = AVSpeechSynthesizer()
+        synthesizer.write(utterance) { buffer in
+            onBuffer(buffer)
+        }
+        return {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+    }
+}
+
+private struct RenderedPCM: Sendable {
+    let data: Data
+    let sampleRate: Double
+    let channels: Int
+    let isFloat: Bool
+    let bitsPerSample: Int
+}
+
+private final class ActiveSynthesisSession: @unchecked Sendable {
+    private let providerID: String
+    private let maximumResponseBytes: Int
+    private let stateLock = NSLock()
+
+    private var accumulated = Data()
+    private var sampleRate: Double = 0
+    private var channels = 0
+    private var isFloat = true
+    private var bitsPerSample = 32
+    private var cancelled = false
+    private var resumed = false
+    private var continuation: CheckedContinuation<RenderedPCM, Error>?
+    private var stopHandler: (@Sendable () -> Void)?
+
+    init(providerID: String, maximumResponseBytes: Int) {
+        self.providerID = providerID
+        self.maximumResponseBytes = maximumResponseBytes
+    }
+
+    func attachContinuation(_ continuation: CheckedContinuation<RenderedPCM, Error>) -> Bool {
+        stateLock.lock()
+        if cancelled || Task.isCancelled {
+            cancelled = true
+            resumed = true
+            stateLock.unlock()
+            continuation.resume(throwing: CancellationError())
+            return false
+        }
+        self.continuation = continuation
+        stateLock.unlock()
+        return true
+    }
+
+    func attachStopHandler(_ stop: @escaping @Sendable () -> Void) {
+        let shouldStopImmediately: Bool = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            if cancelled {
+                return true
+            }
+            if resumed {
+                return false
+            }
+            stopHandler = stop
+            return false
+        }()
+        if shouldStopImmediately {
+            stop()
+        }
+    }
+
+    func cancel() {
+        let (stop, activeContinuation): ((@Sendable () -> Void)?, CheckedContinuation<RenderedPCM, Error>?) = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            cancelled = true
+            let currentStop = stopHandler
+            stopHandler = nil
+            guard !resumed, let currentContinuation = continuation else {
+                return (currentStop, nil)
+            }
+            resumed = true
+            continuation = nil
+            return (currentStop, currentContinuation)
+        }()
+        stop?()
+        activeContinuation?.resume(throwing: CancellationError())
+    }
+
+    func fail(_ error: Error) {
+        let (stop, activeContinuation): ((@Sendable () -> Void)?, CheckedContinuation<RenderedPCM, Error>?) = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            let currentStop = stopHandler
+            stopHandler = nil
+            guard !resumed, let currentContinuation = continuation else {
+                return (currentStop, nil)
+            }
+            resumed = true
+            continuation = nil
+            return (currentStop, currentContinuation)
+        }()
+        stop?()
+        activeContinuation?.resume(throwing: error)
+    }
+
+    func handleBuffer(_ buffer: AVAudioBuffer) {
+        guard let pcm = buffer as? AVAudioPCMBuffer else { return }
+        let frameLength = Int(pcm.frameLength)
+        if frameLength == 0 {
+            let outcome: (CheckedContinuation<RenderedPCM, Error>, Result<RenderedPCM, Error>)? = {
+                stateLock.lock()
+                defer { stateLock.unlock() }
+                guard !cancelled, !resumed, let currentContinuation = continuation else {
+                    return nil
+                }
+                resumed = true
+                continuation = nil
+                stopHandler = nil
+                if accumulated.isEmpty {
+                    return (
+                        currentContinuation,
+                        .failure(VoiceFailure(
+                            stage: .synthesis,
+                            code: .audioEncodingFailed,
+                            providerID: providerID,
+                            retryClass: .none,
+                            artifactState: .absent,
+                            redactedDetail: "Apple synthesis produced empty audio"
+                        ))
+                    )
+                }
+                return (
+                    currentContinuation,
+                    .success(RenderedPCM(
+                        data: accumulated,
+                        sampleRate: sampleRate,
+                        channels: channels,
+                        isFloat: isFloat,
+                        bitsPerSample: bitsPerSample
+                    ))
+                )
+            }()
+            if let (currentContinuation, result) = outcome {
+                currentContinuation.resume(with: result)
+            }
+            return
+        }
+
+        let format = pcm.format
+        let chCount = Int(format.channelCount)
+        let sr = format.sampleRate
+
+        var chunk = Data()
+        if let floatChannels = pcm.floatChannelData {
+            chunk.reserveCapacity(frameLength * chCount * MemoryLayout<Float>.size)
+            for frame in 0..<frameLength {
+                for ch in 0..<chCount {
+                    var sample = floatChannels[ch][frame]
+                    withUnsafeBytes(of: &sample) { chunk.append(contentsOf: $0) }
+                }
+            }
+        } else if let int16Channels = pcm.int16ChannelData {
+            chunk.reserveCapacity(frameLength * chCount * MemoryLayout<Int16>.size)
+            for frame in 0..<frameLength {
+                for ch in 0..<chCount {
+                    var sample = int16Channels[ch][frame]
+                    withUnsafeBytes(of: &sample) { chunk.append(contentsOf: $0) }
+                }
+            }
+        } else {
+            return
+        }
+
+        let overflowed: Bool = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            guard !cancelled, !resumed else {
+                return false
+            }
+            if sampleRate == 0 {
+                sampleRate = sr
+                channels = chCount
+                isFloat = pcm.floatChannelData != nil
+                bitsPerSample = isFloat ? 32 : 16
+            }
+            if accumulated.count + chunk.count > maximumResponseBytes {
+                return true
+            }
+            accumulated.append(chunk)
+            return false
+        }()
+
+        if overflowed {
+            fail(VoiceFailure(
+                stage: .synthesis,
+                code: .audioEncodingFailed,
+                providerID: providerID,
+                retryClass: .none,
+                artifactState: .absent,
+                redactedDetail: "On-device synthesis exceeded memory ceiling"
+            ))
+        }
     }
 }
