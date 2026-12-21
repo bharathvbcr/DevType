@@ -76,6 +76,55 @@ final class AbbreviationMatcherLengthIndexTests: XCTestCase {
         return nil
     }
 
+    /// The same loop for the conflict picker's order (PR #533): among snippets sharing a trigger,
+    /// the first in library order whose firing rule applies at this keystroke wins.
+    private func pickerReferenceMatch(
+        _ matcher: AbbreviationMatcher,
+        _ snippets: [SnippetModel],
+        _ chars: [Character]
+    ) -> AbbreviationMatch? {
+        guard matcher.maxLength > 0, !chars.isEmpty else { return nil }
+        let n = chars.count
+        let upper = min(matcher.maxLength, n)
+
+        func lookup(_ key: String, _ applies: (SnippetModel) -> Bool) -> SnippetModel? {
+            snippets.first { snippet in
+                let sameTrigger = snippet.isCaseSensitive
+                    ? snippet.triggerKeyword == key
+                    : snippet.triggerKeyword.lowercased() == key.lowercased()
+                return sameTrigger && applies(snippet)
+            }
+        }
+
+        for len in stride(from: upper, through: 1, by: -1) {
+            let start = n - len
+            let suffixKey = String(chars[start..<n])
+            let punctuationStarted = !AbbreviationMatcher.isWordCharacter(chars[start])
+            if let hit = lookup(suffixKey, { punctuationStarted || !$0.requireWordBoundary }) {
+                return AbbreviationMatch(
+                    snippet: hit, backspaces: len, terminator: "",
+                    triggerLength: len, matchedText: suffixKey
+                )
+            }
+            let abbrevEnd = n - 1
+            let abbrevStart = abbrevEnd - len
+            if abbrevStart >= 0,
+               !AbbreviationMatcher.isWordCharacter(chars[abbrevEnd]),
+               AbbreviationMatcher.isWordCharacter(chars[abbrevStart]),
+               abbrevStart == 0 || !AbbreviationMatcher.isWordCharacter(chars[abbrevStart - 1]) {
+                let innerKey = String(chars[abbrevStart..<abbrevEnd])
+                if let hit = lookup(innerKey, \.requireWordBoundary) {
+                    let terminator = String(chars[abbrevEnd])
+                    return AbbreviationMatch(
+                        snippet: hit, backspaces: len + terminator.count, terminator: terminator,
+                        triggerLength: len, matchedText: innerKey
+                    )
+                }
+            }
+        }
+        return nil
+    }
+
     private func assertAgrees(
         _ snippets: [SnippetModel],
         _ buffers: [String],
@@ -85,30 +134,35 @@ final class AbbreviationMatcherLengthIndexTests: XCTestCase {
         let matcher = AbbreviationMatcher(snippets: snippets)
         for buffer in buffers {
             let chars = Array(buffer)
-            let expected = referenceMatch(matcher, chars)
-            let actual = matcher.match(
-                characters: chars, scopeContext: ScopeMatchContext(bundleID: nil), picksConflicts: { false }
-            )
-            XCTAssertEqual(
-                actual?.snippet.triggerKeyword, expected?.snippet.triggerKeyword,
-                "trigger for buffer \"\(buffer)\"", file: file, line: line
-            )
-            XCTAssertEqual(
-                actual?.matchedText, expected?.matchedText,
-                "matchedText for buffer \"\(buffer)\"", file: file, line: line
-            )
-            XCTAssertEqual(
-                actual?.terminator, expected?.terminator,
-                "terminator for buffer \"\(buffer)\"", file: file, line: line
-            )
-            XCTAssertEqual(
-                actual?.backspaces, expected?.backspaces,
-                "backspaces for buffer \"\(buffer)\"", file: file, line: line
-            )
-            XCTAssertEqual(
-                actual?.triggerLength, expected?.triggerLength,
-                "triggerLength for buffer \"\(buffer)\"", file: file, line: line
-            )
+            for picks in [false, true] {
+                let expected = picks
+                    ? pickerReferenceMatch(matcher, snippets, chars)
+                    : referenceMatch(matcher, chars)
+                let actual = matcher.match(
+                    characters: chars, scopeContext: ScopeMatchContext(bundleID: nil), picksConflicts: { picks }
+                )
+                let context = "for buffer \"\(buffer)\", picker \(picks ? "on" : "off")"
+                XCTAssertEqual(
+                    actual?.snippet.triggerKeyword, expected?.snippet.triggerKeyword,
+                    "trigger \(context)", file: file, line: line
+                )
+                XCTAssertEqual(
+                    actual?.matchedText, expected?.matchedText,
+                    "matchedText \(context)", file: file, line: line
+                )
+                XCTAssertEqual(
+                    actual?.terminator, expected?.terminator,
+                    "terminator \(context)", file: file, line: line
+                )
+                XCTAssertEqual(
+                    actual?.backspaces, expected?.backspaces,
+                    "backspaces \(context)", file: file, line: line
+                )
+                XCTAssertEqual(
+                    actual?.triggerLength, expected?.triggerLength,
+                    "triggerLength \(context)", file: file, line: line
+                )
+            }
         }
     }
 
