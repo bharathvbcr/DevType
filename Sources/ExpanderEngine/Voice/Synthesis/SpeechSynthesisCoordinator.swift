@@ -77,6 +77,9 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
     private var routeRecoveryToken: UInt64 = 0
     private var pendingRouteChange: AudioDeviceRoute?
     private var idleRouteResetTask: Task<Void, Never>?
+    /// Generation of the output session this engine last claimed. `generation` also advances
+    /// on route recovery without a new claim, so it cannot name the session to release.
+    private var claimedSessionGeneration: SessionGeneration?
     private var idleRouteResetToken: UInt64 = 0
     private var pendingIdleRouteChange: AudioDeviceRoute?
     private var needsBackendResetBeforeNextSpeak = false
@@ -482,6 +485,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
             completeUtterance(previousID, with: .preempted)
         }
         activeUtteranceID = utteranceID
+        claimedSessionGeneration = activeGen
         generation = activeGen
         lastProcessedSequence = 0
         let totalUTF16Length = text.utf16.count
@@ -782,7 +786,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
     @discardableResult
     public func stop(utteranceID: UUID) async -> Bool {
         guard activeUtteranceID == utteranceID else { return false }
-        await stop()
+        await stop(sparingNewerSessions: true)
         return true
     }
 
@@ -794,11 +798,19 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
     @discardableResult
     public func stop(ifCurrentGeneration expected: SessionGeneration) async -> Bool {
         guard generation == expected else { return false }
-        await stop()
+        await stop(sparingNewerSessions: true)
         return true
     }
 
     public func stop() async {
+        await stop(sparingNewerSessions: false)
+    }
+
+    /// - Parameter sparingNewerSessions: `true` for a stop aimed at one utterance. A newer
+    ///   `speak` can claim its output session while this stop is suspended, and releasing the
+    ///   engine's session unconditionally would cancel that newer utterance.
+    private func stop(sparingNewerSessions: Bool) async {
+        let stoppedSession = claimedSessionGeneration
         cancelTransitionWatchdog()
         pendingControlIntent = nil
 
@@ -820,6 +832,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
 
         await outputCoordinator.finishOutputSession(
             for: self,
+            expectedGeneration: sparingNewerSessions ? stoppedSession : nil,
             minimumGeneration: minimumGeneration
         )
     }

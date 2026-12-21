@@ -40,6 +40,15 @@ final class AIPanelInteractionContractTests: XCTestCase {
         [view] + view.subviews.flatMap { descendants(of: $0) }
     }
 
+    /// Runs the main loop until an async delivery lands, then one more turn for its focus work.
+    private func spin(until delivered: () -> Bool) {
+        let deadline = Date().addingTimeInterval(3)
+        while !delivered(), Date() < deadline {
+            spin(0.01)
+        }
+        spin(0.05)
+    }
+
     private func spin(_ seconds: TimeInterval) {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
@@ -747,7 +756,14 @@ final class AIPanelInteractionContractTests: XCTestCase {
             footerLabels.contains { $0.stringValue == loc.s("ai.palette.hint.pick") },
             "Footer must not embed verbose ai.palette.hint.pick copy"
         )
-        for label in footerLabels {
+        // Keycap glyphs never truncate (they resist compression); the hint text beside them does.
+        let capLabels = descendants(of: footerRow)
+            .compactMap { $0 as? KeyCapView }
+            .flatMap { descendants(of: $0).compactMap { $0 as? NSTextField } }
+        XCTAssertEqual(capLabels.count, 3)
+        let hintLabels = footerLabels.filter { label in !capLabels.contains { $0 === label } }
+        XCTAssertEqual(hintLabels.count, 3)
+        for label in hintLabels {
             XCTAssertEqual(label.lineBreakMode, .byTruncatingTail)
         }
         let footerSuperview = try XCTUnwrap(footerRow.superview)
@@ -1129,7 +1145,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
 
         // Transition .loading -> .emptyFailure must show centered failureView and focus retryButton.
         try XCTUnwrap(deliverCompletion)(.failure(.rateLimited))
-        spin(0.05)
+        spin(until: { !failureView.isHidden })
 
         XCTAssertFalse(failureView.isHidden)
         XCTAssertTrue(retryButton.isEnabled)
@@ -1163,7 +1179,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
         XCTAssertTrue(refusalFailureView.isHidden)
 
         try XCTUnwrap(deliverCompletion)(.failure(.refusal))
-        spin(0.05)
+        spin(until: { !refusalFailureView.isHidden })
         XCTAssertFalse(refusalFailureView.isHidden)
         XCTAssertTrue(
             refusalPanel.firstResponder === refusalRetry,

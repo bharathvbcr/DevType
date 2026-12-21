@@ -601,6 +601,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         }
         waitForCondition { failedHandle.state == .failed(.synthesizerUnavailable) && !controller.hasAnyInlinePresenter }
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(failedHandle.state, .failed(.synthesizerUnavailable), "A failed start is not a finish")
         XCTAssertFalse(hud.isVisible, "Active visible inline bar must suppress VoiceHUDPanel on handle failure")
     }
 

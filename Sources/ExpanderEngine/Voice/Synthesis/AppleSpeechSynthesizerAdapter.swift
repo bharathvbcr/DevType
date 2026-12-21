@@ -34,7 +34,7 @@ public final class AppleSpeechSynthesizerAdapter: SpeechSynthesizer, @unchecked 
             voiceCatalogProvider: {
                 AVSpeechSynthesisVoice.speechVoices().map(SynthesisVoiceCandidate.init(voice:))
             },
-            bufferRenderer: Self.liveBufferRenderer
+            bufferRenderer: AVSpeechSynthesizerBackend.renderBuffers
         )
     }
 
@@ -274,27 +274,6 @@ public final class AppleSpeechSynthesizerAdapter: SpeechSynthesizer, @unchecked 
             activeSessions.removeValue(forKey: sessionID)
         }
         lock.unlock()
-    }
-
-    private static func liveBufferRenderer(
-        text: String,
-        voiceIdentifier: String,
-        rate: Float,
-        onBuffer: @escaping @Sendable (AVAudioBuffer) -> Void
-    ) -> (@Sendable () -> Void)? {
-        guard let voice = AVSpeechSynthesisVoice(identifier: voiceIdentifier) else {
-            return nil
-        }
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = voice
-        utterance.rate = rate
-        let synthesizer = AVSpeechSynthesizer()
-        synthesizer.write(utterance) { buffer in
-            onBuffer(buffer)
-        }
-        return {
-            synthesizer.stopSpeaking(at: .immediate)
-        }
     }
 }
 

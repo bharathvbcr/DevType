@@ -2094,6 +2094,7 @@ private final class AIPreviewController: NSViewController {
             diffButton.title = loc.s("ai.preview.diff")
         }
 
+        applyLayoutModeChrome()
         updateSpeechBarVisibility()
         updateResultAccessibilityLabel()
         rebuildKeyViewLoop()
@@ -2352,7 +2353,11 @@ private final class AIPreviewController: NSViewController {
         popupsStack.isHidden = isCompact
         replaceAndCopyButton.isHidden = isCompact
         copyButton.isHidden = isCompact
-        retryButton.isHidden = isCompact
+        // Retry is the way out of a failed generation, so compact mode never hides it then.
+        switch presentationState {
+        case .partialFailure, .emptyFailure: retryButton.isHidden = false
+        case .loading, .streaming, .ready: retryButton.isHidden = isCompact
+        }
         let toggleTitle = loc.s(isCompact ? "ai.preview.expand" : "ai.preview.compact")
         expandButton.title = toggleTitle
         expandButton.setAccessibilityLabel(toggleTitle)

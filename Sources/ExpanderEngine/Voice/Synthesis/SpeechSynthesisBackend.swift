@@ -161,6 +161,32 @@ public final class AVSpeechSynthesizerBackend: NSObject, SpeechSynthesizingBacke
         oldSynthesizer.stopSpeaking(at: .immediate)
     }
 
+    // MARK: - Offline Rendering
+
+    /// Renders `text` to PCM buffers without playing it. Lives here so this backend stays the
+    /// only owner of `AVSpeechSynthesizer`. Returns a stop handler, or `nil` when the voice is
+    /// not available on this Mac.
+    static func renderBuffers(
+        text: String,
+        voiceIdentifier: String,
+        rate: Float,
+        onBuffer: @escaping @Sendable (AVAudioBuffer) -> Void
+    ) -> (@Sendable () -> Void)? {
+        guard let voice = AVSpeechSynthesisVoice(identifier: voiceIdentifier) else {
+            return nil
+        }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = voice
+        utterance.rate = rate
+        let synthesizer = AVSpeechSynthesizer()
+        synthesizer.write(utterance) { buffer in
+            onBuffer(buffer)
+        }
+        return {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+    }
+
     // MARK: - AVSpeechSynthesizerDelegate
 
     public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {

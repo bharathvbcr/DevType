@@ -2008,6 +2008,47 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(backend.spokenCalls.count, 1, "Stopping after a paused route change must emit zero extra speak calls")
     }
 
+    /// Route recovery advances the generation without claiming a new output session, so a stop
+    /// scoped to the utterance must still release the lease that session holds.
+    func testScopedStopAfterRouteRecoveryReleasesTheOutputLease() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+        let utteranceID = UUID()
+
+        let gen1 = try await coordinator.speak("Hello world from DevType speech", utteranceID: utteranceID)
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen1)
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeUSB))
+        let deadline = Date().addingTimeInterval(2)
+        while backend.routeResetCount < 1 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let recoveredGeneration = await coordinator.currentGeneration
+        XCTAssertGreaterThan(recoveredGeneration, gen1)
+
+        let stopped = await coordinator.stop(utteranceID: utteranceID)
+
+        XCTAssertTrue(stopped)
+        let leaseActive = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(leaseActive)
+    }
+
     func testRepeatedPausedRouteChangesConsumeSingleRetryAttemptOnResume() async throws {
         let recorder = makeIsolatedRecorder()
         let inspector = SynthesisMockOutputDeviceInspector(

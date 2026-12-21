@@ -21,6 +21,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
 
     override func tearDown() {
         AIPreviewPanel.close()
+        InlineRewriteBarPanel.close()
         WindowContentSizeLock.visibleFrameOverride = nil
         DevTypeAccessibility.reduceMotionOverride = nil
         ThemeEngine.shared.resetSimulation()
@@ -377,8 +378,13 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
     func testDeltaPillsRenderAgainstTheSelectionTheTransformWasGiven() throws {
         LocalizationManager.shared.language = .en
 
+        // The route badge shares the header with the two delta pills.
+        let route = LocalizationManager.shared.s("ai.route.local")
         let shorter = try present("# Heading\n\n**bold**")
-        let shortened = try pillTexts(in: shorter)
+        let shorterPills = try pillTexts(in: shorter)
+        XCTAssertEqual(shorterPills.filter { $0 == route }.count, 1, "\(shorterPills)")
+        let shortened = shorterPills.filter { $0 != route }
+        XCTAssertEqual(shortened.count, 2, "\(shorterPills)")
         XCTAssertTrue(
             shortened.allSatisfy { $0.hasPrefix("-") },
             "A shortened result must read as a loss: \(shortened)"
@@ -387,7 +393,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
 
         // No Markdown to remove: the transform is the identity, so both deltas are zero.
         let same = try present("plain body text")
-        XCTAssertEqual(try pillTexts(in: same).sorted(), ["0 chars", "0 words"])
+        XCTAssertEqual(try pillTexts(in: same).sorted(), ["0 chars", "0 words", route].sorted())
     }
 
     func testDeltaWordCountIgnoresRunsOfWhitespaceAndNewlines() {
@@ -1030,23 +1036,39 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         LocalizationManager.shared.language = .en
         let expectedLocalKinds = AITransformKind.palette(modelAvailable: false)
 
-        AITransformFlow.resolvePromptAndRun(
-            input: "# Heading\n\n**bold** body",
-            picked: AIActionSelection(kind: .removeMarkdown),
-            sourceApp: nil,
-            forcePreview: true,
-            replacing: nil,
-            modelAvailable: false,
-            nestedSnippetLookup: { _ in nil },
-            clipboardText: nil,
-            onInject: { _, _, _ in XCTFail("Presenting a preview must never replace on its own") }
-        )
+        func runPrompt(input: String) {
+            AITransformFlow.resolvePromptAndRun(
+                input: input,
+                picked: AIActionSelection(kind: .removeMarkdown),
+                sourceApp: nil,
+                forcePreview: true,
+                replacing: nil,
+                modelAvailable: false,
+                nestedSnippetLookup: { _ in nil },
+                clipboardText: nil,
+                onInject: { _, _, _ in XCTFail("Presenting a preview must never replace on its own") }
+            )
+        }
+        func assertLocalOnlyMenus() throws {
+            let panel = try openPanel()
+            let (tonePopup, kindPopup) = try popups(in: panel)
+            let menuKinds = kindPopup.itemArray.compactMap { $0.representedObject as? String }
+            XCTAssertEqual(menuKinds, expectedLocalKinds.map(\.rawValue))
+            XCTAssertFalse(tonePopup.isEnabled)
+        }
 
-        let panel = try openPanel()
-        let (tonePopup, kindPopup) = try popups(in: panel)
-        let menuKinds = kindPopup.itemArray.compactMap { $0.representedObject as? String }
-        XCTAssertEqual(menuKinds, expectedLocalKinds.map(\.rawValue))
-        XCTAssertFalse(tonePopup.isEnabled)
+        // A passage too long for the compact bar opens the full panel directly.
+        runPrompt(input: "# Heading\n\n**bold** body\n\nmore\n\ntext")
+        XCTAssertFalse(InlineRewriteBarPanel.isOpen)
+        try assertLocalOnlyMenus()
+        AIPreviewPanel.close()
+
+        // A short one opens the compact bar, whose Expand must carry the same availability.
+        runPrompt(input: "# Heading\n\n**bold** body")
+        XCTAssertTrue(InlineRewriteBarPanel.isOpen)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        InlineRewriteBarPanel.triggerExpandForTesting()
+        try assertLocalOnlyMenus()
     }
 
     /// When `AIPreviewPanel` opens before warm-up completes (cold cache), an async availability

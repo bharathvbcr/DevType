@@ -2117,7 +2117,8 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             let panelBase = try SourceTree.text("Sources/DevTypeAppCore/AccessiblePanelController.swift")
             XCTAssertTrue(panelBase.contains("var keyViewLoopCoordinator: KeyViewLoopCoordinator { focusManager.coordinator }"))
             let focusManager = try SourceTree.text("Sources/DevTypeAppCore/WindowFocusManager.swift")
-            XCTAssertTrue(focusManager.contains("let coordinator = KeyViewLoopCoordinator()"))
+            XCTAssertTrue(focusManager.contains("let coordinator: KeyViewLoopCoordinator"))
+            XCTAssertTrue(focusManager.contains("coordinator: KeyViewLoopCoordinator = KeyViewLoopCoordinator()"))
             XCTAssertTrue(inlineSearch.contains("override var keyViewLoopSections: [[NSView]]"))
         }
         XCTAssertTrue(inlineSearch.contains("InteractiveOverlayCoordinator.shared.present("))

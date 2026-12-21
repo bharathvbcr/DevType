@@ -1008,6 +1008,7 @@ enum AITransformFlow {
                         input: input,
                         kind: kind,
                         sourceApp: sourceApp,
+                        sourceAppBundleID: resolvedBundleID,
                         customInstructions: customInstructions,
                         restoreOnCancel: restoreOnCancel,
                         modelAvailable: modelAvailable,

@@ -1,6 +1,6 @@
 import AppKit
 import CoreGraphics
-import ExpanderEngine
+@testable import ExpanderEngine
 import SourceTreeTestSupport
 import XCTest
 @testable import DevTypeAppCore
@@ -18,6 +18,13 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
         AIPreviewPanel.close()
         PassiveCaretOverlayCoordinator.shared.dismiss(reason: .explicit)
         super.tearDown()
+    }
+
+    private func waitUntil(_ delivered: () -> Bool) {
+        let deadline = Date().addingTimeInterval(3)
+        while !delivered(), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
     }
 
     // MARK: - GhostTextHUDPanel & PassiveCaretOverlayCoordinator
@@ -57,7 +64,7 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
             isModalOverlayActive: { false },
             anchorResolver: { _, completion in completion(.resolved(anchor)) },
             screensProvider: { [self.primaryScreen] },
-            orderFront: { _ in },
+            presentPanel: { _ in },
             insertCompletion: { acceptedSuggestions.append($0) },
             installAppSwitchObserver: false
         )
@@ -108,7 +115,7 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
             isModalOverlayActive: { false },
             anchorResolver: { _, completion in completion(.resolved(anchor)) },
             screensProvider: { [self.primaryScreen] },
-            orderFront: { _ in },
+            presentPanel: { _ in },
             insertCompletion: { _ in },
             installAppSwitchObserver: false
         )
@@ -207,7 +214,7 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
             installDismissWatchers: false
         )
 
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        waitUntil { InlineRewriteBarPanel.activeResultTextForTesting == "The quick brown fox v1" }
         XCTAssertTrue(InlineRewriteBarPanel.isOpen)
         XCTAssertTrue(InlineRewriteBarPanel.didAnchorToCaretForTesting)
         XCTAssertEqual(InlineRewriteBarPanel.activeResultTextForTesting, "The quick brown fox v1")
@@ -221,7 +228,7 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
 
         // Retry action
         InlineRewriteBarPanel.triggerRetryForTesting()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        waitUntil { InlineRewriteBarPanel.activeResultTextForTesting == "The quick brown fox v2" }
         XCTAssertEqual(runCount, 2)
         XCTAssertEqual(InlineRewriteBarPanel.activeResultTextForTesting, "The quick brown fox v2")
 
@@ -246,11 +253,50 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
             generationRunner: runner,
             installDismissWatchers: false
         )
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        waitUntil { InlineRewriteBarPanel.activeResultTextForTesting == "The quick brown fox v3" }
         XCTAssertFalse(InlineRewriteBarPanel.didAnchorToCaretForTesting)
         InlineRewriteBarPanel.triggerReplaceForTesting()
         XCTAssertEqual(replacedTexts, ["The quick brown fox v3"])
         XCTAssertFalse(InlineRewriteBarPanel.isOpen)
+    }
+
+    /// The per-app AI policy belongs to the app the text was captured from. The bar used to drop
+    /// that bundle ID, so the router checked whatever app happened to be frontmost.
+    func testInlineBarAppliesThePerAppAIPolicyOfTheCapturedSourceApp() {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("InlineBarPolicy-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let rules = AppRuleStore(fileURL: directory.appendingPathComponent("app-rules.json"))
+        rules.setAIEgressPolicy(.blockAI, for: "com.example.blocked")
+
+        let backend = CountingTransformBackend()
+        let router = AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: nil,
+            localBackend: backend,
+            cloudBackend: backend,
+            cloudAvailabilityProvider: { .available },
+            providerModeProvider: { .automatic },
+            isEnabledProvider: { true },
+            frontmostBundleIDProvider: { "com.example.other" },
+            appRuleStore: rules
+        )
+
+        InlineRewriteBarPanel.present(
+            input: "The slow brown fox",
+            kind: .rewrite,
+            sourceApp: nil,
+            sourceAppBundleID: "com.example.blocked",
+            anchorResolver: { _, completion in completion(.unavailable(.axError(.cannotComplete))) },
+            screensProvider: { [self.primaryScreen] },
+            onReplace: { _, _ in XCTFail("A blocked app must never be replaced into") },
+            router: router,
+            installDismissWatchers: false
+        )
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+
+        XCTAssertEqual(backend.callCount, 0, "A blocked source app must not reach any backend")
+        XCTAssertEqual(InlineRewriteBarPanel.activeResultTextForTesting, "")
     }
 
     // MARK: - Source contracts
@@ -271,5 +317,39 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
             XCTAssertFalse(source.contains("NSApp.activate"))
         }
         XCTAssertTrue(hud.contains("WindowOrdering.orderNonActivatingFront("))
+    }
+}
+
+private final class CountingTransformBackend: AITransformBackend, @unchecked Sendable {
+    let backendID = "spy.inlineBar"
+    private let lock = NSLock()
+    private var calls = 0
+
+    var callCount: Int { lock.withLock { calls } }
+
+    func availability() async -> AIModelAvailability { .available }
+
+    func transform(
+        kind _: AITransformKind,
+        input: String,
+        customInstructions _: String?
+    ) async -> Result<String, AITransformError> {
+        lock.withLock { calls += 1 }
+        return .success(input)
+    }
+
+    func transformStreaming(
+        kind _: AITransformKind,
+        input: String,
+        customInstructions _: String?,
+        after _: AITransformDiscardHandle?,
+        onPartial _: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        lock.withLock { calls += 1 }
+        let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
+        once.complete(.success(input))
+        return AITransformDiscardHandle(once: once)
     }
 }

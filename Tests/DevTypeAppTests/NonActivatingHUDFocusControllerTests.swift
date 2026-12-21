@@ -59,8 +59,8 @@ final class NonActivatingHUDFocusControllerTests: XCTestCase {
             logContext: "TestHUD",
             frontmostApplicationProvider: { prior },
             appActivator: { _ in },
-            orderFrontRegardless: { _, context in events.append("orderFront:\(context)") },
-            makeKey: { _, context in events.append("makeKey:\(context)") },
+            orderFrontCaught: { _, context in events.append("orderFront:\(context)") },
+            takeKeyCaught: { _, context in events.append("makeKey:\(context)") },
             orderOut: { _ in events.append("orderOut") },
             isKeyWindowProvider: { _ in false },
             isVisibleProvider: { _ in isVisible }
@@ -97,8 +97,8 @@ final class NonActivatingHUDFocusControllerTests: XCTestCase {
             logContext: "TestHUD",
             frontmostApplicationProvider: { prior },
             appActivator: { activated.append($0.processIdentifier) },
-            orderFrontRegardless: { _, context in events.append("orderFront:\(context)") },
-            makeKey: { _, context in events.append("makeKey:\(context)") },
+            orderFrontCaught: { _, context in events.append("orderFront:\(context)") },
+            takeKeyCaught: { _, context in events.append("makeKey:\(context)") },
             orderOut: { _ in
                 events.append("orderOut")
                 isKey = false
@@ -143,8 +143,8 @@ final class NonActivatingHUDFocusControllerTests: XCTestCase {
             logContext: "TestHUD",
             frontmostApplicationProvider: { frontmost },
             appActivator: { activated.append($0.processIdentifier) },
-            orderFrontRegardless: { _, _ in },
-            makeKey: { _, _ in },
+            orderFrontCaught: { _, _ in },
+            takeKeyCaught: { _, _ in },
             orderOut: { _ in },
             isKeyWindowProvider: { _ in true },
             isVisibleProvider: { _ in true }

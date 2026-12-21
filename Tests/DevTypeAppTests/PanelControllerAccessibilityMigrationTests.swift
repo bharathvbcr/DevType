@@ -253,7 +253,12 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
             FillInBuilderSheet.dismiss()
 
             // InlineSearchPanel (.insert, .copy, .copySecrets)
-            InlineSearchPanel.sourceAppProviderForTesting = { nil }
+            // A real other app: whatever is frontmost may be this test process, which routes
+            // `.insert` to `.copy`.
+            let finder = try XCTUnwrap(
+                NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+            )
+            InlineSearchPanel.sourceAppProviderForTesting = { finder }
             for mode in [InlineSearchPanel.Mode.insert, .copy, .copySecrets] {
                 InlineSearchPanel.open(store: store, loc: loc, mode: mode) { _, _, _ in }
                 let deadline = Date().addingTimeInterval(2.0)

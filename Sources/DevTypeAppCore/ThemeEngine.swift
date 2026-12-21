@@ -326,6 +326,7 @@ final class ThemedLabel: NSTextField, ThemeReactive {
             lineBreakMode = .byWordWrapping
             cell?.wraps = true
             cell?.isScrollable = false
+            setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         } else {
             usesSingleLineMode = true
             lineBreakMode = .byClipping

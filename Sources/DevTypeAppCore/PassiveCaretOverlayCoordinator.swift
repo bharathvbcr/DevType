@@ -6,7 +6,7 @@ import ExpanderEngine
 /// from `InteractiveOverlayCoordinator`.
 ///
 /// Key invariants:
-/// - Never calls `EventTapEngine.suspendMatching` or `DTMakeKeyCatchingException`.
+/// - Never suspends `EventTapEngine` snippet matching and never takes key focus.
 /// - Stays disabled during Secure Event Input, in muted frontmost apps, and while a modal
 ///   interactive overlay is active.
 /// - Runs tap-thread key/mouse decisions strictly under `UnfairLock` with zero AppKit or AX IPC,
@@ -59,7 +59,7 @@ final class PassiveCaretOverlayCoordinator: @unchecked Sendable {
     private let isModalOverlayActive: () -> Bool
     private let anchorResolver: AnchorResolver
     private let screensProvider: () -> [CaretAnchorResolver.ScreenDescriptor]
-    private let orderFrontHandler: (GhostTextHUDPanel) -> Void
+    private let presentPanelHandler: (GhostTextHUDPanel) -> Void
     private let insertCompletionHandler: (Suggestion) -> Void
     private let notificationCenter: NotificationCenter
 
@@ -89,7 +89,7 @@ final class PassiveCaretOverlayCoordinator: @unchecked Sendable {
         screensProvider: @escaping () -> [CaretAnchorResolver.ScreenDescriptor] = {
             CaretAnchorResolver.ScreenDescriptor.captureCurrentScreens()
         },
-        orderFront: @escaping (GhostTextHUDPanel) -> Void = { panel in
+        presentPanel: @escaping (GhostTextHUDPanel) -> Void = { panel in
             panel.orderFrontPassively()
         },
         insertCompletion: @escaping (Suggestion) -> Void = { suggestion in
@@ -112,7 +112,7 @@ final class PassiveCaretOverlayCoordinator: @unchecked Sendable {
         self.isModalOverlayActive = isModalOverlayActive
         self.anchorResolver = anchorResolver
         self.screensProvider = screensProvider
-        self.orderFrontHandler = orderFront
+        self.presentPanelHandler = presentPanel
         self.insertCompletionHandler = insertCompletion
         self.notificationCenter = notificationCenter
 
@@ -242,7 +242,7 @@ final class PassiveCaretOverlayCoordinator: @unchecked Sendable {
                 self.stateLock.withLock {
                     self.activeSuggestion = suggestion
                 }
-                self.orderFrontHandler(hud)
+                self.presentPanelHandler(hud)
             }
             if Thread.isMainThread {
                 apply()

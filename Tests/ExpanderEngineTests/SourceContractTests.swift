@@ -824,8 +824,18 @@ final class SourceContractTests: XCTestCase {
     func testClipboardFallbackPreviewNamesItsAmbiguousProvenance() throws {
         let flow = try source("Sources/DevTypeAppCore/AITransformFlow.swift")
         let panel = try source("Sources/DevTypeAppCore/AIActionPanel.swift")
-        XCTAssertTrue(
-            flow.contains("source: selection.source"),
+        XCTAssertNotNil(
+            flow.range(
+                of: #"presentWithContext\(\s*resolved\.text,\s*resolved\.source,"#,
+                options: .regularExpression
+            ),
+            "The hotkey flow must carry the captured selection's provenance forward."
+        )
+        XCTAssertNotNil(
+            flow.range(
+                of: #"AIActionPanel\.present\(\s*input: inputText,\s*source: source,"#,
+                options: .regularExpression
+            ),
             "The hotkey flow must carry selection provenance into the pre-action preview."
         )
         XCTAssertTrue(

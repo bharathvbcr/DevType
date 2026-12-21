@@ -169,6 +169,7 @@ extension VoicePreferencesViewController {
         ] {
             speechControlsContainer.addArrangedSubview(subview)
         }
+        unavailableSection.widthAnchor.constraint(equalTo: speechControlsContainer.widthAnchor).isActive = true
 
         let bodyStack = NSStackView(views: [speechDisabledNoticeLabel, speechControlsContainer])
         bodyStack.orientation = .vertical

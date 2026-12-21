@@ -63,6 +63,7 @@ enum InlineRewriteBarPanel {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String? = nil,
         customInstructions: String? = nil,
         restoreOnCancel: String? = nil,
         modelAvailable: Bool? = nil,
@@ -81,6 +82,7 @@ enum InlineRewriteBarPanel {
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
         onCancel: (() -> Void)? = nil,
         generationRunner: AIPreviewGenerationRunner? = nil,
+        router: AITransformRouter = .shared,
         installDismissWatchers: Bool = true
     ) {
         if isOpen { close() }
@@ -88,6 +90,8 @@ enum InlineRewriteBarPanel {
 
         let resolvedContext = deliveryContext ?? .externalApp(sourceApp)
         let resolvedSourceApp = resolvedContext.externalSourceApp
+        // The captured app, not whatever is frontmost by now, decides the per-app AI policy.
+        let resolvedBundleID = sourceAppBundleID ?? resolvedSourceApp?.bundleIdentifier
         let token = UUID()
         generationToken = token
         pendingRestoreOnCancel = restoreOnCancel
@@ -115,7 +119,9 @@ enum InlineRewriteBarPanel {
             input: input,
             kind: kind,
             sourceApp: resolvedSourceApp,
+            sourceAppBundleID: resolvedBundleID,
             customInstructions: customInstructions,
+            router: router,
             superseding: inherited,
             loc: loc,
             isCurrent: { token == Self.generationToken && Self.panel != nil },
@@ -153,10 +159,12 @@ enum InlineRewriteBarPanel {
                     input: input,
                     kind: kind,
                     sourceApp: resolvedSourceApp,
+                    sourceAppBundleID: resolvedBundleID,
                     customInstructions: customInstructions,
                     restoreOnCancel: savedRestore,
                     modelAvailable: modelAvailable,
                     loc: loc,
+                    layoutMode: .expanded,
                     deliveryContext: resolvedContext,
                     clipboardWriter: clipboardWriter,
                     onReplace: onReplace,
@@ -278,6 +286,8 @@ private final class InlineRewriteBarController: NSViewController {
     private let kind: AITransformKind
     private let sourceApp: NSRunningApplication?
     private let customInstructions: String?
+    private let sourceAppBundleID: String?
+    private let router: AITransformRouter
     private let loc: LocalizationManager
     private let isCurrent: () -> Bool
     private let clipboardWriter: (String) -> Bool
@@ -319,7 +329,9 @@ private final class InlineRewriteBarController: NSViewController {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String?,
         customInstructions: String?,
+        router: AITransformRouter,
         superseding: AITransformDiscardHandle?,
         loc: LocalizationManager,
         isCurrent: @escaping () -> Bool,
@@ -332,7 +344,9 @@ private final class InlineRewriteBarController: NSViewController {
         self.input = input
         self.kind = kind
         self.sourceApp = sourceApp
+        self.sourceAppBundleID = sourceAppBundleID
         self.customInstructions = customInstructions
+        self.router = router
         self.supersededHandle = superseding
         self.loc = loc
         self.isCurrent = isCurrent
@@ -405,6 +419,11 @@ private final class InlineRewriteBarController: NSViewController {
         diffTextView.textContainerInset = NSSize(width: 4, height: 4)
         diffTextView.isVerticallyResizable = true
         diffTextView.isHorizontallyResizable = false
+        diffTextView.minSize = .zero
+        diffTextView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
         diffTextView.autoresizingMask = [.width]
         diffTextView.textContainer?.widthTracksTextView = true
 
@@ -570,10 +589,12 @@ private final class InlineRewriteBarController: NSViewController {
             return
         }
 
-        discardHandle = AITransformRouter.shared.transformStreaming(
+        discardHandle = router.transformStreaming(
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            bundleID: sourceAppBundleID,
+            sourceAppBundleID: sourceAppBundleID,
             after: superseded,
             onPartial: publishPartial,
             completionQueue: .main,
