@@ -413,6 +413,8 @@
 "appscope.automation.notDetermined" = "未確認";
 "appscope.automation.notRunning" = "未起動";
 "appscope.automation.unsupported" = "非対応";
+"appscope.url.accessibility.ready" = "ブラウザ URL の一致にはアクセシビリティを使用します（準備完了）。オートメーション権限は不要です。";
+"appscope.url.accessibility.required" = "ブラウザ URL の一致にはアクセシビリティを使用します（システム設定でアクセシビリティを許可してください）。";
 "editor.tags.add.placeholder" = "タグを追加";
 "editor.tags.existing.help" = "このスニペットに付いているタグです。オフにすると保存時に削除されます。";
 "editor.tags.suggested.help" = "オンデバイスモデルによる提案です。オンにすると保存時にこのタグが追加されます。オンにしなければ何も追加されません。";

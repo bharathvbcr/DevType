@@ -413,6 +413,8 @@
 "appscope.automation.notDetermined" = "요청 전";
 "appscope.automation.notRunning" = "실행 중 아님";
 "appscope.automation.unsupported" = "지원되지 않음";
+"appscope.url.accessibility.ready" = "브라우저 URL 일치는 손쉬운 사용을 사용합니다(준비됨). 자동화 권한이 필요하지 않습니다.";
+"appscope.url.accessibility.required" = "브라우저 URL 일치는 손쉬운 사용을 사용합니다(시스템 설정에서 손쉬운 사용 권한을 허용하세요).";
 "editor.tags.add.placeholder" = "태그 추가";
 "editor.tags.existing.help" = "이 스니펫에 지정된 태그입니다. 끄면 저장할 때 제거됩니다.";
 "editor.tags.suggested.help" = "온디바이스 모델이 제안했습니다. 켜면 저장할 때 이 태그가 추가되며, 켜지 않으면 아무것도 추가되지 않습니다.";
