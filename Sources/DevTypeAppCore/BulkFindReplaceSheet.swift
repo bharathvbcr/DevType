@@ -137,7 +137,8 @@ struct BulkFindReplacePlan: Equatable {
     static func make(
         snippets: [SnippetModel],
         query: RTFDBulkReplacer.Query,
-        rtfdStates: [String: BulkFindReplaceRTFDDocumentState]
+        rtfdStates: [String: BulkFindReplaceRTFDDocumentState],
+        includeUnchangedRows: Bool = true
     ) -> BulkFindReplacePlan {
         var regexError: String?
         if !query.find.isEmpty && query.useRegex {
@@ -191,6 +192,16 @@ struct BulkFindReplacePlan: Equatable {
             }
 
             if snippet.isRTFDFormatted {
+                if snippet.rtfdPath.isEmpty {
+                    skippedCount += 1
+                    rows.append(BulkFindReplacePreviewRow(
+                        snippetID: snippet.id,
+                        title: snippet.displayTitle,
+                        isRTFD: true,
+                        state: .skipped(.unreadableRTFD)
+                    ))
+                    continue
+                }
                 let docState = rtfdStates[snippet.rtfdPath] ?? .loading
                 switch docState {
                 case .loading:
@@ -242,8 +253,8 @@ struct BulkFindReplacePlan: Equatable {
                             isRTFD: true,
                             state: .matched(
                                 matchCount: result.matchCount,
-                                beforeExcerpt: compactExcerpt(beforeText),
-                                afterExcerpt: compactExcerpt(result.plainTextFallback),
+                                beforeExcerpt: compactExcerpt(beforeText, around: result.firstChangeBeforeRange),
+                                afterExcerpt: compactExcerpt(result.plainTextFallback, around: result.firstChangeAfterRange),
                                 isRTFD: true
                             )
                         ))
@@ -278,8 +289,8 @@ struct BulkFindReplacePlan: Equatable {
                     isRTFD: false,
                     state: .matched(
                         matchCount: result.matchCount,
-                        beforeExcerpt: compactExcerpt(snippet.replacementText),
-                        afterExcerpt: compactExcerpt(result.text),
+                        beforeExcerpt: compactExcerpt(snippet.replacementText, around: result.firstChangeBeforeRange),
+                        afterExcerpt: compactExcerpt(result.text, around: result.firstChangeAfterRange),
                         isRTFD: false
                     )
                 ))
@@ -293,9 +304,24 @@ struct BulkFindReplacePlan: Equatable {
             }
         }
 
-        let canApply = regexError == nil && !query.find.isEmpty && matchedCount > 0
+        let visibleRows = includeUnchangedRows
+            ? rows
+            : rows.filter { $0.state != .unchanged }
+        let sortedRows = visibleRows
+            .enumerated()
+            .sorted { lhs, rhs in
+                let lhsPriority = rowSortPriority(lhs.element.state)
+                let rhsPriority = rowSortPriority(rhs.element.state)
+                if lhsPriority != rhsPriority {
+                    return lhsPriority < rhsPriority
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+
+        let canApply = regexError == nil && !query.find.isEmpty && matchedCount > 0 && loadingRTFDCount == 0
         return BulkFindReplacePlan(
-            rows: rows,
+            rows: sortedRows,
             matchedSnippets: matchedSnippets,
             matchedCount: matchedCount,
             totalReplacements: totalReplacements,
@@ -308,14 +334,89 @@ struct BulkFindReplacePlan: Equatable {
         )
     }
 
-    private static func compactExcerpt(_ raw: String, limit: Int = 48) -> String {
-        let singleLine = raw
+    private static func rowSortPriority(_ state: BulkFindReplacePreviewState) -> Int {
+        switch state {
+        case .matched:
+            return 0
+        case .loadingRTFD:
+            return 1
+        case .skipped:
+            return 2
+        case .unchanged:
+            return 3
+        }
+    }
+
+    private static func normalizeExcerptWhitespace(_ text: String) -> String {
+        text
             .replacingOccurrences(of: "\r\n", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\r", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard singleLine.count > limit else { return singleLine }
-        return String(singleLine.prefix(limit)) + "…"
+    }
+
+    private static func compactExcerpt(
+        _ raw: String,
+        around focusRange: NSRange? = nil,
+        limit: Int = 48
+    ) -> String {
+        guard limit > 0 else { return "" }
+        let normalizedFull = normalizeExcerptWhitespace(raw)
+        guard normalizedFull.count > limit else { return normalizedFull }
+        guard let focusRange else {
+            return String(normalizedFull.prefix(limit)) + "…"
+        }
+
+        let nsRaw = raw as NSString
+        let totalLength = nsRaw.length
+        guard totalLength > 0 else { return "" }
+
+        let focusStart = min(max(focusRange.location, 0), totalLength)
+        let focusEnd = min(max(focusRange.location + focusRange.length, focusStart), totalLength)
+        let focusLength = focusEnd - focusStart
+
+        var windowStart: Int
+        var windowEnd: Int
+        if focusLength >= limit {
+            windowStart = focusStart
+            windowEnd = min(totalLength, focusStart + limit)
+        } else {
+            let remaining = limit - focusLength
+            let leadingContext = remaining / 2
+            let trailingContext = remaining - leadingContext
+            let candidateStart = focusStart - leadingContext
+            let candidateEnd = focusEnd + trailingContext
+
+            if candidateStart < 0 {
+                windowStart = 0
+                windowEnd = min(totalLength, limit)
+            } else if candidateEnd > totalLength {
+                windowEnd = totalLength
+                windowStart = max(0, totalLength - limit)
+            } else {
+                windowStart = candidateStart
+                windowEnd = candidateEnd
+            }
+        }
+
+        if windowStart > 0 && windowStart < totalLength {
+            windowStart = nsRaw.rangeOfComposedCharacterSequence(at: windowStart).location
+        }
+        if windowEnd > 0 && windowEnd < totalLength {
+            let composed = nsRaw.rangeOfComposedCharacterSequence(at: windowEnd)
+            if composed.location < windowEnd {
+                windowEnd = min(totalLength, NSMaxRange(composed))
+            }
+        }
+        if windowEnd < windowStart {
+            windowEnd = windowStart
+        }
+
+        let slice = nsRaw.substring(with: NSRange(location: windowStart, length: windowEnd - windowStart))
+        let normalizedSlice = normalizeExcerptWhitespace(slice)
+        let leadingEllipsis = windowStart > 0 ? "…" : ""
+        let trailingEllipsis = windowEnd < totalLength ? "…" : ""
+        return "\(leadingEllipsis)\(normalizedSlice)\(trailingEllipsis)"
     }
 }
 
@@ -772,6 +873,7 @@ final class BulkFindReplaceController:
     let replaceField = GlassTextField()
     let caseSensitiveCheckbox: NSButton
     let regexCheckbox: NSButton
+    let showUnchangedCheckbox: NSButton
     let previewSummaryLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2,
@@ -811,7 +913,7 @@ final class BulkFindReplaceController:
         [
             [scopeControl],
             [findField, replaceField],
-            [caseSensitiveCheckbox, regexCheckbox],
+            [caseSensitiveCheckbox, regexCheckbox, showUnchangedCheckbox],
             [previewTableView],
             [cancelButton, applyButton]
         ]
@@ -862,6 +964,12 @@ final class BulkFindReplaceController:
         )
         self.regexCheckbox = DevTypeTheme.makeButton(
             checkboxWithTitle: loc.s("manager.bulk.findReplace.useRegex"),
+            target: nil,
+            action: nil,
+            style: .body
+        )
+        self.showUnchangedCheckbox = DevTypeTheme.makeButton(
+            checkboxWithTitle: loc.s("manager.bulk.findReplace.showUnchanged"),
             target: nil,
             action: nil,
             style: .body
@@ -971,7 +1079,12 @@ final class BulkFindReplaceController:
         regexCheckbox.target = self
         regexCheckbox.action = #selector(optionToggled)
 
-        let optionsRow = NSStackView(views: [caseSensitiveCheckbox, regexCheckbox])
+        showUnchangedCheckbox.translatesAutoresizingMaskIntoConstraints = false
+        showUnchangedCheckbox.state = .off
+        showUnchangedCheckbox.target = self
+        showUnchangedCheckbox.action = #selector(optionToggled)
+
+        let optionsRow = NSStackView(views: [caseSensitiveCheckbox, regexCheckbox, showUnchangedCheckbox])
         optionsRow.orientation = .horizontal
         optionsRow.alignment = .centerY
         optionsRow.spacing = 16
@@ -1075,6 +1188,7 @@ final class BulkFindReplaceController:
                   let path = notification.userInfo?["path"] as? String,
                   !path.isEmpty else { return }
             self.rtfdCache.removeValue(forKey: path)
+            self.refreshPreview(announce: false)
             self.scanRTFDForActiveScope()
         }
     }
@@ -1162,10 +1276,12 @@ final class BulkFindReplaceController:
     }
 
     func refreshPreview(announce: Bool = true) {
+        let query = currentQuery()
         let plan = BulkFindReplacePlan.make(
             snippets: scopeInput.snippets(for: activeScope),
-            query: currentQuery(),
-            rtfdStates: rtfdCache
+            query: query,
+            rtfdStates: rtfdCache,
+            includeUnchangedRows: query.find.isEmpty || showUnchangedCheckbox.state == .on
         )
         currentPlan = plan
 
@@ -1197,6 +1313,8 @@ final class BulkFindReplaceController:
                 count: plan.matchedCount,
                 plan.matchedCount
             )
+        } else if plan.loadingRTFDCount > 0, plan.regexError == nil, !query.find.isEmpty {
+            applyButton.title = loc.s("manager.bulk.findReplace.loadingRTFD")
         } else {
             applyButton.title = loc.s("manager.bulk.findReplace.applyDisabled")
         }
