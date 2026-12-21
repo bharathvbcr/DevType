@@ -764,7 +764,7 @@ class DocClaimsTests(unittest.TestCase):
             bad_full_paired,
         )
 
-    def test_paired_blocking_pr_accepts_advisory_markdown_job_only_when_documented(self):
+    def test_paired_blocking_pr_enforces_blocking_markdown_job_and_allows_history_job(self):
         self.emit_fixture("v1.2.0")
         markdown_job = (
             "  benchmark-markdown:\n"
@@ -779,13 +779,30 @@ class DocClaimsTests(unittest.TestCase):
             "          python3 ./Scripts/run-benchmark-gate.py\n"
             "          --tier markdown\n"
             "          --baseline docs/benchmarks/hosted-macos-26-baseline.json\n"
+            "          --forbid-provisional\n"
         )
-        markdown_bullet = (
+        history_job = (
+            "  benchmark-markdown-history:\n"
+            "    needs: [benchmark-markdown]\n"
+            "    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n"
+            "    runs-on: ubuntu-latest\n"
+            "{hist_coe}"
+            "    steps:\n"
+            "      - run: python3 ./Scripts/publish-markdown-benchmark-history.py\n"
+        )
+        advisory_markdown_bullet = (
             "- **Markdown & Mermaid gate (advisory, every `pull_request`)**: "
             "`benchmark-markdown` keeps `continue-on-error: true`.\n"
         )
 
-        def write(*, coe: bool, documented_advisory: bool) -> list[str]:
+        def write(
+            *,
+            coe: bool,
+            documented_advisory: bool = False,
+            include_history: bool = True,
+            history_coe: bool = True,
+            provisional_markdown_metric: bool = False,
+        ) -> list[str]:
             self._write_benchmark_parity_fixture(
                 paired_pr_readme=True,
                 pr_uses_compare_base=True,
@@ -794,32 +811,91 @@ class DocClaimsTests(unittest.TestCase):
             readme_path = self.repo / "docs/benchmarks/README.md"
             if documented_advisory:
                 readme_path.write_text(
-                    readme_path.read_text(encoding="utf-8") + markdown_bullet, encoding="utf-8"
+                    readme_path.read_text(encoding="utf-8") + advisory_markdown_bullet,
+                    encoding="utf-8",
                 )
             ci_path = self.repo / ".github/workflows/ci.yml"
+            extra_jobs = markdown_job.format(coe="    continue-on-error: true\n" if coe else "")
+            if include_history:
+                extra_jobs += history_job.format(
+                    hist_coe="    continue-on-error: true\n" if history_coe else ""
+                )
             ci_path.write_text(
-                ci_path.read_text(encoding="utf-8")
-                + markdown_job.format(coe="    continue-on-error: true\n" if coe else ""),
+                ci_path.read_text(encoding="utf-8") + extra_jobs,
                 encoding="utf-8",
             )
+            if provisional_markdown_metric:
+                baseline_path = self.repo / "docs/benchmarks/hosted-macos-26-baseline.json"
+                doc = json.loads(baseline_path.read_text(encoding="utf-8"))
+                doc["metrics"]["markdown.large_doc_preview_html"] = {
+                    "suite": "MarkdownCompilerBenchmarkTests",
+                    "baseline_ms": 35.0,
+                    "ceiling_ms": 250.0,
+                    "noise_floor_ms": 1.0,
+                    "provenance": "Measured 2026-12-20 on macos-26 in pure release mode",
+                    "provisional": True,
+                }
+                baseline_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
             return VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
 
-        self.assertEqual(write(coe=True, documented_advisory=True), [])
+        # Blocking benchmark-markdown + continue-on-error history archiving passes.
+        self.assertEqual(write(coe=False), [])
 
-        undocumented = write(coe=True, documented_advisory=False)
+        # Re-adding continue-on-error: true to benchmark-markdown must fail.
+        readded_coe = write(coe=True)
         self.assertTrue(
-            any("'benchmark-markdown' sets continue-on-error: true" in e for e in undocumented),
-            undocumented,
+            any("'benchmark-markdown' sets continue-on-error: true" in e for e in readded_coe),
+            readded_coe,
         )
 
-        missing_coe = write(coe=False, documented_advisory=True)
+        # Documenting the Markdown gate as advisory must fail.
+        advisory_doc = write(coe=False, documented_advisory=True)
         self.assertTrue(
-            any(
-                "'benchmark-markdown' lacks continue-on-error: true" in e
-                and "advisory Markdown gate" in e
-                for e in missing_coe
-            ),
-            missing_coe,
+            any("documents the Markdown & Mermaid gate as advisory" in e for e in advisory_doc),
+            advisory_doc,
+        )
+
+        # Marking a Markdown metric provisional in the baseline referenced by benchmark-markdown must fail.
+        prov_md = write(coe=False, provisional_markdown_metric=True)
+        self.assertTrue(
+            any("markdown.large_doc_preview_html" in e and "provisional" in e for e in prov_md),
+            prov_md,
+        )
+
+        # History job without continue-on-error: true must fail.
+        blocking_hist = write(coe=False, history_coe=False)
+        self.assertTrue(
+            any("'benchmark-markdown-history' lacks continue-on-error: true" in e for e in blocking_hist),
+            blocking_hist,
+        )
+
+    def test_advisory_benchmark_docs_enforce_blocking_benchmark_markdown_job(self):
+        self.emit_fixture("v1.2.0")
+        self._write_benchmark_parity_fixture(advisory_readme=True, continue_on_error=True)
+        ci_path = self.repo / ".github/workflows/ci.yml"
+        base_ci = ci_path.read_text(encoding="utf-8").replace(
+            "  benchmark:\n    runs-on: macos-26\n",
+            "  benchmark:\n    runs-on: macos-26\n    continue-on-error: true\n",
+        )
+        blocking_md = (
+            "  benchmark-markdown:\n"
+            "    runs-on: macos-26\n"
+            "    if: github.event_name == 'pull_request'\n"
+            "    steps:\n"
+            "      - run: python3 ./Scripts/run-benchmark-gate.py --tier markdown --baseline docs/benchmarks/hosted-macos-26-baseline.json\n"
+        )
+        ci_path.write_text(base_ci + blocking_md, encoding="utf-8")
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+        advisory_md = blocking_md.replace(
+            "    runs-on: macos-26\n",
+            "    runs-on: macos-26\n    continue-on-error: true\n",
+        )
+        ci_path.write_text(base_ci + advisory_md, encoding="utf-8")
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(
+            any("'benchmark-markdown' sets continue-on-error: true" in e for e in errors),
+            errors,
         )
 
     def test_full_blocking_benchmark_requires_full_calibration_provenance_and_zero_provisional_rows(self):

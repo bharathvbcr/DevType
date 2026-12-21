@@ -367,12 +367,10 @@ jobs:
     name: Release benchmarks (macOS 26, Markdown gate)
     runs-on: macos-26
     timeout-minutes: 15
-    # Advisory pure-release Markdown benchmark gate on pull requests, main pushes,
+    # Blocking pure-release Markdown benchmark gate on pull requests, main pushes,
     # release workflow_call, and manual dispatch, decoupled from the non-Markdown metrics in
-    # benchmark-pr and benchmark. Like those jobs it stays continue-on-error until
-    # calibrate-benchmarks.yml records hosted measurements for its provisional baselines, so a
-    # failure reports in the step summary without failing CI or the release's ci call.
-    continue-on-error: true
+    # benchmark-pr and benchmark. Enforces calibrated non-provisional baselines via
+    # --forbid-provisional with a bounded single retry (--max-retries 1) for runner jitter.
     if: >-
       github.event_name == 'pull_request' ||
       github.event_name == 'workflow_call' ||
@@ -396,6 +394,7 @@ jobs:
           --baseline docs/benchmarks/hosted-macos-26-baseline.json
           --output .build/benchmark-report-markdown.json
           --strict-new
+          --forbid-provisional
           --max-retries 1
           --markdown-summary "${GITHUB_STEP_SUMMARY}"
 
@@ -407,6 +406,67 @@ jobs:
           path: .build/benchmark-report-markdown.json
           retention-days: 30
           if-no-files-found: warn
+
+  benchmark-markdown-history:
+    name: Archive Markdown benchmark history
+    needs: [benchmark-markdown]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Archiving is bookkeeping: a push failure to benchmark-history must not turn main red.
+    continue-on-error: true
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download Markdown benchmark report
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: benchmark-report-macos-26-markdown
+          path: .build/markdown-benchmark
+
+      - name: Checkout benchmark-history branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          ref: benchmark-history
+          path: .build/benchmark-history
+          persist-credentials: true
+
+      - name: Append benchmark snapshot and publish latency trend summary
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          HIST_DIR=".build/benchmark-history"
+          # First run: the branch does not exist yet, so checkout left no credentials behind.
+          # Pass the token as a per-command http.extraheader rather than embedding it in the
+          # remote URL, so it is never written to .git/config.
+          PUSH_AUTH=()
+          if [[ ! -d "${HIST_DIR}/.git" ]]; then
+            mkdir -p "${HIST_DIR}"
+            git -C "${HIST_DIR}" init -b benchmark-history
+            git -C "${HIST_DIR}" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+            BASIC_AUTH="$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 | tr -d '\n')"
+            echo "::add-mask::${BASIC_AUTH}"
+            PUSH_AUTH=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${BASIC_AUTH}")
+          fi
+          python3 ./Scripts/publish-markdown-benchmark-history.py \
+            --report .build/markdown-benchmark/benchmark-report-markdown.json \
+            --history-dir "${HIST_DIR}" \
+            --summary-out "${GITHUB_STEP_SUMMARY}"
+          git -C "${HIST_DIR}" config user.name "github-actions[bot]"
+          git -C "${HIST_DIR}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "${HIST_DIR}" add history.json snapshots/
+          if ! git -C "${HIST_DIR}" diff --cached --quiet; then
+            SHORT_SHA="${GITHUB_SHA:0:7}"
+            git -C "${HIST_DIR}" commit -m "chore(benchmarks): record markdown benchmark report (${SHORT_SHA})"
+            git ${PUSH_AUTH[@]+"${PUSH_AUTH[@]}"} -C "${HIST_DIR}" push origin HEAD:refs/heads/benchmark-history
+          fi
 
   resource-metrics-filter:
     name: Detect runtime paths for XCTMetric

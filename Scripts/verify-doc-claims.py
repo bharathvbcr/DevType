@@ -729,6 +729,7 @@ def _verify_baseline_provenance(
     *,
     required_calibration_fields: tuple[str, ...] = (),
     forbid_provisional: bool = False,
+    forbid_provisional_suites: frozenset[str] = frozenset(),
 ) -> list[str]:
     baseline_path = repo_root / baseline_rel
     if not baseline_path.is_file():
@@ -770,7 +771,10 @@ def _verify_baseline_provenance(
         if not isinstance(entry, dict):
             errors.append(f"{baseline_rel}: metric '{metric_id}' must be a JSON object")
             continue
-        if forbid_provisional and entry.get("provisional") is True:
+        suite = entry.get("suite")
+        if entry.get("provisional") is True and (
+            forbid_provisional or (isinstance(suite, str) and suite in forbid_provisional_suites)
+        ):
             errors.append(
                 f"{baseline_rel}: metric '{metric_id}' must not be marked provisional in blocking "
                 f"mode (still marked provisional: true)"
@@ -844,10 +848,18 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
     if not pr_is_blocking and full_is_advisory:
         referenced_advisory: set[str] = set()
         for job_name, info in sorted(benchmark_jobs.items()):
+            if job_name.endswith("-history"):
+                continue
             has_continue_on_error = bool(
                 re.search(r"^\s*continue-on-error:\s*true\b", info["header"], re.MULTILINE)
             )
-            if not has_continue_on_error:
+            if job_name == "benchmark-markdown":
+                if has_continue_on_error:
+                    errors.append(
+                        f"{CI_WORKFLOW_REL} job '{job_name}' sets continue-on-error: true, "
+                        f"contradicting the enforced Markdown benchmark gate"
+                    )
+            elif not has_continue_on_error:
                 errors.append(
                     f"{CI_WORKFLOW_REL} job '{job_name}' lacks continue-on-error: true, "
                     f"contradicting the advisory status documented in {BENCHMARK_README_REL}"
@@ -865,6 +877,7 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
     has_paired_pr_job = False
     has_full_main_and_release_job = False
     referenced_baselines: set[str] = set()
+    markdown_referenced_baselines: set[str] = set()
 
     for job_name, info in sorted(benchmark_jobs.items()):
         header = info["header"]
@@ -877,25 +890,36 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
         is_full_job = "refs/heads/main" in if_cond and "workflow_call" in if_cond
         uses_paired_base = "--compare-base-ref" in body
         is_markdown_job = bool(re.search(r"--tier[\s=]+markdown\b", body))
+        is_history_job = job_name.endswith("-history")
+
+        if is_history_job:
+            # Trend archiving is bookkeeping on main and must remain continue-on-error: true.
+            if not has_header_coe:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' lacks continue-on-error: true "
+                    f"(history archiving must not block main)"
+                )
+            continue
 
         if is_markdown_job:
-            # The Markdown tier has its own documented status, independent of the paired
-            # PR gate and the full main/release gate.
+            # The Markdown benchmark gate is enforced (blocking) without continue-on-error: true.
             if uses_paired_base:
                 errors.append(
                     f"{CI_WORKFLOW_REL} job '{job_name}' must not pass --compare-base-ref "
                     f"on the Markdown benchmark tier"
                 )
-            if markdown_is_advisory and not has_header_coe:
+            if markdown_is_advisory:
                 errors.append(
-                    f"{CI_WORKFLOW_REL} job '{job_name}' lacks continue-on-error: true, "
-                    f"contradicting the advisory Markdown gate documented in {BENCHMARK_README_REL}"
+                    f"{BENCHMARK_README_REL} documents the Markdown & Mermaid gate as advisory, "
+                    f"contradicting the enforced Markdown benchmark gate"
                 )
-            elif not markdown_is_advisory and has_coe:
+            if has_coe:
                 errors.append(
                     f"{CI_WORKFLOW_REL} job '{job_name}' sets continue-on-error: true, "
-                    f"contradicting blocking enforcement in {BENCHMARK_README_REL}"
+                    f"contradicting the enforced Markdown benchmark gate"
                 )
+            for match in re.finditer(r"--baseline\s+([^\s'\"\\]+)", body):
+                markdown_referenced_baselines.add(match.group(1))
         elif is_pr_job and not gates_on_label:
             has_unlabeled_pr_job = True
             if has_coe:
@@ -949,6 +973,11 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
         )
 
     for baseline_rel in sorted(referenced_baselines):
+        forbid_suites = (
+            frozenset({"MarkdownCompilerBenchmarkTests"})
+            if baseline_rel in markdown_referenced_baselines
+            else frozenset()
+        )
         errors.extend(
             _verify_baseline_provenance(
                 repo_root,
@@ -957,6 +986,7 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
                     REQUIRED_BLOCKING_HOSTED_CALIBRATION_FIELDS if full_is_blocking else ()
                 ),
                 forbid_provisional=full_is_blocking,
+                forbid_provisional_suites=forbid_suites,
             )
         )
 

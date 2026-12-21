@@ -363,12 +363,26 @@
       "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
       "provisional": true
     },
+    "markdown.rich_doc_preview_html": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 30.0,
+      "ceiling_ms": 400.0,
+      "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "markdown.single_doc_compile": {
       "suite": "MarkdownCompilerBenchmarkTests",
       "baseline_ms": 0.52,
       "ceiling_ms": 25.0,
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=0.52 ms, noise_floor=0.5 ms)"
+    },
+    "markdown.webview_mermaid_multi_diagram_render": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 650.0,
+      "ceiling_ms": 4000.0,
+      "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
     },
     "markdown.webview_mermaid_preview_render": {
       "suite": "MarkdownCompilerBenchmarkTests",

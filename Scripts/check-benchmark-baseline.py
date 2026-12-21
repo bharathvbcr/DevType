@@ -99,6 +99,8 @@ def evaluate_report(
     noise_floor_override: float | None = None,
     strict_new: bool = False,
     suites_filter: set[str] | frozenset[str] | None = None,
+    forbid_provisional: bool = False,
+    forbid_provisional_suites: set[str] | frozenset[str] | None = None,
 ) -> list[MetricEvaluation]:
     default_factor = (
         factor_override
@@ -211,7 +213,19 @@ def evaluate_report(
         )
         ratio = measured_ms / baseline_ms if baseline_ms > 0 else None
 
-        if ceiling_ms is not None and measured_ms > ceiling_ms:
+        provisional_forbidden = provisional and (
+            forbid_provisional
+            or (forbid_provisional_suites is not None and suite in forbid_provisional_suites)
+        )
+
+        if provisional_forbidden:
+            status = "FAIL"
+            reason = (
+                "provisional baseline forbidden (--forbid-provisional)"
+                if forbid_provisional
+                else f"provisional baseline forbidden for suite '{suite}'"
+            )
+        elif ceiling_ms is not None and measured_ms > ceiling_ms:
             status = "FAIL"
             reason = f"exceeds ceiling ({measured_ms:.2f} ms > {ceiling_ms:.2f} ms)"
         elif measured_ms > allowed_ms:
@@ -355,6 +369,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Fail if current report contains metrics not present in the baseline.",
     )
     parser.add_argument(
+        "--forbid-provisional",
+        action="store_true",
+        help="Fail if any evaluated baseline metric is marked provisional: true.",
+    )
+    parser.add_argument(
+        "--forbid-provisional-suites",
+        default=None,
+        help="Optional comma-separated list of suites whose baseline metrics must not be marked provisional: true.",
+    )
+    parser.add_argument(
         "--tier",
         choices=("pr", "markdown", "full"),
         default="full",
@@ -387,12 +411,24 @@ def resolve_suites_filter(tier: str, suites_csv: str | None) -> frozenset[str] |
     return None
 
 
+def resolve_forbid_provisional_suites(suites_csv: str | None) -> frozenset[str] | None:
+    if suites_csv is None:
+        return None
+    parsed = {part.strip() for part in suites_csv.split(",") if part.strip()}
+    if not parsed:
+        raise ValueError("--forbid-provisional-suites must contain at least one suite name")
+    return frozenset(parsed)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         baseline_doc = _load_json(args.baseline, "baseline")
         current_doc = _load_json(args.current, "current")
         suites_filter = resolve_suites_filter(args.tier, args.suites)
+        forbid_provisional_suites = resolve_forbid_provisional_suites(
+            args.forbid_provisional_suites
+        )
         evaluations = evaluate_report(
             baseline_doc,
             current_doc,
@@ -400,6 +436,8 @@ def main(argv: list[str] | None = None) -> int:
             noise_floor_override=args.noise_floor_ms,
             strict_new=args.strict_new,
             suites_filter=suites_filter,
+            forbid_provisional=args.forbid_provisional,
+            forbid_provisional_suites=forbid_provisional_suites,
         )
     except (TypeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
