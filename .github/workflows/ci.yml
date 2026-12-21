@@ -126,6 +126,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Install hygiene tools
         run: |
@@ -152,16 +153,15 @@ jobs:
         run: ./Scripts/ci-swift-lint.sh
 
   benchmark-pr:
-    name: Release benchmarks (macOS 26, PR fast gate)
+    name: Release benchmarks (macOS 26, PR paired gate)
     runs-on: macos-26
-    timeout-minutes: 15
-    # Fast hot-path release gate on every pull request (no label required). Compiles
-    # DevTypeBenchmarkTests in pure release mode without -DDEBUG and applies a bounded single
-    # retry for individual failing metrics to filter runner jitter.
-    # Advisory until .github/workflows/calibrate-benchmarks.yml has landed recorded hosted
-    # macos-26 measurements in docs/benchmarks/hosted-macos-26-baseline.json: the report and
-    # step summary publish, but a failure does not fail the workflow.
-    continue-on-error: true
+    timeout-minutes: 25
+    # Blocking paired base-versus-head release gate on every pull request (no label required).
+    # Compiles DevTypeBenchmarkTests in pure release mode without -DDEBUG on both a temporary
+    # git worktree for the PR base SHA and the head checkout on the same macos-26 runner,
+    # eliminating cross-runner hardware drift while enforcing relative regression bounds,
+    # empirical noise floors, and absolute ceilings from hosted-macos-26-baseline.json.
+    # Failing suites are retried once in pairs (base + head) to filter transient runner jitter.
     if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -174,11 +174,12 @@ jobs:
         with:
           runner: macos-26
 
-      - name: Run fast PR release benchmark gate
+      - name: Run paired PR release benchmark gate
         run: >-
           python3 ./Scripts/run-benchmark-gate.py
           --tier pr
           --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --compare-base-ref "${{ github.event.pull_request.base.sha }}"
           --output .build/benchmark-report-pr.json
           --strict-new
           --max-retries 1
@@ -264,11 +265,28 @@ jobs:
             --json-out .build/markdown-eval-scorecard.json \
             --markdown-out .build/markdown-eval-scorecard.md
 
+      # The headless WKWebView Mermaid stage has not yet run green on a hosted runner, so it
+      # reports in its own step and cannot turn the blocking conformance gate above red.
+      - name: Verify Mermaid rendering in headless WKWebView (advisory)
+        continue-on-error: true
+        run: |
+          BIN="$(swift build -c debug --show-bin-path)/MarkdownEvalHarness"
+          "${BIN}" \
+            --verify-mermaid-webview \
+            --baseline Eval/markdown-baseline.json \
+            --docs-dir docs \
+            --json-out .build/markdown-eval-mermaid-webview.json \
+            --markdown-out .build/markdown-eval-mermaid-webview.md
+
       - name: Publish scorecard to step summary
         if: always()
         run: |
           if [[ -f .build/markdown-eval-scorecard.md ]]; then
             cat .build/markdown-eval-scorecard.md >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          if [[ -f .build/markdown-eval-mermaid-webview.md ]]; then
+            printf '\n## Mermaid WKWebView verification (advisory)\n\n' >> "${GITHUB_STEP_SUMMARY}"
+            cat .build/markdown-eval-mermaid-webview.md >> "${GITHUB_STEP_SUMMARY}"
           fi
 
       - name: Upload Markdown conformance scorecard
@@ -279,6 +297,114 @@ jobs:
           path: |
             .build/markdown-eval-scorecard.json
             .build/markdown-eval-scorecard.md
+            .build/markdown-eval-mermaid-webview.json
+            .build/markdown-eval-mermaid-webview.md
+          retention-days: 30
+          if-no-files-found: warn
+
+  markdown-eval-history:
+    name: Archive Markdown eval history
+    needs: [markdown-eval]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Archiving is bookkeeping: a push failure to eval-history must not turn main red.
+    continue-on-error: true
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download Markdown conformance scorecard
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: markdown-eval-scorecard
+          path: .build/scorecard
+
+      - name: Checkout eval-history branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          ref: eval-history
+          path: .build/eval-history
+          persist-credentials: true
+
+      - name: Append scorecard snapshot and publish trend summary
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          HIST_DIR=".build/eval-history"
+          # First run: the branch does not exist yet, so checkout left no credentials behind.
+          # Pass the token as a per-command http.extraheader rather than embedding it in the
+          # remote URL, so it is never written to .git/config.
+          PUSH_AUTH=()
+          if [[ ! -d "${HIST_DIR}/.git" ]]; then
+            mkdir -p "${HIST_DIR}"
+            git -C "${HIST_DIR}" init -b eval-history
+            git -C "${HIST_DIR}" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+            BASIC_AUTH="$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 | tr -d '\n')"
+            echo "::add-mask::${BASIC_AUTH}"
+            PUSH_AUTH=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${BASIC_AUTH}")
+          fi
+          python3 ./Scripts/publish-markdown-eval-history.py \
+            --scorecard .build/scorecard/markdown-eval-scorecard.json \
+            --history-dir "${HIST_DIR}" \
+            --summary-out "${GITHUB_STEP_SUMMARY}"
+          git -C "${HIST_DIR}" config user.name "github-actions[bot]"
+          git -C "${HIST_DIR}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "${HIST_DIR}" add history.json snapshots/
+          if ! git -C "${HIST_DIR}" diff --cached --quiet; then
+            SHORT_SHA="${GITHUB_SHA:0:7}"
+            git -C "${HIST_DIR}" commit -m "chore(eval): record markdown conformance scorecard (${SHORT_SHA})"
+            git ${PUSH_AUTH[@]+"${PUSH_AUTH[@]}"} -C "${HIST_DIR}" push origin HEAD:refs/heads/eval-history
+          fi
+
+  benchmark-markdown:
+    name: Release benchmarks (macOS 26, Markdown gate)
+    runs-on: macos-26
+    timeout-minutes: 15
+    # Advisory pure-release Markdown benchmark gate on pull requests, main pushes,
+    # release workflow_call, and manual dispatch, decoupled from the non-Markdown metrics in
+    # benchmark-pr and benchmark. Like those jobs it stays continue-on-error until
+    # calibrate-benchmarks.yml records hosted measurements for its provisional baselines, so a
+    # failure reports in the step summary without failing CI or the release's ci call.
+    continue-on-error: true
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'workflow_call' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Toolchain and build cache
+        uses: ./.github/actions/swift-build-cache
+        with:
+          runner: macos-26
+
+      - name: Run Markdown release benchmark gate
+        run: >-
+          python3 ./Scripts/run-benchmark-gate.py
+          --tier markdown
+          --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --output .build/benchmark-report-markdown.json
+          --strict-new
+          --max-retries 1
+          --markdown-summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload Markdown benchmark report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-report-macos-26-markdown
+          path: .build/benchmark-report-markdown.json
           retention-days: 30
           if-no-files-found: warn
 

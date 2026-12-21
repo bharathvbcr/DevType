@@ -5,12 +5,14 @@ import UniformTypeIdentifiers
 
 /// Resolves DevType macros and fill-ins in place inside an `NSAttributedString` (RTFD document)
 /// while preserving surrounding text attributes and `NSTextAttachment` runs, and compiles the
-/// result into `.rtfd`, `.html` (with inline base64 images), and `.string` pasteboard payloads.
+/// result into `.rtfd`, `.rtf` (when attachment-free), `.html` (with inline base64 images), and
+/// `.string` pasteboard payloads.
 public enum RTFDRichTextCompiler {
 
     public struct CompiledOutput {
         public let attributedString: NSAttributedString
         public let rtfd: Data
+        public let rtf: Data
         public let html: Data
         public let plainText: String
         public let cursorOffset: Int?
@@ -24,6 +26,9 @@ public enum RTFDRichTextCompiler {
             var reps: [(NSPasteboard.PasteboardType, Data)] = []
             if !rtfd.isEmpty {
                 reps.append((.rtfd, rtfd))
+            }
+            if !rtf.isEmpty {
+                reps.append((.rtf, rtf))
             }
             if !html.isEmpty {
                 reps.append((.html, html))
@@ -93,6 +98,36 @@ public enum RTFDRichTextCompiler {
         )
 
         let segments = splitSegments(attributedString)
+        let segmentSpans: [(segment: Segment, spans: [TextSpan])] = segments.map { segment in
+            switch segment {
+            case .attachment:
+                return (segment, [])
+            case .text(let textSegment):
+                return (segment, extractSpans(in: textSegment.string))
+            }
+        }
+
+        // Precompute whether any TextExpander strftime date token follows each span so
+        // `%@+1D%` acts as a stateful offset when followed by `%Y`/`%m`/`%d`... and keeps
+        // standalone medium-date rendering otherwise.
+        var hasFollowingTEDateToken: [[Bool]] = segmentSpans.map {
+            Array(repeating: false, count: $0.spans.count)
+        }
+        var sawTrailingTEDateToken = false
+        for segIdx in stride(from: segmentSpans.count - 1, through: 0, by: -1) {
+            guard case .text(let textSegment) = segmentSpans[segIdx].segment else { continue }
+            let ns = textSegment.string as NSString
+            let spans = segmentSpans[segIdx].spans
+            for spanIdx in stride(from: spans.count - 1, through: 0, by: -1) {
+                hasFollowingTEDateToken[segIdx][spanIdx] = sawTrailingTEDateToken
+                guard case .macro(let range) = spans[spanIdx] else { continue }
+                let rawMacro = ns.substring(with: range)
+                if DateFormatLibrary.textExpanderDatePattern(for: rawMacro) != nil {
+                    sawTrailingTEDateToken = true
+                }
+            }
+        }
+
         let output = NSMutableAttributedString()
         var plainUTF16Offset = 0
         var fieldOffset = 0
@@ -101,11 +136,14 @@ public enum RTFDRichTextCompiler {
         var cursorOffset: Int?
         var trailingKeys: [String] = []
         var hasInlineKey = false
+        var hasAttachments = false
         var firstFailure: MacroRenderFailure?
+        var effectiveDate = resolvedNow
 
-        for segment in segments {
-            switch segment {
+        for (segIdx, entry) in segmentSpans.enumerated() {
+            switch entry.segment {
             case .attachment(let attachmentRun):
+                hasAttachments = true
                 if !trailingKeys.isEmpty {
                     hasInlineKey = true
                     trailingKeys = []
@@ -113,8 +151,7 @@ public enum RTFDRichTextCompiler {
                 output.append(attachmentRun)
 
             case .text(let textSegment):
-                let spans = extractSpans(in: textSegment.string)
-                for span in spans {
+                for (spanIdx, span) in entry.spans.enumerated() {
                     switch span {
                     case .literal(let range):
                         let literalSub = textSegment.attributedSubstring(from: range)
@@ -143,6 +180,36 @@ public enum RTFDRichTextCompiler {
                     case .macro(let range):
                         let rawMacro = (textSegment.string as NSString).substring(with: range)
                         let attrs = safeTextAttributes(at: range.location, in: textSegment)
+
+                        if rawMacro.hasPrefix("%@"), rawMacro.hasSuffix("%"), rawMacro.count >= 3,
+                           hasFollowingTEDateToken[segIdx][spanIdx],
+                           let offset = DateOffset.parse(String(rawMacro.dropFirst(2).dropLast())) {
+                            effectiveDate = offset.apply(
+                                to: effectiveDate,
+                                calendar: DateFormatLibrary.arithmeticCalendar(
+                                    locale: resolvedEnvironment.locale,
+                                    timeZone: resolvedEnvironment.timeZone
+                                )
+                            )
+                            continue
+                        }
+
+                        if let pattern = DateFormatLibrary.textExpanderDatePattern(for: rawMacro) {
+                            let formatted = DateFormatLibrary.formatter(
+                                pattern: pattern,
+                                locale: resolvedEnvironment.locale,
+                                timeZone: resolvedEnvironment.timeZone
+                            ).string(from: effectiveDate)
+                            if !trailingKeys.isEmpty, !formatted.isEmpty {
+                                hasInlineKey = true
+                                trailingKeys = []
+                            }
+                            if !formatted.isEmpty {
+                                output.append(NSAttributedString(string: formatted, attributes: attrs))
+                                plainUTF16Offset += (formatted as NSString).length
+                            }
+                            continue
+                        }
 
                         // Probe field count for this span so fill-in IDs stay globally aligned
                         // with `MacroRenderer.expand(content: plainTextFallback)`.
@@ -228,11 +295,21 @@ public enum RTFDRichTextCompiler {
             from: fullRange,
             documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
         )) ?? Data()
+        let rtfData: Data
+        if hasAttachments {
+            rtfData = Data()
+        } else {
+            rtfData = (try? resolvedAttributed.data(
+                from: fullRange,
+                documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+            )) ?? Data()
+        }
         let htmlData = buildSelfContainedHTML(from: resolvedAttributed)
 
         return CompiledOutput(
             attributedString: resolvedAttributed,
             rtfd: rtfdData,
+            rtf: rtfData,
             html: htmlData,
             plainText: plainText,
             cursorOffset: cursorOffset,
@@ -344,17 +421,25 @@ public enum RTFDRichTextCompiler {
                     literalStart = index
                     continue
                 }
-                // Inline `%...%` macro
+                // Inline `%...%` delimited macro
                 if let closeIndex = findNextPercent(in: units, from: index + 1) {
                     let candidateLen = closeIndex - index + 1
                     let candidate = ns.substring(with: NSRange(location: index, length: candidateLen))
-                    if isRecognizedPercentMacro(candidate) {
+                    if isRecognizedDelimitedPercentMacro(candidate) {
                         flushLiteral(upTo: index)
                         spans.append(.macro(NSRange(location: index, length: candidateLen)))
                         index = closeIndex + 1
                         literalStart = index
                         continue
                     }
+                }
+                // Bare TextExpander strftime date/time token (`%Y`, `%m`, `%1d`, `%B`, `%I`, ...)
+                if let tokenLen = matchTextExpanderDateTokenUTF16(in: units, ns: ns, at: index) {
+                    flushLiteral(upTo: index)
+                    spans.append(.macro(NSRange(location: index, length: tokenLen)))
+                    index += tokenLen
+                    literalStart = index
+                    continue
                 }
                 index += 1
             } else if units[index] == openBrace, index + 1 < length, units[index + 1] == openBrace {
@@ -445,17 +530,27 @@ public enum RTFDRichTextCompiler {
         return nil
     }
 
-    private static func isRecognizedPercentMacro(_ raw: String) -> Bool {
+    private static let delimitedPercentMacroPrefixes = [
+        "%filltext:", "%fillarea:", "%fillpopup:", "%filltop%",
+        "%date:", "%date%", "%time:", "%time%",
+        "%snippet:", "%key:", "%clipboard%",
+        "%uuid", "%random", "%counter",
+        "%shell:", "%script:"
+    ]
+
+    private static func isRecognizedDelimitedPercentMacro(_ raw: String) -> Bool {
+        if raw.hasPrefix("%@"), raw.hasSuffix("%"), raw.count >= 3 {
+            return DateOffset.parse(String(raw.dropFirst(2).dropLast())) != nil
+        }
         let lower = raw.lowercased()
-        let knownPrefixes = [
-            "%filltext:", "%fillarea:", "%fillpopup:", "%filltop%",
-            "%date:", "%date%", "%time:", "%time%",
-            "%snippet:", "%key:", "%clipboard%",
-            "%uuid", "%random", "%counter",
-            "%shell:", "%script:",
-            "%@", "%y", "%m", "%d", "%h", "%b", "%a", "%e", "%j", "%p", "%s", "%w", "%z", "%1", "%2", "%3"
-        ]
-        if knownPrefixes.contains(where: { lower.hasPrefix($0) }) {
+        return delimitedPercentMacroPrefixes.contains { lower.hasPrefix($0) }
+    }
+
+    static func isRecognizedPercentMacro(_ raw: String) -> Bool {
+        if isRecognizedDelimitedPercentMacro(raw) {
+            return true
+        }
+        if DateFormatLibrary.textExpanderDatePattern(for: raw) != nil {
             return true
         }
         // Fallback: if MacroParser parses it into anything other than a single literal token,
@@ -466,6 +561,77 @@ public enum RTFDRichTextCompiler {
             return literalText != raw
         }
         return true
+    }
+
+    private static func matchTextExpanderDateTokenUTF16(
+        in units: [UInt16],
+        ns: NSString,
+        at index: Int
+    ) -> Int? {
+        guard index + 1 < units.count, units[index] == 37 else { return nil }
+        let unit1 = units[index + 1]
+
+        // 3-character TextExpander tokens (`%1m`, `%1d`, `%1H`, `%1I`).
+        if unit1 == 49, index + 2 < units.count { // '1'
+            let candidate = ns.substring(with: NSRange(location: index, length: 3))
+            if DateFormatLibrary.textExpanderDatePattern(for: candidate) != nil {
+                if candidate == "%1d",
+                   isInHexEscapeOrURLContextUTF16(in: units, tokenStart: index, tokenEnd: index + 3) {
+                    return nil
+                }
+                return 3
+            }
+        }
+
+        // 2-character strftime tokens.
+        let candidate = ns.substring(with: NSRange(location: index, length: 2))
+        guard DateFormatLibrary.textExpanderDatePattern(for: candidate) != nil else {
+            return nil
+        }
+        if MacroParser.isASCIIHexCodeUnit(unit1),
+           index + 2 < units.count,
+           MacroParser.isASCIIHexCodeUnit(units[index + 2]) {
+            return nil
+        }
+        return 2
+    }
+
+    private static func isInHexEscapeOrURLContextUTF16(
+        in units: [UInt16],
+        tokenStart: Int,
+        tokenEnd: Int
+    ) -> Bool {
+        if tokenStart >= 3,
+           units[tokenStart - 3] == 37,
+           MacroParser.isASCIIHexCodeUnit(units[tokenStart - 2]),
+           MacroParser.isASCIIHexCodeUnit(units[tokenStart - 1]) {
+            return true
+        }
+        if tokenEnd + 2 < units.count,
+           units[tokenEnd] == 37,
+           MacroParser.isASCIIHexCodeUnit(units[tokenEnd + 1]),
+           MacroParser.isASCIIHexCodeUnit(units[tokenEnd + 2]) {
+            return true
+        }
+        var cursor = tokenStart
+        var steps = 0
+        var slashRun = 0
+        while cursor > 0, steps < 64 {
+            cursor -= 1
+            steps += 1
+            let u = units[cursor]
+            if u == 32 || u == 9 || u == 10 || u == 13 { // space, tab, LF, CR
+                return false
+            }
+            if u == 47 { // '/'
+                slashRun += 1
+            } else if u == 58, slashRun >= 2 { // ':'
+                return true
+            } else {
+                slashRun = 0
+            }
+        }
+        return false
     }
 
     // MARK: - Attribute & FillField Helpers

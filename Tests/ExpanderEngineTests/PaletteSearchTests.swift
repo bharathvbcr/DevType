@@ -255,4 +255,105 @@ final class PaletteSearchTests: XCTestCase {
             XCTAssertEqual(SnippetStore.hexString(of: bytes), bytes.map { String(format: "%02x", $0) }.joined())
         }
     }
+
+    // MARK: Trigger aliases on SearchHit
+
+    func testSearchHitEffectiveTriggersAcrossQueryBoostedOutOfScopeAndBrowsePaths() throws {
+        let aliased = SnippetModel(
+            title: "Work Signature",
+            triggerKeyword: "sig",
+            triggerAliases: ["sign", "s", "sig"],
+            replacementText: "Best regards,\nTeam",
+            includeApps: ["com.apple.mail"]
+        )
+        let plain = SnippetModel(
+            title: "Plain Note",
+            triggerKeyword: "note",
+            replacementText: "Plain body"
+        )
+        let secret = SnippetModel(
+            title: "Vault Key",
+            triggerKeyword: "vkey",
+            triggerAliases: ["vkey2"],
+            replacementText: "secret-value",
+            isSecret: true
+        )
+        let group = SnippetGroup(
+            name: "Work",
+            snippets: [aliased, plain, secret],
+            triggerPrefix: ":w."
+        )
+
+        // 1. Primary query match
+        let primaryHits = SnippetSearch.run(query: ":w.sig", in: [group], includeDisabled: false)
+        let primaryHit = try XCTUnwrap(primaryHits.first { $0.id == aliased.id })
+        XCTAssertEqual(primaryHit.effectiveTrigger, ":w.sig")
+        XCTAssertEqual(primaryHit.effectiveTriggers, [":w.sig", ":w.sign", ":w.s"])
+
+        // 2. Alias query match keeps matched alias as effectiveTrigger (for highlight offsets)
+        //    while exposing all deduplicated composed triggers in effectiveTriggers.
+        let aliasHits = SnippetSearch.run(query: "sign", in: [group], includeDisabled: false)
+        let aliasHit = try XCTUnwrap(aliasHits.first { $0.id == aliased.id })
+        XCTAssertEqual(aliasHit.effectiveTrigger, ":w.sign")
+        XCTAssertEqual(aliasHit.effectiveTriggers, [":w.sig", ":w.sign", ":w.s"])
+        let triggerHighlight = try XCTUnwrap(aliasHit.highlights.first { $0.field == .trigger })
+        for range in triggerHighlight.ranges {
+            XCTAssertLessThanOrEqual(range.upperBound, aliasHit.effectiveTrigger.count)
+        }
+
+        // 3. Boosted search preserves effectiveTriggers
+        let boostedHits = SnippetSearch.run(
+            query: "sign",
+            in: [group],
+            includeDisabled: false,
+            boost: { $0 == aliased.id ? 50 : 0 }
+        )
+        let boostedHit = try XCTUnwrap(boostedHits.first { $0.id == aliased.id })
+        XCTAssertEqual(boostedHit.effectiveTrigger, ":w.sign")
+        XCTAssertEqual(boostedHit.effectiveTriggers, [":w.sig", ":w.sign", ":w.s"])
+
+        // 4. Out-of-scope palette copy preserves effectiveTriggers
+        let otherAppRuntime = PaletteRuntimeContext(
+            scopeContext: ScopeMatchContext(bundleID: "com.apple.TextEdit")
+        )
+        let outOfScopeRows = CommandPaletteCatalog.buildRows(
+            query: "sign",
+            groups: [group],
+            runtime: otherAppRuntime,
+            loc: .shared
+        )
+        let outOfScopeHit = try XCTUnwrap(outOfScopeRows.compactMap { row -> SearchHit? in
+            if case .snippet(let hit) = row, hit.id == aliased.id { return hit }
+            return nil
+        }.first)
+        XCTAssertTrue(outOfScopeHit.isOutOfScope)
+        XCTAssertEqual(outOfScopeHit.effectiveTrigger, ":w.sign")
+        XCTAssertEqual(outOfScopeHit.effectiveTriggers, [":w.sig", ":w.sign", ":w.s"])
+
+        // 5. Empty-query browse resolves composed effectiveTrigger and effectiveTriggers
+        let mailRuntime = PaletteRuntimeContext(
+            scopeContext: ScopeMatchContext(bundleID: "com.apple.mail")
+        )
+        let browseRows = CommandPaletteCatalog.buildRows(
+            query: "",
+            groups: [group],
+            runtime: mailRuntime,
+            loc: .shared
+        )
+        let browseHits = browseRows.compactMap { row -> SearchHit? in
+            if case .snippet(let hit) = row { return hit }
+            return nil
+        }
+        let browseAliased = try XCTUnwrap(browseHits.first { $0.id == aliased.id })
+        XCTAssertEqual(browseAliased.effectiveTrigger, ":w.sig")
+        XCTAssertEqual(browseAliased.effectiveTriggers, [":w.sig", ":w.sign", ":w.s"])
+
+        let browsePlain = try XCTUnwrap(browseHits.first { $0.id == plain.id })
+        XCTAssertEqual(browsePlain.effectiveTrigger, ":w.note")
+        XCTAssertEqual(browsePlain.effectiveTriggers, [":w.note"])
+
+        let browseSecret = try XCTUnwrap(browseHits.first { $0.id == secret.id })
+        XCTAssertEqual(browseSecret.effectiveTrigger, "vkey")
+        XCTAssertEqual(browseSecret.effectiveTriggers, ["vkey"])
+    }
 }

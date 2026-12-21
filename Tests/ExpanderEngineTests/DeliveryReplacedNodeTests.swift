@@ -208,6 +208,35 @@ final class DeliveryReplacedNodeTests: XCTestCase {
         XCTAssertEqual(unreadable.unavailableReason, .fieldUnreadable)
     }
 
+    /// The readable-miss evidence the paste hold classifies on: the baseline element still reads
+    /// as it did before ⌘V. A replacement reading the old text, an unreadable value, and a
+    /// selection already holding the payload (a landed paste would read the same) are not it.
+    func testTheSameElementReadingAsBeforeThePasteIsUnchangedNotUnreadable() {
+        let (page, verifier, baseline) = page()
+        let unchanged = verifier.readFocusedTextDelivery(expectedText: "EXPANSION", baseline: baseline)
+        XCTAssertEqual(unchanged.verification, .unavailable)
+        XCTAssertEqual(unchanged.unavailableReason, .fieldUnchanged)
+
+        page.values[page.key(original)] = "see EXP"
+        page.selections[page.key(original)] = NSRange(location: 7, length: 0)
+        let partial = verifier.readFocusedTextDelivery(expectedText: "EXPANSION", baseline: baseline)
+        XCTAssertEqual(partial.unavailableReason, .fieldUnreadable, "a changed field is not a miss")
+
+        page.focused = replacement
+        page.values[page.key(replacement)] = "see "
+        page.selections[page.key(replacement)] = NSRange(location: 4, length: 0)
+        let replaced = verifier.readFocusedTextDelivery(
+            expectedText: "EXPANSION", baseline: baseline, vouchingReplacement: true
+        )
+        XCTAssertEqual(replaced.unavailableReason, .fieldUnreadable)
+
+        let (samePage, sameVerifier, _) = self.page(originalValue: "see EXPANSION", caret: 4)
+        samePage.selections[samePage.key(original)] = NSRange(location: 4, length: 9)
+        let selected = sameVerifier.captureFocusedTextObservation(focus: .resolved(original))!
+        let indistinguishable = sameVerifier.readFocusedTextDelivery(expectedText: "EXPANSION", baseline: selected)
+        XCTAssertEqual(indistinguishable.unavailableReason, .fieldUnreadable)
+    }
+
     func testNoFocusAndNoBaselineAreTheirOwnReasons() {
         let (page, verifier, baseline) = page()
         page.focused = nil

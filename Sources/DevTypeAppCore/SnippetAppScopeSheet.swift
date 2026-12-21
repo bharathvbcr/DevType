@@ -594,9 +594,11 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         let showAutomationStatus = offersURLRules && (target == .urls || scope.hasURLScope)
         automationStatusLabel.isHidden = !showAutomationStatus
         if showAutomationStatus {
-            let statuses = BrowserURLBridge.SupportedBrowser.allCases.map { browser in
-                (browser, automationStatusProvider(browser))
-            }
+            let statuses = BrowserURLBridge.SupportedBrowser.allCases
+                .filter(\.usesAppleEvents)
+                .map { browser in
+                    (browser, automationStatusProvider(browser))
+                }
             let statusText = SnippetAppScopeSummary.automationStatusSummary(
                 statuses: statuses,
                 loc: loc

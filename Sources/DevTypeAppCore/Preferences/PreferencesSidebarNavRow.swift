@@ -24,6 +24,7 @@ final class SidebarNavRow: NSButton, ThemeReactive {
             needsDisplay = true
         }
     }
+
     private var hovering = false { didSet { needsDisplay = true } }
 
     init(tab: PreferencesTab, index: Int, target: AnyObject?, action: Selector?) {

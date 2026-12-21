@@ -79,7 +79,7 @@
 "alert.import.body" = "Imported %1$d snippets in %2$d groups from %3$@.";
 "alert.import.failed.title" = "Import Failed";
 "alert.import.prompt" = "Import";
-"alert.import.message" = "Choose a DevType package (.devtype or .devtype.zip), DevType archive (.devtypelib), TextExpander settings folder, Espanso folder or .yml file, Typinator Sets folder or .tyset/.typinator file, DevType or Raycast .json file, .csv file, Alfred .alfredsnippets archive, or macOS Text Replacement .plist file";
+"alert.import.message" = "Choose a DevType package (.devtype or .devtype.zip), DevType archive (.devtypelib), TextExpander settings folder or .textexpander group file, Espanso folder or .yml file, Typinator Sets folder or .tyset/.typinator file, DevType or Raycast .json file, .csv file, Alfred snippets folder or .alfredsnippets archive, or macOS Text Replacement .plist file";
 "import.source.file" = "Import from File…";
 "import.source.macOSTextReplacements" = "Import macOS Text Replacements";
 "alert.import.summary" = "Added %d · Updated %d · Unchanged %d";
@@ -91,7 +91,7 @@
 "alert.import.progress.committing.title" = "Saving Import";
 "alert.import.progress.committing.message" = "Applying the prepared import to your current snippet library…";
 "alert.import.failed.unavailable" = "The selected item is no longer available. Choose it again and retry.";
-"alert.import.failed.unsupported" = "DevType did not recognize a supported snippet library. Choose a DevType package (.devtype or .devtype.zip), DevType archive (.devtypelib), TextExpander settings folder, Espanso folder or YAML file, Typinator Sets folder or .tyset/.typinator file, DevType or Raycast JSON file, CSV file, Alfred .alfredsnippets archive, or macOS Text Replacement .plist file.";
+"alert.import.failed.unsupported" = "DevType did not recognize a supported snippet library. Choose a DevType package (.devtype or .devtype.zip), DevType archive (.devtypelib), TextExpander settings folder or .textexpander group file, Espanso folder or YAML file, Typinator Sets folder or .tyset/.typinator file, DevType or Raycast JSON file, CSV file, Alfred snippets folder or .alfredsnippets archive, or macOS Text Replacement .plist file.";
 "alert.import.failed.empty" = "No importable snippets were found. Check that the selected source contains valid snippets in a supported format.";
 "alert.import.failed.liveMacOSEmpty" = "No macOS Text Replacements were found in this Mac's preferences. Recent macOS versions keep them where DevType cannot read them directly. To import them, open System Settings > Keyboard > Text Replacements, select the entries, drag them to the Desktop to save a .plist file, then import that file.";
 "alert.import.failed.schema" = "This snippet file was created by a newer version of DevType. Update DevType before importing it.";
@@ -138,6 +138,8 @@
 "alert.import.note.encryptedSyncVaultNotRestored" = "Encrypted secret vault (secrets.syncvault) was not restored. Link the package or unlock your vault separately to restore secrets.";
 "alert.import.note.injectionPoliciesRestored" = "Per-app delivery rules were replaced with the package's rules.";
 "alert.import.note.injectionPoliciesUnreadable" = "The package's per-app delivery rules (injection-policies.json) could not be read and were not imported.";
+"alert.import.note.appRulesRestored" = "App rules were replaced with the package's rules.";
+"alert.import.note.appRulesUnreadable" = "The package's app rules (app-rules.json) could not be read and were not imported.";
 "alert.import.saveFailed.title" = "Import Was Not Saved";
 "alert.import.saveFailed.remote" = "The snippet library changed elsewhere before the import could be saved. Reload the library, review the changes, and import again.";
 "alert.import.saveFailed.schema" = "This snippet library was created by a newer DevType version. Update DevType before importing into it.";
@@ -149,7 +151,8 @@
 "alert.openAtLogin.title" = "Open at Login";
 "alert.openAtLogin.message" = "Could not update the login item: %@\n\nOpen at Login requires the packaged DevType.app bundle.";
 "alert.secureInput.title" = "Secure Input Diagnosis";
-"alert.secureInput.enabled" = "Secure Input is currently ENABLED by macOS. Expansions are muted until the lock is released.\n\nmacOS 27+ removed the private Secure Input PID API, so DevType cannot identify the holding process.\n\nFrontmost app (context only — NOT the lock holder):\n• Name: %@\n• PID: %@\n• Path: %@\n\nLeave password or secure fields to release the lock.";
+"alert.secureInput.enabledWithHolder" = "Secure Input is currently ENABLED by macOS. Expansions are muted until the lock is released.\n\nProcess holding Secure Input:\n• Name: %@\n• PID: %@\n• Path: %@\n\nLeave password or secure fields in this process, or quit and relaunch it if Secure Input is stuck.";
+"alert.secureInput.enabled" = "Secure Input is currently ENABLED by macOS. Expansions are muted until the lock is released.\n\nmacOS did not report which process holds Secure Input.\n\nFrontmost app (context only — may NOT be the lock holder):\n• Name: %@\n• PID: %@\n• Path: %@\n\nLeave password or secure fields to release the lock.";
 "alert.secureInput.disabled" = "Secure Input is currently DISABLED. Keyboard expansion is functioning normally.";
 "alert.secureInput.unknown" = "Unknown";
 "alert.muteFrontmost.failed.title" = "Mute Frontmost App";

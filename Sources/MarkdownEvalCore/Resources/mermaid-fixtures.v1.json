@@ -8,7 +8,7 @@
       "category": "Mermaid Diagrams",
       "title": "Mermaid flowchart fenced block",
       "markdown": "```mermaid\nflowchart TD\n    A[Start] --> B[Parse AST]\n    B --> C[Render WKWebView]\n```",
-      "expectedHTML": "<pre><code class=\"language-mermaid\">flowchart TD\n    A[Start] --&gt; B[Parse AST]\n    B --&gt; C[Render WKWebView]</code></pre>",
+      "expectedHTML": "<pre><code class=\"language-mermaid\">flowchart TD\n    A[Start] --&gt; B[Parse AST]\n    B --&gt; C[Render WKWebView]\n</code></pre>",
       "requiredPlainSubstrings": ["flowchart TD", "Parse AST"]
     },
     {
@@ -16,7 +16,7 @@
       "category": "Mermaid Diagrams",
       "title": "Mermaid sequenceDiagram fenced block",
       "markdown": "```mermaid\nsequenceDiagram\n    Editor->>Compiler: compilePreviewHTML(source)\n    Compiler-->>Editor: PreviewHTMLOutput\n```",
-      "expectedHTML": "<pre><code class=\"language-mermaid\">sequenceDiagram\n    Editor-&gt;&gt;Compiler: compilePreviewHTML(source)\n    Compiler--&gt;&gt;Editor: PreviewHTMLOutput</code></pre>",
+      "expectedHTML": "<pre><code class=\"language-mermaid\">sequenceDiagram\n    Editor-&gt;&gt;Compiler: compilePreviewHTML(source)\n    Compiler--&gt;&gt;Editor: PreviewHTMLOutput\n</code></pre>",
       "requiredPlainSubstrings": ["sequenceDiagram", "compilePreviewHTML"]
     },
     {
@@ -24,7 +24,7 @@
       "category": "Mermaid Diagrams",
       "title": "Mermaid stateDiagram-v2 fenced block",
       "markdown": "```mermaid\nstateDiagram-v2\n    [*] --> Idle\n    Idle --> Parsing\n    Parsing --> Patched\n```",
-      "expectedHTML": "<pre><code class=\"language-mermaid\">stateDiagram-v2\n    [*] --&gt; Idle\n    Idle --&gt; Parsing\n    Parsing --&gt; Patched</code></pre>",
+      "expectedHTML": "<pre><code class=\"language-mermaid\">stateDiagram-v2\n    [*] --&gt; Idle\n    Idle --&gt; Parsing\n    Parsing --&gt; Patched\n</code></pre>",
       "requiredPlainSubstrings": ["stateDiagram-v2", "Parsing"]
     },
     {
@@ -32,7 +32,7 @@
       "category": "Mermaid Diagrams",
       "title": "Mermaid gantt chart fenced block",
       "markdown": "```mermaid\ngantt\n    title Conformance Roadmap\n    section Phase 1\n    Harness :done, 2026-10-01, 5d\n```",
-      "expectedHTML": "<pre><code class=\"language-mermaid\">gantt\n    title Conformance Roadmap\n    section Phase 1\n    Harness :done, 2026-10-01, 5d</code></pre>",
+      "expectedHTML": "<pre><code class=\"language-mermaid\">gantt\n    title Conformance Roadmap\n    section Phase 1\n    Harness :done, 2026-10-01, 5d\n</code></pre>",
       "requiredPlainSubstrings": ["gantt", "Conformance Roadmap"]
     },
     {
@@ -40,7 +40,7 @@
       "category": "Mermaid Diagrams",
       "title": "Mermaid classDiagram fenced block",
       "markdown": "```mermaid\nclassDiagram\n    MarkdownRichTextCompiler --> PreviewHTMLOutput\n```",
-      "expectedHTML": "<pre><code class=\"language-mermaid\">classDiagram\n    MarkdownRichTextCompiler --&gt; PreviewHTMLOutput</code></pre>",
+      "expectedHTML": "<pre><code class=\"language-mermaid\">classDiagram\n    MarkdownRichTextCompiler --&gt; PreviewHTMLOutput\n</code></pre>",
       "requiredPlainSubstrings": ["classDiagram", "MarkdownRichTextCompiler"]
     },
     {
@@ -48,8 +48,25 @@
       "category": "Mermaid Diagrams",
       "title": "Mermaid erDiagram fenced block",
       "markdown": "```mermaid\nerDiagram\n    SNIPPET ||--o{ TAG : has\n```",
-      "expectedHTML": "<pre><code class=\"language-mermaid\">erDiagram\n    SNIPPET ||--o{ TAG : has</code></pre>",
+      "expectedHTML": "<pre><code class=\"language-mermaid\">erDiagram\n    SNIPPET ||--o{ TAG : has\n</code></pre>",
       "requiredPlainSubstrings": ["erDiagram", "SNIPPET"]
+    },
+    {
+      "id": "mermaid.malformed.syntax",
+      "category": "Mermaid Diagrams",
+      "title": "Malformed Mermaid diagram degrades to fallback",
+      "markdown": "```mermaid\ngraph TD\n    A --> --> -->\n```",
+      "expectedHTML": "<pre><code class=\"language-mermaid\">graph TD\n    A --&gt; --&gt; --&gt;\n</code></pre>",
+      "requiredPlainSubstrings": ["graph TD"],
+      "expectMermaidFallback": true
+    },
+    {
+      "id": "mermaid.malformed.empty",
+      "category": "Mermaid Diagrams",
+      "title": "Empty Mermaid diagram degrades to fallback",
+      "markdown": "```mermaid\n```",
+      "expectedHTML": "<pre><code class=\"language-mermaid\"></code></pre>",
+      "expectMermaidFallback": true
     }
   ]
 }

@@ -367,7 +367,7 @@ final class SecretConsolidationTests: XCTestCase {
 
         // Day 2: a rebuild re-partitions the ACL. The item is present but unreadable, and a
         // fresh process (nothing cached) saves an unrelated secret and runs the launch sweep —
-        // both land on `masterKey(createIfNeeded: true)`.
+        // both land on `vaultKey(createIfNeeded: true)`.
         tier.readable = false
         let day2 = ConsolidatedSecretBackingStore(
             fileURL: url, tier: tier, diagnostics: SecretAccessDiagnostics()

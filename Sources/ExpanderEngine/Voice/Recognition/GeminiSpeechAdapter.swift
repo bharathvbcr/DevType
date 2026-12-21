@@ -22,6 +22,7 @@ public final class GeminiSpeechAdapter: SpeechRecognizer, @unchecked Sendable {
     private let consentGranted: @Sendable () -> Bool
     private let credentialState: @Sendable () -> GeminiAPIKeyStore.ReadState
     private let afterPayloadPrepared: @Sendable () -> Void
+    private let onFLACEncodeLatency: (@Sendable (Double) -> Void)?
     private let transcribeAudio: Transcribe
 
     public convenience init(modelName: String = "gemini-3.5-transcribe") {
@@ -30,6 +31,7 @@ public final class GeminiSpeechAdapter: SpeechRecognizer, @unchecked Sendable {
             consentGranted: { VoicePreferences.hasCloudAudioConsent },
             credentialState: { GeminiAPIKeyStore.readState() },
             afterPayloadPrepared: {},
+            onFLACEncodeLatency: nil,
             transcribe: { audioData, mimeType, duration, prompt, apiKey, uploadAuthorized in
                 try await GeminiTranscriptionClient.shared.transcribe(
                     audioData: audioData,
@@ -50,11 +52,13 @@ public final class GeminiSpeechAdapter: SpeechRecognizer, @unchecked Sendable {
             GeminiAPIKeyStore.readState()
         },
         afterPayloadPrepared: @escaping @Sendable () -> Void = {},
+        onFLACEncodeLatency: (@Sendable (Double) -> Void)? = nil,
         transcribe: @escaping Transcribe
     ) {
         self.consentGranted = consentGranted
         self.credentialState = credentialState
         self.afterPayloadPrepared = afterPayloadPrepared
+        self.onFLACEncodeLatency = onFLACEncodeLatency
         self.transcribeAudio = transcribe
         self.descriptor = SpeechProviderDescriptor(
             id: "gemini.speech",
@@ -134,6 +138,14 @@ public final class GeminiSpeechAdapter: SpeechRecognizer, @unchecked Sendable {
 
                 let startTime = Date()
                 let payloadSource = self.preparePayload(for: request)
+                if let flacEncodeMs = payloadSource.flacEncodeMs {
+                    continuation.yield(.metrics(SpeechMetricsSample(
+                        audioLevel: 0,
+                        processedFrames: request.audio.frameCount,
+                        latencyMs: flacEncodeMs,
+                        flacEncodeMs: flacEncodeMs
+                    )))
+                }
 
                 defer {
                     if let scratchURL = payloadSource.scratchURL {
@@ -263,6 +275,7 @@ public final class GeminiSpeechAdapter: SpeechRecognizer, @unchecked Sendable {
         let fileURL: URL
         let mimeType: String
         let scratchURL: URL?
+        let flacEncodeMs: Double?
     }
 
     /// FLAC-encodes the capture for upload, falling back to the raw file if encoding fails. Data
@@ -273,8 +286,15 @@ public final class GeminiSpeechAdapter: SpeechRecognizer, @unchecked Sendable {
 
         do {
             let encoded = try FLACEncoder.encode(inputURL: request.audio.fileURL, outputURL: scratchURL)
-            DevTypeLog.app.info("[Voice] FLAC encoded \(encoded.byteCount) bytes in \(Int(encoded.encodeSeconds * 1000))ms")
-            return PayloadSource(fileURL: encoded.url, mimeType: "audio/flac", scratchURL: scratchURL)
+            let flacEncodeMs = max(0, encoded.encodeSeconds * 1000)
+            onFLACEncodeLatency?(flacEncodeMs)
+            DevTypeLog.app.info("[Voice] FLAC encoded \(encoded.byteCount) bytes in \(Int(flacEncodeMs))ms")
+            return PayloadSource(
+                fileURL: encoded.url,
+                mimeType: "audio/flac",
+                scratchURL: scratchURL,
+                flacEncodeMs: flacEncodeMs
+            )
         } catch {
             DevTypeLog.voice.error(
                 "[Voice] FLAC encoding failed; using original \(DevTypeLog.errorMetadata(error), privacy: .public)"
@@ -287,7 +307,8 @@ public final class GeminiSpeechAdapter: SpeechRecognizer, @unchecked Sendable {
             return PayloadSource(
                 fileURL: request.audio.fileURL,
                 mimeType: mimeType(forExtension: request.audio.fileURL.pathExtension),
-                scratchURL: nil
+                scratchURL: nil,
+                flacEncodeMs: nil
             )
         }
     }

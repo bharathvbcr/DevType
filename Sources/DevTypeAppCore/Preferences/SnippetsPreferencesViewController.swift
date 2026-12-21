@@ -41,6 +41,11 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private var libraryStopSyncButton: CapsuleButton?
     private var libraryMigratePackageButton: CapsuleButton?
     private var libraryConvertLayoutButton: CapsuleButton?
+    private var ioButtonsBar: AdaptiveButtonBar?
+    private var locationButtonsBar: AdaptiveButtonBar?
+
+    var ioButtonsBarForTesting: AdaptiveButtonBar? { ioButtonsBar }
+    var locationButtonsBarForTesting: AdaptiveButtonBar? { locationButtonsBar }
     private(set) var secretSyncVaultUnlockButton: CapsuleButton?
     private let secretSyncVaultNoteLabel = DevTypeTheme.makeLabel(
         "",
@@ -129,26 +134,28 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             action: #selector(restoreFromBackupClicked)
         )
         restoreBackupButton = restoreButton
-        let ioButtons = NSStackView(views: [
-            CapsuleButton(
-                title: loc.s("manager.import"),
-                symbol: "square.and.arrow.down",
-                style: .secondary,
-                target: self,
-                action: #selector(importLibrary(_:))
-            ),
-            CapsuleButton(
-                title: loc.s("manager.export"),
-                symbol: "square.and.arrow.up",
-                style: .primary,
-                target: self,
-                action: #selector(exportLibrary)
-            ),
-            restoreButton
-        ])
-        ioButtons.orientation = .horizontal
-        ioButtons.spacing = 8
-        ioButtons.translatesAutoresizingMaskIntoConstraints = false
+        let ioButtons = AdaptiveButtonBar(
+            buttons: [
+                CapsuleButton(
+                    title: loc.s("manager.import"),
+                    symbol: "square.and.arrow.down",
+                    style: .secondary,
+                    target: self,
+                    action: #selector(importLibrary(_:))
+                ),
+                CapsuleButton(
+                    title: loc.s("manager.export"),
+                    symbol: "square.and.arrow.up",
+                    style: .primary,
+                    target: self,
+                    action: #selector(exportLibrary)
+                ),
+                restoreButton
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        ioButtonsBar = ioButtons
         refreshRestoreButtonState()
 
         // Where the library lives. `SnippetStore.saveSnippetsAs` / `linkToSnippets` /
@@ -163,13 +170,14 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             wrapping: true
         )
         locationNote.translatesAutoresizingMaskIntoConstraints = false
-        libraryStopSyncButton = CapsuleButton(
+        let stopSyncButton = CapsuleButton(
             title: loc.s("prefs.snippets.library.stop"),
             symbol: "xmark.circle",
             style: .secondary,
             target: self,
             action: #selector(libraryStopSyncingClicked)
         )
+        libraryStopSyncButton = stopSyncButton
         let migratePackageButton = CapsuleButton(
             title: loc.s("prefs.snippets.library.migratePackage"),
             symbol: "shippingbox",
@@ -188,28 +196,30 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         )
         convertLayoutButton.isHidden = true
         libraryConvertLayoutButton = convertLayoutButton
-        let locationButtons = NSStackView(views: [
-            CapsuleButton(
-                title: loc.s("prefs.snippets.library.move"),
-                symbol: "externaldrive",
-                style: .secondary,
-                target: self,
-                action: #selector(libraryMoveClicked)
-            ),
-            CapsuleButton(
-                title: loc.s("prefs.snippets.library.link"),
-                symbol: "link",
-                style: .secondary,
-                target: self,
-                action: #selector(libraryLinkClicked)
-            ),
-            migratePackageButton,
-            convertLayoutButton,
-            libraryStopSyncButton!
-        ])
-        locationButtons.orientation = .horizontal
-        locationButtons.spacing = 8
-        locationButtons.translatesAutoresizingMaskIntoConstraints = false
+        let locationButtons = AdaptiveButtonBar(
+            buttons: [
+                CapsuleButton(
+                    title: loc.s("prefs.snippets.library.move"),
+                    symbol: "externaldrive",
+                    style: .secondary,
+                    target: self,
+                    action: #selector(libraryMoveClicked)
+                ),
+                CapsuleButton(
+                    title: loc.s("prefs.snippets.library.link"),
+                    symbol: "link",
+                    style: .secondary,
+                    target: self,
+                    action: #selector(libraryLinkClicked)
+                ),
+                migratePackageButton,
+                convertLayoutButton,
+                stopSyncButton
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        locationButtonsBar = locationButtons
 
         stackInCard(libraryCard, views: [libraryPathLabel, ioButtons, restoreProgressRow, locationNote, locationButtons])
 
@@ -617,6 +627,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         } else {
             libraryConvertLayoutButton?.isHidden = true
         }
+        locationButtonsBar?.invalidateLayout()
         refreshSecretSyncControls()
     }
 
@@ -855,7 +866,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     /// Always names the backup on success: a relocation the user cannot undo by hand is one
     /// they have to trust blindly, and the store already wrote the copy that makes it undoable.
-    internal func reportRelocation(_ result: SnippetStore.RelocationResult) {
+    func reportRelocation(_ result: SnippetStore.RelocationResult) {
         refreshLibraryLocation()
         LibraryHealthMonitor.shared.refresh()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
@@ -876,8 +887,11 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             }
             if result.hasLockedSecretSyncVault,
                let packageURL = LibraryPackage.packageURL(forLibraryFile: result.activeLocation)
-                ?? store.activePackageURL {
-                message += "\n\n" + loc.s("prefs.snippets.library.done.secretSyncVaultLocked")
+               ?? store.activePackageURL {
+                let vaultNoteKey = result.secretSyncVaultMigrated
+                    ? "prefs.snippets.library.done.secretSyncVaultMigrated"
+                    : "prefs.snippets.library.done.secretSyncVaultLocked"
+                message += "\n\n" + loc.s(vaultNoteKey)
                 DevTypeAlert.present(
                     title: loc.s("prefs.snippets.library.done.title"),
                     message: message,
@@ -901,7 +915,8 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             return
         }
 
-        if result.failureKind == .cancelled {
+        // A cancelled move is only informational while nothing went wrong undoing it.
+        if result.failureKind == .cancelled, result.secretSyncVaultRestoreFailure == nil {
             DevTypeAlert.info(
                 title: loc.s("prefs.snippets.library.cancelled.title"),
                 message: loc.s("prefs.snippets.library.cancelled.body"),
@@ -912,7 +927,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
         DevTypeAlert.warn(
             title: loc.s("prefs.snippets.library.failed.title"),
-            message: localizedFailureMessage(for: result),
+            message: Self.relocationFailureMessage(for: result, loc: loc),
             window: view.window
         )
     }
@@ -957,7 +972,24 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
     }
 
-    private func localizedFailureMessage(for result: SnippetStore.RelocationResult) -> String {
+    /// The failed-move alert body: why the move failed, then, when undoing it could not put the
+    /// destination's secret sync vault back, where its kept backup is.
+    static func relocationFailureMessage(
+        for result: SnippetStore.RelocationResult,
+        loc: LocalizationManager = .shared
+    ) -> String {
+        var message = failureReason(for: result, loc: loc)
+        if let restoreFailure = result.secretSyncVaultRestoreFailure {
+            if let backup = restoreFailure.backupURL {
+                message += "\n\n" + loc.s("library.relocation.secretSyncVaultRestoreFailed.backup", backup.path)
+            } else {
+                message += "\n\n" + loc.s("library.relocation.secretSyncVaultRestoreFailed.staged", restoreFailure.vaultURL.path)
+            }
+        }
+        return message
+    }
+
+    private static func failureReason(for result: SnippetStore.RelocationResult, loc: LocalizationManager) -> String {
         switch result.failureKind {
         case .healthBlocked:
             return loc.s("prefs.snippets.library.failed.health")
@@ -1103,7 +1135,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                             self.restore(backup, store: store)
                         case .restoreSelected(let snippetIDs):
                             self.restoreSelected(backup, snippetIDs: snippetIDs, store: store)
-                        case .keepLocal, .keepRemote, .merge, .cancel:
+                        case .keepLocal, .keepRemote, .merge, .resolveSelective, .cancel:
                             return
                         }
                     }
@@ -1172,6 +1204,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                         case .failed(let message): reason = message
                         case .blockedByRemoteChange: reason = self.loc.s("library.save.blockedRemote")
                         case .blockedByNewerSchema: reason = self.loc.s("library.save.blockedSchema")
+                        case .libraryTooLarge(let byteCount, let limit):
+                            reason = SnippetStore.SaveOutcome.libraryTooLargeMessage(
+                                byteCount: byteCount, limit: limit, loc: self.loc
+                            )
                         case .saved, .savedWithoutBackup: return
                         }
                         DevTypeAlert.warn(

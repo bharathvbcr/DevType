@@ -31,10 +31,10 @@ final class AppearanceReactiveThemeTests: XCTestCase {
 
         init(_ color: NSColor) throws {
             let srgb = try XCTUnwrap(color.usingColorSpace(.sRGB))
-            self.r = Int((srgb.redComponent * 1000).rounded())
-            self.g = Int((srgb.greenComponent * 1000).rounded())
-            self.b = Int((srgb.blueComponent * 1000).rounded())
-            self.a = Int((srgb.alphaComponent * 1000).rounded())
+            self.r = Int((srgb.redComponent * 1_000).rounded())
+            self.g = Int((srgb.greenComponent * 1_000).rounded())
+            self.b = Int((srgb.blueComponent * 1_000).rounded())
+            self.a = Int((srgb.alphaComponent * 1_000).rounded())
         }
     }
 
@@ -759,7 +759,9 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         let editorWindow = makePanelWindow(editor.view)
         DevTypeFocusRing.keyWindowOverride = true
         defer { DevTypeFocusRing.keyWindowOverride = nil }
-        XCTAssertTrue(editorWindow.makeFirstResponder(editor.newTagField))
-        XCTAssertTrue(editor.newTagField.isShowingFocusRing, "SnippetEditorSheet.newTagField must retain a visible focus ring when focused")
+        XCTAssertTrue(editorWindow.makeFirstResponder(editor.tagTokenField))
+        XCTAssertTrue(editor.tagTokenField.isShowingFocusRing, "SnippetEditorSheet.tagTokenField must retain a visible focus ring when focused")
+        XCTAssertTrue(editorWindow.makeFirstResponder(editor.aliasTokenField))
+        XCTAssertTrue(editor.aliasTokenField.isShowingFocusRing, "SnippetEditorSheet.aliasTokenField must retain a visible focus ring when focused")
     }
 }

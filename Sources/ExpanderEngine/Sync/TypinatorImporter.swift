@@ -133,7 +133,7 @@ public enum TypinatorImporter {
         try importSource(url, budget: SnippetImporter.ResourceBudget(limits: limits))
     }
 
-    internal static func importSource(
+    static func importSource(
         _ url: URL,
         budget: SnippetImporter.ResourceBudget
     ) throws -> ImportResult {
@@ -661,21 +661,9 @@ public enum TypinatorImporter {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let label = (firstString(in: raw, keys: ["description", "label", "title", "name"]) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            let isSearchOnly = abbreviation.isEmpty
 
-            guard !abbreviation.isEmpty else {
-                accumulator.skippedEmptyAbbrev += 1
-                accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: "",
-                    title: label,
-                    groupName: resolvedName,
-                    severity: .skipped,
-                    reason: .missingTrigger
-                ))
-                continue
-            }
-
-            let effectiveTrigger = triggerPrefix + abbreviation + triggerSuffix
-            let title = label.isEmpty ? abbreviation : label
+            let effectiveTrigger = isSearchOnly ? "" : (triggerPrefix + abbreviation + triggerSuffix)
             let plainText = firstString(in: raw, keys: ["expansion", "replacement", "plainText", "text", "value"]) ?? ""
             let itemKind = resolveItemKind(in: raw, plainText: plainText)
             let itemEnabled = resolveEnabled(in: raw)
@@ -742,6 +730,22 @@ public enum TypinatorImporter {
                 contentFormat = nil
             }
 
+            if isSearchOnly && replacementText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                accumulator.skippedEmptyAbbrev += 1
+                accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: label,
+                    groupName: resolvedName,
+                    severity: .skipped,
+                    reason: .missingTrigger
+                ))
+                continue
+            }
+
+            let title = label.isEmpty
+                ? (abbreviation.isEmpty ? RaycastJSONImporter.derivedTitle(from: replacementText) : abbreviation)
+                : label
+
             if SnippetImporter.SnippetImportLimits.isOversized(
                 trigger: effectiveTrigger,
                 replacement: replacementText
@@ -774,7 +778,8 @@ public enum TypinatorImporter {
                 contentFormat: contentFormat,
                 enabled: itemEnabled,
                 createdAt: created,
-                updatedAt: modified
+                updatedAt: modified,
+                invocationMode: isSearchOnly ? .searchOnly : .typedAndSearch
             )
             snippets.append(snippet)
             accumulator.snippetCount += 1
@@ -988,10 +993,8 @@ public enum TypinatorImporter {
                 if !result.excludeApps.contains(where: { $0.caseInsensitiveCompare(resolvedBundleID) == .orderedSame }) {
                     result.excludeApps.append(resolvedBundleID)
                 }
-            } else {
-                if !result.includeApps.contains(where: { $0.caseInsensitiveCompare(resolvedBundleID) == .orderedSame }) {
-                    result.includeApps.append(resolvedBundleID)
-                }
+            } else if !result.includeApps.contains(where: { $0.caseInsensitiveCompare(resolvedBundleID) == .orderedSame }) {
+                result.includeApps.append(resolvedBundleID)
             }
             return
         }

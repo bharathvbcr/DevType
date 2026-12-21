@@ -44,21 +44,20 @@ struct LiveKeyboardLayoutProvider: KeyboardLayoutProviding {
         )
     }
 
-    /// Resolves `targetChar` from the first candidate input source that exposes
-    /// `kTISPropertyUnicodeKeyLayoutData`. CJK input methods often have no `uchr` layout data on
-    /// the input source itself, so querying the underlying keyboard layout input source first (and
-    /// falling back to the current / ASCII-capable sources) keeps ⌘C/⌘V on the active hardware layout.
+    /// Resolves `targetChar` from the first candidate input source whose `uchr` layout maps it.
+    /// CJK input methods often have no `uchr` layout data on the input source itself, so querying
+    /// the underlying keyboard layout input source first (and falling back to the current /
+    /// ASCII-capable sources) keeps ⌘C/⌘V on the active hardware layout.
     static func keyCode(
         for targetChar: Character,
         from candidateSources: [() -> TISInputSource?],
         modifiers: UInt32 = chordModifiers
     ) -> CGKeyCode? {
         for nextSource in candidateSources {
-            guard let source = nextSource(),
-                  TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) != nil else {
-                continue
+            if let source = nextSource(),
+               let code = keyCode(for: targetChar, in: source, modifiers: modifiers) {
+                return code
             }
-            return keyCode(for: targetChar, in: source, modifiers: modifiers)
         }
         return nil
     }
@@ -173,7 +172,8 @@ final class KeyboardLayoutState {
             }
         }
         lock.lock()
-        current = Snapshot(sourceID: sourceID, keyCodes: codes)
+        let resolvedCodes = codes.isEmpty ? current.keyCodes : codes
+        current = Snapshot(sourceID: sourceID, keyCodes: resolvedCodes)
         primeRequested = true
         let callbacks = Array(listeners.values)
         lock.unlock()

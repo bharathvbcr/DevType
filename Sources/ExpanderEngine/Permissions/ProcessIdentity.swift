@@ -875,8 +875,9 @@ public final class ProcessIdentity {
         return true
     }
 
-    /// Promotes a deferred onboarding state to completed once Accessibility is granted and
-    /// binary identity loading has finished. Returns `true` when promotion occurred.
+    /// Promotes a deferred onboarding state to `.completedFull` once both Accessibility and Input
+    /// Monitoring are granted and binary identity loading has finished. Returns `true` when
+    /// promotion occurred.
     @discardableResult
     public static func promoteDeferredOnboardingIfReady(
         canUseAX: Bool,
@@ -890,6 +891,7 @@ public final class ProcessIdentity {
         guard isOnboardingDeferred(defaults: defaults),
               !isOnboardingCompleted(defaults: defaults),
               canUseAX,
+              canListenTap,
               cdHashLoadFinished else {
             return false
         }
@@ -897,7 +899,7 @@ public final class ProcessIdentity {
             cdHash: cdHash,
             path: path,
             designatedRequirement: designatedRequirement,
-            posture: canListenTap ? .completedFull : .completedAccessibilityOnly,
+            posture: .completedFull,
             defaults: defaults
         )
         return true

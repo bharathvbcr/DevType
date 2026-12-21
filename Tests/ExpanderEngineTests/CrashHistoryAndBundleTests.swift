@@ -531,7 +531,7 @@ final class CrashHistoryAndBundleTests: XCTestCase {
         XCTAssertEqual(objects[1]["procName"] as? String, "DevType")
     }
 
-    func testExcludedIPSStaysExcludedWhenRedactionFails() throws {
+    func testExcludedIPSStaysExcludedWhenRedactionFails() {
         // The disk reader validates with the same JSON decoder the redactor uses, so a file that
         // passes validation always redacts; a failed redaction arrives as payloads whose
         // redactedData is nil.
@@ -570,7 +570,7 @@ final class CrashHistoryAndBundleTests: XCTestCase {
         XCTAssertFalse(included.renderedPreview.contains("secretuser"))
     }
 
-    func testBuildPreviewFromPreloadedPayloadsDoesNotReadTheDisk() throws {
+    func testBuildPreviewFromPreloadedPayloadsDoesNotReadTheDisk() {
         let ipsName = "DevType-preloaded.ips"
         let incident = CrashIncidentRecord(
             appVersion: "1.4.0",

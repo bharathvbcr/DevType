@@ -272,12 +272,14 @@ final class UndoHardeningTests: XCTestCase {
 
     func testAttemptAXAdvanceCaretMovesCollapsedCaretAndRejectsUnsafeStates() {
         let element = AXUIElementCreateApplication(4_242)
+        var currentRange = CFRange(location: 5, length: 0)
         var writtenRange: CFRange?
         let writer = AXTextWriter(access: .init(
             role: { _ in "AXTextArea" },
-            selectedRange: { _ in CFRange(location: 5, length: 0) },
+            selectedRange: { _ in currentRange },
             setSelectedRange: { _, range in
                 writtenRange = range
+                currentRange = range
                 return .success
             },
             value: { _ in "func () {}" },

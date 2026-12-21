@@ -194,14 +194,14 @@ final class FunctionKeyAndDeadKeyResetTests: TapEventTestCase {
         }
     }
 
-    func testZeroLengthLiteralDeadKeyClearsRingBufferDisarmsUndoAndAdvancesRevision() {
+    func testZeroLengthLiteralDeadKeyDisarmsUndoAdvancesRevisionAndClearsOnChain() {
         type("`sl")
         armLastExpansion()
         let claimed = pipeline.claimOperationForTesting()
 
         let passed = deadKey() != nil
         XCTAssertTrue(passed, "dead key must pass through to the app")
-        XCTAssertEqual(ring, "", "zero-length literal dead key must clear ringBuffer")
+        XCTAssertEqual(ring, "`sl", "single pending dead key must keep ringBuffer intact for composition")
         XCTAssertNil(pipeline.lastExpansion, "zero-length literal dead key must disarm lastExpansion")
         XCTAssertFalse(
             pipeline.operationIsCurrentForTesting(claimed.operation, revision: claimed.revision),
@@ -209,14 +209,20 @@ final class FunctionKeyAndDeadKeyResetTests: TapEventTestCase {
         )
         pipeline.cancelCurrentInjection()
 
+        // A chained dead key before commit clears the ringBuffer.
+        XCTAssertTrue(deadKey() != nil, "chained dead key must pass through to the app")
+        XCTAssertEqual(ring, "", "chained zero-length literal dead key must clear ringBuffer")
+
         type("m")
-        XCTAssertFalse(hasHold, "dead key between trigger halves must prevent stale match")
+        XCTAssertFalse(hasHold, "dead-key reset between trigger halves must prevent stale match")
         XCTAssertEqual(ring, "m")
     }
 
     func testNormalTypingAndZeroLengthBackspaceStillWorkAfterDeadKeyReset() {
         type("`sl")
         _ = deadKey()
+        // Backspace during pending dead-key composition cancels it and clears the buffer.
+        key("", keyCode: Int64(kVK_Delete))
         XCTAssertEqual(ring, "")
 
         type("`slx")

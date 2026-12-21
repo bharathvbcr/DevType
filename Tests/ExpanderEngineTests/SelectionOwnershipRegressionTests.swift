@@ -70,7 +70,7 @@ final class SelectionOwnershipRegressionTests: XCTestCase {
         XCTAssertEqual(store.rawCachedSelection(), newer, "A stale consumer must preserve the newer selection")
     }
 
-    func testCopyRejectsFocusLossAfterPostingWithoutRestoringOverTheNewOwner() {
+    func testCopyRejectsFocusLossAfterPostingAndRestoresPriorClipboard() {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         XCTAssertTrue(board.setString("original", forType: .string))
@@ -80,7 +80,35 @@ final class SelectionOwnershipRegressionTests: XCTestCase {
             frontmostPIDProvider: { pid }, secureInputProvider: { false }, postCopy: {
                 pid = 99
                 board.clearContents()
-                XCTAssertTrue(board.setString("another app's copy", forType: .string))
+                XCTAssertTrue(board.setString("synthetic copy payload", forType: .string))
+                return true
+            })
+        XCTAssertEqual(result, .sourceAppChanged)
+        XCTAssertEqual(board.string(forType: .string), "original")
+    }
+
+    func testCopyAbandonsRestoreWhenAnotherOwnerSupersedesTheBoardAfterCopy() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.setString("original", forType: .string))
+        var postRan = false
+        var pidChecksAfterPost = 0
+        let result = PasteboardBroker().captureSelectionViaCopy(
+            pasteboard: board, expectedFrontmostPID: 42, timeout: 0.05, pollInterval: 0.001,
+            frontmostPIDProvider: {
+                if postRan {
+                    pidChecksAfterPost += 1
+                    if pidChecksAfterPost == 3 {
+                        board.clearContents()
+                        XCTAssertTrue(board.setString("another app's copy", forType: .string))
+                        return 99
+                    }
+                }
+                return 42
+            }, secureInputProvider: { false }, postCopy: {
+                postRan = true
+                board.clearContents()
+                XCTAssertTrue(board.setString("synthetic copy payload", forType: .string))
                 return true
             })
         XCTAssertEqual(result, .sourceAppChanged)
@@ -101,6 +129,7 @@ final class SelectionOwnershipRegressionTests: XCTestCase {
                 return true
             })
         XCTAssertEqual(result, .secureInputActive)
+        XCTAssertEqual(board.string(forType: .string), "original")
     }
 
     func testCopyReportsFocusLossWhileWaitingForAnUnansweredCopy() {

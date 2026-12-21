@@ -49,10 +49,8 @@ extension SnippetManagerViewController {
         let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
         mutate(loc.s("manager.bulk.pin")) { groups in
             for gi in groups.indices {
-                for si in groups[gi].snippets.indices {
-                    if selectedIDs.contains(groups[gi].snippets[si].id) {
-                        groups[gi].snippets[si].isPinned = true
-                    }
+                for si in groups[gi].snippets.indices where selectedIDs.contains(groups[gi].snippets[si].id) {
+                    groups[gi].snippets[si].isPinned = true
                 }
             }
         }
@@ -65,10 +63,8 @@ extension SnippetManagerViewController {
         let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
         mutate(loc.s("manager.bulk.unpin")) { groups in
             for gi in groups.indices {
-                for si in groups[gi].snippets.indices {
-                    if selectedIDs.contains(groups[gi].snippets[si].id) {
-                        groups[gi].snippets[si].isPinned = false
-                    }
+                for si in groups[gi].snippets.indices where selectedIDs.contains(groups[gi].snippets[si].id) {
+                    groups[gi].snippets[si].isPinned = false
                 }
             }
         }
@@ -268,6 +264,106 @@ extension SnippetManagerViewController {
                 }
                 return changed
             }
+        }
+    }
+
+    @objc func bulkFindAndReplaceSelected() {
+        presentBulkFindAndReplace(defaultScope: .selectedSnippets)
+    }
+
+    @objc func bulkFindAndReplaceFromUtility() {
+        let defaultScope: BulkFindReplaceScope
+        if !tableView.selectedRowIndexes.isEmpty {
+            defaultScope = .selectedSnippets
+        } else if selectedGroupID != nil {
+            defaultScope = .currentGroup
+        } else {
+            defaultScope = .allSnippets
+        }
+        presentBulkFindAndReplace(defaultScope: defaultScope)
+    }
+
+    private func presentBulkFindAndReplace(defaultScope: BulkFindReplaceScope) {
+        flushPendingFilter()
+        let selectedRows = tableView.selectedRowIndexes
+        let selectedSnippets = selectedRows.compactMap { $0 < snippets.count ? snippets[$0] : nil }
+        let currentGroupSnippets: [SnippetModel]
+        let currentGroupName: String?
+        if let groupID = selectedGroupID {
+            currentGroupSnippets = groupTree.snippets(inSubtreeOf: groupID)
+            currentGroupName = groups.first(where: { $0.id == groupID })?.name
+        } else {
+            currentGroupSnippets = []
+            currentGroupName = nil
+        }
+        let allSnippets = groups.flatMap(\.snippets)
+        let scopeInput = BulkFindReplaceScopeInput(
+            selectedSnippets: selectedSnippets,
+            currentGroupSnippets: currentGroupSnippets,
+            allSnippets: allSnippets,
+            currentGroupName: currentGroupName,
+            defaultScope: defaultScope
+        )
+
+        BulkFindReplaceSheet.present(
+            from: view.window,
+            scopeInput: scopeInput,
+            loc: loc
+        ) { [weak self] batch in
+            guard let self, let batch else { return }
+            self.applyBulkFindReplaceBatch(
+                batch,
+                actionName: self.loc.s("manager.bulk.findReplace.undo")
+            )
+        }
+    }
+
+    func applyBulkFindReplaceBatch(
+        _ batch: BulkFindReplaceConfirmedBatch,
+        actionName: String,
+        rtfdAccess: BulkFindReplaceRTFDAccess = .live(),
+        completion: ((BulkFindReplaceExecutor.ExecutionResult) -> Void)? = nil
+    ) {
+        let store = library
+        pendingMutationSelectionClamp = true
+        BulkFindReplaceExecutor.execute(
+            batch: batch,
+            in: store,
+            rtfdAccess: rtfdAccess
+        ) { [weak self] executionResult in
+            guard let self else {
+                completion?(executionResult)
+                return
+            }
+            switch executionResult {
+            case let .completed(mutationResult, committerOutcome, hadStagedRTFD):
+                self.applyMutationCompletion(
+                    mutationResult,
+                    completion: committerOutcome,
+                    actionName: actionName,
+                    hadStagedImages: hadStagedRTFD
+                )
+
+            case let .stagingFailed(error, cleanupFailures):
+                DevTypeAlert.warn(
+                    title: self.loc.s("manager.bulk.findReplace.title"),
+                    message: error.localizedDescription,
+                    window: self.view.window
+                )
+                if cleanupFailures > 0 {
+                    DevTypeLog.app.error(
+                        "[Manager] RTFD staging cleanup incomplete count=\(cleanupFailures, privacy: .public)"
+                    )
+                    DevTypeAlert.warn(
+                        title: self.loc.s("manager.resources.cleanupFailed.title"),
+                        message: self.loc.s("manager.resources.cleanupFailed.message", cleanupFailures),
+                        window: self.view.window
+                    )
+                }
+                self.reloadGroups(clampSelectionOnRemoval: true)
+                self.pendingMutationSelectionClamp = false
+            }
+            completion?(executionResult)
         }
     }
 }

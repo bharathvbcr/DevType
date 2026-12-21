@@ -218,7 +218,7 @@ final class DictationHistoryWindowTests: XCTestCase {
                 privacyRoute: .onDeviceOnly
             ),
             privacyRoute: .onDeviceOnly,
-            targetLease: TargetLease(bundleIdentifier: bundleID, processIdentifier: 1234)
+            targetLease: TargetLease(bundleIdentifier: bundleID, processIdentifier: 1_234)
         )
         let dir = try store.createSession(snapshot: snapshot)
         let audioURL = dir.appendingPathComponent("capture.caf")

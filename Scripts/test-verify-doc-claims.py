@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,8 +57,14 @@ class DocClaimsTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def write_report(self, metrics: dict, git_sha: str = "c" * 40) -> Path:
-        report = self.repo / "benchmark-report.json"
+    def write_report(
+        self,
+        metrics: dict,
+        git_sha: str = "c" * 40,
+        dest: Path | None = None,
+    ) -> Path:
+        report = dest or (self.repo / "docs/benchmarks/benchmark-report.json")
+        report.parent.mkdir(parents=True, exist_ok=True)
         report.write_text(
             json.dumps(
                 {
@@ -74,7 +81,7 @@ class DocClaimsTests(unittest.TestCase):
         )
         return report
 
-    def emit_fixture(self, tag: str = "v1.2.0"):
+    def emit_fixture(self, tag: str = "v1.2.0", git_sha: str = "c" * 40):
         report = self.write_report(
             {
                 "audit.p3_matcher_20k": {
@@ -83,12 +90,13 @@ class DocClaimsTests(unittest.TestCase):
                     "measured_ms": 1.69,
                     "ceiling_ms": 40.0,
                 }
-            }
+            },
+            git_sha=git_sha,
         )
         doc = EMIT.build_claims_document(
             self.repo,
             tag=tag,
-            commit="a" * 40,
+            commit=git_sha,
             report_path=report,
             recorded_date="2026-10-14",
             generated_at="2026-10-14T00:00:00Z",
@@ -220,8 +228,16 @@ class DocClaimsTests(unittest.TestCase):
         errors = VERIFY.verify_repo(self.repo)
         self.assertTrue(any("docs/DEVELOPMENT.md" in e and "off by default" in e for e in errors), errors)
 
-    def write_manifest(self, version: str, extra: dict | None = None) -> None:
-        payload = {"version": version}
+    def write_manifest(
+        self,
+        published_version: str,
+        next_version: str | None = None,
+        extra: dict | None = None,
+    ) -> None:
+        payload: dict = {
+            "publishedVersion": published_version,
+            "nextVersion": next_version,
+        }
         if extra:
             payload.update(extra)
         (self.repo / "docs/capabilities.json").write_text(json.dumps(payload), encoding="utf-8")
@@ -244,19 +260,61 @@ class DocClaimsTests(unittest.TestCase):
 
     def test_claims_must_agree_with_the_capabilities_manifest(self):
         self.emit_fixture("v1.2.0")
-        self.write_manifest("1.6.1")
+        self.write_manifest("1.2.0", next_version="1.6.1")
         errors = VERIFY.verify_repo(self.repo)
         self.assertTrue(any("disagrees with docs/capabilities.json" in e for e in errors), errors)
         self.write_manifest("1.2.0")
         self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
 
-    def test_emitter_takes_the_release_version_from_the_capabilities_manifest(self):
-        # Before tagging there is no exact-match tag; the manifest already names the release.
-        self.write_manifest("1.6.1")
+    def test_emitter_takes_split_versions_from_the_capabilities_manifest(self):
+        self.write_manifest("1.2.0", next_version="1.6.1")
         doc = EMIT.build_claims_document(self.repo, commit="e" * 40, generated_at="2026-10-14T00:00:00Z")
-        self.assertEqual((doc["tag"], doc["version"]), ("v1.6.1", "1.6.1"))
+        self.assertEqual((doc["tag"], doc["publishedVersion"], doc["nextVersion"]), ("v1.2.0", "1.2.0", "1.6.1"))
+        # In-flight release tag matching nextVersion is accepted; an unrelated tag is rejected.
+        doc_next = EMIT.build_claims_document(
+            self.repo, tag="v1.6.1", commit="e" * 40, generated_at="2026-10-14T00:00:00Z"
+        )
+        self.assertEqual((doc_next["tag"], doc_next["publishedVersion"], doc_next["nextVersion"]), ("v1.2.0", "1.2.0", "1.6.1"))
         with self.assertRaises(ValueError):
             EMIT.build_claims_document(self.repo, tag="v1.6.2", commit="e" * 40)
+
+    def test_published_version_must_match_cask_and_latest_git_tag(self):
+        import subprocess
+
+        self.write_manifest("1.2.0", next_version="1.6.1")
+        self.emit_fixture("v1.2.0")
+        cask_dir = self.repo / "Casks"
+        cask_dir.mkdir(parents=True, exist_ok=True)
+        cask_path = cask_dir / "devtype.rb"
+        cask_path.write_text('cask "devtype" do\n  version "1.2.0"\nend\n', encoding="utf-8")
+
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=self.repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=self.repo, check=True)
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=self.repo, check=True)
+        subprocess.run(["git", "tag", "v1.2.0"], cwd=self.repo, check=True)
+
+        self.assertEqual(VERIFY.verify_repo(self.repo), [])
+
+        # Divergent Cask must fail unconditionally.
+        cask_path.write_text('cask "devtype" do\n  version "1.1.0"\nend\n', encoding="utf-8")
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("Casks/devtype.rb version '1.1.0'" in e for e in errors), errors)
+        cask_path.write_text('cask "devtype" do\n  version "1.2.0"\nend\n', encoding="utf-8")
+
+        # Divergent git tag must fail unconditionally unless it is the in-flight nextVersion release_tag.
+        subprocess.run(["git", "tag", "v1.6.1"], cwd=self.repo, check=True)
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("latest reachable release tag 'v1.6.1'" in e for e in errors), errors)
+        # During release-preflight for the in-flight v1.6.1 tag, parity against prior v1.2.0 passes.
+        # Release mode also requires the benchmark provenance to name a commit reachable from
+        # HEAD (#435), so the claims are re-emitted against the fixture repository's commit.
+        head_sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=self.repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        self.emit_fixture("v1.2.0", git_sha=head_sha)
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.6.1"), [])
 
     def test_schema_v2_requires_measurement_coverage_and_retired_patterns(self):
         doc = self.emit_fixture("v1.2.0")
@@ -370,13 +428,19 @@ class DocClaimsTests(unittest.TestCase):
                 "AuditBenchmarkTests",
                 "ExpansionHotPathBenchmarkTests",
                 "FollowThroughBenchmarkTests",
+                "LibraryDirectoryBenchmarkTests",
                 "LocalAITransformBenchmarkTests",
                 "MarkdownCompilerBenchmarkTests",
+                "MultiSegmentExpansionBenchmarkTests",
                 "PaletteSearchBenchmarkTests",
+                "PasteboardSnapshotBenchmarkTests",
                 "PostPasteActionCoordinatorTests",
+                "RTFDCompilerBenchmarkTests",
                 "SelectionMonitorBenchmarkTests",
                 "SnippetStoreAsyncMutationTests",
+                "TriggerAliasScalingBenchmarkTests",
                 "TriggerConflictTests",
+                "VoiceDictationFinishBenchmarkTests",
                 "VoiceStreamingBenchmarkTests",
             },
         )
@@ -409,14 +473,90 @@ class DocClaimsTests(unittest.TestCase):
             )
 
         write_baseline(provisional=False)
-        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        errors = VERIFY.verify_repo(self.repo)
         self.assertTrue(any("PendingSuiteTests" in e for e in errors), errors)
         self.assertTrue(any("pending.metric_key" in e for e in errors), errors)
 
         write_baseline(provisional=True)
-        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        # Non-release checks exempt provisional rows until release-prep runs.
+        errors = VERIFY.verify_repo(self.repo)
         self.assertFalse(any("PendingSuiteTests" in e for e in errors), errors)
         self.assertFalse(any("pending.metric_key" in e for e in errors), errors)
+
+        # Under --release-tag, provisional exemptions are removed so releases fail closed.
+        release_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("PendingSuiteTests" in e for e in release_errors), release_errors)
+        self.assertTrue(any("pending.metric_key" in e for e in release_errors), release_errors)
+
+    def test_release_tag_requires_benchmark_report_matching_sha256_and_commit_alignment(self):
+        self.emit_fixture("v1.2.0")
+        report_path = self.repo / "docs/benchmarks/benchmark-report.json"
+
+        # Tampered report fails SHA-256 check under --release-tag.
+        report_path.write_text('{"configuration":"release","git_sha":"' + "c" * 40 + '"}\n', encoding="utf-8")
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("reportSha256" in e for e in errors), errors)
+
+        # Missing report fails closed under --release-tag.
+        report_path.unlink()
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("missing required benchmark report" in e for e in errors), errors)
+
+        # Mismatched commit vs provenance.gitSha fails closed under --release-tag.
+        self.emit_fixture("v1.2.0")
+        claims_path = self.repo / "docs/benchmarks/devtype-claims.json"
+        claims = json.loads(claims_path.read_text(encoding="utf-8"))
+        claims["commit"] = "b" * 40
+        claims_path.write_text(json.dumps(claims, indent=2) + "\n", encoding="utf-8")
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("does not match benchmarks.provenance.gitSha" in e for e in errors), errors)
+
+    def test_release_tag_blocks_code_changes_after_provenance_git_sha_but_allows_docs_only(self):
+        def git(*args: str) -> str:
+            return subprocess.run(
+                ["git", *args],
+                cwd=self.repo,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+
+        (self.repo / "Package.swift").write_text("// swift-tools-version: 5.9\n", encoding="utf-8")
+        (self.repo / "Tests").mkdir(parents=True, exist_ok=True)
+        (self.repo / "Tests/PlaceholderTests.swift").write_text("final class PlaceholderTests {}\n", encoding="utf-8")
+        git("init", "-q")
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.invalid")
+        git("add", ".")
+        git("commit", "-qm", "initial code")
+        measured_sha = git("rev-parse", "HEAD")
+
+        # Docs-only commit (like a merged release-prep PR) after measured_sha is allowed.
+        self.emit_fixture("v1.2.0", git_sha=measured_sha)
+        (self.repo / "docs/releases/v1.2.0.md").write_text("# v1.2.0\n", encoding="utf-8")
+        git("add", "docs")
+        git("commit", "-qm", "chore(release): refresh benchmarks and notes")
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+        # Editing Sources/, Tests/, or Package.swift after provenance.gitSha fails closed.
+        for rel_path, content in (
+            ("Sources/ExpanderEngine/AI/Extra.swift", "let x = 1\n"),
+            ("Tests/PlaceholderTests.swift", "final class PlaceholderTests { let y = 2 }\n"),
+            ("Package.swift", "// swift-tools-version: 5.9\n// edited\n"),
+        ):
+            with self.subTest(path=rel_path):
+                target = self.repo / rel_path
+                original = target.read_text(encoding="utf-8") if target.exists() else None
+                target.write_text(content, encoding="utf-8")
+                errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+                self.assertTrue(
+                    any("code changed under Sources/, Tests/, or Package.swift" in e for e in errors),
+                    errors,
+                )
+                if original is None:
+                    target.unlink()
+                else:
+                    target.write_text(original, encoding="utf-8")
 
     def test_new_retired_claim_patterns_are_rejected(self):
         self.emit_fixture("v1.2.0")
@@ -438,17 +578,33 @@ class DocClaimsTests(unittest.TestCase):
         self,
         *,
         continue_on_error: bool = False,
+        full_continue_on_error: bool = False,
         label_gate_pr: bool = False,
         unmeasured_provenance: bool = False,
         advisory_readme: bool = False,
+        missing_calibration_field: str | None = None,
+        unknown_calibration_field: str | None = None,
+        provisional_hosted: bool = False,
+        provisional_release: bool = False,
+        paired_pr_readme: bool = False,
+        pr_uses_compare_base: bool = False,
+        full_uses_compare_base: bool = False,
+        full_calibration: bool = True,
+        provisional_metric: bool = False,
     ) -> None:
         (self.repo / "docs/benchmarks").mkdir(parents=True, exist_ok=True)
         (self.repo / ".github/workflows").mkdir(parents=True, exist_ok=True)
-        readme = (
-            "# Benchmarks\n\nThe hosted Tier 1 jobs are advisory until calibration lands.\n"
-            if advisory_readme
-            else "# Benchmarks\n\nTier 1 enforces a blocking headless gate on pull_request and push to main.\n"
-        )
+        if advisory_readme:
+            readme = "# Benchmarks\n\nThe hosted Tier 1 jobs are advisory until calibration lands.\n"
+        elif paired_pr_readme:
+            readme = (
+                "# Benchmarks\n\n"
+                "- **Fast PR gate (blocking, paired base-vs-head on every `pull_request`)**: "
+                "uses `--compare-base-ref`.\n"
+                "- **Full `main` & release gate (advisory until calibrated)**: static baseline.\n"
+            )
+        else:
+            readme = "# Benchmarks\n\nTier 1 enforces a blocking headless gate on pull_request and push to main.\n"
         (self.repo / "docs/benchmarks/README.md").write_text(readme, encoding="utf-8")
         pr_if = (
             "(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks'))"
@@ -456,6 +612,9 @@ class DocClaimsTests(unittest.TestCase):
             else "github.event_name == 'pull_request'"
         )
         coe_line = "    continue-on-error: true\n" if continue_on_error else ""
+        full_coe_line = "    continue-on-error: true\n" if full_continue_on_error else ""
+        pr_compare = ' --compare-base-ref "${{ github.event.pull_request.base.sha }}"' if pr_uses_compare_base else ""
+        full_compare = ' --compare-base-ref "${{ github.event.pull_request.base.sha }}"' if full_uses_compare_base else ""
         (self.repo / ".github/workflows/ci.yml").write_text(
             "name: CI\n"
             "jobs:\n"
@@ -464,14 +623,15 @@ class DocClaimsTests(unittest.TestCase):
             f"{coe_line}"
             f"    if: {pr_if}\n"
             "    steps:\n"
-            "      - run: python3 ./Scripts/run-benchmark-gate.py --tier pr --baseline docs/benchmarks/hosted-macos-26-baseline.json\n"
+            f"      - run: python3 ./Scripts/run-benchmark-gate.py --tier pr --baseline docs/benchmarks/hosted-macos-26-baseline.json{pr_compare}\n"
             "  benchmark:\n"
             "    runs-on: macos-26\n"
+            f"{full_coe_line}"
             "    if: >-\n"
             "      github.event_name == 'workflow_call' ||\n"
             "      (github.event_name == 'push' && github.ref == 'refs/heads/main')\n"
             "    steps:\n"
-            "      - run: python3 ./Scripts/run-benchmark-gate.py --tier full --baseline docs/benchmarks/hosted-macos-26-baseline.json\n",
+            f"      - run: python3 ./Scripts/run-benchmark-gate.py --tier full --baseline docs/benchmarks/hosted-macos-26-baseline.json{full_compare}\n",
             encoding="utf-8",
         )
         provenance = (
@@ -479,28 +639,201 @@ class DocClaimsTests(unittest.TestCase):
             if unmeasured_provenance
             else "Measured 2026-12-15 on macos-26 in pure release mode"
         )
+        calibration: dict[str, object] = {"pure_release": True, "sample_count": 5}
+        if full_calibration:
+            calibration.update(
+                {
+                    "git_sha": "a" * 40,
+                    "xcode_version": "26.0",
+                    "macos_version": "26.0",
+                    "workflow_run_url": "https://github.com/bharathvbcr/DevType/actions/runs/123456",
+                }
+            )
+        if missing_calibration_field is not None:
+            calibration.pop(missing_calibration_field, None)
+        if unknown_calibration_field is not None:
+            calibration[unknown_calibration_field] = "unknown"
+        metric_entry: dict[str, object] = {
+            "suite": "AuditBenchmarkTests",
+            "baseline_ms": 0.05,
+            "ceiling_ms": 15.0,
+            "noise_floor_ms": 0.05,
+            "provenance": provenance,
+        }
+        if provisional_hosted or provisional_metric:
+            metric_entry["provisional"] = True
         baseline = {
             "schema_version": 1,
             "environment": "GitHub-hosted macos-26 pure-release baseline",
-            "calibration": {"pure_release": True, "sample_count": 5},
-            "metrics": {
-                "audit.b6_clip_window": {
-                    "suite": "AuditBenchmarkTests",
-                    "baseline_ms": 0.05,
-                    "ceiling_ms": 15.0,
-                    "noise_floor_ms": 0.05,
-                    "provenance": provenance,
-                }
-            },
+            "calibration": calibration,
+            "metrics": {"audit.b6_clip_window": metric_entry},
         }
         (self.repo / "docs/benchmarks/hosted-macos-26-baseline.json").write_text(
             json.dumps(baseline, indent=2) + "\n", encoding="utf-8"
         )
+        if provisional_release:
+            release_baseline = {
+                "schema_version": 1,
+                "environment": "Local Apple Silicon pure-release baseline",
+                "calibration": {"pure_release": True, "sample_count": 5},
+                "metrics": {
+                    "audit.p3_matcher_20k": {
+                        "suite": "AuditBenchmarkTests",
+                        "baseline_ms": 1.69,
+                        "ceiling_ms": 40.0,
+                        "noise_floor_ms": 0.1,
+                        "provenance": "Measured 2026-12-15 on Apple Silicon in pure release mode",
+                        "provisional": True,
+                    }
+                },
+            }
+            (self.repo / "docs/benchmarks/release-baseline.json").write_text(
+                json.dumps(release_baseline, indent=2) + "\n", encoding="utf-8"
+            )
 
     def test_benchmark_ci_parity_passes_on_blocking_workflow_and_measured_baseline(self):
         self.emit_fixture("v1.2.0")
         self._write_benchmark_parity_fixture()
         self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+    def test_blocking_baseline_requires_full_calibration_provenance_and_zero_provisional_rows(self):
+        self.emit_fixture("v1.2.0")
+        for field in ("git_sha", "xcode_version", "macos_version", "workflow_run_url"):
+            self._write_benchmark_parity_fixture(missing_calibration_field=field)
+            errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+            self.assertTrue(
+                any(f"missing non-empty '{field}'" in e for e in errors),
+                f"expected missing {field} error, got {errors}",
+            )
+
+            self._write_benchmark_parity_fixture(unknown_calibration_field=field)
+            errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+            self.assertTrue(
+                any(f"missing non-empty '{field}'" in e for e in errors),
+                f"expected unknown {field} error, got {errors}",
+            )
+
+        self._write_benchmark_parity_fixture(provisional_hosted=True)
+        hosted_prov_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(
+            any("must not be marked provisional in blocking mode" in e for e in hosted_prov_errors),
+            hosted_prov_errors,
+        )
+
+        self._write_benchmark_parity_fixture(provisional_release=True)
+        release_prov_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(
+            any(
+                "release-baseline.json" in e and "must not be marked provisional in blocking mode" in e
+                for e in release_prov_errors
+            ),
+            release_prov_errors,
+        )
+
+    def test_paired_blocking_pr_with_advisory_full_benchmark_parity(self):
+        self.emit_fixture("v1.2.0")
+
+        self._write_benchmark_parity_fixture(
+            paired_pr_readme=True,
+            pr_uses_compare_base=True,
+            full_continue_on_error=True,
+            full_calibration=False,
+            provisional_metric=True,
+        )
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+        # Missing --compare-base-ref on benchmark-pr must fail.
+        self._write_benchmark_parity_fixture(
+            paired_pr_readme=True,
+            pr_uses_compare_base=False,
+            full_continue_on_error=True,
+        )
+        missing_paired = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("lacks --compare-base-ref" in e for e in missing_paired), missing_paired)
+
+        # Passing --compare-base-ref on the full main/release job must fail.
+        self._write_benchmark_parity_fixture(
+            paired_pr_readme=True,
+            pr_uses_compare_base=True,
+            full_continue_on_error=True,
+            full_uses_compare_base=True,
+        )
+        bad_full_paired = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(
+            any("must not pass --compare-base-ref" in e for e in bad_full_paired),
+            bad_full_paired,
+        )
+
+    def test_paired_blocking_pr_accepts_advisory_markdown_job_only_when_documented(self):
+        self.emit_fixture("v1.2.0")
+        markdown_job = (
+            "  benchmark-markdown:\n"
+            "    runs-on: macos-26\n"
+            "{coe}"
+            "    if: >-\n"
+            "      github.event_name == 'pull_request' ||\n"
+            "      github.event_name == 'workflow_call' ||\n"
+            "      (github.event_name == 'push' && github.ref == 'refs/heads/main')\n"
+            "    steps:\n"
+            "      - run: >-\n"
+            "          python3 ./Scripts/run-benchmark-gate.py\n"
+            "          --tier markdown\n"
+            "          --baseline docs/benchmarks/hosted-macos-26-baseline.json\n"
+        )
+        markdown_bullet = (
+            "- **Markdown & Mermaid gate (advisory, every `pull_request`)**: "
+            "`benchmark-markdown` keeps `continue-on-error: true`.\n"
+        )
+
+        def write(*, coe: bool, documented_advisory: bool) -> list[str]:
+            self._write_benchmark_parity_fixture(
+                paired_pr_readme=True,
+                pr_uses_compare_base=True,
+                full_continue_on_error=True,
+            )
+            readme_path = self.repo / "docs/benchmarks/README.md"
+            if documented_advisory:
+                readme_path.write_text(
+                    readme_path.read_text(encoding="utf-8") + markdown_bullet, encoding="utf-8"
+                )
+            ci_path = self.repo / ".github/workflows/ci.yml"
+            ci_path.write_text(
+                ci_path.read_text(encoding="utf-8")
+                + markdown_job.format(coe="    continue-on-error: true\n" if coe else ""),
+                encoding="utf-8",
+            )
+            return VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+
+        self.assertEqual(write(coe=True, documented_advisory=True), [])
+
+        undocumented = write(coe=True, documented_advisory=False)
+        self.assertTrue(
+            any("'benchmark-markdown' sets continue-on-error: true" in e for e in undocumented),
+            undocumented,
+        )
+
+        missing_coe = write(coe=False, documented_advisory=True)
+        self.assertTrue(
+            any(
+                "'benchmark-markdown' lacks continue-on-error: true" in e
+                and "advisory Markdown gate" in e
+                for e in missing_coe
+            ),
+            missing_coe,
+        )
+
+    def test_full_blocking_benchmark_requires_full_calibration_provenance_and_zero_provisional_rows(self):
+        self.emit_fixture("v1.2.0")
+
+        self._write_benchmark_parity_fixture(full_calibration=False)
+        missing_prov = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("calibration.git_sha" in e for e in missing_prov), missing_prov)
+        self.assertTrue(any("calibration.xcode_version" in e for e in missing_prov), missing_prov)
+        self.assertTrue(any("calibration.macos_version" in e for e in missing_prov), missing_prov)
+
+        self._write_benchmark_parity_fixture(provisional_metric=True)
+        prov_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("provisional: true" in e for e in prov_errors), prov_errors)
 
     def test_advisory_benchmark_docs_require_continue_on_error_on_every_benchmark_job(self):
         self.emit_fixture("v1.2.0")
@@ -543,6 +876,159 @@ class DocClaimsTests(unittest.TestCase):
         self._write_benchmark_parity_fixture(unmeasured_provenance=True)
         prov_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
         self.assertTrue(any("unmeasured/debug provenance" in e for e in prov_errors), prov_errors)
+
+    def test_release_mode_enforces_commit_report_sha_and_removes_provisional_exemptions(self):
+        expected_sha = "f" * 40
+        report = self.write_report(
+            {
+                "audit.p3_matcher_20k": {
+                    "suite": "AuditBenchmarkTests",
+                    "label": "P3 matcher x20k keystrokes (longest 61)",
+                    "measured_ms": 1.69,
+                    "ceiling_ms": 40.0,
+                }
+            },
+            git_sha=expected_sha,
+        )
+        doc = EMIT.build_claims_document(
+            self.repo,
+            tag="v1.2.0",
+            commit=expected_sha,
+            report_path=report,
+            recorded_date="2026-10-14",
+            generated_at="2026-10-14T00:00:00Z",
+            require_report=True,
+        )
+        dist_claims = self.repo / "dist/devtype-claims.json"
+        dist_claims.parent.mkdir(parents=True, exist_ok=True)
+        dist_claims.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+        # Matching commit and report pass even when committed docs/benchmarks/devtype-claims.json is absent.
+        self.assertEqual(
+            VERIFY.verify_repo(
+                self.repo,
+                release_tag="v1.2.0",
+                claims_path=dist_claims,
+                report_path=report,
+                expected_commit=expected_sha,
+            ),
+            [],
+        )
+
+        # CLI flags work end-to-end.
+        self.assertEqual(
+            VERIFY.main(
+                [
+                    "--repo-root",
+                    str(self.repo),
+                    "--release-tag",
+                    "v1.2.0",
+                    "--claims-path",
+                    str(dist_claims),
+                    "--report-path",
+                    str(report),
+                    "--expected-commit",
+                    expected_sha,
+                ]
+            ),
+            0,
+        )
+
+        # Stale expected commit is rejected.
+        stale_errors = VERIFY.verify_repo(
+            self.repo,
+            release_tag="v1.2.0",
+            claims_path=dist_claims,
+            report_path=report,
+            expected_commit="9" * 40,
+        )
+        self.assertTrue(any("does not match expected commit" in e for e in stale_errors), stale_errors)
+
+        # Mismatched provenance.gitSha vs claims commit is rejected.
+        mismatched_sha = json.loads(dist_claims.read_text(encoding="utf-8"))
+        mismatched_sha["benchmarks"]["provenance"]["gitSha"] = "8" * 40
+        dist_claims.write_text(json.dumps(mismatched_sha, indent=2) + "\n", encoding="utf-8")
+        git_sha_errors = VERIFY.verify_repo(
+            self.repo,
+            release_tag="v1.2.0",
+            claims_path=dist_claims,
+            report_path=report,
+            expected_commit=expected_sha,
+        )
+        self.assertTrue(any("benchmarks.provenance.gitSha" in e for e in git_sha_errors), git_sha_errors)
+
+        # Restore valid claims, then tamper with report bytes to trigger reportSha256 mismatch.
+        dist_claims.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        tampered_report = self.repo / "tampered-report.json"
+        tampered_report.write_text(report.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        sha_errors = VERIFY.verify_repo(
+            self.repo,
+            release_tag="v1.2.0",
+            claims_path=dist_claims,
+            report_path=tampered_report,
+            expected_commit=expected_sha,
+        )
+        self.assertTrue(any("reportSha256" in e for e in sha_errors), sha_errors)
+
+        # Provisional baseline rows are NOT exempted during release verification mode.
+        scripts_dir = self.repo / "Scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        (scripts_dir / "run-benchmarks.sh").write_text(
+            'full_suites = {"AuditBenchmarkTests", "PendingSuiteTests"}\n',
+            encoding="utf-8",
+        )
+        (self.repo / "docs/benchmarks").mkdir(parents=True, exist_ok=True)
+        (self.repo / "docs/benchmarks/release-baseline.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "metrics": {
+                        "audit.p3_matcher_20k": {"suite": "AuditBenchmarkTests", "ceiling_ms": 40.0},
+                        "pending.metric_key": {
+                            "suite": "PendingSuiteTests",
+                            "baseline_ms": 5.0,
+                            "ceiling_ms": 50.0,
+                            "provisional": True,
+                        },
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        prov_errors = VERIFY.verify_repo(
+            self.repo,
+            release_tag="v1.2.0",
+            claims_path=dist_claims,
+            report_path=report,
+            expected_commit=expected_sha,
+        )
+        self.assertTrue(any("PendingSuiteTests" in e for e in prov_errors), prov_errors)
+        self.assertTrue(any("pending.metric_key" in e for e in prov_errors), prov_errors)
+
+    def test_dictation_latency_coverage_reflects_voice_finish_metrics(self):
+        without_voice = EMIT.build_measurement_coverage(
+            {"audit.p3_matcher_20k": {"measuredMs": 1.2}}
+        )
+        self.assertFalse(without_voice["dictationLatency"]["measured"])
+        self.assertIsNone(without_voice["dictationLatency"]["source"])
+        self.assertIn("live microphone capture", without_voice["dictationLatency"]["notes"].lower())
+        self.assertIn("cloud asr network", without_voice["dictationLatency"]["notes"].lower())
+
+        with_voice = EMIT.build_measurement_coverage(
+            {
+                "audit.p3_matcher_20k": {"measuredMs": 1.2},
+                "voice_finish.stop_to_insert_pipeline": {"measuredMs": 4.5},
+            }
+        )
+        self.assertTrue(with_voice["dictationLatency"]["measured"])
+        self.assertEqual(with_voice["dictationLatency"]["source"], "Scripts/run-benchmarks.sh")
+        self.assertIn("headless stop-to-insert", with_voice["dictationLatency"]["notes"].lower())
+        self.assertIn("live microphone capture", with_voice["dictationLatency"]["notes"].lower())
+        self.assertIn("cloud asr network", with_voice["dictationLatency"]["notes"].lower())
+
+        retired_ids = {rule["id"] for rule in EMIT.CANONICAL_RETIRED_CLAIM_PATTERNS}
+        self.assertIn("unmeasured-zero-latency", retired_ids)
+        self.assertIn("unmeasured-realtime-dictation", retired_ids)
 
     def test_live_repository_passes_verification(self):
         self.assertEqual(VERIFY.verify_repo(ROOT), [])

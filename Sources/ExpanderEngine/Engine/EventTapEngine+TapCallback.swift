@@ -322,13 +322,23 @@ extension EventTapEngine {
             return nil   // swallow: the undo replaces this backspace
         }
 
-        // Dead keys (e.g. Option+E) and other zero-length literal keyDown events emit no Unicode
-        // text on the first press, but alter composition/field state. Reset the buffer, disarm
-        // blind undo, and advance delivery input so matching and undo cannot act on stale state.
+        // Dead-key composition (`length == 0` on a real `.literal` key): disarm blind undo
+        // immediately so Backspace cannot erase a prior expansion mid-composition, while keeping
+        // `ringBuffer` intact for a single pending dead key so an accented letter followed by a
+        // trigger still matches cleanly. A chained dead key clears `ringBuffer`.
         if keyAction == .literal, length == 0 {
             noteBypassedRealKey()
-            resetBuffer()
             pipeline.clearLastExpansion()
+            if heldCoordinator.cancelAll(reason: .unobservedInput) {
+                DevTypeLog.debounce.debug("[Debounce] hold cancelled — dead-key composition started")
+            }
+            let eventTime = now()
+            let deadKeyOutcome = lock.withLock {
+                deadKeyComposition.recordDeadKey(at: eventTime)
+            }
+            if deadKeyOutcome == .clearBuffer {
+                resetBuffer()
+            }
             return Unmanaged.passUnretained(event)
         }
 
@@ -351,11 +361,23 @@ extension EventTapEngine {
         let allowPhysical = _allowPhysicalFallback
         contextLock.unlock()
 
+        let eventTime = now()
         lock.lock()
         if keyAction == .deleteLast {
-            ringBuffer.removeLast()
-            lastEventUTF16Count = 1
+            if deadKeyComposition.recordDelete() == .clearBuffer {
+                ringBuffer.removeAll()
+                layoutBuffer.clear()
+                lastEventUTF16Count = 1
+            } else {
+                ringBuffer.removeLast()
+                lastEventUTF16Count = 1
+            }
         } else if length > 0 {
+            if deadKeyComposition.recordCommittedText(at: eventTime) == .clearBuffer {
+                ringBuffer.removeAll()
+                layoutBuffer.clear()
+                lastEventUTF16Count = 1
+            }
             // §2.3: the ring evicts its own oldest entry — no O(n) `removeFirst` memmove per key.
             ringBuffer.append(contentsOf: unicodeStr)
             // AX ranges are UTF-16; keep erase math in the same units.
@@ -402,9 +424,9 @@ extension EventTapEngine {
         // hash of it. Runs on Return / Enter / Tab, so this is not a per-keystroke cost.
         if KeyClassifier.endsPhrase(keyCode: Int(keyCode)),
            TypedRepetitionPreferences.isActive,
-           !AXContextChecker.isSecureEventInputEnabledLive() {
+           !liveSecureInputProbe() {
             let phrase = String(bufferCharacters)
-            if let candidate = TypedRepetitionDetector.shared.record(
+            if let candidate = repetitionDetector.record(
                 phrase: phrase, bundleID: context.bundleID
             ) {
                 let handler = onRepetitionNoticed
@@ -422,7 +444,8 @@ extension EventTapEngine {
             windowTitle: context.windowTitle,
             browserURL: context.browserURL,
             executablePath: context.executablePath,
-            allowPendingURLVerification: canVerifyPendingURL
+            allowPendingURLVerification: canVerifyPendingURL,
+            expansionPolicyOverride: context.expansionPolicyOverride
         )
         let matchResult = findMatch(
             characters: bufferCharacters,
@@ -589,6 +612,7 @@ extension EventTapEngine {
         let matchedSnippet = match.snippet
         let matchedCaptures = match.captures
         let pendingURLContext: FrontmostContext? = match.needsURLVerification ? context : nil
+        let expansionPolicyOverride = context.expansionPolicyOverride
         let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
@@ -603,6 +627,7 @@ extension EventTapEngine {
                 caseShape: match.caseShape,
                 captures: matchedCaptures,
                 pendingURLContext: pendingURLContext,
+                expansionPolicyOverride: expansionPolicyOverride,
                 tapMatchedAt: tapMatchedAt
             )
         }

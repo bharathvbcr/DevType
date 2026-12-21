@@ -268,7 +268,7 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
           - trigger: ":hi"
             replace: "Incoming Hi"
           - trigger: ""
-            replace: "Missing trigger diagnostic"
+            replace: ""
         """
         let previewSet = try makeImportPreviewSet(yaml: yaml, existingSnippetsInImportedGroup: [existing])
         XCTAssertEqual(previewSet.preview(for: .skipConflicts).newCount, 0, "the fixture must collide")

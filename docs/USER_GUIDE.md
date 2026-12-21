@@ -292,7 +292,7 @@ Easily migrate your entire snippet library:
 3. DevType automatically translates triggers, macro tags, image attachments (`image_path`), per-app filters, and case propagation. Unsupported constructs are reported cleanly rather than silently dropped.
 
 ### Exporting
-Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Command Palette) to save your library in any of the 7 supported formats:
+Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Command Palette) to save your library in any of the 8 supported formats:
 - **DevType Package** (`.devtype`): Lossless macOS package bundle holding `snippets.json`, `Images/`, `muted-apps.json`, portable `preferences.json`, and `injection-policies.json`.
 - **DevType Package Archive** (`.devtype.zip`): Portable ZIP archive of a `.devtype` package bundle.
 - **DevType Archive** (`.devtypelib`): Lossless ZIP archive holding `library.json` and validated image attachments.
@@ -300,6 +300,7 @@ Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Comm
 - **Espanso YAML**: Standard single-file YAML configuration compatible with Espanso.
 - **Espanso Folder**: A `match/`-style directory containing one YAML file per group plus referenced images, written atomically.
 - **CSV**: Spreadsheet-friendly export with columns for title, trigger, replacement, and group.
+- **macOS Text Replacements** (`.plist`): A Text Replacements property list (`Text Substitutions.plist`). It omits images, rich text formatting, and DevType-only settings such as AI transforms, case propagation, and group policies.
 
 Snippet exports exclude secret records and values. When secret sync is active, full-library **DevType Package** (`.devtype`) and **DevType Package Archive** (`.devtype.zip`) exports include the encrypted `secrets.syncvault` (still protected by your sync passphrase) by default, with a notice in the save panel and the export summary; untick the save-panel checkbox to omit it. Partial exports and all other formats never embed `secrets.syncvault`.
 
@@ -318,7 +319,7 @@ Open **DevType Preferences** from the menu bar or press **`⌘,`**. The window f
 2. ⚙️ **General**: Startup settings (Launch at login), the Backspace expansion-undo switch, application language (System, English, 한국어, 日本語), automatic update checks (on by default, opt-out in Preferences → General, at most once a day with zero telemetry; DevType never installs updates without your confirmation), and the **Muted Apps** list (apps where DevType pauses expansion).
 3. 📚 **Snippets**: Secrets security configuration (Touch ID requirement), library location controls, import/export buttons, and trigger-conflict detection.
 4. 📊 **Stats**: Track expansion counts, keystrokes saved, and snippet usage across your library.
-5. ⌨️ **Hotkeys**: Customizable shortcut recorders for all 11 global hotkeys — Command Palette (`⌘/`), AI Action Palette (`⌘⌥A`), Smart Dictation (`⌘⌥V`), Speak Selection (`⌘⌥S`), and, unbound by default, Pause or Resume Speech, Pause or Resume Expansion, Mute or Unmute Frontmost App, New Snippet from Selection, New Snippet from Clipboard, Edit Last Expanded Snippet, and Cancel Active Task — plus hotkey macro actions.
+5. ⌨️ **Hotkeys**: Customizable shortcut recorders for all 12 global hotkeys — Command Palette (`⌘/`), AI Action Palette (`⌘⌥A`), Smart Dictation (`⌘⌥V`), Speak Selection (`⌘⌥S`), Cancel Active Task (`⌃⌥⌘X`), and, unbound by default, Pause or Resume Speech, Pause or Resume Expansion, Mute or Unmute Frontmost App, New Snippet from Selection, New Snippet from Clipboard, Edit Last Expanded Snippet, and Focus Activity HUD — plus hotkey macro actions.
 6. 🎙️ **Voice**: Speech engine selector (Apple Speech, Local AI, Local Whisper, Gemini) with live readiness indicators, on-device speech output for Speak Selection, prompt tone styles, a "While you speak" mode (type as you speak, show words in the bubble and insert at the end, or show nothing and insert at the end), custom phonetic vocabulary dictionary, voice action triggers, and microphone permissions.
 7. ✨ **AI** (macOS 26+): Enable on-device transforms, configure per-action output delivery (direct replace vs diff preview), manage application allowlists, and toggle optional semantic search routing.
 8. 🔧 **Advanced**: Engine options including dedicated event-tap thread toggle, memory logging, live diagnostic readout, and maintenance actions.

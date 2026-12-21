@@ -19,10 +19,12 @@ final class ConcealedPublicationOrderTests: XCTestCase {
         private var types: Set<String> = []
         private(set) var exposedWithoutMarkers = false
         private(set) var order: [String] = []
+        private(set) var preparedOptions: [NSPasteboard.ContentsOptions] = []
 
-        @discardableResult func clearContents() -> Int {
+        @discardableResult func prepareForNewContents(with options: NSPasteboard.ContentsOptions) -> Int {
             changeCount += 1
             types = []
+            preparedOptions.append(options)
             order.append("clear")
             return changeCount
         }
@@ -59,6 +61,7 @@ final class ConcealedPublicationOrderTests: XCTestCase {
             "the secret was readable before it was marked concealed/transient — order: \(writer.order)"
         )
         XCTAssertEqual(writer.order.first, "clear")
+        XCTAssertEqual(writer.preparedOptions, [.currentHostOnly])
     }
 
     /// The helper that orders every marked, representation-by-representation publication.
@@ -69,7 +72,7 @@ final class ConcealedPublicationOrderTests: XCTestCase {
             payload: [{ writer.setData(Data("png".utf8), forType: .png) },
                       { writer.setData(Data("tiff".utf8), forType: .tiff) }]
         )
-        writer.clearContents()
+        writer.prepareForNewContents(with: PasteboardWritePolicy.secret.contentsOptions)
         XCTAssertTrue(writes.allSatisfy { $0() })
 
         XCTAssertEqual(Set(writer.order[1...3]), [PasteboardBroker.transientType.rawValue,
