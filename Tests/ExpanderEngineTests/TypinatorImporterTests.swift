@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import ExpanderEngine
@@ -253,9 +254,13 @@ final class TypinatorImporterTests: XCTestCase {
 
     // MARK: - Rich Text & Script Safety
 
-    func testRichTextConvertsToMarkdownAndFallsBackWithDiagnostic() throws {
+    func testRichTextPreservesNativeRTFDAndFallsBackWithDiagnostic() throws {
         let dir = try makeTempDir("rtf")
         defer { removeTempDir(dir) }
+        let imageStoreDir = try makeTempDir("rtf-images")
+        defer { removeTempDir(imageStoreDir) }
+        let richTextDir = try makeTempDir("rtf-rich")
+        defer { removeTempDir(richTextDir) }
 
         let validRTF = Data(#"{\rtf1\ansi\deff0 {\b Bold} and {\i Italic}}"#.utf8)
         let invalidRTF = Data("not valid rtf bytes".utf8)
@@ -281,17 +286,29 @@ final class TypinatorImporterTests: XCTestCase {
         let url = dir.appendingPathComponent("Formatted.tyset")
         try writePlist(setDict, to: url)
 
-        let plan = try SnippetImporter.prepareImport(from: url)
+        let imageStore = ImageAttachmentStore(directory: imageStoreDir)
+        let richTextStore = RichTextDocumentStore(directory: richTextDir)
+        let plan = try SnippetImporter.prepareImport(
+            from: url,
+            imageStore: imageStore,
+            richTextStore: richTextStore
+        )
         let group = try XCTUnwrap(plan.groups.first)
 
         let converted = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "fmt" })
         XCTAssertFalse(converted.isPlainText)
-        XCTAssertEqual(converted.contentFormat, .markdown)
-        XCTAssertTrue(converted.replacementText.contains("**Bold**"))
+        XCTAssertEqual(converted.contentFormat, .rtfd)
+        XCTAssertTrue(converted.rtfdPath.hasPrefix("__staged_rtfd__"))
+        XCTAssertTrue(converted.replacementText.contains("Bold"))
+        XCTAssertTrue(converted.replacementText.contains("Italic"))
+
+        let richFilesBeforeCommit = (try? FileManager.default.contentsOfDirectory(atPath: richTextDir.path)) ?? []
+        XCTAssertTrue(richFilesBeforeCommit.isEmpty, "Preview must not write RTFD packages to disk before commit")
 
         let fallback = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "badfmt" })
         XCTAssertTrue(fallback.isPlainText)
         XCTAssertNil(fallback.contentFormat)
+        XCTAssertTrue(fallback.rtfdPath.isEmpty)
         XCTAssertEqual(fallback.replacementText, "Plain fallback")
 
         let downgradedDiags = plan.diagnostics.filter { $0.reason == .richTextDowngraded }
@@ -502,5 +519,424 @@ final class TypinatorImporterTests: XCTestCase {
         let nestedURL = dir.appendingPathComponent("Nested.typinator")
         try archive.write(to: nestedURL)
         XCTAssertThrowsError(try SnippetImporter.prepareImport(from: nestedURL))
+    }
+
+    // MARK: - Picture Attachments & Native RTFD Preservation
+
+    private func makeJPEGData() throws -> Data {
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 4,
+            pixelsHigh: 4,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )
+        guard let rep, let data = rep.representation(using: .jpeg, properties: [:]) else {
+            throw NSError(domain: "tests", code: 2, userInfo: [NSLocalizedDescriptionKey: "JPEG encode failed"])
+        }
+        return data
+    }
+
+    private func makeStyledAttributedSignature(inlinePNG: Data) -> NSAttributedString {
+        let boldFont = NSFont.boldSystemFont(ofSize: 14)
+        let attributed = NSMutableAttributedString(
+            string: "Signed {?Name} on {YYYY} via {clip} ",
+            attributes: [
+                .font: boldFont,
+                .foregroundColor: NSColor.systemBlue
+            ]
+        )
+        let attachment = NSTextAttachment()
+        let wrapper = FileWrapper(regularFileWithContents: inlinePNG)
+        wrapper.preferredFilename = "badge.png"
+        attachment.fileWrapper = wrapper
+        attributed.append(NSAttributedString(attachment: attachment))
+        return attributed
+    }
+
+    func testPicturePreviewStagingCommitAndCancelLeavesNoOrphans() throws {
+        let dir = try makeTempDir("pic-stage")
+        defer { removeTempDir(dir) }
+        let imageStoreDir = try makeTempDir("pic-images")
+        defer { removeTempDir(imageStoreDir) }
+        let richTextDir = try makeTempDir("pic-rich")
+        defer { removeTempDir(richTextDir) }
+        let libraryDir = try makeTempDir("pic-library")
+        defer { removeTempDir(libraryDir) }
+
+        let pngData = try TestPNG.makePNGData()
+        let jpegData = try makeJPEGData()
+        let setDict: [String: Any] = [
+            "name": "Logos",
+            "items": [
+                [
+                    "abbreviation": "logo",
+                    "description": "Company Logo",
+                    "type": "picture",
+                    "pictureData": pngData
+                ],
+                [
+                    "abbreviation": "avatar",
+                    "description": "Team Avatar",
+                    "type": "image",
+                    "imageData": jpegData.base64EncodedString()
+                ]
+            ]
+        ]
+
+        let tysetURL = dir.appendingPathComponent("Logos.tyset")
+        try writePlist(setDict, to: tysetURL)
+
+        let imageStore = ImageAttachmentStore(directory: imageStoreDir)
+        let richTextStore = RichTextDocumentStore(directory: richTextDir)
+
+        // Cancel path: preparing a preview without committing leaves zero files on disk.
+        let cancelledPlan = try SnippetImporter.prepareImport(
+            from: tysetURL,
+            imageStore: imageStore,
+            richTextStore: richTextStore
+        )
+        XCTAssertEqual(cancelledPlan.imageCount, 2)
+        XCTAssertTrue(cancelledPlan.notes.contains(.imageMatchImported(2)))
+        XCTAssertTrue(cancelledPlan.diagnostics.isEmpty)
+        let imageFilesBeforeCommit = (try? FileManager.default.contentsOfDirectory(atPath: imageStoreDir.path)) ?? []
+        XCTAssertTrue(imageFilesBeforeCommit.isEmpty)
+        let richFilesBeforeCommit = (try? FileManager.default.contentsOfDirectory(atPath: richTextDir.path)) ?? []
+        XCTAssertTrue(richFilesBeforeCommit.isEmpty)
+
+        // Commit path: materializes both images into ImageAttachmentStore.
+        let store = SnippetStore(fileURL: libraryDir.appendingPathComponent("snippets.json"))
+        let (committedResult, summary) = store.commitImport(cancelledPlan, mode: .merge)
+        XCTAssertTrue(summary.outcome.didSave)
+        XCTAssertEqual(committedResult.imageCount, 2)
+
+        let group = try XCTUnwrap(store.loadGroups().first { $0.name == "Logos" })
+        let logo = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "logo" })
+        XCTAssertTrue(logo.isImageSnippet)
+        XCTAssertFalse(logo.imagePath.hasPrefix("devtype-import-stage:"))
+        XCTAssertTrue(logo.imagePath.hasSuffix(".png"))
+        XCTAssertEqual(try Data(contentsOf: imageStore.url(forImagePath: logo.imagePath)), pngData)
+
+        let avatar = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "avatar" })
+        XCTAssertTrue(avatar.isImageSnippet)
+        XCTAssertFalse(avatar.imagePath.hasPrefix("devtype-import-stage:"))
+        XCTAssertTrue(avatar.imagePath.hasSuffix(".jpg"))
+        XCTAssertEqual(try Data(contentsOf: imageStore.url(forImagePath: avatar.imagePath)), jpegData)
+    }
+
+    func testPictureWithRTFDPayloadFallsThroughToNativeRTFD() throws {
+        let dir = try makeTempDir("pic-rtfd")
+        defer { removeTempDir(dir) }
+        let imageStoreDir = try makeTempDir("pic-rtfd-images")
+        defer { removeTempDir(imageStoreDir) }
+        let richTextDir = try makeTempDir("pic-rtfd-rich")
+        defer { removeTempDir(richTextDir) }
+
+        let pngData = try TestPNG.makePNGData()
+        let attachment = NSTextAttachment()
+        let wrapper = FileWrapper(regularFileWithContents: pngData)
+        wrapper.preferredFilename = "picture.png"
+        attachment.fileWrapper = wrapper
+        let doc = NSAttributedString(attachment: attachment)
+        let rtfdData = try XCTUnwrap(doc.rtfd(
+            from: NSRange(location: 0, length: doc.length),
+            documentAttributes: [:]
+        ))
+
+        let setDict: [String: Any] = [
+            "name": "RTFDPictures",
+            "items": [
+                [
+                    "abbreviation": "badge",
+                    "description": "Badge",
+                    "type": "picture",
+                    "richText": rtfdData
+                ]
+            ]
+        ]
+        let url = dir.appendingPathComponent("RTFDPictures.tyset")
+        try writePlist(setDict, to: url)
+
+        let imageStore = ImageAttachmentStore(directory: imageStoreDir)
+        let richTextStore = RichTextDocumentStore(directory: richTextDir)
+        let result = try SnippetImporter.importFrom(
+            url,
+            imageStore: imageStore,
+            richTextStore: richTextStore
+        )
+
+        XCTAssertEqual(result.snippetCount, 1)
+        XCTAssertEqual(result.imageCount, 0)
+        XCTAssertFalse(result.diagnostics.contains { $0.reason == .richTextDowngraded })
+        let snippet = try XCTUnwrap(result.groups.first?.snippets.first)
+        XCTAssertEqual(snippet.contentFormat, .rtfd)
+        XCTAssertFalse(snippet.isPlainText)
+        XCTAssertFalse(snippet.rtfdPath.isEmpty)
+        XCTAssertTrue(snippet.imagePath.isEmpty)
+        XCTAssertTrue(richTextStore.packageExists(path: snippet.rtfdPath))
+    }
+
+    func testDirectoryBundleCollectsImagesAndRTFDPackagesAndTranslatesPlaceholders() throws {
+        let dir = try makeTempDir("bundle-media")
+        defer { removeTempDir(dir) }
+        let imageStoreDir = try makeTempDir("bundle-images")
+        defer { removeTempDir(imageStoreDir) }
+        let richTextDir = try makeTempDir("bundle-rich")
+        defer { removeTempDir(richTextDir) }
+        let libraryDir = try makeTempDir("bundle-library")
+        defer { removeTempDir(libraryDir) }
+
+        let bundleURL = dir.appendingPathComponent("Branding.tyset", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundleURL, withIntermediateDirectories: true)
+
+        let pngData = try TestPNG.makePNGData()
+        try pngData.write(to: bundleURL.appendingPathComponent("logo.png"))
+
+        let signatureAttributed = makeStyledAttributedSignature(inlinePNG: pngData)
+        let rtfdWrapper = try signatureAttributed.fileWrapper(
+            from: NSRange(location: 0, length: signatureAttributed.length),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
+        )
+        try rtfdWrapper.write(
+            to: bundleURL.appendingPathComponent("Signature.rtfd", isDirectory: true),
+            options: .atomic,
+            originalContentsURL: nil
+        )
+
+        let setDict: [String: Any] = [
+            "name": "Branding",
+            "items": [
+                [
+                    "abbreviation": "logo",
+                    "description": "Brand Logo",
+                    "type": "picture",
+                    "imageFile": "logo.png"
+                ],
+                [
+                    "abbreviation": "sig",
+                    "description": "Brand Signature",
+                    "type": "richText",
+                    "rtfdFile": "Signature.rtfd"
+                ]
+            ]
+        ]
+        try writePlist(setDict, to: bundleURL.appendingPathComponent("set.plist"))
+
+        let imageStore = ImageAttachmentStore(directory: imageStoreDir)
+        let richTextStore = RichTextDocumentStore(directory: richTextDir)
+        let plan = try SnippetImporter.prepareImport(
+            from: bundleURL,
+            imageStore: imageStore,
+            richTextStore: richTextStore
+        )
+
+        XCTAssertEqual(plan.snippetCount, 2)
+        XCTAssertEqual(plan.imageCount, 1)
+        XCTAssertTrue(plan.notes.contains(.imageMatchImported(1)))
+        XCTAssertFalse(plan.diagnostics.contains { $0.reason == .richTextDowngraded })
+        XCTAssertTrue(plan.diagnostics.contains { $0.reason == .placeholderTranslated })
+
+        let store = SnippetStore(fileURL: libraryDir.appendingPathComponent("snippets.json"))
+        let (_, summary) = store.commitImport(plan, mode: .merge)
+        XCTAssertTrue(summary.outcome.didSave)
+
+        let group = try XCTUnwrap(store.loadGroups().first { $0.name == "Branding" })
+        let logo = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "logo" })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: imageStore.url(forImagePath: logo.imagePath).path))
+
+        let sig = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "sig" })
+        XCTAssertEqual(sig.contentFormat, .rtfd)
+        XCTAssertFalse(sig.rtfdPath.isEmpty)
+        XCTAssertTrue(sig.replacementText.contains("{{date:year}}"))
+        XCTAssertTrue(sig.replacementText.contains("{{clipboard}}"))
+        XCTAssertTrue(sig.replacementText.contains(FillInBuilder.fillText(name: "Name", defaultValue: "")))
+
+        let loaded = try XCTUnwrap(richTextStore.loadAttributedString(path: sig.rtfdPath))
+        XCTAssertTrue(loaded.string.contains("{{date:year}}"))
+        XCTAssertTrue(loaded.string.contains("{{clipboard}}"))
+        var foundAttachment = false
+        loaded.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: loaded.length),
+            options: []
+        ) { value, _, _ in
+            if value is NSTextAttachment { foundAttachment = true }
+        }
+        XCTAssertTrue(foundAttachment, "Inline NSTextAttachment must be preserved in committed RTFD")
+    }
+
+    func testZipArchiveImportsImagesRTFDBundlesAndIgnoresResourceForks() throws {
+        let dir = try makeTempDir("zip-media")
+        defer { removeTempDir(dir) }
+        let imageStoreDir = try makeTempDir("zip-images")
+        defer { removeTempDir(imageStoreDir) }
+        let richTextDir = try makeTempDir("zip-rich")
+        defer { removeTempDir(richTextDir) }
+        let libraryDir = try makeTempDir("zip-library")
+        defer { removeTempDir(libraryDir) }
+
+        let pngData = try TestPNG.makePNGData()
+        let signatureAttributed = makeStyledAttributedSignature(inlinePNG: pngData)
+        let preparedSig = try RichTextDocumentStore.prepareDocument(from: signatureAttributed)
+
+        let setData = try PropertyListSerialization.data(
+            fromPropertyList: [
+                "name": "ZipBranding",
+                "items": [
+                    [
+                        "abbreviation": "zlogo",
+                        "type": "picture",
+                        "imageFile": "Sets/logo.png"
+                    ],
+                    [
+                        "abbreviation": "zsig",
+                        "type": "richText",
+                        "rtfdFile": "Sets/Signature.rtfd"
+                    ]
+                ]
+            ],
+            format: .xml,
+            options: 0
+        )
+
+        var zipEntries: [InMemoryZipWriter.Entry] = [
+            InMemoryZipWriter.Entry(name: "Sets/ZipBranding.tyset", data: setData, compress: true),
+            InMemoryZipWriter.Entry(name: "Sets/logo.png", data: pngData, compress: false),
+            InMemoryZipWriter.Entry(name: "__MACOSX/Sets/._logo.png", data: Data("fork".utf8), compress: false),
+            InMemoryZipWriter.Entry(name: "Sets/._ZipBranding.tyset", data: Data("fork".utf8), compress: false)
+        ]
+        for (memberName, memberData) in preparedSig.entries.sorted(by: { $0.key < $1.key }) {
+            zipEntries.append(InMemoryZipWriter.Entry(
+                name: "Sets/Signature.rtfd/\(memberName)",
+                data: memberData,
+                compress: false
+            ))
+            zipEntries.append(InMemoryZipWriter.Entry(
+                name: "__MACOSX/Sets/Signature.rtfd/._\(memberName)",
+                data: Data("fork".utf8),
+                compress: false
+            ))
+        }
+
+        let zipData = try InMemoryZipWriter.writeArchive(entries: zipEntries)
+        let zipURL = dir.appendingPathComponent("Export.typinator")
+        try zipData.write(to: zipURL)
+
+        let imageStore = ImageAttachmentStore(directory: imageStoreDir)
+        let richTextStore = RichTextDocumentStore(directory: richTextDir)
+        let plan = try SnippetImporter.prepareImport(
+            from: zipURL,
+            imageStore: imageStore,
+            richTextStore: richTextStore
+        )
+        XCTAssertEqual(plan.snippetCount, 2)
+        XCTAssertEqual(plan.imageCount, 1)
+        XCTAssertFalse(plan.diagnostics.contains { $0.reason == .richTextDowngraded })
+
+        let store = SnippetStore(fileURL: libraryDir.appendingPathComponent("snippets.json"))
+        let (_, summary) = store.commitImport(plan, mode: .merge)
+        XCTAssertTrue(summary.outcome.didSave)
+
+        let group = try XCTUnwrap(store.loadGroups().first { $0.name == "ZipBranding" })
+        let zlogo = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "zlogo" })
+        XCTAssertEqual(try Data(contentsOf: imageStore.url(forImagePath: zlogo.imagePath)), pngData)
+
+        let zsig = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "zsig" })
+        XCTAssertEqual(zsig.contentFormat, .rtfd)
+        let loaded = try XCTUnwrap(richTextStore.loadAttributedString(path: zsig.rtfdPath))
+        XCTAssertTrue(loaded.string.contains("{{date:year}}"))
+    }
+
+    func testCorruptOversizedAndUnsafeAttachmentsFallBackWithoutAbortingValidSnippets() throws {
+        let dir = try makeTempDir("fallback-media")
+        defer { removeTempDir(dir) }
+        let imageStoreDir = try makeTempDir("fallback-images")
+        defer { removeTempDir(imageStoreDir) }
+        let richTextDir = try makeTempDir("fallback-rich")
+        defer { removeTempDir(richTextDir) }
+
+        let pngData = try TestPNG.makePNGData()
+        let setData = try PropertyListSerialization.data(
+            fromPropertyList: [
+                "name": "MixedMedia",
+                "items": [
+                    [
+                        "abbreviation": "ok",
+                        "expansion": "Still works"
+                    ],
+                    [
+                        "abbreviation": "bigpic",
+                        "type": "picture",
+                        "plainText": "Fallback caption",
+                        "pictureData": pngData
+                    ],
+                    [
+                        "abbreviation": "badrtf",
+                        "type": "richText",
+                        "plainText": "Corrupt fallback",
+                        "rtfData": Data("not-valid-rtf".utf8)
+                    ],
+                    [
+                        "abbreviation": "unsafertfd",
+                        "type": "richText",
+                        "plainText": "Unsafe package fallback",
+                        "rtfdFile": "Unsafe.rtfd"
+                    ]
+                ]
+            ],
+            format: .xml,
+            options: 0
+        )
+
+        let zipData = try InMemoryZipWriter.writeArchive(entries: [
+            InMemoryZipWriter.Entry(name: "MixedMedia.tyset", data: setData, compress: true),
+            InMemoryZipWriter.Entry(
+                name: "Unsafe.rtfd/TXT.rtf",
+                data: Data(#"{\rtf1\ansi\deff0 Hello}"#.utf8),
+                compress: false
+            ),
+            InMemoryZipWriter.Entry(
+                name: "Unsafe.rtfd/nested/evil.png",
+                data: pngData,
+                compress: false
+            )
+        ])
+        let zipURL = dir.appendingPathComponent("MixedMedia.typinator")
+        try zipData.write(to: zipURL)
+
+        let savedLimit = ImageAttachmentStore.maxImportedImageBytes
+        ImageAttachmentStore.maxImportedImageBytes = 16
+        defer { ImageAttachmentStore.maxImportedImageBytes = savedLimit }
+
+        let imageStore = ImageAttachmentStore(directory: imageStoreDir)
+        let richTextStore = RichTextDocumentStore(directory: richTextDir)
+        let result = try SnippetImporter.importFrom(
+            zipURL,
+            imageStore: imageStore,
+            richTextStore: richTextStore
+        )
+
+        XCTAssertEqual(result.snippetCount, 4)
+        XCTAssertEqual(result.imageCount, 0)
+        let group = try XCTUnwrap(result.groups.first { $0.name == "MixedMedia" })
+        let ok = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "ok" })
+        XCTAssertEqual(ok.replacementText, "Still works")
+
+        let downgradedTriggers = Set(
+            result.diagnostics
+                .filter { $0.severity == .downgraded && $0.reason == .richTextDowngraded }
+                .map(\.trigger)
+        )
+        XCTAssertEqual(downgradedTriggers, Set(["bigpic", "badrtf", "unsafertfd"]))
+
+        let writtenImages = (try? FileManager.default.contentsOfDirectory(atPath: imageStoreDir.path)) ?? []
+        XCTAssertTrue(writtenImages.isEmpty)
+        let writtenRTFD = (try? FileManager.default.contentsOfDirectory(atPath: richTextDir.path)) ?? []
+        XCTAssertTrue(writtenRTFD.isEmpty)
     }
 }

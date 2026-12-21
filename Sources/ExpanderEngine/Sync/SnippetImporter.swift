@@ -2304,8 +2304,19 @@ public enum SnippetImporter {
             ), result.stagedAttachments, [])
 
         case .typinator:
-            let result = try TypinatorImporter.importSource(url, budget: budget)
-            var notes = warningNotes(from: result.diagnostics)
+            let result = try TypinatorImporter.importSource(
+                url,
+                imageStore: imageStore,
+                richTextStore: richTextStore,
+                budget: budget,
+                stageAttachments: stageAttachments,
+                stageRichTextDocuments: stageAttachments
+            )
+            var notes: [ImportNote] = []
+            if result.imageCount > 0 {
+                notes.append(.imageMatchImported(result.imageCount))
+            }
+            notes.append(contentsOf: warningNotes(from: result.diagnostics))
             if result.disabledGroupCount > 0 {
                 notes.append(.disabledGroupPreserved(result.disabledGroupCount))
             }
@@ -2319,13 +2330,13 @@ public enum SnippetImporter {
                 kind: .typinator,
                 groups: result.groups,
                 snippetCount: result.snippetCount,
-                imageCount: 0,
+                imageCount: result.imageCount,
                 sourcePath: result.sourcePath,
                 notes: notes,
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized,
                 appRuleProposals: result.appRuleProposals
-            ), [], [])
+            ), result.stagedAttachments, result.stagedRichTextDocuments)
 
         case .devTypePackage:
             let result: DevTypeJSONImporter.PackageImportResult

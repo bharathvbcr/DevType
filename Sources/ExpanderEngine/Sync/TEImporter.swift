@@ -965,7 +965,7 @@ public enum TEImporter {
         return nil
     }
 
-    private static func detectImageExtension(for data: Data) -> String? {
+    static func detectImageExtension(for data: Data) -> String? {
         let bytes = Array(data.prefix(12))
         if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
             return "png"
