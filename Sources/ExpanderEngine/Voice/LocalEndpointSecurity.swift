@@ -296,8 +296,11 @@ public enum LocalEndpointSecurity {
 
 /// One in-flight body, keyed by task identity so concurrent reads on the shared delegate do not
 /// mix buffers. The cap is applied as each URLSession buffer arrives, not after the body is whole.
-private final class LocalEndpointChunkReader: @unchecked Sendable {
+final class LocalEndpointChunkReader: @unchecked Sendable {
     private let limit: Int
+    private let validateResponseURL: @Sendable (URL) throws -> Void
+    private let invalidResponseURLError: Error
+    private let responseTooLargeError: Error
     private let lock = NSLock()
     private var response: URLResponse?
     private var responseWaiter: CheckedContinuation<URLResponse, Error>?
@@ -308,23 +311,33 @@ private final class LocalEndpointChunkReader: @unchecked Sendable {
     private var finished = false
     private var failure: Error?
 
-    init(limit: Int) {
+    init(
+        limit: Int,
+        validateResponseURL: @escaping @Sendable (URL) throws -> Void = {
+            _ = try LocalEndpointSecurity.validated($0)
+        },
+        invalidResponseURLError: Error = LocalEndpointSecurity.Violation.invalidResponseURL,
+        responseTooLargeError: Error = LocalEndpointSecurity.Violation.responseTooLarge
+    ) {
         self.limit = limit
+        self.validateResponseURL = validateResponseURL
+        self.invalidResponseURLError = invalidResponseURLError
+        self.responseTooLargeError = responseTooLargeError
     }
 
     func decide(_ response: URLResponse) -> Error? {
         guard let responseURL = response.url else {
-            return LocalEndpointSecurity.Violation.invalidResponseURL
+            return invalidResponseURLError
         }
         do {
-            try LocalEndpointSecurity.validated(responseURL)
+            try validateResponseURL(responseURL)
         } catch {
             return error
         }
         // A declared size can reject immediately, but it is never trusted as the enforcement
         // mechanism: Content-Length may be absent or dishonest.
         if response.expectedContentLength > Int64(limit) {
-            return LocalEndpointSecurity.Violation.responseTooLarge
+            return responseTooLargeError
         }
         return nil
     }
@@ -348,7 +361,7 @@ private final class LocalEndpointChunkReader: @unchecked Sendable {
         }
         let room = limit - received
         if data.count > room {
-            let error = LocalEndpointSecurity.Violation.responseTooLarge
+            let error = responseTooLargeError
             let waiters = takeFailureLocked(error)
             lock.unlock()
             resume(error, to: waiters)
@@ -399,7 +412,7 @@ private final class LocalEndpointChunkReader: @unchecked Sendable {
         if let response {
             responseWaiter?.resume(returning: response)
         } else {
-            responseWaiter?.resume(throwing: LocalEndpointSecurity.Violation.invalidResponseURL)
+            responseWaiter?.resume(throwing: invalidResponseURLError)
         }
         chunkWaiter?.resume(returning: nil)
     }
@@ -483,7 +496,7 @@ private final class LocalEndpointChunkReader: @unchecked Sendable {
     }
 }
 
-private struct LocalEndpointTransport: @unchecked Sendable {
+struct LocalEndpointTransport: @unchecked Sendable {
     let session: URLSession
     let delegate: LocalEndpointURLSessionDelegate
     let ownsSession: Bool
@@ -497,7 +510,7 @@ private struct LocalEndpointTransport: @unchecked Sendable {
 
 /// Ensures task cancellation, delegate detachment, and owned-session invalidation run at most once
 /// across response-wait cancellation, stream termination, and normal EOF.
-private final class LocalEndpointStreamCleanup: @unchecked Sendable {
+final class LocalEndpointStreamCleanup: @unchecked Sendable {
     private let lock = NSLock()
     private let task: URLSessionDataTask
     private let reader: LocalEndpointChunkReader
@@ -549,13 +562,13 @@ final class LocalEndpointURLSessionDelegate: NSObject, URLSessionDataDelegate, @
     private let lock = NSLock()
     private var readers: [ObjectIdentifier: LocalEndpointChunkReader] = [:]
 
-    fileprivate func attach(_ reader: LocalEndpointChunkReader, to task: URLSessionTask) {
+    func attach(_ reader: LocalEndpointChunkReader, to task: URLSessionTask) {
         lock.lock()
         readers[ObjectIdentifier(task)] = reader
         lock.unlock()
     }
 
-    fileprivate func detach(_ task: URLSessionTask) {
+    func detach(_ task: URLSessionTask) {
         lock.lock()
         readers.removeValue(forKey: ObjectIdentifier(task))
         lock.unlock()

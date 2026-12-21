@@ -72,6 +72,17 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private let localLLMModelField = NSTextField()
     private var localLLMModelPickerRow: AdaptiveFlowRow?
 
+    private let cloudConfigContainer = NSStackView()
+    private let cloudProviderPopup = DevTypeTheme.makePopUpButton()
+    private let cloudModelField = NSTextField()
+    let cloudAPIKeyField = NSSecureTextField()
+    private var cloudKeyStatusPill: PillBadgeView?
+    private var cloudKeySaveButton: CapsuleButton?
+    private var cloudKeyDeleteButton: CapsuleButton?
+    private let cloudTextConsentSwitch = NSSwitch()
+    private var cloudKeyValidationLifecycle = GeminiKeyValidationLifecycle()
+    private var cloudKeyValidationTask: Task<Void, Never>?
+
     var localLLMEndpointRowForTesting: AdaptiveFlowRow? { localLLMEndpointRow }
     var localLLMModelPickerRowForTesting: AdaptiveFlowRow? { localLLMModelPickerRow }
     private var localModelScanRefresh = EndpointBoundRefreshLifecycle()
@@ -150,6 +161,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         }
         localModelScanTask?.cancel()
         availabilityRefreshTask?.cancel()
+        cloudKeyValidationTask?.cancel()
     }
 
     private static func makeAllowlistEditor() -> AppListEditorView {
@@ -241,6 +253,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         )
 
         configureLocalLLMConfiguration()
+        configureCloudConfiguration()
         buildEmbeddedModelSection()
 
         let privacyNote = DevTypeTheme.makeLabel(
@@ -274,6 +287,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
                 providerRow,
                 embeddedSectionStack,
                 localLLMConfigContainer,
+                cloudConfigContainer,
                 privacyNote,
                 typedTriggersDivider,
                 typedTriggersRow,
@@ -284,6 +298,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         if let cardStack = typedTriggersDivider.superview {
             typedTriggersDivider.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
             localLLMConfigContainer.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
+            cloudConfigContainer.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
         }
 
         // Palette hotkey
@@ -512,10 +527,12 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         updateProviderPill(for: providerMode)
         embeddedSectionStack.isHidden = providerMode != .embeddedLocalLLM
         localLLMConfigContainer.isHidden = providerMode != .localLLM && providerMode != .automatic
+        cloudConfigContainer.isHidden = providerMode != .cloudProvider
         refreshIdleUnloadSelection()
         refreshLocalModelsUI()
         localLLMEndpointField.stringValue = VoicePreferences.localLLMEndpoint.absoluteString
         refreshLocalLLMModelsPopup()
+        refreshCloudConfigurationUI()
 
         // Show immediate availability, then probe the active backend asynchronously so
         // local loopback servers reflect live reachability without blocking the main thread.
@@ -1005,6 +1022,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             providerPill?.update(text: loc.s("prefs.ai.backend.embedded"), tint: DevTypeTheme.accent)
         case .localLLM:
             providerPill?.update(text: loc.s("prefs.ai.pill.localLLM"), tint: DevTypeTheme.accent)
+        case .cloudProvider:
+            providerPill?.update(text: loc.s("prefs.ai.pill.cloudProvider"), tint: DevTypeTheme.statusOrange)
         case .automatic:
             providerPill?.update(text: loc.s("prefs.ai.pill.onDevice"), tint: DevTypeTheme.accent)
         }
@@ -1045,6 +1064,12 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         updateProviderPill(for: mode)
         embeddedSectionStack.isHidden = mode != .embeddedLocalLLM
         localLLMConfigContainer.isHidden = mode != .localLLM && mode != .automatic
+        cloudConfigContainer.isHidden = mode != .cloudProvider
+        if mode == .cloudProvider {
+            refreshCloudConfigurationUI()
+        } else {
+            invalidateCloudKeyValidation(resetPresentation: true)
+        }
         refreshLocalModelsUI()
         applyAvailabilityPresentation(AITextTransformSupport.availability)
         refreshLiveAvailability()
@@ -1235,12 +1260,320 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         localLLMModelPickerRow?.invalidateLayout()
     }
 
+    // MARK: - Cloud AI Configuration
+
+    private func configureCloudConfiguration() {
+        cloudConfigContainer.orientation = .vertical
+        cloudConfigContainer.alignment = .leading
+        cloudConfigContainer.spacing = 6
+        cloudConfigContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        cloudProviderPopup.translatesAutoresizingMaskIntoConstraints = false
+        cloudProviderPopup.removeAllItems()
+        for provider in CloudAIProvider.allCases {
+            cloudProviderPopup.addItem(withTitle: loc.s(provider.localizationKey))
+            cloudProviderPopup.lastItem?.representedObject = provider.rawValue
+        }
+        cloudProviderPopup.target = self
+        cloudProviderPopup.action = #selector(cloudProviderChanged(_:))
+        cloudProviderPopup.setAccessibilityLabel(loc.s("prefs.ai.cloud.provider"))
+        cloudProviderPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
+        let cloudProviderRow = makeLabeledControlRow(
+            title: loc.s("prefs.ai.cloud.provider"),
+            control: cloudProviderPopup
+        )
+
+        let modelLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.cloud.model"),
+            style: .caption, weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        cloudModelField.translatesAutoresizingMaskIntoConstraints = false
+        cloudModelField.dtBindFont(style: .footnote)
+        cloudModelField.placeholderString = AIPreferences.cloudProvider.defaultModel
+        cloudModelField.target = self
+        cloudModelField.action = #selector(cloudModelChanged)
+        cloudModelField.delegate = self
+        cloudModelField.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
+        cloudModelField.setAccessibilityLabel(loc.s("prefs.ai.cloud.model"))
+        cloudModelField.setAccessibilityTitleUIElement(modelLabel)
+
+        let selectedProvider = AIPreferences.cloudProvider
+        let initialState = ProviderAPIKeyStore.readState(
+            serviceName: selectedProvider.keychainServiceName,
+            accountName: selectedProvider.keychainAccountName
+        )
+        let initialCredential = GeminiCredentialDisplayState.resolve(initialState)
+
+        let keyLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.cloud.apiKey"),
+            style: .caption, weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        cloudAPIKeyField.translatesAutoresizingMaskIntoConstraints = false
+        cloudAPIKeyField.dtBindFont(style: .footnote)
+        cloudAPIKeyField.placeholderString = loc.s(initialCredential.placeholderKey)
+        cloudAPIKeyField.delegate = self
+        cloudAPIKeyField.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
+        cloudAPIKeyField.setAccessibilityLabel(loc.s("prefs.ai.cloud.apiKey"))
+        cloudAPIKeyField.setAccessibilityTitleUIElement(keyLabel)
+
+        let keyPill = PillBadgeView(
+            text: loc.s(initialCredential.statusKey),
+            tint: initialCredential.tint,
+            showsDot: true
+        )
+        keyPill.translatesAutoresizingMaskIntoConstraints = false
+        cloudKeyStatusPill = keyPill
+
+        let saveBtn = CapsuleButton(
+            title: loc.s("prefs.voice.gemini.saveValidate"),
+            symbol: "key.fill",
+            style: .primary,
+            target: self,
+            action: #selector(cloudKeySaveClicked)
+        )
+        cloudKeySaveButton = saveBtn
+
+        let deleteBtn = CapsuleButton(
+            title: loc.s("prefs.voice.gemini.delete"),
+            symbol: "trash",
+            style: .destructive,
+            target: self,
+            action: #selector(cloudKeyDeleteClicked)
+        )
+        cloudKeyDeleteButton = deleteBtn
+
+        let keyActionsRow = AdaptiveFlowRow(
+            views: [cloudAPIKeyField, keyPill, saveBtn, deleteBtn],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+
+        let cloudHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.cloud.hint"),
+            style: .tiny,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        let cloudDisclosure = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.cloud.disclosure"),
+            style: .micro,
+            color: DevTypeTheme.statusOrange,
+            wrapping: true
+        )
+        let consentRow = makeToggleRow(
+            title: loc.s("prefs.ai.cloud.consent"),
+            toggle: cloudTextConsentSwitch,
+            action: #selector(cloudTextConsentChanged)
+        )
+
+        cloudConfigContainer.addArrangedSubview(cloudProviderRow)
+        cloudConfigContainer.addArrangedSubview(modelLabel)
+        cloudConfigContainer.addArrangedSubview(cloudModelField)
+        cloudConfigContainer.addArrangedSubview(keyLabel)
+        cloudConfigContainer.addArrangedSubview(keyActionsRow)
+        cloudConfigContainer.addArrangedSubview(cloudHint)
+        cloudConfigContainer.addArrangedSubview(cloudDisclosure)
+        cloudConfigContainer.addArrangedSubview(consentRow)
+
+        NSLayoutConstraint.activate([
+            cloudProviderRow.widthAnchor.constraint(equalTo: cloudConfigContainer.widthAnchor),
+            cloudModelField.widthAnchor.constraint(equalTo: cloudConfigContainer.widthAnchor),
+            keyActionsRow.widthAnchor.constraint(equalTo: cloudConfigContainer.widthAnchor),
+            cloudHint.widthAnchor.constraint(equalTo: cloudConfigContainer.widthAnchor),
+            cloudDisclosure.widthAnchor.constraint(equalTo: cloudConfigContainer.widthAnchor),
+            consentRow.widthAnchor.constraint(equalTo: cloudConfigContainer.widthAnchor)
+        ])
+    }
+
+    private func refreshCloudConfigurationUI() {
+        let provider = AIPreferences.cloudProvider
+        if let idx = cloudProviderPopup.itemArray.firstIndex(where: {
+            ($0.representedObject as? String) == provider.rawValue
+        }) {
+            cloudProviderPopup.selectItem(at: idx)
+        }
+        cloudModelField.placeholderString = provider.defaultModel
+        cloudModelField.stringValue = AIPreferences.cloudModel ?? ""
+        cloudTextConsentSwitch.state = AIPreferences.hasCloudTextConsent ? .on : .off
+        refreshCloudCredentialPresentation(for: provider)
+    }
+
+    private func refreshCloudCredentialPresentation(
+        for provider: CloudAIProvider = AIPreferences.cloudProvider
+    ) {
+        guard !cloudKeyValidationLifecycle.isActive else { return }
+        let state = ProviderAPIKeyStore.readState(
+            serviceName: provider.keychainServiceName,
+            accountName: provider.keychainAccountName
+        )
+        let credential = GeminiCredentialDisplayState.resolve(state)
+        cloudKeyStatusPill?.update(
+            text: loc.s(credential.statusKey),
+            tint: credential.tint
+        )
+        if cloudAPIKeyField.stringValue.isEmpty {
+            cloudAPIKeyField.placeholderString = loc.s(credential.placeholderKey)
+        }
+    }
+
+    @objc private func cloudProviderChanged(_ sender: NSPopUpButton) {
+        guard let raw = sender.selectedItem?.representedObject as? String,
+              let provider = CloudAIProvider(rawValue: raw) else { return }
+        invalidateCloudKeyValidation(resetPresentation: true)
+        AIPreferences.cloudProvider = provider
+        AIPreferences.cloudModel = nil
+        cloudAPIKeyField.stringValue = ""
+        refreshCloudConfigurationUI()
+        applyAvailabilityPresentation(AITextTransformSupport.availability)
+        refreshLiveAvailability()
+    }
+
+    @objc private func cloudModelChanged() {
+        let text = cloudModelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        AIPreferences.cloudModel = text.isEmpty ? nil : text
+    }
+
+    @objc private func cloudTextConsentChanged() {
+        AIPreferences.hasCloudTextConsent = cloudTextConsentSwitch.state == .on
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        applyAvailabilityPresentation(AITextTransformSupport.availability)
+        refreshLiveAvailability()
+    }
+
+    @objc private func cloudKeySaveClicked() {
+        let key = cloudAPIKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        let provider = AIPreferences.cloudProvider
+
+        cloudKeyValidationTask?.cancel()
+        let request = cloudKeyValidationLifecycle.begin()
+        cloudKeySaveButton?.isEnabled = false
+        cloudKeySaveButton?.title = loc.s("prefs.voice.gemini.validating")
+        cloudKeyStatusPill?.update(
+            text: loc.s("prefs.voice.gemini.validatingKey"),
+            tint: DevTypeTheme.accent
+        )
+
+        cloudKeyValidationTask = Task { [weak self] in
+            let result = await CloudHTTPTransformBackend.shared.validateAPIKeyDetailed(key, for: provider)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self,
+                      self.cloudKeyValidationLifecycle.claim(
+                          request,
+                          draftMatches: self.cloudAPIKeyField.transientValue
+                              .trimmingCharacters(in: .whitespacesAndNewlines) == key
+                              && AIPreferences.cloudProvider == provider
+                      ) else { return }
+                self.cloudKeyValidationTask = nil
+
+                if result.isValid {
+                    do {
+                        try ProviderAPIKeyStore.save(
+                            key,
+                            serviceName: provider.keychainServiceName,
+                            accountName: provider.keychainAccountName
+                        )
+                        self.cloudAPIKeyField.stringValue = ""
+                        self.cloudAPIKeyField.placeholderString = self.loc.s("prefs.voice.gemini.placeholder.saved")
+                        let validation = GeminiValidationDisplayState.resolve(result)
+                        self.cloudKeyStatusPill?.update(
+                            text: self.loc.s(validation.localizationKey),
+                            tint: DevTypeTheme.statusGreen
+                        )
+                        self.applyAvailabilityPresentation(AITextTransformSupport.availability)
+                        self.refreshLiveAvailability()
+                    } catch {
+                        self.presentCloudKeychainFailure(action: .save, error: error)
+                        self.finishCloudKeyValidationControls()
+                        return
+                    }
+                } else {
+                    let validation = GeminiValidationDisplayState.resolve(result)
+                    self.cloudKeyStatusPill?.update(
+                        text: self.loc.s(validation.localizationKey),
+                        tint: DevTypeTheme.statusOrange
+                    )
+                }
+                self.finishCloudKeyValidationControls()
+            }
+        }
+    }
+
+    @objc private func cloudKeyDeleteClicked() {
+        invalidateCloudKeyValidation(resetPresentation: true)
+        let provider = AIPreferences.cloudProvider
+        do {
+            try ProviderAPIKeyStore.delete(
+                serviceName: provider.keychainServiceName,
+                accountName: provider.keychainAccountName
+            )
+            cloudAPIKeyField.stringValue = ""
+            cloudAPIKeyField.placeholderString = loc.s("prefs.voice.gemini.placeholder.paste")
+            refreshCloudCredentialPresentation(for: provider)
+            applyAvailabilityPresentation(AITextTransformSupport.availability)
+            refreshLiveAvailability()
+        } catch {
+            presentCloudKeychainFailure(action: .delete, error: error)
+        }
+    }
+
+    private func finishCloudKeyValidationControls() {
+        cloudKeySaveButton?.title = loc.s("prefs.voice.gemini.saveValidate")
+        cloudKeySaveButton?.isEnabled = true
+    }
+
+    private func invalidateCloudKeyValidation(resetPresentation: Bool) {
+        let wasValidating = cloudKeyValidationLifecycle.isActive
+        cloudKeyValidationTask?.cancel()
+        cloudKeyValidationTask = nil
+        cloudKeyValidationLifecycle.invalidate()
+        guard resetPresentation, wasValidating else { return }
+        finishCloudKeyValidationControls()
+        refreshCloudCredentialPresentation()
+    }
+
+    private enum CloudKeychainAction { case save, delete }
+
+    private func presentCloudKeychainFailure(action: CloudKeychainAction, error: Error) {
+        let nsError = error as NSError
+        let titleKey: String
+        let messageKey: String
+        let pillKey: String
+        switch action {
+        case .save:
+            titleKey = "prefs.voice.keychain.saveFailed.title"
+            messageKey = "prefs.voice.keychain.saveFailed.message"
+            pillKey = "prefs.voice.keychain.saveFailed.pill"
+        case .delete:
+            titleKey = "prefs.voice.keychain.deleteFailed.title"
+            messageKey = "prefs.voice.keychain.deleteFailed.message"
+            pillKey = "prefs.voice.keychain.deleteFailed.pill"
+        }
+        DevTypeLog.store.error(
+            "[AI] Cloud Keychain operation failed domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)"
+        )
+        cloudKeyStatusPill?.update(text: loc.s(pillKey), tint: DevTypeTheme.statusOrange)
+        DevTypeAlert.warn(title: loc.s(titleKey), message: loc.s(messageKey), window: view.window)
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField else { return }
+        if field === cloudAPIKeyField {
+            invalidateCloudKeyValidation(resetPresentation: true)
+        }
+    }
+
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
         if field === localLLMEndpointField {
             localLLMEndpointChanged()
         } else if field === localLLMModelField {
             localLLMModelChanged()
+        } else if field === cloudModelField {
+            cloudModelChanged()
         }
     }
 }

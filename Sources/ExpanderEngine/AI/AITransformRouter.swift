@@ -12,6 +12,8 @@ public actor AITransformRouter: AITransformBackend {
     private let appleBackend: (any AITransformBackend)?
     private let embeddedBackend: (any AITransformBackend)?
     private let localBackend: any AITransformBackend
+    private let cloudBackend: any AITransformBackend
+    private let cloudAvailabilityProvider: @Sendable () -> AIModelAvailability
     private let isEnabledProvider: @Sendable () -> Bool
     private let providerModeProvider: @Sendable () -> AIProviderMode
     private let endpointProvider: @Sendable () -> URL
@@ -56,6 +58,8 @@ public actor AITransformRouter: AITransformBackend {
         #endif
         self.embeddedBackend = EmbeddedLocalLLMBackend()
         self.localBackend = LocalHTTPTransformBackend.shared
+        self.cloudBackend = CloudHTTPTransformBackend.shared
+        self.cloudAvailabilityProvider = { CloudHTTPTransformBackend.shared.synchronousAvailability() }
         self.isEnabledProvider = { AIPreferences.isEnabled }
         self.providerModeProvider = { AIPreferences.providerMode }
         self.endpointProvider = { VoicePreferences.localLLMEndpoint }
@@ -71,6 +75,10 @@ public actor AITransformRouter: AITransformBackend {
         appleBackend: (any AITransformBackend)?,
         embeddedBackend: (any AITransformBackend)? = nil,
         localBackend: any AITransformBackend = LocalHTTPTransformBackend.shared,
+        cloudBackend: any AITransformBackend = CloudHTTPTransformBackend.shared,
+        cloudAvailabilityProvider: @escaping @Sendable () -> AIModelAvailability = {
+            CloudHTTPTransformBackend.shared.synchronousAvailability()
+        },
         providerModeProvider: @escaping @Sendable () -> AIProviderMode,
         endpointProvider: @escaping @Sendable () -> URL = { VoicePreferences.localLLMEndpoint },
         isEnabledProvider: @escaping @Sendable () -> Bool = { AIPreferences.isEnabled },
@@ -81,6 +89,8 @@ public actor AITransformRouter: AITransformBackend {
         self.appleBackend = appleBackend
         self.embeddedBackend = embeddedBackend
         self.localBackend = localBackend
+        self.cloudBackend = cloudBackend
+        self.cloudAvailabilityProvider = cloudAvailabilityProvider
         self.isEnabledProvider = isEnabledProvider
         self.providerModeProvider = providerModeProvider
         self.endpointProvider = endpointProvider
@@ -113,6 +123,8 @@ public actor AITransformRouter: AITransformBackend {
                 return .unavailable(.localEndpointInvalid)
             }
             return availabilityCache.get(for: endpoint) ?? .unavailable(.localServerUnreachable)
+        case .cloudProvider:
+            return cloudAvailabilityProvider()
         case .automatic:
             let apple = AITextTransformSupport.appleAvailability
             if case .available = apple {
@@ -148,7 +160,10 @@ public actor AITransformRouter: AITransformBackend {
     /// runs off the main thread at `.utility` priority and never surfaces alerts if offline.
     public nonisolated func warmUpLocalAvailabilityInBackground() {
         let mode = providerModeProvider()
-        guard isEnabledProvider(), mode != .appleIntelligence, mode != .embeddedLocalLLM else {
+        guard isEnabledProvider(),
+              mode != .appleIntelligence,
+              mode != .embeddedLocalLLM,
+              mode != .cloudProvider else {
             return
         }
         Task.detached(priority: .utility) {
@@ -159,11 +174,11 @@ public actor AITransformRouter: AITransformBackend {
     /// Probes `localBackend.availability()` to warm `LocalAvailabilityCache` when AI is enabled
     /// and the active provider mode is `.localLLM` or `.automatic` (with Apple Foundation Models
     /// and embedded local LLM unavailable). Skips probing when AI is disabled or
-    /// `.appleIntelligence` / `.embeddedLocalLLM` is selected.
+    /// `.appleIntelligence` / `.embeddedLocalLLM` / `.cloudProvider` is selected.
     public func warmUpLocalAvailability() async {
         guard isEnabledProvider() else { return }
         switch providerModeProvider() {
-        case .appleIntelligence, .embeddedLocalLLM:
+        case .appleIntelligence, .embeddedLocalLLM, .cloudProvider:
             return
         case .localLLM:
             _ = await probeLocalAvailability(retryWhenSuperseded: false)
@@ -231,6 +246,8 @@ public actor AITransformRouter: AITransformBackend {
                 honorUnavailableCache: honorUnavailableCache,
                 interactiveBudget: interactiveBudget
             )
+        case .cloudProvider:
+            return await cloudBackend.availability()
         case .automatic:
             if let appleBackend {
                 let apple = await appleBackend.availability()
@@ -486,7 +503,7 @@ public actor AITransformRouter: AITransformBackend {
             if let embeddedBackend, case .available = await embeddedBackend.availability() {
                 await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions)
             }
-        case .localLLM:
+        case .localLLM, .cloudProvider:
             return
         case .automatic:
             if let appleBackend, case .available = await appleBackend.availability() {
@@ -664,6 +681,8 @@ public actor AITransformRouter: AITransformBackend {
             return .backend(embeddedBackend)
         case .localLLM:
             return .backend(localBackend)
+        case .cloudProvider:
+            return .backend(cloudBackend)
         case .automatic:
             if let appleBackend, case .available = await appleBackend.availability() {
                 return .backend(appleBackend)

@@ -11,6 +11,8 @@ public enum AIProviderMode: String, Sendable, Equatable, CaseIterable {
     case embeddedLocalLLM
     /// Always use the configured loopback local LLM server (Ollama or OpenAI-compatible).
     case localLLM
+    /// Always use the configured direct-to-provider cloud AI backend (opt-in BYOK).
+    case cloudProvider
 
     public var localizationKey: String {
         switch self {
@@ -18,7 +20,58 @@ public enum AIProviderMode: String, Sendable, Equatable, CaseIterable {
         case .appleIntelligence: return "prefs.ai.provider.appleIntelligence"
         case .embeddedLocalLLM: return "prefs.ai.backend.embedded"
         case .localLLM: return "prefs.ai.provider.localLLM"
+        case .cloudProvider: return "prefs.ai.provider.cloudProvider"
         }
+    }
+}
+
+/// Supported direct-to-provider cloud AI APIs for opt-in BYOK text transforms.
+public enum CloudAIProvider: String, Sendable, Equatable, CaseIterable {
+    case openai
+    case anthropic
+    case gemini
+    case openrouter
+
+    public var localizationKey: String {
+        switch self {
+        case .openai: return "prefs.ai.cloud.provider.openai"
+        case .anthropic: return "prefs.ai.cloud.provider.anthropic"
+        case .gemini: return "prefs.ai.cloud.provider.gemini"
+        case .openrouter: return "prefs.ai.cloud.provider.openrouter"
+        }
+    }
+
+    /// Fixed HTTPS host allowlisted for this provider.
+    public var allowedHost: String {
+        switch self {
+        case .openai: return "api.openai.com"
+        case .anthropic: return "api.anthropic.com"
+        case .gemini: return "generativelanguage.googleapis.com"
+        case .openrouter: return "openrouter.ai"
+        }
+    }
+
+    public var allowedHosts: Set<String> {
+        [allowedHost]
+    }
+
+    /// Recommended default model identifier for each provider.
+    public var defaultModel: String {
+        switch self {
+        case .openai: return "gpt-4o-mini"
+        case .anthropic: return "claude-3-5-haiku-latest"
+        case .gemini: return "gemini-2.5-flash"
+        case .openrouter: return "openai/gpt-4o-mini"
+        }
+    }
+
+    /// Dedicated macOS Keychain service name for this provider's API key.
+    public var keychainServiceName: String {
+        "com.devtype.cloud-ai.\(rawValue)-api-key"
+    }
+
+    public var keychainAccountName: String {
+        "CloudAIAPIKey"
     }
 }
 
@@ -254,6 +307,62 @@ public enum AIPreferences {
         localModelOverride ?? VoicePreferences.localLLMModel
     }
 
+    // MARK: - Cloud AI Provider (opt-in BYOK)
+
+    public static let cloudProviderKey = "devtype.ai.cloudProvider"
+    public static let cloudModelKey = "devtype.ai.cloudModel"
+    public static let hasCloudTextConsentKey = "devtype.ai.hasCloudTextConsent"
+
+    public static let defaultCloudProvider: CloudAIProvider = .openai
+
+    /// Selected cloud AI provider when `providerMode == .cloudProvider`.
+    public static var cloudProvider: CloudAIProvider {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: cloudProviderKey),
+                  let provider = CloudAIProvider(rawValue: raw) else {
+                return defaultCloudProvider
+            }
+            return provider
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: cloudProviderKey)
+        }
+    }
+
+    /// Optional custom model identifier override for cloud AI transforms.
+    /// When `nil`, falls back to `cloudProvider.defaultModel`.
+    public static var cloudModel: String? {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: cloudModelKey) else {
+                return nil
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        set {
+            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmed.isEmpty {
+                UserDefaults.standard.removeObject(forKey: cloudModelKey)
+            } else {
+                UserDefaults.standard.set(trimmed, forKey: cloudModelKey)
+            }
+        }
+    }
+
+    /// Resolved model identifier sent to the active cloud provider.
+    public static func effectiveCloudModel(for provider: CloudAIProvider = cloudProvider) -> String {
+        cloudModel ?? provider.defaultModel
+    }
+
+    /// Explicit opt-in consent required before any text is uploaded to a remote cloud AI provider.
+    ///
+    /// Decoupled from provider selection and Keychain key storage so revoking this toggle stops
+    /// all remote uploads immediately without deleting the user's saved API key. Defaults **off**.
+    public static var hasCloudTextConsent: Bool {
+        get { UserDefaults.standard.bool(forKey: hasCloudTextConsentKey) }
+        set { UserDefaults.standard.set(newValue, forKey: hasCloudTextConsentKey) }
+    }
+
     // MARK: - Semantic routing (C4 Stage 2)
 
     public static let semanticRoutingEnabledKey = "devtype.ai.semanticRoutingEnabled"
@@ -342,6 +451,9 @@ public extension AIModelAvailability.Reason {
         case .localServerUnreachable: return "ai.availability.localServerUnreachable"
         case .localServerStillChecking: return "ai.availability.localServerStillChecking"
         case .localEndpointInvalid: return "ai.availability.localEndpointInvalid"
+        case .cloudConsentRequired: return "ai.availability.cloudConsentRequired"
+        case .cloudAPIKeyMissing: return "ai.availability.cloudAPIKeyMissing"
+        case .cloudKeychainUnavailable: return "ai.availability.cloudKeychainUnavailable"
         }
     }
 }
@@ -392,6 +504,22 @@ public extension AITransformError {
             return "ai.error.localEndpointInvalid"
         case .localResponseTooLarge:
             return "ai.error.localResponseTooLarge"
+        case .cloudConsentRequired:
+            return "ai.error.cloudConsentRequired"
+        case .cloudAPIKeyMissing:
+            return "ai.error.cloudAPIKeyMissing"
+        case .cloudKeychainUnavailable:
+            return "ai.error.cloudKeychainUnavailable"
+        case .cloudAuthenticationFailed:
+            return "ai.error.cloudAuthenticationFailed"
+        case .cloudQuotaExhausted:
+            return "ai.error.cloudQuotaExhausted"
+        case .cloudRequestTimedOut:
+            return "ai.error.cloudRequestTimedOut"
+        case .cloudProviderUnreachable:
+            return "ai.error.cloudProviderUnreachable"
+        case .cloudResponseTooLarge:
+            return "ai.error.cloudResponseTooLarge"
         case .unknown:
             return "ai.error.unknown"
         }

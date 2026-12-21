@@ -996,6 +996,14 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertEqual(EvalRunner.errorLabel(.localServerUnreachable), "localServerUnreachable")
         XCTAssertEqual(EvalRunner.errorLabel(.localEndpointInvalid), "localEndpointInvalid")
         XCTAssertEqual(EvalRunner.errorLabel(.localResponseTooLarge), "localResponseTooLarge")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudConsentRequired), "cloudConsentRequired")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudAPIKeyMissing), "cloudAPIKeyMissing")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudKeychainUnavailable), "cloudKeychainUnavailable")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudAuthenticationFailed), "cloudAuthenticationFailed")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudQuotaExhausted), "cloudQuotaExhausted")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudRequestTimedOut), "cloudRequestTimedOut")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudProviderUnreachable), "cloudProviderUnreachable")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudResponseTooLarge), "cloudResponseTooLarge")
     }
 }
 

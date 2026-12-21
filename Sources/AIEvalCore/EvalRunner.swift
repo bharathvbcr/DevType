@@ -430,6 +430,14 @@ public struct EvalRunner {
         case .localServerUnreachable: return "localServerUnreachable"
         case .localEndpointInvalid: return "localEndpointInvalid"
         case .localResponseTooLarge: return "localResponseTooLarge"
+        case .cloudConsentRequired: return "cloudConsentRequired"
+        case .cloudAPIKeyMissing: return "cloudAPIKeyMissing"
+        case .cloudKeychainUnavailable: return "cloudKeychainUnavailable"
+        case .cloudAuthenticationFailed: return "cloudAuthenticationFailed"
+        case .cloudQuotaExhausted: return "cloudQuotaExhausted"
+        case .cloudRequestTimedOut: return "cloudRequestTimedOut"
+        case .cloudProviderUnreachable: return "cloudProviderUnreachable"
+        case .cloudResponseTooLarge: return "cloudResponseTooLarge"
         case .unknown(let message): return "unknown(\(message))"
         }
     }
