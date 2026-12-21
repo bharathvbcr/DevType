@@ -1217,7 +1217,15 @@ class DocClaimsTests(unittest.TestCase):
         self.assertTrue(any("Full 11-suite gate" in e for e in drift_errors), drift_errors)
 
     def test_live_repository_passes_verification(self):
-        self.assertEqual(VERIFY.verify_repo(ROOT), [])
+        # A tag at HEAD that names nextVersion is the release being built, not a published
+        # one, so verify it the way ci-hygiene.sh and release-preflight.sh do.
+        manifest = json.loads((ROOT / "docs/capabilities.json").read_text(encoding="utf-8"))
+        at_head = subprocess.run(
+            ["git", "tag", "--points-at", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout.split()
+        in_flight = f"v{manifest.get('nextVersion')}"
+        release_tag = in_flight if in_flight in at_head else None
+        self.assertEqual(VERIFY.verify_repo(ROOT, release_tag=release_tag), [])
 
 
 if __name__ == "__main__":
