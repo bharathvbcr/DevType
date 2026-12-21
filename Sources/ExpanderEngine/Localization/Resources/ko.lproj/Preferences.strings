@@ -741,7 +741,7 @@
 "prefs.ai.idleUnload.30m" = "30분";
 "prefs.ai.idleUnload.never" = "해제 안 함";
 "prefs.ai.models.title" = "로컬 모델";
-"prefs.ai.models.hint" = "다운로드한 모델은 SHA-256으로 검증되어 Application Support에 저장됩니다. 외부 서버 없이 100% 온디바이스로 실행됩니다.";
+"prefs.ai.models.hint" = "다운로드한 모델은 SHA-256으로 검증되어 Application Support에 저장됩니다. 외부 서버 없이 전적으로 온디바이스에서 실행됩니다.";
 "prefs.ai.models.recommended" = "권장";
 "prefs.ai.models.status.notDownloaded" = "다운로드되지 않음";
 "prefs.ai.models.status.downloading" = "다운로드 중 %d%%";

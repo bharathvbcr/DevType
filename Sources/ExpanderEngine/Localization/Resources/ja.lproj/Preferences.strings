@@ -741,7 +741,7 @@
 "prefs.ai.idleUnload.30m" = "30 分";
 "prefs.ai.idleUnload.never" = "自動解放しない";
 "prefs.ai.models.title" = "ローカルモデル";
-"prefs.ai.models.hint" = "ダウンロードした重みは SHA-256 で検証され、Application Support に保存されます。外部サーバーなしで 100% デバイス上で推論します。";
+"prefs.ai.models.hint" = "ダウンロードした重みは SHA-256 で検証され、Application Support に保存されます。外部サーバーなしで、すべてデバイス上で推論します。";
 "prefs.ai.models.recommended" = "推奨";
 "prefs.ai.models.status.notDownloaded" = "未ダウンロード";
 "prefs.ai.models.status.downloading" = "ダウンロード中 %d%%";
