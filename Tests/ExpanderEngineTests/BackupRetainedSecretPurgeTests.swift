@@ -195,13 +195,16 @@ final class BackupRetainedSecretPurgeTests: XCTestCase {
         XCTAssertTrue(
             fixture.store.saveGroups([SnippetGroup(name: "General", snippets: [plain])]).didSave
         )
-        for entry in fixture.store.backups.entries() {
-            try FileManager.default.removeItem(at: entry.url)
-        }
+        let referencingBackups = fixture.store.backups.entries()
 
-        // Write a newer-schema rolling backup directly into the backups directory.
+        // Write a newer-schema rolling backup directly into the backups directory. It goes in before
+        // the backups that name the secret go away: the cleanup each save starts runs in the
+        // background, and with no backup left at all it may rightly erase the deleted secret.
         let newerSchema = Data(#"{"schemaVersion":99,"groups":[],"secrets":[]}"#.utf8)
         let newerURL = try fixture.store.backups.backUp(newerSchema, kind: .save).url
+        for entry in referencingBackups {
+            try FileManager.default.removeItem(at: entry.url)
+        }
         XCTAssertEqual(
             fixture.store.backups.referencedSecretIDs(),
             .failedUnsupportedBackup(newerURL)
@@ -210,8 +213,8 @@ final class BackupRetainedSecretPurgeTests: XCTestCase {
         XCTAssertEqual(fixture.secrets.secret(for: secret.id), "keep-safe")
 
         // Replace with an unreadable rolling backup — must also fail closed.
-        fixture.store.backups.discard(newerURL)
         let unreadableURL = try fixture.store.backups.backUp(Data("{not-json".utf8), kind: .save).url
+        fixture.store.backups.discard(newerURL)
         XCTAssertEqual(
             fixture.store.backups.referencedSecretIDs(),
             .failedUnreadableBackup(unreadableURL)
