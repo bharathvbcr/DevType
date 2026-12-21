@@ -92,11 +92,12 @@ final class SnippetEditorFormStateTests: XCTestCase {
                 triggerValidation: .empty,
                 hasImage: false,
                 replacement: "Hello",
-                aiTransformKind: nil
+                aiTransformKind: nil,
+                invocationMode: .searchOnly
             ),
             loc: loc
         )
-        XCTAssertEqual(state.triggerValidation, .empty)
+        XCTAssertEqual(state.triggerValidation, .valid)
         XCTAssertNil(state.focusTarget)
         XCTAssertNil(state.shakeTarget)
         XCTAssertEqual(state.savePhase, .saving)
@@ -110,10 +111,11 @@ final class SnippetEditorFormStateTests: XCTestCase {
 
         state.reduce(
             .submitAttempted(
-                triggerValidation: .emptySubmitted,
+                triggerValidation: .empty,
                 hasImage: false,
                 replacement: "Hello",
-                aiTransformKind: nil
+                aiTransformKind: nil,
+                invocationMode: .typedAndSearch
             ),
             loc: loc
         )
@@ -893,8 +895,8 @@ final class SnippetEditorFormStateTests: XCTestCase {
             ),
             loc: loc
         )
-        XCTAssertEqual(typedState.triggerValidation, .empty)
-        XCTAssertEqual(typedState.savePhase, .saving)
+        XCTAssertEqual(typedState.triggerValidation, .emptySubmitted)
+        XCTAssertEqual(typedState.savePhase, .idle)
     }
 
     @MainActor
@@ -925,7 +927,13 @@ final class SnippetEditorFormStateTests: XCTestCase {
         controller.replacementView.string = "Step 1: Check status"
         controller.triggerDidChange()
 
-        // Switching to Search Only sets invocationMode and keeps the triggerless snippet valid.
+        // Attempting to save without a trigger in typed mode reveals the one-click switch button.
+        controller.saveTapped()
+        XCTAssertEqual(controller.formState.triggerValidation, .emptySubmitted)
+        XCTAssertEqual(controller.switchToSearchOnlyButton?.isHidden, false)
+        XCTAssertNil(savedSnippet)
+
+        // Switching to Search Only clears the error, hides the button, and allows saving.
         controller.switchToSearchOnlyTapped()
         XCTAssertTrue(controller.searchOnlyChip.isOn)
         XCTAssertEqual(controller.switchToSearchOnlyButton?.isHidden, true)
@@ -936,5 +944,46 @@ final class SnippetEditorFormStateTests: XCTestCase {
         XCTAssertEqual(savedSnippet?.invocationMode, .searchOnly)
         XCTAssertEqual(savedSnippet?.triggerKeyword, "")
         XCTAssertEqual(savedSnippet?.replacementText, "Step 1: Check status")
+    }
+
+    @MainActor
+    func testBlankingTriggerOnAliasedTypedSnippetRevealsSearchOnlySwitchAndBlocksSave() {
+        _ = NSApplication.shared
+        let existing = SnippetModel(
+            title: "Signature",
+            triggerKeyword: ":sig",
+            triggerAliases: [":signature"],
+            replacementText: "Best regards"
+        )
+        var savedSnippet: SnippetModel?
+        let controller = SnippetEditorController(
+            existing: existing,
+            draft: nil,
+            groups: [SnippetGroup(name: "General", snippets: [existing])],
+            currentGroupID: nil,
+            loc: loc,
+            announcement: { _ in },
+            persist: { snippet, _ in
+                savedSnippet = snippet
+                return SnippetEditorPersistenceReceipt(outcome: .saved, rollback: { .saved }, finalize: {})
+            },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        controller.triggerField.stringValue = ""
+        controller.triggerDidChange()
+
+        XCTAssertEqual(controller.formState.triggerValidation, .emptySubmitted)
+        XCTAssertFalse(controller.formState.isSaveEnabled)
+        XCTAssertEqual(controller.switchToSearchOnlyButton?.isHidden, false)
+
+        controller.saveTapped()
+        XCTAssertNil(savedSnippet)
+
+        controller.switchToSearchOnlyTapped()
+        XCTAssertTrue(controller.searchOnlyChip.isOn)
+        XCTAssertEqual(controller.switchToSearchOnlyButton?.isHidden, true)
+        XCTAssertEqual(controller.evaluateTriggerValidation(), .valid)
     }
 }

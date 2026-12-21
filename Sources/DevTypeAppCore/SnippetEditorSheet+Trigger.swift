@@ -137,10 +137,9 @@ extension SnippetEditorController {
     func evaluateTriggerAuthoring() -> SnippetTriggerAuthoringEvaluator.Result {
         let effectiveMode = effectiveDelimiterModeForDraft()
         let rawTrigger = triggerField.stringValue
-        let hasTrigger = !rawTrigger.trimmingCharacters(in: .whitespaces).isEmpty
         return SnippetTriggerAuthoringEvaluator.evaluate(
             rawTrigger: rawTrigger,
-            triggerAliases: hasTrigger ? currentTriggerAliases : [],
+            triggerAliases: currentTriggerAliases,
             isCaseSensitive: caseChip?.isOn ?? false,
             requireWordBoundary: effectiveMode.requiresDelimiter,
             delimiterModeOverride: selectedDelimiterModeOverride,

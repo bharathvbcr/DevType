@@ -169,6 +169,7 @@ extension SnippetStore {
                 case .primary:
                     var snippet = groups[location.group].snippets[location.snippet]
                     let isAlreadyCleanEmpty = trimmed.isEmpty
+                        && snippet.invocationMode == .searchOnly
                         && !snippet.isRegexTrigger
                         && !snippet.isParameterizedTrigger
                         && snippet.triggerAliases.isEmpty
@@ -177,6 +178,7 @@ extension SnippetStore {
                     }
                     snippet.triggerKeyword = trimmed
                     if trimmed.isEmpty {
+                        snippet.invocationMode = .searchOnly
                         snippet.isRegexTrigger = false
                         snippet.isParameterizedTrigger = false
                         snippet.triggerAliases = []
@@ -245,6 +247,7 @@ extension SnippetStore {
         }
 
         let tree = SnippetGroupTree(groups: groups)
+        var empties: [Entry] = []
         var byFolded: [String: [Entry]] = [:]
         var all: [Entry] = []
         var nextInstanceIndex = 0
@@ -266,8 +269,19 @@ extension SnippetStore {
                 nextInstanceIndex += 1
 
                 let primaryTrigger = tree.effectiveTrigger(for: snippet, in: group.id)
-                guard !primaryTrigger.isEmpty else { continue }
-                if !snippet.isRegexTrigger {
+                if primaryTrigger.isEmpty {
+                    let resolvedMode = snippet.resolvedDelimiterMode(forTrigger: primaryTrigger, in: group)
+                    empties.append(Entry(
+                        id: snippet.id,
+                        instanceIndex: instanceIndex,
+                        groupName: group.name,
+                        trigger: primaryTrigger,
+                        slot: .primary,
+                        caseSensitive: snippet.isCaseSensitive,
+                        firesWithoutTerminator: resolvedMode == .immediate,
+                        scope: scope
+                    ))
+                } else if !snippet.isRegexTrigger {
                     let triggers = Self.conflictTriggers(for: snippet, in: group.id, tree: tree)
                     for (trigger, slot) in triggers {
                         let resolvedMode = snippet.resolvedDelimiterMode(forTrigger: trigger, in: group)
@@ -289,6 +303,15 @@ extension SnippetStore {
         }
 
         var out: [TriggerConflict] = []
+        if !empties.isEmpty {
+            out.append(TriggerConflict(
+                kind: .emptyTrigger,
+                trigger: "",
+                snippetIDs: empties.map(\.id),
+                groupNames: empties.map(\.groupName),
+                triggerSlots: empties.map(\.slot)
+            ))
+        }
 
         for (folded, entries) in byFolded where entries.count > 1 {
             let sensitive = entries.filter(\.caseSensitive)
@@ -452,7 +475,39 @@ extension SnippetStore {
             tree.effectiveTrigger(for: candidate, in: $0.id)
         } ?? candidate.triggerKeyword
 
-        guard !candidateTrigger.isEmpty else { return nil }
+        guard let candidateScope = Self.effectiveScope(of: candidate, in: candidateGroup) else {
+            return nil
+        }
+
+        if candidateTrigger.isEmpty {
+            var emptyIDs: [UUID] = []
+            var emptyGroups: [String] = []
+            for group in groups where group.enabled {
+                for snippet in group.snippets {
+                    guard snippet.enabled,
+                          snippet.isTypedTriggerExpandable
+                              || (!snippet.isSecret && snippet.invocationMode != .searchOnly && snippet.triggerKeyword.isEmpty) else {
+                        continue
+                    }
+                    if let excludingID, snippet.id == excludingID { continue }
+                    guard snippet.id != candidate.id else { continue }
+                    guard Self.effectiveScope(of: snippet, in: group) != nil else { continue }
+                    if tree.effectiveTrigger(for: snippet, in: group.id).isEmpty {
+                        emptyIDs.append(snippet.id)
+                        emptyGroups.append(group.name)
+                    }
+                }
+            }
+            emptyIDs.append(candidate.id)
+            emptyGroups.append(candidateGroupName)
+            return TriggerConflict(
+                kind: .emptyTrigger,
+                trigger: "",
+                snippetIDs: emptyIDs,
+                groupNames: emptyGroups,
+                triggerSlots: Array(repeating: .primary, count: emptyIDs.count)
+            )
+        }
 
         struct CandidateRef {
             let id: UUID
@@ -463,10 +518,6 @@ extension SnippetStore {
             let caseSensitive: Bool
             let firesWithoutTerminator: Bool
             let scope: EffectiveAppScope
-        }
-
-        guard let candidateScope = Self.effectiveScope(of: candidate, in: candidateGroup) else {
-            return nil
         }
 
         let candidateTriggers: [CandidateRef] = {
