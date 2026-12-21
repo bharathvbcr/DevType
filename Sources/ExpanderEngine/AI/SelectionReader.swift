@@ -1470,9 +1470,10 @@ public enum SelectionReader {
 
         var preText = ""
         var readAny = false
-        if walkedBack > 0, now() < deadline,
+        // The deadline bounds the walk. What it already covered is still read, with one string
+        // read per side, so an exhausted budget yields partial context instead of none.
+        if walkedBack > 0,
            let range = seam.markerRange(preStart, startMarker),
-           now() < deadline,
            let raw = seam.stringForMarkerRange(range) {
             preText = String(raw.suffix(boundedPreLimit))
             readAny = true
@@ -1492,9 +1493,8 @@ public enum SelectionReader {
         }
 
         var postText = ""
-        if walkedForward > 0, now() < deadline,
+        if walkedForward > 0,
            let range = seam.markerRange(endMarker, postEnd),
-           now() < deadline,
            let raw = seam.stringForMarkerRange(range) {
             postText = String(raw.prefix(boundedPostLimit))
             readAny = true
@@ -1511,7 +1511,9 @@ public enum SelectionReader {
     private static func makeLiveCaretMarkerSeam(
         for element: AXUIElement
     ) -> CaretMarkerSeam<CFTypeRef, CFTypeRef> {
-        CaretMarkerSeam(
+        // Bounds every call on this element, including the string reads made after the walk's deadline.
+        AXContextChecker.applyMessagingTimeout(to: element)
+        return CaretMarkerSeam(
             selectedMarkerRange: {
                 var ref: CFTypeRef?
                 guard AXUIElementCopyAttributeValue(
