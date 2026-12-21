@@ -85,9 +85,28 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
 
     def test_provisional_rows_regress_as_advisory_but_still_fail_their_ceiling(self) -> None:
         provisional_ids = (
+            "audit.repeated_phrase_lookup_2000",
+            "audit.repetition_detector_eviction_500",
+            "audit.tap_callback_repetition_1000",
             "audit.tap_callback_scoped_1000",
             "expansion.s6_image_attachment",
+            "library_dir.read_full_2000",
+            "library_dir.write_diff_1_of_20",
+            "library_dir.write_full_2000",
+            "multi_segment.key_sequence_8_segments",
+            "multi_segment.tab_form_3_fields",
+            "pasteboard.e2e_populated_near_cap_expansion",
+            "pasteboard.e2e_populated_rich_text_expansion",
+            "pasteboard.snapshot_over_cap_filtered",
+            "pasteboard.snapshot_restore_near_cap_4mib",
+            "pasteboard.snapshot_restore_rich_text",
             "post_paste.coordinator_dispatch_1000",
+            "rtfd.compile_attachments_4",
+            "rtfd.e2e_expansion",
+            "trigger_alias.conflicts_500x16",
+            "trigger_alias.matcher_20k_500x16",
+            "trigger_alias.prefix_index_500x16",
+            "trigger_alias.search_500x16",
         )
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
             baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
@@ -98,26 +117,66 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
                     f"{baseline_path.name}: {metric_id} awaits its first measurement",
                 )
 
-        baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
-        row = baseline["metrics"]["post_paste.coordinator_dispatch_1000"]
-        # Past the regression bound but under the 50 ms ceiling: advisory, exit 0.
-        between = (row["baseline_ms"] * 3.0 + row["ceiling_ms"]) / 2.0
-        self.assertGreater(between, row["baseline_ms"] * 2.5)
-        self.assertLess(between, row["ceiling_ms"])
-        advisory = self._run_checker(
-            self._make_current_from_baseline({"post_paste.coordinator_dispatch_1000": between})
-        )
-        self.assertEqual(advisory.returncode, 0, advisory.stdout + advisory.stderr)
-        self.assertIn("ADVISORY", advisory.stdout)
-        self.assertIn("provisional baseline", advisory.stdout)
+        synthetic_baseline = {
+            "schema_version": 1,
+            "default_max_regression_factor": 2.0,
+            "default_noise_floor_ms": 0.5,
+            "metrics": {
+                "synthetic.provisional_metric": {
+                    "suite": "PostPasteActionCoordinatorTests",
+                    "baseline_ms": 5.0,
+                    "ceiling_ms": 50.0,
+                    "provenance": "Synthetic provisional fixture.",
+                    "provisional": True,
+                }
+            },
+        }
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-provisional-") as directory:
+            baseline_path = Path(directory) / "baseline.json"
+            current_path = Path(directory) / "current.json"
+            baseline_path.write_text(json.dumps(synthetic_baseline), encoding="utf-8")
 
-        over_ceiling = self._run_checker(
-            self._make_current_from_baseline(
-                {"post_paste.coordinator_dispatch_1000": row["ceiling_ms"] + 1.0}
-            )
-        )
-        self.assertEqual(over_ceiling.returncode, 1, over_ceiling.stdout + over_ceiling.stderr)
-        self.assertIn("exceeds ceiling", over_ceiling.stdout)
+            def run_against_synthetic(measured_ms: float) -> subprocess.CompletedProcess[str]:
+                current_doc = {
+                    "schema_version": 1,
+                    "configuration": "release",
+                    "executed_tests": 1,
+                    "suites": ["PostPasteActionCoordinatorTests"],
+                    "metrics": {
+                        "synthetic.provisional_metric": {
+                            "suite": "PostPasteActionCoordinatorTests",
+                            "measured_ms": measured_ms,
+                            "ceiling_ms": 50.0,
+                        }
+                    },
+                }
+                current_path.write_text(json.dumps(current_doc), encoding="utf-8")
+                return subprocess.run(
+                    [
+                        "python3",
+                        str(CHECK_SCRIPT),
+                        "--baseline",
+                        str(baseline_path),
+                        "--current",
+                        str(current_path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+
+            # Past the regression bound (5.0 * 2.0 + 0.5 = 10.5 ms) but under the 50 ms ceiling:
+            # downgraded to ADVISORY with exit 0.
+            advisory = run_against_synthetic(32.5)
+            self.assertEqual(advisory.returncode, 0, advisory.stdout + advisory.stderr)
+            self.assertIn("ADVISORY", advisory.stdout)
+            self.assertIn("provisional baseline", advisory.stdout)
+
+            # Above the absolute ceiling: still FAIL with exit 1.
+            over_ceiling = run_against_synthetic(51.0)
+            self.assertEqual(over_ceiling.returncode, 1, over_ceiling.stdout + over_ceiling.stderr)
+            self.assertIn("exceeds ceiling", over_ceiling.stdout)
 
     def test_detects_ceiling_violation(self) -> None:
         regressed = self._make_current_from_baseline({"snippet_store.async_dispatch_2000": 1.25})
@@ -186,8 +245,13 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
         pr_suites = {
             "AuditBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
+            "LibraryDirectoryBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
+            "MultiSegmentExpansionBenchmarkTests",
+            "PasteboardSnapshotBenchmarkTests",
+            "RTFDCompilerBenchmarkTests",
             "SelectionMonitorBenchmarkTests",
+            "TriggerAliasScalingBenchmarkTests",
             "TriggerConflictTests",
         }
         pr_metrics = {
@@ -351,8 +415,16 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
 
     def test_tap_image_and_post_paste_metrics_are_baselined(self) -> None:
         expected = {
+            "audit.repeated_phrase_lookup_2000": "AuditBenchmarkTests",
+            "audit.repetition_detector_eviction_500": "AuditBenchmarkTests",
+            "audit.tap_callback_repetition_1000": "AuditBenchmarkTests",
             "audit.tap_callback_scoped_1000": "AuditBenchmarkTests",
             "expansion.s6_image_attachment": "ExpansionHotPathBenchmarkTests",
+            "pasteboard.e2e_populated_near_cap_expansion": "PasteboardSnapshotBenchmarkTests",
+            "pasteboard.e2e_populated_rich_text_expansion": "PasteboardSnapshotBenchmarkTests",
+            "pasteboard.snapshot_over_cap_filtered": "PasteboardSnapshotBenchmarkTests",
+            "pasteboard.snapshot_restore_near_cap_4mib": "PasteboardSnapshotBenchmarkTests",
+            "pasteboard.snapshot_restore_rich_text": "PasteboardSnapshotBenchmarkTests",
             "post_paste.coordinator_dispatch_1000": "PostPasteActionCoordinatorTests",
         }
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
@@ -367,6 +439,48 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
                     metrics[metric_id]["baseline_ms"],
                 )
 
+    def test_multi_segment_rtfd_alias_and_directory_metrics_are_baselined(self) -> None:
+        expected = {
+            "audit.b1_directory_save_to_snapshot_2000": "AuditBenchmarkTests",
+            "expansion.s7_multi_segment_key": "ExpansionHotPathBenchmarkTests",
+            "expansion.s8_rtfd_with_image": "ExpansionHotPathBenchmarkTests",
+            "expansion.s9_alias_dense_library_2000": "ExpansionHotPathBenchmarkTests",
+            "palette.q7_alias_dense_search_2000": "PaletteSearchBenchmarkTests",
+            "snippet_store.async_dispatch_directory_2000": "SnippetStoreAsyncMutationTests",
+            "trigger_conflict.single_candidate_alias_dense_2000": "TriggerConflictTests",
+        }
+        for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            metrics = baseline["metrics"]
+            for metric_id, suite in expected.items():
+                self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
+                self.assertEqual(metrics[metric_id]["suite"], suite)
+                self.assertIs(metrics[metric_id].get("provisional"), True, metric_id)
+                self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
+                self.assertGreaterEqual(
+                    metrics[metric_id]["ceiling_ms"],
+                    metrics[metric_id]["baseline_ms"],
+                )
+
+    def test_voice_finish_metrics_are_baselined(self) -> None:
+        expected = (
+            "voice_finish.deterministic_corrector_dict_100",
+            "voice_finish.transcript_diff_500_tokens",
+            "voice_finish.flac_encode_5s_48k",
+            "voice_finish.stop_to_insert_pipeline",
+        )
+        for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            metrics = baseline["metrics"]
+            for metric_id in expected:
+                self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
+                self.assertEqual(metrics[metric_id]["suite"], "VoiceDictationFinishBenchmarkTests")
+                self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
+                self.assertGreaterEqual(
+                    metrics[metric_id]["ceiling_ms"],
+                    metrics[metric_id]["baseline_ms"],
+                )
+
     def test_ci_local_enforces_strict_new_against_release_baseline(self) -> None:
         ci_local = (ROOT / "Scripts" / "ci-local.sh").read_text(encoding="utf-8")
         self.assertIn("check-benchmark-baseline.py", ci_local)
@@ -375,22 +489,23 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
 
 
 class HostedBenchmarkJobTests(unittest.TestCase):
-    def test_hosted_jobs_run_two_tier_pr_and_full_gates_advisory_until_calibrated(self) -> None:
-        # Both hosted jobs stay advisory (continue-on-error: true) until
-        # calibrate-benchmarks.yml lands recorded hosted measurements; docs/benchmarks/README.md
-        # says so, and verify-doc-claims.py holds the two in step.
+    def test_hosted_jobs_run_blocking_paired_pr_and_advisory_full_gate_until_calibrated(self) -> None:
+        # benchmark-pr runs paired base-versus-head comparison on the same macos-26 runner
+        # without continue-on-error: true; the static-baseline full benchmark job stays advisory
+        # until calibrate-benchmarks.yml lands recorded hosted measurements.
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
         pr_body = ci.split("\n  benchmark-pr:\n", 1)[1].split("\n  benchmark:\n", 1)[0]
         pr_header = pr_body.split("\n    steps:\n", 1)[0]
         self.assertIn("runs-on: macos-26", pr_header)
-        self.assertIn("timeout-minutes: 15", pr_header)
-        self.assertIn("continue-on-error: true", pr_header)
+        self.assertIn("timeout-minutes: 25", pr_header)
+        self.assertNotIn("continue-on-error: true", pr_header)
         self.assertIn("if: github.event_name == 'pull_request'", pr_header)
         self.assertNotIn("run-benchmarks", pr_header)
         self.assertIn("uses: ./.github/actions/swift-build-cache", pr_body)
         self.assertIn("--tier pr", pr_body)
         self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", pr_body)
+        self.assertIn('--compare-base-ref "${{ github.event.pull_request.base.sha }}"', pr_body)
         self.assertIn("--strict-new", pr_body)
         self.assertIn("--max-retries 1", pr_body)
 
@@ -406,9 +521,188 @@ class HostedBenchmarkJobTests(unittest.TestCase):
             full_header,
         )
         self.assertIn("--tier full", full_body)
+        self.assertNotIn("--compare-base-ref", full_body)
         self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", full_body)
         self.assertIn("--strict-new", full_body)
         self.assertIn("--max-retries 1", full_body)
+
+    def test_advisory_markdown_benchmark_job_is_decoupled_from_pr_and_full_jobs(self) -> None:
+        # The Markdown gate stays advisory (continue-on-error: true) until
+        # calibrate-benchmarks.yml measures its provisional hosted baselines.
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        md_body = ci.split("\n  benchmark-markdown:\n", 1)[1].split("\n  resource-metrics-filter:\n", 1)[0]
+        md_header = md_body.split("\n    steps:\n", 1)[0]
+        self.assertIn("runs-on: macos-26", md_header)
+        self.assertIn("timeout-minutes: 15", md_header)
+        self.assertIn("continue-on-error: true", md_header)
+        self.assertIn("github.event_name == 'pull_request'", md_header)
+        self.assertIn("github.event_name == 'workflow_call'", md_header)
+        self.assertIn("github.event_name == 'workflow_dispatch'", md_header)
+        self.assertIn("(github.event_name == 'push' && github.ref == 'refs/heads/main')", md_header)
+        self.assertIn("uses: ./.github/actions/swift-build-cache", md_body)
+        self.assertIn("--tier markdown", md_body)
+        self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", md_body)
+        self.assertIn("--output .build/benchmark-report-markdown.json", md_body)
+        self.assertIn("--strict-new", md_body)
+        self.assertIn("--max-retries 1", md_body)
+
+    def test_hosted_baseline_contains_all_six_markdown_metrics_and_flags_unmeasured_ones(self) -> None:
+        baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
+        metrics = baseline["metrics"]
+        expected_ids = (
+            "markdown.single_doc_compile",
+            "markdown.large_doc_preview",
+            "markdown.large_doc_preview_html",
+            "markdown.docs_corpus_preview_41",
+            "markdown.docs_corpus_preview_html_42",
+            "markdown.webview_mermaid_preview_render",
+        )
+        markdown_entries = {
+            mid: entry
+            for mid, entry in metrics.items()
+            if entry.get("suite") == "MarkdownCompilerBenchmarkTests"
+        }
+        # These three were never produced by a hosted run; they stay provisional until
+        # calibrate-benchmarks.yml records them.
+        unmeasured_ids = {
+            "markdown.large_doc_preview_html",
+            "markdown.docs_corpus_preview_html_42",
+            "markdown.webview_mermaid_preview_render",
+        }
+        self.assertEqual(set(markdown_entries.keys()), set(expected_ids))
+        for metric_id in expected_ids:
+            entry = markdown_entries[metric_id]
+            if metric_id in unmeasured_ids:
+                self.assertIs(entry.get("provisional"), True, f"{metric_id} is not measured on macos-26 yet")
+            else:
+                self.assertNotIn("provisional", entry, f"{metric_id} must be non-provisional on macos-26")
+            self.assertGreater(entry["baseline_ms"], 0)
+            self.assertGreaterEqual(entry["ceiling_ms"], entry["baseline_ms"])
+            self.assertIn("noise_floor_ms", entry)
+            self.assertIn("macos-26", entry["provenance"])
+
+    def test_markdown_tier_gate_runs_six_metrics_and_blocks_regressions(self) -> None:
+        baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
+        md_metrics = {
+            mid: {
+                "suite": entry["suite"],
+                "measured_ms": entry["baseline_ms"],
+                "ceiling_ms": entry["ceiling_ms"],
+            }
+            for mid, entry in baseline["metrics"].items()
+            if entry["suite"] == "MarkdownCompilerBenchmarkTests"
+        }
+        self.assertEqual(len(md_metrics), 6)
+
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-md-tier-") as tmp:
+            tmp_dir = Path(tmp)
+            pass_runner = tmp_dir / "pass-runner.sh"
+            pass_payload = json.dumps(
+                {
+                    "schema_version": 1,
+                    "configuration": "release",
+                    "tier": "markdown",
+                    "executed_tests": 6,
+                    "suites": ["MarkdownCompilerBenchmarkTests"],
+                    "metrics": md_metrics,
+                }
+            )
+            pass_runner.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'OUT=""; TIER=""\n'
+                'while [[ $# -gt 0 ]]; do\n'
+                '  case "$1" in\n'
+                '    --output) OUT="$2"; shift 2 ;;\n'
+                '    --tier) TIER="$2"; shift 2 ;;\n'
+                '    *) shift ;;\n'
+                '  esac\n'
+                'done\n'
+                '[[ "${TIER}" == "markdown" ]] || exit 99\n'
+                f"cat <<'JSON' > \"${{OUT}}\"\n{pass_payload}\nJSON\n",
+                encoding="utf-8",
+            )
+            pass_runner.chmod(0o755)
+
+            out_pass = tmp_dir / "benchmark-report-markdown.json"
+            pass_res = subprocess.run(
+                [
+                    "python3",
+                    str(GATE_SCRIPT),
+                    "--tier",
+                    "markdown",
+                    "--baseline",
+                    str(HOSTED_BASELINE_PATH),
+                    "--output",
+                    str(out_pass),
+                    "--runner-script",
+                    str(pass_runner),
+                    "--strict-new",
+                    "--max-retries",
+                    "1",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(pass_res.returncode, 0, pass_res.stdout + pass_res.stderr)
+            self.assertIn("6 metrics verified", pass_res.stdout)
+
+            # Simulate a regression in a measured (non-provisional) Markdown metric past its
+            # ceiling: the gate must fail non-zero after retry.
+            regressed_metrics = {k: dict(v) for k, v in md_metrics.items()}
+            regressed_metrics["markdown.large_doc_preview"]["measured_ms"] = 300.0
+            fail_payload = json.dumps(
+                {
+                    "schema_version": 1,
+                    "configuration": "release",
+                    "tier": "markdown",
+                    "executed_tests": 6,
+                    "suites": ["MarkdownCompilerBenchmarkTests"],
+                    "metrics": regressed_metrics,
+                }
+            )
+            fail_runner = tmp_dir / "fail-runner.sh"
+            fail_runner.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'OUT=""\n'
+                'while [[ $# -gt 0 ]]; do\n'
+                '  case "$1" in\n'
+                '    --output) OUT="$2"; shift 2 ;;\n'
+                '    *) shift ;;\n'
+                '  esac\n'
+                'done\n'
+                f"cat <<'JSON' > \"${{OUT}}\"\n{fail_payload}\nJSON\n",
+                encoding="utf-8",
+            )
+            fail_runner.chmod(0o755)
+
+            fail_res = subprocess.run(
+                [
+                    "python3",
+                    str(GATE_SCRIPT),
+                    "--tier",
+                    "markdown",
+                    "--baseline",
+                    str(HOSTED_BASELINE_PATH),
+                    "--output",
+                    str(tmp_dir / "benchmark-report-markdown-fail.json"),
+                    "--runner-script",
+                    str(fail_runner),
+                    "--strict-new",
+                    "--max-retries",
+                    "1",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(fail_res.returncode, 1, fail_res.stdout + fail_res.stderr)
+            self.assertIn("markdown.large_doc_preview ", fail_res.stdout)
+            self.assertIn("after bounded single retry", fail_res.stderr)
 
     def test_calibration_workflow_opens_pr_and_never_auto_merges(self) -> None:
         workflow = (ROOT / ".github/workflows/calibrate-benchmarks.yml").read_text(encoding="utf-8")
@@ -416,6 +710,11 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("schedule:", workflow)
         self.assertIn("runs-on: macos-26", workflow)
         self.assertIn("Scripts/calibrate-benchmark-baseline.py", workflow)
+        self.assertIn("actions/create-github-app-token@", workflow)
+        self.assertIn("BENCHMARK_CALIBRATION_APP_ID", workflow)
+        self.assertIn("BENCHMARK_CALIBRATION_APP_PRIVATE_KEY", workflow)
+        self.assertIn("secrets.GITHUB_TOKEN", workflow)
+        self.assertIn("::warning::", workflow)
         self.assertIn("gh pr create", workflow)
         self.assertNotIn("gh pr merge", workflow)
         self.assertNotIn("--auto", workflow)
@@ -500,13 +799,19 @@ class BenchmarkRunnerTests(unittest.TestCase):
         "AuditBenchmarkTests",
         "ExpansionHotPathBenchmarkTests",
         "FollowThroughBenchmarkTests",
+        "LibraryDirectoryBenchmarkTests",
         "LocalAITransformBenchmarkTests",
         "MarkdownCompilerBenchmarkTests",
+        "MultiSegmentExpansionBenchmarkTests",
         "PaletteSearchBenchmarkTests",
+        "PasteboardSnapshotBenchmarkTests",
         "PostPasteActionCoordinatorTests",
+        "RTFDCompilerBenchmarkTests",
         "SelectionMonitorBenchmarkTests",
         "SnippetStoreAsyncMutationTests",
+        "TriggerAliasScalingBenchmarkTests",
         "TriggerConflictTests",
+        "VoiceDictationFinishBenchmarkTests",
         "VoiceStreamingBenchmarkTests",
     )
 
@@ -601,12 +906,17 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(report["tier"], "full")
         self.assertEqual(len(report["metrics"]), count)
 
-    def test_pr_tier_enforces_five_hot_path_suites_without_ddebug(self) -> None:
+    def test_pr_tier_enforces_nine_hot_path_suites_without_ddebug(self) -> None:
         pr_suites = (
             "AuditBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
+            "LibraryDirectoryBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
+            "MultiSegmentExpansionBenchmarkTests",
+            "PasteboardSnapshotBenchmarkTests",
+            "RTFDCompilerBenchmarkTests",
             "SelectionMonitorBenchmarkTests",
+            "TriggerAliasScalingBenchmarkTests",
             "TriggerConflictTests",
         )
         output = f"{self._metric_lines(pr_suites)}\n{self._summary(count=len(pr_suites))}"
@@ -940,15 +1250,26 @@ class LocalAIEvalScriptTests(unittest.TestCase):
 
 
 class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
-    def _make_fake_runner(self, directory: Path, payloads: list[dict]) -> Path:
+    def _make_fake_runner(
+        self,
+        directory: Path,
+        payloads: list[dict],
+        *,
+        invocations_log: Path | None = None,
+    ) -> Path:
         state_file = directory / "call-count.txt"
         state_file.write_text("0", encoding="utf-8")
         payloads_file = directory / "payloads.json"
         payloads_file.write_text(json.dumps(payloads), encoding="utf-8")
+        log_path = str(invocations_log) if invocations_log is not None else ""
         runner = directory / "fake-runner.sh"
         runner.write_text(
             "#!/usr/bin/env bash\n"
             "set -euo pipefail\n"
+            f"LOG_FILE=\"{log_path}\"\n"
+            "if [[ -n \"${LOG_FILE}\" ]]; then\n"
+            "  printf '%s\\n' \"$*\" >> \"${LOG_FILE}\"\n"
+            "fi\n"
             "OUT=''\n"
             "while [[ $# -gt 0 ]]; do\n"
             "  case \"$1\" in\n"
@@ -978,8 +1299,13 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         pr_suites = {
             "AuditBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
+            "LibraryDirectoryBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
+            "MultiSegmentExpansionBenchmarkTests",
+            "PasteboardSnapshotBenchmarkTests",
+            "RTFDCompilerBenchmarkTests",
             "SelectionMonitorBenchmarkTests",
+            "TriggerAliasScalingBenchmarkTests",
             "TriggerConflictTests",
         }
         metrics = {}
@@ -1079,7 +1405,106 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             self.assertEqual(fail_res.returncode, 1, fail_res.stdout + fail_res.stderr)
             self.assertIn("after bounded single retry", fail_res.stderr)
 
-    def test_calibration_helper_generates_51_metrics_with_empirical_noise_floors_and_provenance(self) -> None:
+    def test_suite_to_test_filter_covers_all_baseline_suites(self) -> None:
+        import importlib.util
+        import re
+        import sys
+
+        spec = importlib.util.spec_from_file_location("run_benchmark_gate_test", GATE_SCRIPT)
+        assert spec is not None and spec.loader is not None
+        gate_module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = gate_module
+        spec.loader.exec_module(gate_module)
+
+        suite_map = gate_module.SUITE_TO_TEST_FILTER
+        bench_dir = ROOT / "Tests" / "DevTypeBenchmarkTests"
+        class_pattern = re.compile(r"\bclass\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*XCTestCase\b")
+        defined_classes: set[str] = set()
+        for swift_file in sorted(bench_dir.glob("*.swift")):
+            defined_classes.update(class_pattern.findall(swift_file.read_text(encoding="utf-8")))
+
+        for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(baseline["metrics"]), 84, baseline_path.name)
+            emitted_suites = sorted({entry["suite"] for entry in baseline["metrics"].values()})
+            self.assertEqual(len(emitted_suites), 18, baseline_path.name)
+            for suite in emitted_suites:
+                self.assertIn(
+                    suite,
+                    suite_map,
+                    f"{baseline_path.name}: suite '{suite}' missing from SUITE_TO_TEST_FILTER",
+                )
+                target_class = suite_map[suite]
+                self.assertIn(
+                    target_class,
+                    defined_classes,
+                    f"SUITE_TO_TEST_FILTER[{suite!r}] -> {target_class!r} not found in Tests/DevTypeBenchmarkTests",
+                )
+
+    def test_post_paste_retry_invokes_coordinator_benchmark_class_and_fails_persistent_regression(
+        self,
+    ) -> None:
+        baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
+        full_metrics = {
+            mid: {
+                "suite": entry["suite"],
+                "measured_ms": entry["baseline_ms"],
+                "ceiling_ms": entry["ceiling_ms"],
+            }
+            for mid, entry in baseline["metrics"].items()
+        }
+
+        def make_full_report(post_paste_ms: float) -> dict:
+            metrics = {mid: dict(entry) for mid, entry in full_metrics.items()}
+            metrics["post_paste.coordinator_dispatch_1000"]["measured_ms"] = post_paste_ms
+            return {
+                "schema_version": 1,
+                "configuration": "release",
+                "tier": "full",
+                "git_sha": "a" * 40,
+                "executed_tests": len(metrics),
+                "suites": sorted({m["suite"] for m in metrics.values()}),
+                "metrics": metrics,
+            }
+
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-post-paste-") as tmp:
+            root = Path(tmp)
+            invocations_log = root / "invocations.log"
+            # Exceed the 50 ms ceiling on both initial run and retry so it fails deterministically.
+            runner = self._make_fake_runner(
+                root,
+                [make_full_report(75.0), make_full_report(80.0)],
+                invocations_log=invocations_log,
+            )
+            fail_res = subprocess.run(
+                [
+                    "python3",
+                    str(GATE_SCRIPT),
+                    "--tier",
+                    "full",
+                    "--baseline",
+                    str(HOSTED_BASELINE_PATH),
+                    "--output",
+                    str(root / "report.json"),
+                    "--runner-script",
+                    str(runner),
+                    "--strict-new",
+                    "--max-retries",
+                    "1",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(fail_res.returncode, 1, fail_res.stdout + fail_res.stderr)
+            self.assertIn("after bounded single retry", fail_res.stderr)
+            self.assertIn("PostPasteActionCoordinatorBenchmarkTests", fail_res.stderr)
+            invocations = invocations_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(invocations), 2, invocations)
+            self.assertIn("--filter PostPasteActionCoordinatorBenchmarkTests", invocations[1])
+
+    def test_calibration_helper_generates_72_metrics_with_empirical_noise_floors_and_provenance(self) -> None:
         baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory(prefix="devtype-bench-cal-") as tmp:
             root = Path(tmp)
@@ -1135,8 +1560,11 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
-            # 48 rows from #367's calibration plus #364's three provisional rows.
-            self.assertEqual(len(baseline["metrics"]), 51)
+            # 48 rows from #367's calibration, 3 provisional rows from #364, 3 Markdown
+            # preview/Mermaid rows, #427's 7 provisional hot-path rows, #434's 11
+            # feature benchmark rows, #488's 4 voice_finish.* provisional rows, and #504's
+            # 3 typed-repetition provisional rows, and #505's 5 pasteboard.* provisional rows.
+            self.assertEqual(len(baseline["metrics"]), 84)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)
@@ -1146,6 +1574,488 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
                 self.assertIn("Measured", entry["provenance"], mid)
                 self.assertNotIn("Not measured", entry["provenance"], mid)
                 self.assertNotIn("provisional", entry, mid)
+
+    def _full_report(self, overrides: dict[str, float] | None = None) -> dict:
+        baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
+        metrics = {}
+        for mid, entry in baseline["metrics"].items():
+            measured = entry["baseline_ms"]
+            if overrides and mid in overrides:
+                measured = overrides[mid]
+            metrics[mid] = {
+                "suite": entry["suite"],
+                "measured_ms": measured,
+                "ceiling_ms": entry["ceiling_ms"],
+            }
+        return {
+            "schema_version": 1,
+            "configuration": "release",
+            "tier": "full",
+            "git_sha": "a" * 40,
+            "executed_tests": len(metrics),
+            "suites": sorted({m["suite"] for m in metrics.values()}),
+            "metrics": metrics,
+        }
+
+    def _init_paired_git_repo(self, directory: Path) -> tuple[Path, str, str]:
+        repo = directory / "repo"
+        repo.mkdir()
+        env = dict(
+            os.environ,
+            GIT_AUTHOR_NAME="DevType Test",
+            GIT_AUTHOR_EMAIL="test@devtype.local",
+            GIT_COMMITTER_NAME="DevType Test",
+            GIT_COMMITTER_EMAIL="test@devtype.local",
+        )
+        subprocess.run(["git", "-C", str(repo), "init"], check=True, capture_output=True, env=env)
+        (repo / "marker.txt").write_text("base\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "marker.txt"], check=True, capture_output=True, env=env)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], check=True, capture_output=True, env=env)
+        base_sha = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        ).stdout.strip()
+        (repo / "marker.txt").write_text("head\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "marker.txt"], check=True, capture_output=True, env=env)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "head"], check=True, capture_output=True, env=env)
+        head_sha = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        ).stdout.strip()
+        return repo, base_sha, head_sha
+
+    def _make_paired_fake_runner(
+        self,
+        directory: Path,
+        *,
+        base_payloads: list[dict],
+        head_payloads: list[dict],
+    ) -> tuple[Path, Path]:
+        log_file = directory / "invocations.jsonl"
+        state_file = directory / "paired-state.json"
+        state_file.write_text(json.dumps({"base": 0, "head": 0}), encoding="utf-8")
+        payloads_file = directory / "paired-payloads.json"
+        payloads_file.write_text(
+            json.dumps({"base": base_payloads, "head": head_payloads}),
+            encoding="utf-8",
+        )
+        runner = directory / "paired-fake-runner.sh"
+        runner.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "OUT=''\n"
+            "TIER=''\n"
+            "FILTER=''\n"
+            "while [[ $# -gt 0 ]]; do\n"
+            "  case \"$1\" in\n"
+            "    --output) OUT=\"$2\"; shift 2 ;;\n"
+            "    --tier) TIER=\"$2\"; shift 2 ;;\n"
+            "    --filter) FILTER=\"$2\"; shift 2 ;;\n"
+            "    *) shift ;;\n"
+            "  esac\n"
+            "done\n"
+            f"python3 - \"{state_file}\" \"{payloads_file}\" \"{log_file}\" \"$OUT\" \"$TIER\" \"$FILTER\" <<'PY'\n"
+            "import json, pathlib, sys\n"
+            "state_path = pathlib.Path(sys.argv[1])\n"
+            "payloads = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'))\n"
+            "log_path = pathlib.Path(sys.argv[3])\n"
+            "out_path = pathlib.Path(sys.argv[4])\n"
+            "tier = sys.argv[5]\n"
+            "filter_arg = sys.argv[6]\n"
+            "role = pathlib.Path('marker.txt').read_text(encoding='utf-8').strip()\n"
+            "state = json.loads(state_path.read_text(encoding='utf-8'))\n"
+            "idx = state[role]\n"
+            "state[role] = idx + 1\n"
+            "state_path.write_text(json.dumps(state), encoding='utf-8')\n"
+            "with log_path.open('a', encoding='utf-8') as handle:\n"
+            "    handle.write(json.dumps({'role': role, 'tier': tier, 'filter': filter_arg}) + '\\n')\n"
+            "series = payloads[role]\n"
+            "chosen = series[min(idx, len(series) - 1)]\n"
+            "out_path.parent.mkdir(parents=True, exist_ok=True)\n"
+            "out_path.write_text(json.dumps(chosen), encoding='utf-8')\n"
+            "PY\n",
+            encoding="utf-8",
+        )
+        runner.chmod(0o755)
+        return runner, log_file
+
+    def test_suite_to_test_filter_covers_all_16_benchmark_suites_and_post_paste_retry(self) -> None:
+        import importlib.util
+        import sys
+
+        spec = importlib.util.spec_from_file_location("run_benchmark_gate_test", GATE_SCRIPT)
+        assert spec is not None and spec.loader is not None
+        gate_module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = gate_module
+        spec.loader.exec_module(gate_module)
+
+        mapping: dict[str, str] = gate_module.SUITE_TO_TEST_FILTER
+        # 12 suites before #434, plus its LibraryDirectory, MultiSegmentExpansion,
+        # RTFDCompiler and TriggerAliasScaling benchmark suites, plus #488's
+        # VoiceDictationFinish suite, plus #505's PasteboardSnapshot suite.
+        self.assertEqual(len(mapping), 18)
+        self.assertEqual(
+            mapping["PostPasteActionCoordinatorTests"],
+            "PostPasteActionCoordinatorBenchmarkTests",
+        )
+
+        # Every suite in both committed baselines must be mapped.
+        for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            suites = {entry["suite"] for entry in baseline["metrics"].values()}
+            self.assertEqual(suites - set(mapping.keys()), set(), baseline_path.name)
+
+        # Every mapped SwiftPM test class must exist in Tests/DevTypeBenchmarkTests.
+        bench_dir = ROOT / "Tests" / "DevTypeBenchmarkTests"
+        all_swift = "\n".join(
+            path.read_text(encoding="utf-8") for path in sorted(bench_dir.glob("*.swift"))
+        )
+        for suite, test_class in mapping.items():
+            self.assertIn(
+                f"class {test_class}:",
+                all_swift,
+                f"mapped class {test_class} for suite {suite} not found in DevTypeBenchmarkTests",
+            )
+
+        # End-to-end retry of post_paste.coordinator_dispatch_1000 must pass
+        # PostPasteActionCoordinatorBenchmarkTests as --filter.
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-post-paste-") as tmp:
+            root = Path(tmp)
+            filter_log = root / "filters.txt"
+            state_file = root / "count.txt"
+            state_file.write_text("0", encoding="utf-8")
+            payloads_file = root / "payloads.json"
+            payloads_file.write_text(
+                json.dumps(
+                    [
+                        self._full_report({"post_paste.coordinator_dispatch_1000": 60.0}),
+                        self._full_report({"post_paste.coordinator_dispatch_1000": 8.0}),
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            runner = root / "runner.sh"
+            runner.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                "OUT=''\n"
+                "FILTER=''\n"
+                "while [[ $# -gt 0 ]]; do\n"
+                "  case \"$1\" in\n"
+                "    --output) OUT=\"$2\"; shift 2 ;;\n"
+                "    --filter) FILTER=\"$2\"; shift 2 ;;\n"
+                "    --tier) shift 2 ;;\n"
+                "    *) shift ;;\n"
+                "  esac\n"
+                "done\n"
+                f"printf '%s\\n' \"$FILTER\" >> \"{filter_log}\"\n"
+                f"python3 - \"{state_file}\" \"{payloads_file}\" \"$OUT\" <<'PY'\n"
+                "import json, pathlib, sys\n"
+                "state = pathlib.Path(sys.argv[1])\n"
+                "payloads = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'))\n"
+                "idx = int(state.read_text(encoding='utf-8'))\n"
+                "state.write_text(str(idx + 1), encoding='utf-8')\n"
+                "out = pathlib.Path(sys.argv[3])\n"
+                "out.parent.mkdir(parents=True, exist_ok=True)\n"
+                "out.write_text(json.dumps(payloads[min(idx, len(payloads) - 1)]), encoding='utf-8')\n"
+                "PY\n",
+                encoding="utf-8",
+            )
+            runner.chmod(0o755)
+            out_path = root / "full-report.json"
+            res = subprocess.run(
+                [
+                    "python3",
+                    str(GATE_SCRIPT),
+                    "--tier",
+                    "full",
+                    "--baseline",
+                    str(HOSTED_BASELINE_PATH),
+                    "--output",
+                    str(out_path),
+                    "--runner-script",
+                    str(runner),
+                    "--strict-new",
+                    "--max-retries",
+                    "1",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            logged_filters = [
+                line.strip()
+                for line in filter_log.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual(logged_filters, ["PostPasteActionCoordinatorBenchmarkTests"])
+
+    def test_paired_mode_passes_with_drifted_static_baseline_and_cleans_worktree(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-paired-pass-") as tmp:
+            root = Path(tmp)
+            repo, base_sha, head_sha = self._init_paired_git_repo(root)
+            # Simulate a slower runner fleet where both base and head are 3x slower than static
+            # baseline_ms on audit.b1_save_to_snapshot_2000 (135 ms vs 45 ms static, well under
+            # 3000 ms ceiling): paired mode must PASS because head matches base.
+            drifted = self._pr_report({"audit.b1_save_to_snapshot_2000": 135.0})
+            runner, log_file = self._make_paired_fake_runner(
+                root,
+                base_payloads=[drifted],
+                head_payloads=[drifted],
+            )
+            out_path = root / "paired-pass.json"
+            md_path = root / "paired-summary.md"
+            result = subprocess.run(
+                [
+                    "python3",
+                    str(GATE_SCRIPT),
+                    "--tier",
+                    "pr",
+                    "--baseline",
+                    str(HOSTED_BASELINE_PATH),
+                    "--compare-base-ref",
+                    base_sha,
+                    "--repo-root",
+                    str(repo),
+                    "--output",
+                    str(out_path),
+                    "--runner-script",
+                    str(runner),
+                    "--strict-new",
+                    "--max-retries",
+                    "1",
+                    "--markdown-summary",
+                    str(md_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Paired benchmark check passed", result.stdout)
+            report = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["paired_comparison"]["base_sha"], base_sha)
+            self.assertEqual(report["paired_comparison"]["head_sha"], head_sha)
+            self.assertIn("audit.b1_save_to_snapshot_2000", report["paired_comparison"]["base_metrics"])
+
+            summary = md_path.read_text(encoding="utf-8")
+            self.assertIn("## Paired PR Release Benchmark Comparison (Base vs Head)", summary)
+            self.assertIn("| Base (ms) | Head (ms) |", summary)
+            self.assertIn(base_sha[:12], summary)
+            self.assertIn(head_sha[:12], summary)
+
+            invocations = [
+                json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual([inv["role"] for inv in invocations], ["base", "head"])
+
+            # Worktree must be removed and head repo must stay clean.
+            wt_list = subprocess.run(
+                ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            self.assertEqual(wt_list.count("worktree "), 1, wt_list)
+            status = subprocess.run(
+                ["git", "-C", str(repo), "status", "--porcelain"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            self.assertEqual(status.strip(), "")
+
+    def test_paired_mode_retries_failing_suites_in_pairs_and_recovers_transient_jitter(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-paired-retry-") as tmp:
+            root = Path(tmp)
+            repo, base_sha, _ = self._init_paired_git_repo(root)
+            runner, log_file = self._make_paired_fake_runner(
+                root,
+                base_payloads=[
+                    self._pr_report({"audit.b6_clip_window": 0.05}),
+                    self._pr_report({"audit.b6_clip_window": 0.05}),
+                ],
+                head_payloads=[
+                    self._pr_report({"audit.b6_clip_window": 0.25}),
+                    self._pr_report({"audit.b6_clip_window": 0.05}),
+                ],
+            )
+            out_path = root / "paired-retry.json"
+            md_path = root / "paired-retry.md"
+            result = subprocess.run(
+                [
+                    "python3",
+                    str(GATE_SCRIPT),
+                    "--tier",
+                    "pr",
+                    "--baseline",
+                    str(HOSTED_BASELINE_PATH),
+                    "--compare-base-ref",
+                    base_sha,
+                    "--repo-root",
+                    str(repo),
+                    "--output",
+                    str(out_path),
+                    "--runner-script",
+                    str(runner),
+                    "--strict-new",
+                    "--max-retries",
+                    "1",
+                    "--markdown-summary",
+                    str(md_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            report = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["retried_metrics"], ["audit.b6_clip_window"])
+            self.assertIn("Retried once in pairs (base + head)", md_path.read_text(encoding="utf-8"))
+
+            invocations = [
+                json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(
+                invocations,
+                [
+                    {"role": "base", "tier": "pr", "filter": ""},
+                    {"role": "head", "tier": "pr", "filter": ""},
+                    {"role": "base", "tier": "pr", "filter": "AuditBenchmarkTests"},
+                    {"role": "head", "tier": "pr", "filter": "AuditBenchmarkTests"},
+                ],
+            )
+
+    def test_paired_mode_blocks_real_regression_provisional_regression_and_ceiling_breach(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-paired-fail-") as tmp:
+            root = Path(tmp)
+            repo, base_sha, _ = self._init_paired_git_repo(root)
+
+            # Case 1: persistent relative regression on head vs base -> FAIL after paired retry.
+            reg_dir = root / "reg"
+            reg_dir.mkdir()
+            reg_runner, _ = self._make_paired_fake_runner(
+                reg_dir,
+                base_payloads=[
+                    self._pr_report({"audit.b6_clip_window": 0.05}),
+                    self._pr_report({"audit.b6_clip_window": 0.05}),
+                ],
+                head_payloads=[
+                    self._pr_report({"audit.b6_clip_window": 0.25}),
+                    self._pr_report({"audit.b6_clip_window": 0.26}),
+                ],
+            )
+            reg_res = subprocess.run(
+                [
+                    "python3",
+                    str(GATE_SCRIPT),
+                    "--tier",
+                    "pr",
+                    "--baseline",
+                    str(HOSTED_BASELINE_PATH),
+                    "--compare-base-ref",
+                    base_sha,
+                    "--repo-root",
+                    str(repo),
+                    "--output",
+                    str(reg_dir / "report.json"),
+                    "--runner-script",
+                    str(reg_runner),
+                    "--strict-new",
+                    "--max-retries",
+                    "1",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(reg_res.returncode, 1, reg_res.stdout + reg_res.stderr)
+            self.assertIn("after bounded single paired retry", reg_res.stderr)
+
+            # Case 2: even a statically provisional PR metric fails when head regresses vs live base.
+            prov_dir = root / "prov"
+            prov_dir.mkdir()
+            prov_runner, _ = self._make_paired_fake_runner(
+                prov_dir,
+                base_payloads=[self._pr_report({"audit.tap_callback_scoped_1000": 10.0})],
+                head_payloads=[self._pr_report({"audit.tap_callback_scoped_1000": 35.0})],
+            )
+            prov_res = subprocess.run(
+                [
+                    "python3",
+                    str(GATE_SCRIPT),
+                    "--tier",
+                    "pr",
+                    "--baseline",
+                    str(HOSTED_BASELINE_PATH),
+                    "--compare-base-ref",
+                    base_sha,
+                    "--repo-root",
+                    str(repo),
+                    "--output",
+                    str(prov_dir / "report.json"),
+                    "--runner-script",
+                    str(prov_runner),
+                    "--strict-new",
+                    "--max-retries",
+                    "0",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(prov_res.returncode, 1, prov_res.stdout + prov_res.stderr)
+            self.assertIn("audit.tap_callback_scoped_1000", prov_res.stdout)
+            self.assertIn("FAIL", prov_res.stdout)
+
+            # Case 3: absolute ceiling breach still fails even when base and head are equally slow.
+            ceil_dir = root / "ceil"
+            ceil_dir.mkdir()
+            over_ceiling = self._pr_report({"selection_monitor.hop_ms": 6.0})
+            ceil_runner, _ = self._make_paired_fake_runner(
+                ceil_dir,
+                base_payloads=[over_ceiling],
+                head_payloads=[over_ceiling],
+            )
+            ceil_res = subprocess.run(
+                [
+                    "python3",
+                    str(GATE_SCRIPT),
+                    "--tier",
+                    "pr",
+                    "--baseline",
+                    str(HOSTED_BASELINE_PATH),
+                    "--compare-base-ref",
+                    base_sha,
+                    "--repo-root",
+                    str(repo),
+                    "--output",
+                    str(ceil_dir / "report.json"),
+                    "--runner-script",
+                    str(ceil_runner),
+                    "--strict-new",
+                    "--max-retries",
+                    "0",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(ceil_res.returncode, 1, ceil_res.stdout + ceil_res.stderr)
+            self.assertIn("exceeds ceiling", ceil_res.stdout)
 
 
 if __name__ == "__main__":

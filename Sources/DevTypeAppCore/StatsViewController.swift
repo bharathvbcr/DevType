@@ -220,8 +220,9 @@ struct StatsLocalizedFormatter {
 /// Features time-period filtering (All Time, Today, 7D, 30D),
 /// visual activity sparkline/bar, actionable insight cards (unused-snippet cleanup,
 /// trigger conflict resolver, most valuable snippet), and auto-refresh.
-final class StatsViewController: NSViewController {
+final class StatsViewController: NSViewController, ThemeReactive {
     private static let charactersPerMinute = 200.0
+    private static let headerWrapScaleThreshold: CGFloat = 1.15
 
     private let store: SnippetStore
     private let loc: LocalizationManager
@@ -237,10 +238,18 @@ final class StatsViewController: NSViewController {
     var onViewHierarchyDidChange: (() -> Void)?
 
     private let periodControl = DevTypeTheme.makeSegmentedControl()
-    private let expansionsValue = StatsViewController.makeValueLabel()
-    private let charactersValue = StatsViewController.makeValueLabel()
-    private let timeValue = StatsViewController.makeValueLabel()
-    private let keystrokesValue = StatsViewController.makeValueLabel()
+    private var topHeaderRow: NSStackView?
+    private var metricGrid: AdaptiveMetricGridView?
+    private var expansionsCard: AccessibleMetricCardView?
+    private var charactersCard: AccessibleMetricCardView?
+    private var keystrokesCard: AccessibleMetricCardView?
+    private var timeCard: AccessibleMetricCardView?
+
+    var topHeaderRowForTesting: NSStackView? { topHeaderRow }
+    var metricGridForTesting: AdaptiveMetricGridView? { metricGrid }
+    var metricCardsForTesting: [AccessibleMetricCardView] {
+        [expansionsCard, charactersCard, keystrokesCard, timeCard].compactMap { $0 }
+    }
 
     private let chartTitleLabel = DevTypeTheme.makeLabel(
         "",
@@ -290,9 +299,12 @@ final class StatsViewController: NSViewController {
         let subtitle = DevTypeTheme.makeLabel(
             loc.s("stats.subtitle"),
             style: .caption,
-            color: DevTypeTheme.textSecondary
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
         )
         subtitle.translatesAutoresizingMaskIntoConstraints = false
+        subtitle.maximumNumberOfLines = 0
+        subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         // Time Period Selector
         periodControl.segmentCount = 4
@@ -312,22 +324,44 @@ final class StatsViewController: NSViewController {
             action: #selector(refreshTapped)
         )
 
-        let topHeaderRow = NSStackView(views: [title, periodControl, refresh])
+        let headerControlsRow = NSStackView(views: [periodControl, refresh])
+        headerControlsRow.orientation = .horizontal
+        headerControlsRow.alignment = .centerY
+        headerControlsRow.spacing = 10
+        headerControlsRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let topHeaderRow = NSStackView(views: [title, headerControlsRow])
         topHeaderRow.orientation = .horizontal
         topHeaderRow.alignment = .centerY
         topHeaderRow.spacing = 10
         topHeaderRow.translatesAutoresizingMaskIntoConstraints = false
+        self.topHeaderRow = topHeaderRow
 
-        let metrics = NSStackView(views: [
-            makeMetricCard(loc.s("stats.totalExpansions"), value: expansionsValue, symbol: "bolt.fill"),
-            makeMetricCard(loc.s("stats.charactersSaved"), value: charactersValue, symbol: "text.insert"),
-            makeMetricCard(loc.s("stats.keystrokesSaved"), value: keystrokesValue, symbol: "keyboard"),
-            makeMetricCard(loc.s("stats.timeSaved"), value: timeValue, symbol: "clock.arrow.circlepath")
-        ])
-        metrics.orientation = .horizontal
-        metrics.distribution = .fillEqually
-        metrics.spacing = 10
-        metrics.translatesAutoresizingMaskIntoConstraints = false
+        let expansionsCard = AccessibleMetricCardView(
+            caption: loc.s("stats.totalExpansions"),
+            symbol: "bolt.fill"
+        )
+        let charactersCard = AccessibleMetricCardView(
+            caption: loc.s("stats.charactersSaved"),
+            symbol: "text.insert"
+        )
+        let keystrokesCard = AccessibleMetricCardView(
+            caption: loc.s("stats.keystrokesSaved"),
+            symbol: "keyboard"
+        )
+        let timeCard = AccessibleMetricCardView(
+            caption: loc.s("stats.timeSaved"),
+            symbol: "clock.arrow.circlepath"
+        )
+        self.expansionsCard = expansionsCard
+        self.charactersCard = charactersCard
+        self.keystrokesCard = keystrokesCard
+        self.timeCard = timeCard
+
+        let metrics = AdaptiveMetricGridView(
+            cards: [expansionsCard, charactersCard, keystrokesCard, timeCard]
+        )
+        self.metricGrid = metrics
 
         // Sparkline View
         chartTitleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -371,6 +405,7 @@ final class StatsViewController: NSViewController {
 
             subtitle.topAnchor.constraint(equalTo: topHeaderRow.bottomAnchor, constant: 2),
             subtitle.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            subtitle.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor),
 
             metrics.topAnchor.constraint(equalTo: subtitle.bottomAnchor, constant: 12),
             metrics.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -400,6 +435,15 @@ final class StatsViewController: NSViewController {
         ])
 
         view = root
+        ThemeEngine.shared.register(self)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        let shouldWrapHeader = snapshot.textScale >= Self.headerWrapScaleThreshold
+        topHeaderRow?.orientation = shouldWrapHeader ? .vertical : .horizontal
+        topHeaderRow?.alignment = shouldWrapHeader ? .leading : .centerY
+        topHeaderRow?.spacing = shouldWrapHeader ? 6 : 10
+        view.needsLayout = true
     }
 
     override func viewWillAppear() {
@@ -465,11 +509,13 @@ final class StatsViewController: NSViewController {
             lifetimeUsage: lifetimeUsage
         )
 
-        expansionsValue.stringValue = formatter.number(presentation.totalUses)
-        charactersValue.stringValue = formatter.number(presentation.charactersProduced)
-        keystrokesValue.stringValue = formatter.number(presentation.keystrokesSaved)
-        timeValue.stringValue = formatter.duration(
-            minutes: Double(presentation.keystrokesSaved) / Self.charactersPerMinute
+        expansionsCard?.setValue(formatter.number(presentation.totalUses))
+        charactersCard?.setValue(formatter.number(presentation.charactersProduced))
+        keystrokesCard?.setValue(formatter.number(presentation.keystrokesSaved))
+        timeCard?.setValue(
+            formatter.duration(
+                minutes: Double(presentation.keystrokesSaved) / Self.charactersPerMinute
+            )
         )
 
         let timelineIsPartial = presentation.unbucketedUsageCount > 0
@@ -556,14 +602,31 @@ final class StatsViewController: NSViewController {
         card.translatesAutoresizingMaskIntoConstraints = false
         let content = card.contentView
 
-        let titleLabel = DevTypeTheme.makeLabel(title, style: .caption, weight: .bold, color: DevTypeTheme.textPrimary)
-        let descLabel = DevTypeTheme.makeLabel(desc, style: .caption2, color: DevTypeTheme.textSecondary)
+        let titleLabel = DevTypeTheme.makeLabel(
+            title,
+            style: .caption,
+            weight: .bold,
+            color: DevTypeTheme.textPrimary,
+            wrapping: true
+        )
+        titleLabel.maximumNumberOfLines = 0
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let descLabel = DevTypeTheme.makeLabel(
+            desc,
+            style: .caption2,
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
+        )
+        descLabel.maximumNumberOfLines = 0
+        descLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let textStack = NSStackView(views: [titleLabel, descLabel])
         textStack.orientation = .vertical
         textStack.alignment = .leading
         textStack.spacing = 2
         textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         content.addSubview(textStack)
         var trailingAnchorRef = content.trailingAnchor
@@ -572,6 +635,8 @@ final class StatsViewController: NSViewController {
             let btn = CapsuleButton(title: actionTitle, style: .secondary, target: self, action: action)
             btn.controlSize = .small
             btn.translatesAutoresizingMaskIntoConstraints = false
+            btn.setContentHuggingPriority(.required, for: .horizontal)
+            btn.setContentCompressionResistancePriority(.required, for: .horizontal)
             content.addSubview(btn)
 
             NSLayoutConstraint.activate([
@@ -585,7 +650,9 @@ final class StatsViewController: NSViewController {
             textStack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10),
             textStack.topAnchor.constraint(equalTo: content.topAnchor, constant: 6),
             textStack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -6),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchorRef, constant: -8)
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchorRef, constant: -8),
+            titleLabel.widthAnchor.constraint(lessThanOrEqualTo: textStack.widthAnchor),
+            descLabel.widthAnchor.constraint(lessThanOrEqualTo: textStack.widthAnchor)
         ])
 
         return card
@@ -671,57 +738,6 @@ final class StatsViewController: NSViewController {
         trigger.dtSetAccessibilityElement(false)
         detailLabel.dtSetAccessibilityElement(false)
         return row
-    }
-
-    private static func makeValueLabel() -> NSTextField {
-        let label = DevTypeTheme.makeLabel(
-            "0",
-            style: .largeTitle, weight: .bold,
-            color: DevTypeTheme.textPrimary
-        )
-        label.translatesAutoresizingMaskIntoConstraints = false
-        return label
-    }
-
-    private func makeMetricCard(_ caption: String, value: NSTextField, symbol: String) -> NSView {
-        let card = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.06))
-        card.translatesAutoresizingMaskIntoConstraints = false
-        let content = card.contentView
-
-        let captionLabel = DevTypeTheme.makeLabel(
-            caption,
-            style: .micro, weight: .medium,
-            color: DevTypeTheme.textSecondary,
-            wrapping: true
-        )
-        captionLabel.translatesAutoresizingMaskIntoConstraints = false
-        captionLabel.maximumNumberOfLines = 2
-
-        let icon = NSImageView()
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.image = DevTypeTheme.tintedSymbol(symbol, size: 11, weight: .semibold, color: DevTypeTheme.accent)
-        icon.dtSetAccessibilityElement(false)
-
-        content.addSubview(icon)
-        content.addSubview(value)
-        content.addSubview(captionLabel)
-        NSLayoutConstraint.activate([
-            icon.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
-            icon.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            icon.widthAnchor.constraint(equalToConstant: 13),
-            icon.heightAnchor.constraint(equalToConstant: 13),
-
-            value.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 6),
-            value.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            value.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -12),
-
-            captionLabel.topAnchor.constraint(equalTo: value.bottomAnchor, constant: 2),
-            captionLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            captionLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            card.bottomAnchor.constraint(equalTo: captionLabel.bottomAnchor, constant: 12)
-        ])
-        return card
     }
 
     private func configureListStack(_ stack: NSStackView) {

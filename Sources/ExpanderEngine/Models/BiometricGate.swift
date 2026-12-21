@@ -16,7 +16,7 @@ import LocalAuthentication
 /// unlocked Mac clicking Copy Secret while you are away from the desk — and it is not a defence
 /// against code already running as you, which can call `SecItemCopyMatching` itself and never ask.
 /// Saying so plainly in the UI matters more than the mechanism.
-public final class BiometricGate {
+public final class BiometricGate: @unchecked Sendable {
     public static let shared = BiometricGate()
 
     /// How long a successful check stands before the next read asks again.
@@ -72,6 +72,7 @@ public final class BiometricGate {
     /// caller may still receive its requested result, but a late success cannot silently reopen
     /// authorization after the app has moved to the background.
     private var authorizationGeneration: UInt64 = 0
+    private var inFlightAuthorizations = 0
     private var stateObservers: [UUID: (LockState) -> Void] = [:]
 
     public init(
@@ -121,6 +122,25 @@ public final class BiometricGate {
 
     public func availability() -> Availability {
         authenticator.availability()
+    }
+
+    /// True while at least one interactive `LocalAuthentication` prompt is currently in flight.
+    public var isAuthorizationInFlight: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return inFlightAuthorizations > 0
+    }
+
+    var authorizationGenerationForTesting: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return authorizationGeneration
+    }
+
+    var lastSuccessForTesting: Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastSuccess
     }
 
     /// Read-only snapshot of the current lock state. Never carries or reads secret values.
@@ -185,6 +205,10 @@ public final class BiometricGate {
             return Self.dispatchToMain { completion(.authorized) }
         }
 
+        lock.lock()
+        inFlightAuthorizations += 1
+        lock.unlock()
+
         let replyLock = NSLock()
         var didReply = false
         authenticator.evaluate(reason: reason) { [weak self] outcome in
@@ -193,11 +217,14 @@ public final class BiometricGate {
             didReply = true
             replyLock.unlock()
             var didRecordSuccess = false
-            if case .authorized = outcome, let self {
+            if let self {
                 // Stamped when the answer arrived, not when it was asked: a prompt the user left
                 // sitting for a minute should not spend that minute of the window before it opens.
                 self.lock.lock()
-                if self.authorizationGeneration == generation {
+                if self.inFlightAuthorizations > 0 {
+                    self.inFlightAuthorizations -= 1
+                }
+                if case .authorized = outcome, self.authorizationGeneration == generation {
                     self.lastSuccess = self.clock()
                     didRecordSuccess = true
                 }

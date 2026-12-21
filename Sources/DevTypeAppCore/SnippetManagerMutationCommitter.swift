@@ -29,17 +29,25 @@ enum SnippetManagerMutationCommitter {
     static func finish(
         _ result: SnippetStore.GroupMutationResult,
         stagedImagePaths: [String] = [],
-        deleteImage: (String) -> Bool
+        stagedRTFDPaths: [String] = [],
+        deleteImage: (String) -> Bool,
+        deleteRTFD: (String) -> Bool = { _ in true }
     ) -> Outcome {
         switch result {
         case .unchanged:
-            return .unchanged(cleanupFailures: cleanup(stagedImagePaths, using: deleteImage))
+            let failures = cleanup(stagedImagePaths, using: deleteImage)
+                + cleanup(stagedRTFDPaths, using: deleteRTFD)
+            return .unchanged(cleanupFailures: failures)
         case .rejected:
-            return .stale(cleanupFailures: cleanup(stagedImagePaths, using: deleteImage))
+            let failures = cleanup(stagedImagePaths, using: deleteImage)
+                + cleanup(stagedRTFDPaths, using: deleteRTFD)
+            return .stale(cleanupFailures: failures)
         case .refused(let outcome):
+            let failures = cleanup(stagedImagePaths, using: deleteImage)
+                + cleanup(stagedRTFDPaths, using: deleteRTFD)
             return .refused(
                 outcome,
-                cleanupFailures: cleanup(stagedImagePaths, using: deleteImage)
+                cleanupFailures: failures
             )
         case .saved(let before, let after):
             return .committed(

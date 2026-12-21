@@ -152,7 +152,7 @@ final class ExpansionAccessibilityAnnouncerTests: XCTestCase {
     // MARK: - Refusals & cooldown rate-limiting
 
     func testRefusalsAnnounceHighPriorityAndRateLimitRepeatedIdenticalReasons() {
-        var clock = Date(timeIntervalSince1970: 1000)
+        var clock = Date(timeIntervalSince1970: 1_000)
         let (announcer, _, posted) = makeAnnouncer(refusalCooldown: 1.0, now: { clock })
 
         for reason in ExpansionRefusalReason.allCases {

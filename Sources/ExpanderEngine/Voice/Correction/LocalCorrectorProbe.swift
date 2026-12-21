@@ -81,7 +81,7 @@ extension LocalHTTPCorrector {
             cleaned = String(cleaned.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        let latency = Date().timeIntervalSince(startTime) * 1000
+        let latency = Date().timeIntervalSince(startTime) * 1_000
         return CorrectionCandidate(
             text: CorrectionOutputSanitizer.sanitize(
                 cleaned,

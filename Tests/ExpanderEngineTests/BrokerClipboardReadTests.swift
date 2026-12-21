@@ -188,10 +188,12 @@ final class BrokerClipboardReadTests: XCTestCase {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let broker = makeBroker(board: board)
-        let templateEngine = DynamicTemplateEngine(pasteboardBroker: broker)
+        let macroEnv = MacroEnvironment(clipboardProvider: {
+            GuardedClipboardReader.readString(from: broker)
+        })
         let expansionEnv = EventTapEngine.ExpansionEnvironment.live(pasteboardBroker: broker)
 
-        // 1. Active broker lease: all three readers resolve the user's saved clipboard, not the in-flight payload.
+        // 1. Active broker lease: all readers resolve the user's saved clipboard, not the in-flight payload.
         board.clearContents()
         board.setString("https://devtype.example/docs", forType: .string)
         let ticket = try XCTUnwrap(broker.publishPayload(
@@ -200,19 +202,27 @@ final class BrokerClipboardReadTests: XCTestCase {
         ))
         broker.registerPendingTicket(ticket)
 
-        XCTAssertEqual(templateEngine.resolve("Link: {{clipboard}}").text, "Link: https://devtype.example/docs")
+        XCTAssertEqual(GuardedClipboardReader.readString(from: broker), "https://devtype.example/docs")
         XCTAssertEqual(
-            MacroRenderer.expand(content: "Link: %clipboard", templateEngine: templateEngine).text,
+            DynamicTemplateEngine.shared.resolve("Link: {{clipboard}}", environment: macroEnv).text,
+            "Link: https://devtype.example/docs"
+        )
+        XCTAssertEqual(
+            MacroRenderer.expand(content: "Link: %clipboard", environment: macroEnv).text,
             "Link: https://devtype.example/docs"
         )
         XCTAssertEqual(expansionEnv.clipboardString(), "https://devtype.example/docs")
 
-        // 2. Concealed payload: all three readers refuse it and never leak secret bytes.
+        // 2. Concealed payload: all readers refuse it and never leak secret bytes.
         writeMarkedString("top-secret-token", markers: [PasteboardBroker.concealedType], to: board)
 
-        XCTAssertEqual(templateEngine.resolve("Link: {{clipboard}}").text, "Link: ")
+        XCTAssertNil(GuardedClipboardReader.readString(from: broker))
         XCTAssertEqual(
-            MacroRenderer.expand(content: "Link: %clipboard", templateEngine: templateEngine).text,
+            DynamicTemplateEngine.shared.resolve("Link: {{clipboard}}", environment: macroEnv).text,
+            "Link: "
+        )
+        XCTAssertEqual(
+            MacroRenderer.expand(content: "Link: %clipboard", environment: macroEnv).text,
             "Link: "
         )
         XCTAssertNil(expansionEnv.clipboardString())

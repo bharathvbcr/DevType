@@ -223,13 +223,13 @@ final class WhisperManagedInferenceAttackTests: XCTestCase {
             probe: { _, _ in false }
         )
         let launched = await failed.start(model: "fixture", endpoint: URL(string: "http://localhost:38437/inference")!)
-        guard case .failure(.launchFailed(_)) = launched else {
+        guard case .failure(.launchFailed) = launched else {
             return XCTFail("missing binary was \(launched)")
         }
         XCTAssertNil(failed.managedInferenceURL)
         XCTAssertFalse(failed.isManagedByApp)
         let again = await failed.start(model: "fixture", endpoint: URL(string: "http://localhost:38437/inference")!)
-        guard case .failure(.launchFailed(_)) = again else {
+        guard case .failure(.launchFailed) = again else {
             return XCTFail("a failed launch left the controller wedged: \(again)")
         }
         XCTAssertNil(failed.managedInferenceURL)

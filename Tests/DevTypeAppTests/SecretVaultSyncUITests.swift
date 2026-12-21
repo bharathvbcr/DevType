@@ -4,7 +4,7 @@ import XCTest
 @testable import DevTypeAppCore
 @testable import ExpanderEngine
 
-private final class UIMockMasterKeySyncBacking: MasterKeySyncBacking {
+private final class UIMockVaultKeySyncBacking: VaultKeySyncBacking {
     var isAvailable: Bool
     var stored: [String: String] = [:]
 
@@ -12,19 +12,19 @@ private final class UIMockMasterKeySyncBacking: MasterKeySyncBacking {
         self.isAvailable = isAvailable
     }
 
-    func readSynchronizableMasterKey(account: String) -> (status: OSStatus, value: String?) {
+    func readSynchronizableVaultKey(account: String) -> (status: OSStatus, value: String?) {
         guard isAvailable else { return (errSecMissingEntitlement, nil) }
         guard let value = stored[account] else { return (errSecItemNotFound, nil) }
         return (errSecSuccess, value)
     }
 
-    func writeSynchronizableMasterKey(_ value: String, account: String) -> OSStatus {
+    func writeSynchronizableVaultKey(_ value: String, account: String) -> OSStatus {
         guard isAvailable else { return errSecMissingEntitlement }
         stored[account] = value
         return errSecSuccess
     }
 
-    func deleteSynchronizableMasterKey(account: String) -> OSStatus {
+    func deleteSynchronizableVaultKey(account: String) -> OSStatus {
         guard isAvailable else { return errSecMissingEntitlement }
         stored.removeValue(forKey: account)
         return errSecSuccess
@@ -60,7 +60,7 @@ final class SecretVaultSyncUITests: XCTestCase {
 
     private func makeStores(
         tier: SecretBackingStore = InMemorySecretBackingStore(),
-        syncBacking: MasterKeySyncBacking
+        syncBacking: VaultKeySyncBacking
     ) throws -> (SnippetStore, SecretStore, ConsolidatedSecretBackingStore) {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let archiveURL = directory.appendingPathComponent(ConsolidatedSecretBackingStore.archiveFileName)
@@ -85,7 +85,7 @@ final class SecretVaultSyncUITests: XCTestCase {
 
     func testSecretManagerShowsVaultSyncBarAndKeyGuardActive() throws {
         let (snippetStore, secretStore, _) = try makeStores(
-            syncBacking: UIMockMasterKeySyncBacking(isAvailable: true)
+            syncBacking: UIMockVaultKeySyncBacking(isAvailable: true)
         )
         let controller = SecretManagerViewController(
             store: snippetStore,
@@ -110,7 +110,7 @@ final class SecretVaultSyncUITests: XCTestCase {
         let tierA = InMemorySecretBackingStore()
         let (_, secretStoreA, _) = try makeStores(
             tier: tierA,
-            syncBacking: UIMockMasterKeySyncBacking(isAvailable: false)
+            syncBacking: UIMockVaultKeySyncBacking(isAvailable: false)
         )
         let id = UUID()
         _ = secretStoreA.store("sealed-value", for: id)
@@ -124,7 +124,7 @@ final class SecretVaultSyncUITests: XCTestCase {
         )
         let (snippetStoreB, secretStoreB, _) = try makeStores(
             tier: tierB,
-            syncBacking: UIMockMasterKeySyncBacking(isAvailable: false)
+            syncBacking: UIMockVaultKeySyncBacking(isAvailable: false)
         )
         let controller = SecretManagerViewController(
             store: snippetStoreB,
@@ -147,7 +147,7 @@ final class SecretVaultSyncUITests: XCTestCase {
 
     func testAdvancedPreferencesReflectsProvisionedAndUnprovisionedVaultSync() throws {
         let (_, unprovisionedStore, _) = try makeStores(
-            syncBacking: UIMockMasterKeySyncBacking(isAvailable: false)
+            syncBacking: UIMockVaultKeySyncBacking(isAvailable: false)
         )
         let unprovisionedVC = AdvancedPreferencesViewController(secretStore: unprovisionedStore)
         unprovisionedVC.loadView()
@@ -156,7 +156,7 @@ final class SecretVaultSyncUITests: XCTestCase {
         XCTAssertFalse(unprovisionedVC.isVaultSyncToggleOnForTesting)
 
         let (_, provisionedStore, _) = try makeStores(
-            syncBacking: UIMockMasterKeySyncBacking(isAvailable: true)
+            syncBacking: UIMockVaultKeySyncBacking(isAvailable: true)
         )
         let provisionedVC = AdvancedPreferencesViewController(secretStore: provisionedStore)
         provisionedVC.loadView()
@@ -940,6 +940,98 @@ final class SecretVaultSyncUITests: XCTestCase {
         }
         prefsVC.reportRelocation(lockedResult)
         XCTAssertEqual(launchedUnlockPackages, [pkg])
+
+        // 3. A migrated locked vault from Move Library uses the moved-vault message and still offers Unlock.
+        let migratedResult = SnippetStore.RelocationResult(
+            success: true,
+            backupURL: nil,
+            message: nil,
+            activeLocation: LibraryPackage.snippetsFileURL(in: pkg),
+            hasLockedSecretSyncVault: true,
+            secretSyncVaultMigrated: true
+        )
+        capturedMessage = ""
+        capturedButtons = []
+        DevTypeAlert.presenterOverride = { _, message, _, buttons, _, handler in
+            capturedMessage = message
+            capturedButtons = buttons
+            handler?(0)
+        }
+        prefsVC.reportRelocation(migratedResult)
+        XCTAssertEqual(capturedButtons, [loc.s("secrets.syncVault.unlockButton"), loc.s("common.notNow")])
+        XCTAssertTrue(capturedMessage.contains(loc.s("prefs.snippets.library.done.secretSyncVaultMigrated")))
+        XCTAssertFalse(capturedMessage.contains(loc.s("prefs.snippets.library.done.secretSyncVaultLocked")))
+        XCTAssertEqual(launchedUnlockPackages, [pkg, pkg])
+    }
+
+    /// #482: when undoing a failed move could not restore the destination's vault, the failure
+    /// alert says so and names the kept backup, whatever the failure kind, a cancel included.
+    func testPreferencesReportRelocationNamesTheKeptVaultBackupWhenTheRollbackCouldNotRestoreIt() throws {
+        defer { DevTypeAlert.presenterOverride = nil }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let pkg = LibraryPackage.packageURL(in: directory)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let snippetStore = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            watcherFactory: { _ in nil },
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
+        )
+        let loc = LocalizationManager.shared
+        let prefsVC = SnippetsPreferencesViewController(store: snippetStore)
+        prefsVC.loadView()
+
+        var shown: [(title: String, message: String)] = []
+        DevTypeAlert.presenterOverride = { title, message, _, _, _, handler in
+            shown.append((title: title, message: message))
+            handler?(0)
+        }
+        let destinationVault = directory.appendingPathComponent("Elsewhere.devtype/secrets.syncvault")
+        let keptBackup = directory.appendingPathComponent("Backups/secrets-syncvault-preSaveAs-kept.bak")
+        func failedMove(
+            _ kind: SnippetStore.RelocationFailureKind,
+            restoreFailure: SnippetStore.SecretSyncVaultRestoreFailure?
+        ) -> SnippetStore.RelocationResult {
+            SnippetStore.RelocationResult(
+                success: false,
+                backupURL: nil,
+                message: "store detail",
+                activeLocation: LibraryPackage.snippetsFileURL(in: pkg),
+                failureKind: kind,
+                secretSyncVaultRestoreFailure: restoreFailure
+            )
+        }
+
+        // A cancelled move is informational only while undoing it worked.
+        prefsVC.reportRelocation(failedMove(.cancelled, restoreFailure: nil))
+        XCTAssertEqual(shown.last?.title, loc.s("prefs.snippets.library.cancelled.title"))
+
+        prefsVC.reportRelocation(failedMove(
+            .cancelled,
+            restoreFailure: .init(vaultURL: destinationVault, backupURL: keptBackup)
+        ))
+        XCTAssertEqual(shown.last?.title, loc.s("prefs.snippets.library.failed.title"))
+        XCTAssertEqual(
+            shown.last?.message,
+            loc.s("prefs.snippets.library.cancelled.body") + "\n\n"
+                + loc.s("library.relocation.secretSyncVaultRestoreFailed.backup", keptBackup.path)
+        )
+        XCTAssertTrue(shown.last?.message.contains(keptBackup.path) == true, "the alert must name the kept backup")
+
+        // A kind whose wording ignores the store's message still carries the restore line; with no
+        // previous vault there is no backup, so it names the copy left at the destination.
+        prefsVC.reportRelocation(failedMove(
+            .concurrentModification,
+            restoreFailure: .init(vaultURL: destinationVault, backupURL: nil)
+        ))
+        XCTAssertEqual(
+            shown.last?.message,
+            loc.s("prefs.snippets.library.failed.concurrent") + "\n\n"
+                + loc.s("library.relocation.secretSyncVaultRestoreFailed.staged", destinationVault.path)
+        )
+        XCTAssertTrue(shown.last?.message.contains(destinationVault.path) == true)
+        XCTAssertEqual(shown.count, 3)
     }
 
     func testRelocationGuidedUnlockRunsThroughTheSharedVaultCoordinatorSingleFlight() throws {

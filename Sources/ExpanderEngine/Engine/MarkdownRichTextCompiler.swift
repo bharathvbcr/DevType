@@ -742,8 +742,11 @@ public enum MarkdownRichTextCompiler {
 
             if includeHTML {
                 if let checkbox = listItem.checkbox {
-                    let checkedAttr = checkbox == .checked ? " checked" : ""
-                    htmlParts.append("<li class=\"task-list-item\"><input type=\"checkbox\" disabled\(checkedAttr)> ")
+                    if checkbox == .checked {
+                        htmlParts.append("<li><input checked=\"\" disabled=\"\" type=\"checkbox\"> ")
+                    } else {
+                        htmlParts.append("<li><input disabled=\"\" type=\"checkbox\"> ")
+                    }
                 } else {
                     htmlParts.append("<li>")
                 }
@@ -766,14 +769,16 @@ public enum MarkdownRichTextCompiler {
             }
 
             let normalizedCode = stripSingleTrailingNewline(codeBlock.code)
-            let trimmedLang = codeBlock.language?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawLang = codeBlock.language?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let primaryLang = rawLang.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
 
             if includeHTML {
-                // The fence's closing newline is cmark's line terminator, not part of the code; the
-                // pasteboard HTML, plain text and preview all carry the same code text.
-                let escapedCode = MarkdownRichTextCompiler.escapeHTML(normalizedCode)
-                if !trimmedLang.isEmpty {
-                    let escapedLang = MarkdownRichTextCompiler.escapeHTMLAttribute(trimmedLang)
+                // CommonMark 0.31.2 preserves the trailing newline inside non-empty <code> blocks
+                // and uses only the first whitespace-delimited info-string token as the language,
+                // while plain text and attributed strings keep `normalizedCode`.
+                let escapedCode = MarkdownRichTextCompiler.escapeHTML(codeBlock.code)
+                if !primaryLang.isEmpty {
+                    let escapedLang = MarkdownRichTextCompiler.escapeHTMLAttribute(primaryLang)
                     htmlParts.append("<pre><code class=\"language-\(escapedLang)\">\(escapedCode)</code></pre>")
                 } else {
                     htmlParts.append("<pre><code>\(escapedCode)</code></pre>")
@@ -799,7 +804,7 @@ public enum MarkdownRichTextCompiler {
                 advanceRawToStart(of: range)
             }
             if includeHTML {
-                htmlParts.append("<hr>")
+                htmlParts.append("<hr />")
             }
             emitStructuralText("---", font: currentBaseFont())
             if let range = thematicBreak.range {
@@ -1044,7 +1049,12 @@ public enum MarkdownRichTextCompiler {
 
             if includeHTML, let allowedURL {
                 let href = MarkdownRichTextCompiler.escapeHTMLAttribute(allowedURL.absoluteString)
-                htmlParts.append("<a href=\"\(href)\">")
+                if let title = link.title, !title.isEmpty {
+                    let escapedTitle = MarkdownRichTextCompiler.escapeHTMLAttribute(title)
+                    htmlParts.append("<a href=\"\(href)\" title=\"\(escapedTitle)\">")
+                } else {
+                    htmlParts.append("<a href=\"\(href)\">")
+                }
             }
 
             let previousLink = activeLink
@@ -1105,7 +1115,11 @@ public enum MarkdownRichTextCompiler {
                 advanceRawToStart(of: range)
             }
             if includeHTML {
-                htmlParts.append("<br>")
+                // A snippet's line breaks are content: plain text and the attributed string keep
+                // the newline, so the pasteboard HTML must too. CommonMark renders a soft break as
+                // a bare newline, which an HTML target collapses to a space and pastes the
+                // snippet as one line; emit the hard-break form instead.
+                htmlParts.append("<br />\n")
             }
             emitPlainAndAttributedSeparator("\n")
             if let range = softBreak.range {
@@ -1118,7 +1132,7 @@ public enum MarkdownRichTextCompiler {
                 advanceRawToStart(of: range)
             }
             if includeHTML {
-                htmlParts.append("<br>")
+                htmlParts.append("<br />\n")
             }
             emitPlainAndAttributedSeparator("\n")
             if let range = lineBreak.range {

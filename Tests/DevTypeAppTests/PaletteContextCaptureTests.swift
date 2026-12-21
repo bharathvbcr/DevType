@@ -34,6 +34,7 @@ final class PaletteContextCaptureTests: XCTestCase {
             .concealedSelection,
             .appMuted("com.example.app"),
             .noFocusedElement,
+            .selectionAttributeUnsupported,
             .noSourceSelection,
             .emptySelection,
             .selectionTooLarge(999_999)

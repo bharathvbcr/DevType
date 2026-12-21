@@ -30,7 +30,7 @@ extension EventTapEngine {
         }
 
         var secureInputActive: () -> Bool = { AXContextChecker.isSecureEventInputEnabledLive() }
-        var clipboardString: () -> String? = { PasteboardBroker.shared.readUserClipboardString() }
+        var clipboardString: () -> String? = { GuardedClipboardReader.readString() }
         var isSelectionCachingEnabled: () -> Bool = { SelectionMonitor.shared.isFeatureEnabled }
         var consumeCachedSelection: (_ focusedElement: AXUIElement?) -> String? = { focusedElement in
             SelectionMonitor.shared.consumeSelection(focusedElement: focusedElement)?.text
@@ -60,7 +60,7 @@ extension EventTapEngine {
 
         static func live(pasteboardBroker: PasteboardBroker) -> ExpansionEnvironment {
             var environment = ExpansionEnvironment()
-            environment.clipboardString = { pasteboardBroker.readUserClipboardString() }
+            environment.clipboardString = { GuardedClipboardReader.readString(from: pasteboardBroker) }
             return environment
         }
     }

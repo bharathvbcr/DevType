@@ -303,7 +303,7 @@ final class AccessibleFilterChipBarAndRowAuditTests: XCTestCase {
 
         let groupHeaderRow = try XCTUnwrap(sheet.tableView(sheet.tableView, viewFor: nil, row: 0))
         XCTAssertTrue(groupHeaderRow.isAccessibilityElement())
-        XCTAssertEqual(groupHeaderRow.accessibilityRole(), .staticText)
+        XCTAssertEqual(groupHeaderRow.accessibilityRole(), .row)
         XCTAssertFalse((groupHeaderRow.accessibilityLabel() ?? "").isEmpty)
         let groupChildren = try XCTUnwrap(groupHeaderRow.accessibilityChildren() as? [NSView])
         XCTAssertEqual(groupChildren.count, 1)

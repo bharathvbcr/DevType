@@ -180,19 +180,7 @@ public final class SafeMathParser {
 
 public final class DynamicTemplateEngine {
     public static let shared = DynamicTemplateEngine()
-    private let pasteboardBroker: PasteboardBroker
-
-    public init() {
-        pasteboardBroker = .shared
-    }
-
-    init(pasteboardBroker: PasteboardBroker) {
-        self.pasteboardBroker = pasteboardBroker
-    }
-
-    func readUserClipboardString() -> String? {
-        pasteboardBroker.readUserClipboardString()
-    }
+    public init() {}
 
     public struct ExpansionResult: Equatable {
         public let text: String
@@ -234,8 +222,14 @@ public final class DynamicTemplateEngine {
         selectedText: String = "",
         environment: MacroEnvironment
     ) -> ExpansionResult {
-        let clipboard = clipboardText ?? (Self.templateNeedsClipboard(template)
-            ? pasteboardBroker.readUserClipboardString() ?? "" : "")
+        let clipboard: String
+        if let clipboardText {
+            clipboard = clipboardText
+        } else if Self.templateNeedsClipboard(template), let provider = environment.clipboardProvider {
+            clipboard = provider() ?? ""
+        } else {
+            clipboard = ""
+        }
         let document = render(
             MacroDocument(template),
             currentDate: currentDate,
@@ -343,6 +337,9 @@ public final class DynamicTemplateEngine {
                 return .replace(MacroDocument(value, literal: true))
             case .transform(let transform, let innerRange):
                 let replacement = document.slice(innerRange).transformed(transform, locale: environment.locale)
+                return .replace(replacement, mapsInteriorCursors: true)
+            case .transformChain(let transforms, let innerRange):
+                let replacement = document.slice(innerRange).transformed(transforms, locale: environment.locale)
                 return .replace(replacement, mapsInteriorCursors: true)
             case .shell(let command):
                 return evaluateScript(kind: .shell, command: command)

@@ -56,7 +56,7 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
                 privacyRoute: .onDeviceOnly
             ),
             privacyRoute: .onDeviceOnly,
-            targetLease: TargetLease(bundleIdentifier: "com.example.editor", processIdentifier: 1234)
+            targetLease: TargetLease(bundleIdentifier: "com.example.editor", processIdentifier: 1_234)
         )
         let raw = RawTranscript(
             text: text,
@@ -312,6 +312,138 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
             hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.speakingTextViewForTesting },
             "Speaking NSTextView must stay excluded from KeyViewLoopCoordinator"
         )
+    }
+
+    func testErrorStateClearsCanonicalTranscriptAfterSpeakingAndSuccess() throws {
+        _ = NSApplication.shared
+        var copiedTexts: [String] = []
+        let hud = VoiceHUDPanel(clipboardWriter: { text in
+            copiedTexts.append(text)
+            return true
+        })
+        defer { hud.hide() }
+
+        hud.updateState(.speaking(
+            text: "Earlier spoken passage",
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 7, totalUTF16Length: 22),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertTrue(hud.copyButtonForTesting.isEnabled)
+        XCTAssertTrue(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.copyButtonForTesting }
+        )
+
+        // Direct speech failure enters .error without hiding the HUD.
+        hud.updateState(.error(message: "Audio route unavailable"))
+        XCTAssertFalse(hud.copyButtonForTesting.isEnabled)
+        XCTAssertFalse(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.copyButtonForTesting }
+        )
+        XCTAssertNil(hud.copyButtonForTesting.nextKeyView)
+
+        hud.copyButtonForTesting.performClick(nil)
+        let copyAction = try XCTUnwrap(hud.copyButtonForTesting.action)
+        XCTAssertTrue(
+            NSApplication.shared.sendAction(
+                copyAction,
+                to: hud.copyButtonForTesting.target,
+                from: hud.copyButtonForTesting
+            )
+        )
+        XCTAssertTrue(copiedTexts.isEmpty, "Entering .error after .speaking must not allow copying stale text")
+
+        // Transitioning directly from .success into .error without hide() must also clear canonicalTranscript.
+        hud.updateState(.success(text: "Inserted dictation text"))
+        XCTAssertTrue(hud.copyButtonForTesting.isEnabled)
+
+        hud.updateState(.error(message: "Speech synthesis failed"))
+        XCTAssertFalse(hud.copyButtonForTesting.isEnabled)
+        XCTAssertFalse(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.copyButtonForTesting }
+        )
+        XCTAssertNil(hud.copyButtonForTesting.nextKeyView)
+
+        hud.copyButtonForTesting.performClick(nil)
+        XCTAssertTrue(
+            NSApplication.shared.sendAction(
+                copyAction,
+                to: hud.copyButtonForTesting.target,
+                from: hud.copyButtonForTesting
+            )
+        )
+        XCTAssertTrue(copiedTexts.isEmpty, "Entering .error after .success must not allow copying stale text")
+
+        // A later .speaking state re-enables Copy with the new text.
+        hud.updateState(.speaking(
+            text: "Fresh spoken passage",
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: 20),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertTrue(hud.copyButtonForTesting.isEnabled)
+        XCTAssertTrue(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.copyButtonForTesting }
+        )
+        hud.copyButtonForTesting.performClick(nil)
+        XCTAssertEqual(copiedTexts, ["Fresh spoken passage"])
+    }
+
+    func testRecoverableErrorClearsCanonicalTranscriptWhileKeepingRecoverButtonFocused() throws {
+        _ = NSApplication.shared
+        var copiedTexts: [String] = []
+        let hud = VoiceHUDPanel(clipboardWriter: { text in
+            copiedTexts.append(text)
+            return true
+        })
+        defer { hud.hide() }
+
+        hud.updateState(.streaming(
+            transcript: "Partial live transcript",
+            modelName: "Apple Speech",
+            mode: .handsFree
+        ))
+        XCTAssertTrue(hud.copyButtonForTesting.isEnabled)
+        XCTAssertTrue(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.copyButtonForTesting }
+        )
+
+        hud.updateState(.error(
+            message: "Target changed",
+            action: .recoverTranscript(sessionID: VoiceSessionID(), characterCount: 23, recordedAt: Date())
+        ))
+        XCTAssertFalse(hud.copyButtonForTesting.isEnabled)
+        XCTAssertFalse(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.copyButtonForTesting }
+        )
+        XCTAssertNil(hud.copyButtonForTesting.nextKeyView)
+        XCTAssertFalse(hud.recoverButtonForTesting.isHidden)
+        XCTAssertTrue(hud.keyViewLoopCoordinatorForTesting.activeViews.first === hud.recoverButtonForTesting)
+        XCTAssertTrue(hud.initialFirstResponder === hud.recoverButtonForTesting)
+
+        hud.copyButtonForTesting.performClick(nil)
+        let copyAction = try XCTUnwrap(hud.copyButtonForTesting.action)
+        XCTAssertTrue(
+            NSApplication.shared.sendAction(
+                copyAction,
+                to: hud.copyButtonForTesting.target,
+                from: hud.copyButtonForTesting
+            )
+        )
+        XCTAssertTrue(copiedTexts.isEmpty, "Entering recoverable .error after .streaming must not allow copying stale text")
+
+        // A later .streaming state re-enables Copy with the new transcript.
+        hud.updateState(.streaming(
+            transcript: "New live transcript",
+            modelName: "Apple Speech",
+            mode: .handsFree
+        ))
+        XCTAssertTrue(hud.copyButtonForTesting.isEnabled)
+        XCTAssertTrue(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.copyButtonForTesting }
+        )
+        hud.copyButtonForTesting.performClick(nil)
+        XCTAssertEqual(copiedTexts, ["New live transcript"])
     }
 
     func testSpeakingEscHintReflectsEventTapAvailabilityAndKeyFocus() {
@@ -847,6 +979,127 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
             hud.hasScheduledAutoDismissForTesting,
             "A terminal state after a programmatically closed popover must schedule auto-dismiss"
         )
+    }
+
+    // MARK: - Visualizer animation gating
+
+    func testVoiceHUDGatesVisualizerAnimationsByPlaybackAndTerminalState() {
+        _ = NSApplication.shared
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: false))
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        func assertVisualizersEnabled(_ expected: Bool, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(hud.shouldAnimateVisualizersForTesting, expected, file: file, line: line)
+            XCTAssertEqual(hud.isBlobAnimationEnabledForTesting, expected, file: file, line: line)
+            XCTAssertEqual(hud.isWaveAnimationEnabledForTesting, expected, file: file, line: line)
+            XCTAssertEqual(hud.hasActiveBlobDisplayLinkForTesting, expected, file: file, line: line)
+            XCTAssertEqual(hud.hasActiveWaveDisplayLinkForTesting, expected, file: file, line: line)
+        }
+
+        // Initial state before presentation is disabled.
+        assertVisualizersEnabled(false)
+
+        // Active capture and transcription states enable both visualizers.
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        assertVisualizersEnabled(true)
+
+        hud.updateState(.streaming(transcript: "Hello", modelName: "Apple Speech", mode: .handsFree))
+        assertVisualizersEnabled(true)
+
+        hud.updateState(.transcribing(modelName: "Apple Speech"))
+        assertVisualizersEnabled(true)
+
+        // Unpaused speech enables both visualizers.
+        let progress = SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: 11)
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: progress,
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        assertVisualizersEnabled(true)
+
+        // Paused speech stops both display links and stays still across theme updates.
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: progress,
+            isPaused: true,
+            voiceName: "Samantha"
+        ))
+        assertVisualizersEnabled(false)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(increaseContrast: true, reduceMotion: false))
+        assertVisualizersEnabled(false)
+
+        // Resuming speech re-enables both visualizers.
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: progress,
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        assertVisualizersEnabled(true)
+
+        // Terminal states disable both visualizers.
+        hud.updateState(.success(text: "Done"))
+        assertVisualizersEnabled(false)
+
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        assertVisualizersEnabled(true)
+
+        hud.updateState(.error(message: "Delivery failed"))
+        assertVisualizersEnabled(false)
+
+        // Pinning a static terminal HUD preserves the disabled state.
+        hud.pinButtonForTesting.performClick(nil)
+        assertVisualizersEnabled(false)
+
+        // Unpinning, hiding, and re-pinning a hidden HUD must not restart display links.
+        hud.pinButtonForTesting.performClick(nil)
+        hud.hide()
+        assertVisualizersEnabled(false)
+        XCTAssertFalse(hud.isVisible)
+
+        hud.pinButtonForTesting.performClick(nil)
+        assertVisualizersEnabled(false)
+    }
+
+    func testVoiceHUDReduceMotionSuppressesDisplayLinksEvenInActiveStates() {
+        _ = NSApplication.shared
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: true))
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        XCTAssertTrue(hud.shouldAnimateVisualizersForTesting)
+        XCTAssertTrue(hud.isBlobAnimationEnabledForTesting)
+        XCTAssertTrue(hud.isWaveAnimationEnabledForTesting)
+        XCTAssertFalse(hud.hasActiveBlobDisplayLinkForTesting)
+        XCTAssertFalse(hud.hasActiveWaveDisplayLinkForTesting)
+
+        let progress = SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: 11)
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: progress,
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertTrue(hud.shouldAnimateVisualizersForTesting)
+        XCTAssertFalse(hud.hasActiveBlobDisplayLinkForTesting)
+        XCTAssertFalse(hud.hasActiveWaveDisplayLinkForTesting)
+
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: progress,
+            isPaused: true,
+            voiceName: "Samantha"
+        ))
+        XCTAssertFalse(hud.shouldAnimateVisualizersForTesting)
+        XCTAssertFalse(hud.isBlobAnimationEnabledForTesting)
+        XCTAssertFalse(hud.isWaveAnimationEnabledForTesting)
+        XCTAssertFalse(hud.hasActiveBlobDisplayLinkForTesting)
+        XCTAssertFalse(hud.hasActiveWaveDisplayLinkForTesting)
     }
 
     // MARK: - Requirement 7: Recovery popover & recovered window key loops and announcements

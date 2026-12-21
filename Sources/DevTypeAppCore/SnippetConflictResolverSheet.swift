@@ -87,6 +87,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     private struct InlineRenameSelection: Equatable {
         let rowIndex: Int
         let target: SnippetStore.TriggerConflictTarget
+        let slot: SnippetStore.TriggerSlot
     }
 
     private var snapshot = ConflictResolverSnapshot(groups: [], detectionEnabled: true)
@@ -347,7 +348,9 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             return metrics.emptyRowHeight
         }
         let isExpanded = activeInlineRename?.rowIndex == row
-            && self.snapshot.rows[row].items.contains(where: { $0.target == activeInlineRename?.target })
+            && self.snapshot.rows[row].items.contains(where: {
+                $0.target == activeInlineRename?.target && $0.triggerSlot == activeInlineRename?.slot
+            })
         return metrics.rowHeight(
             snippetCount: self.snapshot.rows[row].affectedSnippetCount,
             hasExpandedInlineRename: isExpanded
@@ -364,17 +367,25 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         row: Int
     ) -> NSView? {
         guard snapshot.rows.indices.contains(row) else { return makeEmptyState() }
-        let expandedTarget = activeInlineRename?.rowIndex == row ? activeInlineRename?.target : nil
+        let expandedRename: (target: SnippetStore.TriggerConflictTarget, slot: SnippetStore.TriggerSlot)? =
+            activeInlineRename?.rowIndex == row
+            ? activeInlineRename.map { (target: $0.target, slot: $0.slot) }
+            : nil
         return ConflictRowView(
             row: snapshot.rows[row],
             allGroups: snapshot.groups,
             detectionEnabled: snapshot.detectionEnabled,
-            expandedRenameTarget: expandedTarget,
+            expandedRename: expandedRename,
             announcementCoordinator: announcementCoordinator,
             isBusy: isResolving,
-            onBeginRename: { [weak self] target in self?.toggleInlineRename(row: row, target: target) },
-            onCommitRename: { [weak self] target, newTrigger in
-                self?.resolve(target: target, action: .renameTrigger(newTrigger))
+            onBeginRename: { [weak self] target, slot in
+                self?.toggleInlineRename(row: row, target: target, slot: slot)
+            },
+            onCommitRename: { [weak self] target, slot, newTrigger in
+                self?.resolve(target: target, action: .rename(slot: slot, to: newTrigger))
+            },
+            onRemoveAlias: { [weak self] target, rawAlias in
+                self?.resolve(target: target, action: .removeAlias(rawAlias))
             },
             onCancelRename: { [weak self] in self?.cancelInlineRename() },
             onValidationStateChange: { [weak self] in self?.rebuildKeyViewLoop() },
@@ -441,9 +452,13 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         return empty
     }
 
-    private func toggleInlineRename(row: Int, target: SnippetStore.TriggerConflictTarget) {
+    private func toggleInlineRename(
+        row: Int,
+        target: SnippetStore.TriggerConflictTarget,
+        slot: SnippetStore.TriggerSlot
+    ) {
         guard !isResolving else { return }
-        let selection = InlineRenameSelection(rowIndex: row, target: target)
+        let selection = InlineRenameSelection(rowIndex: row, target: target, slot: slot)
         let previousRow = activeInlineRename?.rowIndex
         let isCollapsing = activeInlineRename == selection
         activeInlineRename = isCollapsing ? nil : selection
@@ -455,7 +470,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         tableView.reloadData(forRowIndexes: affected, columnIndexes: IndexSet(integer: 0))
         tableView.layoutSubtreeIfNeeded()
         if isCollapsing {
-            restoreRowFocus(row: row, target: target)
+            restoreRowFocus(row: row, target: target, slot: slot)
         }
         rebuildKeyViewLoop()
     }
@@ -475,16 +490,20 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         tableView.noteHeightOfRows(withIndexesChanged: affected)
         tableView.reloadData(forRowIndexes: affected, columnIndexes: IndexSet(integer: 0))
         tableView.layoutSubtreeIfNeeded()
-        restoreRowFocus(row: active.rowIndex, target: active.target)
+        restoreRowFocus(row: active.rowIndex, target: active.target, slot: active.slot)
         rebuildKeyViewLoop()
     }
 
-    private func restoreRowFocus(row: Int, target: SnippetStore.TriggerConflictTarget) {
+    private func restoreRowFocus(
+        row: Int,
+        target: SnippetStore.TriggerConflictTarget,
+        slot: SnippetStore.TriggerSlot
+    ) {
         guard let window = view.window else { return }
         if snapshot.rows.indices.contains(row) {
             tableView.layoutSubtreeIfNeeded()
             if let rowView = tableView.view(atColumn: 0, row: row, makeIfNecessary: true) as? ConflictRowView,
-               let renameButton = rowView.renameButton(for: target),
+               let renameButton = rowView.renameButton(for: target, slot: slot),
                window.makeFirstResponder(renameButton) {
                 return
             }
@@ -618,6 +637,8 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             return loc.s("library.save.blockedRemote")
         case .failed(let reason):
             return loc.s("library.save.failed", reason)
+        case .libraryTooLarge(let byteCount, let limit):
+            return SnippetStore.SaveOutcome.libraryTooLargeMessage(byteCount: byteCount, limit: limit, loc: loc)
         }
     }
 
@@ -647,11 +668,12 @@ private final class ConflictRowView: NSView, ThemeReactive {
     private let row: ConflictResolverSnapshot.Row
     private let allGroups: [SnippetGroup]
     private let detectionEnabled: Bool
-    private let expandedRenameTarget: SnippetStore.TriggerConflictTarget?
+    private let expandedRename: (target: SnippetStore.TriggerConflictTarget, slot: SnippetStore.TriggerSlot)?
     private let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let isBusy: Bool
-    private let onBeginRename: (SnippetStore.TriggerConflictTarget) -> Void
-    private let onCommitRename: (SnippetStore.TriggerConflictTarget, String) -> Void
+    private let onBeginRename: (SnippetStore.TriggerConflictTarget, SnippetStore.TriggerSlot) -> Void
+    private let onCommitRename: (SnippetStore.TriggerConflictTarget, SnippetStore.TriggerSlot, String) -> Void
+    private let onRemoveAlias: (SnippetStore.TriggerConflictTarget, String) -> Void
     private let onCancelRename: () -> Void
     private let onValidationStateChange: () -> Void
     private let onEdit: (ConflictResolverSnapshot.Item) -> Void
@@ -659,7 +681,7 @@ private final class ConflictRowView: NSView, ThemeReactive {
     private let onDelete: (ConflictResolverSnapshot.Item) -> Void
     private let loc = LocalizationManager.shared
     private var actionTargets: [ConflictSnippetActionTarget] = []
-    private var renameButtons: [(target: SnippetStore.TriggerConflictTarget, button: NSButton)] = []
+    private var renameButtons: [(target: SnippetStore.TriggerConflictTarget, slot: SnippetStore.TriggerSlot, button: NSButton)] = []
     private var itemControlGroups: [(buttons: [NSButton], inlineEditor: InlineTriggerRenameView?)] = []
     private var winnerBadgeHeightConstraint: NSLayoutConstraint?
     private var snippetsStackRef: NSStackView?
@@ -685,19 +707,23 @@ private final class ConflictRowView: NSView, ThemeReactive {
         }
     }
 
-    func renameButton(for target: SnippetStore.TriggerConflictTarget) -> NSButton? {
-        renameButtons.first { $0.target == target }?.button
+    func renameButton(
+        for target: SnippetStore.TriggerConflictTarget,
+        slot: SnippetStore.TriggerSlot
+    ) -> NSButton? {
+        renameButtons.first { $0.target == target && $0.slot == slot }?.button
     }
 
     init(
         row: ConflictResolverSnapshot.Row,
         allGroups: [SnippetGroup],
         detectionEnabled: Bool,
-        expandedRenameTarget: SnippetStore.TriggerConflictTarget?,
+        expandedRename: (target: SnippetStore.TriggerConflictTarget, slot: SnippetStore.TriggerSlot)?,
         announcementCoordinator: VoiceOverAnnouncementCoordinator,
         isBusy: Bool,
-        onBeginRename: @escaping (SnippetStore.TriggerConflictTarget) -> Void,
-        onCommitRename: @escaping (SnippetStore.TriggerConflictTarget, String) -> Void,
+        onBeginRename: @escaping (SnippetStore.TriggerConflictTarget, SnippetStore.TriggerSlot) -> Void,
+        onCommitRename: @escaping (SnippetStore.TriggerConflictTarget, SnippetStore.TriggerSlot, String) -> Void,
+        onRemoveAlias: @escaping (SnippetStore.TriggerConflictTarget, String) -> Void,
         onCancelRename: @escaping () -> Void,
         onValidationStateChange: @escaping () -> Void,
         onEdit: @escaping (ConflictResolverSnapshot.Item) -> Void,
@@ -707,11 +733,12 @@ private final class ConflictRowView: NSView, ThemeReactive {
         self.row = row
         self.allGroups = allGroups
         self.detectionEnabled = detectionEnabled
-        self.expandedRenameTarget = expandedRenameTarget
+        self.expandedRename = expandedRename
         self.announcementCoordinator = announcementCoordinator
         self.isBusy = isBusy
         self.onBeginRename = onBeginRename
         self.onCommitRename = onCommitRename
+        self.onRemoveAlias = onRemoveAlias
         self.onCancelRename = onCancelRename
         self.onValidationStateChange = onValidationStateChange
         self.onEdit = onEdit
@@ -768,7 +795,8 @@ private final class ConflictRowView: NSView, ThemeReactive {
         snippetsStack.translatesAutoresizingMaskIntoConstraints = false
         snippetsStackRef = snippetsStack
         for item in row.items {
-            let isRenaming = expandedRenameTarget == item.target
+            let isRenaming = expandedRename?.target == item.target
+                && expandedRename?.slot == item.triggerSlot
             let summary = makeSnippetSummary(item, isRenaming: isRenaming, metrics: metrics)
             let itemHeight = summary.heightAnchor.constraint(
                 equalToConstant: metrics.snippetItemHeight(isRenaming: isRenaming)
@@ -847,6 +875,25 @@ private final class ConflictRowView: NSView, ThemeReactive {
             statusBadgeTint = DevTypeTheme.statusOrange
         }
 
+        let containerAccessibilityLabel: String
+        let renameButtonTitle: String
+        let renameAccessibilityLabel: String
+        var titleRowViews: [NSView] = []
+        switch item.triggerSlot {
+        case .primary:
+            containerAccessibilityLabel = loc.s(
+                "conflict.resolver.ax.item", title, statusBadgeText, trigger, item.groupName
+            )
+            renameButtonTitle = loc.s("conflict.action.rename")
+            renameAccessibilityLabel = loc.s("conflict.resolver.ax.rename", title)
+        case .alias:
+            containerAccessibilityLabel = loc.s(
+                "conflict.resolver.ax.item.alias", title, statusBadgeText, trigger, item.groupName
+            )
+            renameButtonTitle = loc.s("conflict.action.renameAlias")
+            renameAccessibilityLabel = loc.s("conflict.resolver.ax.renameAlias", title)
+        }
+
         let container = ThemedSurfaceView(
             background: { DevTypeTheme.subtleControlFill },
             border: {
@@ -860,7 +907,7 @@ private final class ConflictRowView: NSView, ThemeReactive {
         container.translatesAutoresizingMaskIntoConstraints = false
         container.dtApplyAccessibility(
             role: .group,
-            label: loc.s("conflict.resolver.ax.item", title, statusBadgeText, trigger, item.groupName),
+            label: containerAccessibilityLabel,
             value: isWinner ? loc.s("conflict.resolver.ax.winner") : nil
         )
 
@@ -885,7 +932,23 @@ private final class ConflictRowView: NSView, ThemeReactive {
         )
         statusBadge.translatesAutoresizingMaskIntoConstraints = false
 
-        let titleRow = NSStackView(views: [titleLabel, statusBadge])
+        titleRowViews = [titleLabel, statusBadge]
+        switch item.triggerSlot {
+        case .primary:
+            break
+        case .alias:
+            let aliasBadge = PillBadgeView(
+                text: loc.s("conflict.resolver.badge.alias"),
+                tint: DevTypeTheme.accent,
+                showsDot: false,
+                style: .micro,
+                weight: .semibold
+            )
+            aliasBadge.translatesAutoresizingMaskIntoConstraints = false
+            titleRowViews.append(aliasBadge)
+        }
+
+        let titleRow = NSStackView(views: titleRowViews)
         titleRow.orientation = .horizontal
         titleRow.alignment = .centerY
         titleRow.spacing = 6
@@ -926,17 +989,19 @@ private final class ConflictRowView: NSView, ThemeReactive {
         infoStack.dtSetAccessibilityElement(false)
         infoStack.dtHideSubviewsFromAccessibility()
 
-        let renameTarget = ConflictSnippetActionTarget(target: item.target, handler: onBeginRename)
+        let renameTarget = ConflictSnippetActionTarget(target: item.target) { [onBeginRename, slot = item.triggerSlot] target in
+            onBeginRename(target, slot)
+        }
         actionTargets.append(renameTarget)
         let renameButton = CapsuleButton(
-            title: loc.s("conflict.action.rename"),
+            title: renameButtonTitle,
             style: .secondary,
             target: renameTarget,
             action: #selector(ConflictSnippetActionTarget.invoke(_:))
         )
         renameButton.controlSize = .small
-        renameButton.setAccessibilityLabel(loc.s("conflict.resolver.ax.rename", title))
-        renameButtons.append((target: item.target, button: renameButton))
+        renameButton.setAccessibilityLabel(renameAccessibilityLabel)
+        renameButtons.append((target: item.target, slot: item.triggerSlot, button: renameButton))
 
         let editTarget = ConflictSnippetActionTarget(target: item.target) { [onEdit, item] _ in
             onEdit(item)
@@ -1024,8 +1089,11 @@ private final class ConflictRowView: NSView, ThemeReactive {
                 isBusy: isBusy,
                 loc: loc,
                 announcementCoordinator: announcementCoordinator,
-                onSave: { [onCommitRename, target = item.target] newTrigger in
-                    onCommitRename(target, newTrigger)
+                onSave: { [onCommitRename, target = item.target, slot = item.triggerSlot] newTrigger in
+                    onCommitRename(target, slot, newTrigger)
+                },
+                onRemoveAlias: { [onRemoveAlias, target = item.target] rawAlias in
+                    onRemoveAlias(target, rawAlias)
                 },
                 onCancel: onCancelRename,
                 onValidationStateChange: onValidationStateChange
@@ -1061,6 +1129,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
     private let loc: LocalizationManager
     private let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let onSave: (String) -> Void
+    private let onRemoveAlias: (String) -> Void
     private let onCancel: () -> Void
     private let onValidationStateChange: () -> Void
     private let triggerField = GlassTextField(
@@ -1070,6 +1139,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         minimumHeight: 26
     )
     private let saveButton: CapsuleButton
+    private let removeAliasButton: CapsuleButton?
     private let cancelButton: CapsuleButton
     private let statusLabel = DevTypeTheme.makeLabel(
         "",
@@ -1087,12 +1157,18 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
     private var lastValidationIsValid = false
 
     var focusableControls: [NSView] {
-        [triggerField, saveButton, cancelButton]
+        var controls: [NSView] = [triggerField, saveButton]
+        if let removeAliasButton {
+            controls.append(removeAliasButton)
+        }
+        controls.append(cancelButton)
+        return controls
     }
 
     func setControlsEnabled(_ enabled: Bool) {
         isBusy = !enabled
         triggerField.isEnabled = enabled
+        removeAliasButton?.isEnabled = enabled
         cancelButton.isEnabled = enabled
         saveButton.isEnabled = enabled && lastValidationIsValid
     }
@@ -1106,6 +1182,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         loc: LocalizationManager,
         announcementCoordinator: VoiceOverAnnouncementCoordinator,
         onSave: @escaping (String) -> Void,
+        onRemoveAlias: @escaping (String) -> Void,
         onCancel: @escaping () -> Void,
         onValidationStateChange: @escaping () -> Void
     ) {
@@ -1116,32 +1193,59 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         self.loc = loc
         self.announcementCoordinator = announcementCoordinator
         self.onSave = onSave
+        self.onRemoveAlias = onRemoveAlias
         self.onCancel = onCancel
         self.onValidationStateChange = onValidationStateChange
         self.saveButton = CapsuleButton(title: loc.s("conflict.action.save"), style: .primary)
+        switch item.triggerSlot {
+        case .primary:
+            self.removeAliasButton = nil
+        case .alias:
+            self.removeAliasButton = CapsuleButton(title: loc.s("conflict.action.removeAlias"), style: .destructive)
+        }
         self.cancelButton = CapsuleButton(title: loc.s("common.cancel"), style: .secondary)
         super.init(frame: .zero)
 
-        triggerField.stringValue = item.snippet.triggerKeyword
+        switch item.triggerSlot {
+        case .primary:
+            triggerField.stringValue = item.snippet.triggerKeyword
+            triggerField.setAccessibilityLabel(loc.s("conflict.resolver.ax.renameField", title))
+            saveButton.setAccessibilityLabel(loc.s("conflict.resolver.ax.saveRename", title))
+            cancelButton.setAccessibilityLabel(loc.s("conflict.resolver.ax.cancelRename", title))
+        case .alias(let raw):
+            triggerField.stringValue = raw
+            triggerField.setAccessibilityLabel(loc.s("conflict.resolver.ax.renameAliasField", title))
+            saveButton.setAccessibilityLabel(loc.s("conflict.resolver.ax.saveRenameAlias", title))
+            cancelButton.setAccessibilityLabel(loc.s("conflict.resolver.ax.cancelRenameAlias", title))
+        }
         triggerField.placeholderString = loc.s("editor.trigger.placeholder")
         triggerField.delegate = self
-        triggerField.setAccessibilityLabel(loc.s("conflict.resolver.ax.renameField", title))
 
         saveButton.controlSize = .small
         saveButton.target = self
         saveButton.action = #selector(saveTapped)
-        saveButton.setAccessibilityLabel(loc.s("conflict.resolver.ax.saveRename", title))
+
+        if let removeAliasButton {
+            removeAliasButton.controlSize = .small
+            removeAliasButton.target = self
+            removeAliasButton.action = #selector(removeAliasTapped)
+            removeAliasButton.setAccessibilityLabel(loc.s("conflict.resolver.ax.removeAlias", title))
+        }
 
         cancelButton.controlSize = .small
         cancelButton.target = self
         cancelButton.action = #selector(cancelTapped)
-        cancelButton.setAccessibilityLabel(loc.s("conflict.resolver.ax.cancelRename", title))
 
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.maximumNumberOfLines = 2
         statusLabel.lineBreakMode = .byTruncatingTail
 
-        let inputRow = NSStackView(views: [triggerField, saveButton, cancelButton])
+        var inputViews: [NSView] = [triggerField, saveButton]
+        if let removeAliasButton {
+            inputViews.append(removeAliasButton)
+        }
+        inputViews.append(cancelButton)
+        let inputRow = NSStackView(views: inputViews)
         inputRow.orientation = .horizontal
         inputRow.alignment = .centerY
         inputRow.spacing = 6
@@ -1205,6 +1309,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         let previousSaveEnabled = saveButton.isEnabled
         let validation = ConflictInlineRenameValidator.validate(
             rawTrigger: triggerField.stringValue,
+            slot: item.triggerSlot,
             for: item.snippet,
             in: allGroups,
             detectionEnabled: detectionEnabled
@@ -1269,6 +1374,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         guard !isBusy else { return }
         let validation = ConflictInlineRenameValidator.validate(
             rawTrigger: triggerField.stringValue,
+            slot: item.triggerSlot,
             for: item.snippet,
             in: allGroups,
             detectionEnabled: detectionEnabled
@@ -1279,6 +1385,16 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
             return
         }
         onSave(trimmed)
+    }
+
+    @objc private func removeAliasTapped() {
+        guard !isBusy else { return }
+        switch item.triggerSlot {
+        case .primary:
+            return
+        case .alias(let raw):
+            onRemoveAlias(raw)
+        }
     }
 
     @objc private func cancelTapped() {

@@ -292,7 +292,7 @@ public enum CrashBundleExporter {
                 diagnosticReportsDirectory: diagnosticReportsDirectory,
                 redact: !options.includeIdentity
             )
-                .flatMap { prepareIPSAttachment(from: $0, includeIdentity: options.includeIdentity) }
+            .flatMap { prepareIPSAttachment(from: $0, includeIdentity: options.includeIdentity) }
             : nil
 
         let manifest = BundleManifest(

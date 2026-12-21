@@ -1,27 +1,20 @@
 import AppKit
 import ExpanderEngine
 
-private final class PanelCloseWatcher: NSObject, NSWindowDelegate {
-    private let onClose: () -> Void
-    init(onClose: @escaping () -> Void) { self.onClose = onClose }
-    func windowWillClose(_ notification: Notification) { onClose() }
-}
-
 /// Floating glass panel that collects fill-in values before an expansion completes.
 enum FillInPanel {
     static let singlePaneWidth: CGFloat = 460
     static let splitPaneWidth: CGFloat = 740
 
-    private static var closeWatcher: PanelCloseWatcher?
     /// Single-instance state. Two stacked forms would each hold a matching
     /// suspension and silently disable expansion app-wide until both were dealt
     /// with — and pixel-identical centered forms make the stack invisible.
-    private static var activePanel: NSPanel?
+    private static var activePanel: FormKeyablePanel?
+    private static var activeSessionID: UUID?
     private static var activeFinish: (([Int: String]?) -> Void)?
     private static var activeController: FillInFormController?
     private static var activeDraftKey: FillInDraftStore.Key?
     private static var activeDraftStore: FillInDraftStore?
-    private static let dismissWatchers = PanelDismissWatchers()
 
     @discardableResult
     static func present(
@@ -30,6 +23,8 @@ enum FillInPanel {
         loc: LocalizationManager = .shared,
         draftStore: FillInDraftStore = .shared,
         aboveWindow: NSWindow? = nil,
+        sourceApp: NSRunningApplication? = nil,
+        armedFocusPID: pid_t? = nil,
         preview: (([Int: String]) -> FillInPreview)? = nil,
         completion: @escaping ([Int: String]?) -> Void
     ) -> NSPanel {
@@ -37,7 +32,6 @@ enum FillInPanel {
         // finishing with nil releases its suspension and re-injects the old trigger.
         activeFinish?(nil)
 
-        let suspension = EventTapEngine.shared.suspendMatching(reason: "FillInPanel")
         let draftKey = FillInDraftStore.Key(title: title, fields: fields)
         let restoredDraft = draftStore.restore(for: draftKey)
 
@@ -45,48 +39,34 @@ enum FillInPanel {
         let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? loc.s("fillin.title")
             : title
-        let panel = FormKeyablePanel(
+        let panel = InteractiveOverlayCoordinator.shared.makePanel(
             contentRect: NSRect(x: 0, y: 0, width: initialWidth, height: 240),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
+            keyboardPolicy: .form,
+            title: resolvedTitle,
+            aboveWindow: aboveWindow
         )
-        panel.keyboardPolicy = .form
-        DevTypeTheme.styleFloatingPanel(panel)
-        panel.configureTitle(resolvedTitle)
-        panel.becomesKeyOnlyIfNeeded = false
         panel.autorecalculatesKeyViewLoop = false
-        if let aboveWindow {
-            panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
-            panel.worksWhenModal = true
-        }
 
         var finished = false
+        var sessionID: UUID?
         let finish: ([Int: String]?) -> Void = { values in
             guard !finished else { return }
             finished = true
-            // Clear the retained watcher slot first: `panel.close()` below fires
-            // `windowWillClose` synchronously, re-entering through the watcher, and
-            // leaving the slot set would pin the last form's whole view hierarchy
-            // until the next presentation. Every close path funnels through here —
-            // submit, cancel, outside-dismissal, replacement, and the watcher itself.
-            closeWatcher = nil
+            let closingSessionID = sessionID
             if activePanel === panel {
                 activePanel = nil
+                activeSessionID = nil
                 activeFinish = nil
                 activeController = nil
                 activeDraftKey = nil
                 activeDraftStore = nil
             }
-            suspension.release()
-            removeDismissWatchers()
-            panel.close()
+            InteractiveOverlayCoordinator.shared.dismiss(
+                sessionID: closingSessionID,
+                kind: .fillIn
+            )
             completion(values)
         }
-
-        let watcher = PanelCloseWatcher { finish(nil) }
-        closeWatcher = watcher
-        panel.delegate = watcher
 
         let controller = FillInFormController(
             title: resolvedTitle,
@@ -117,19 +97,41 @@ enum FillInPanel {
         panel.cancelHandler = { [weak controller] in
             controller?.cancelFromKeyboard()
         }
-        controller.rebuildKeyViewLoop(in: panel)
         panel.center()
-
-        NSApp.activate(ignoringOtherApps: true)
-        WindowOrdering.makeKeyAndOrderFront(panel, context: "FillIn")
-        controller.focusFirstField()
 
         activePanel = panel
         activeFinish = finish
         activeController = controller
         activeDraftKey = draftKey
         activeDraftStore = draftStore
-        installDismissWatchers(for: panel)
+
+        let session = InteractiveOverlayCoordinator.shared.present(
+            kind: .fillIn,
+            panel: panel,
+            aboveWindow: aboveWindow,
+            sourceApp: sourceApp,
+            armedFocusPID: armedFocusPID,
+            accessibleController: controller,
+            afterOrder: {
+                controller.focusFirstField()
+            },
+            shouldIgnoreOutsideDismiss: {
+                activeController?.isPinned == true
+            },
+            onOutsideDismiss: {
+                dismissFromOutsideInteraction()
+            },
+            onSuperseded: {
+                finish(nil)
+            },
+            onWindowClosed: {
+                finish(nil)
+            }
+        )
+        sessionID = session.id
+        if activePanel === panel {
+            activeSessionID = session.id
+        }
         return panel
     }
 
@@ -140,18 +142,6 @@ enum FillInPanel {
     /// any outside interaction caches dirty values as an in-memory draft and finishes
     /// the form so matching resumes immediately. When pinned, outside interactions
     /// are ignored so the user can copy values from other apps.
-    private static func installDismissWatchers(for panel: NSPanel) {
-        dismissWatchers.install(
-            for: panel,
-            isStillCurrent: { activePanel === panel },
-            dismiss: dismissFromOutsideInteraction
-        )
-    }
-
-    private static func removeDismissWatchers() {
-        dismissWatchers.removeAll()
-    }
-
     static func dismissFromOutsideInteraction() {
         guard activePanel != nil else { return }
         if activeController?.isPinned == true { return }
@@ -168,6 +158,7 @@ enum FillInPanel {
 
         let finish = activeFinish
         activePanel = nil
+        activeSessionID = nil
         activeFinish = nil
         activeController = nil
         activeDraftKey = nil

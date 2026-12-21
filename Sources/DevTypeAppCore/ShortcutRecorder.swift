@@ -1,6 +1,5 @@
 import AppKit
 import Carbon
-import Carbon.HIToolbox
 import ExpanderEngine
 
 // MARK: - §4.2 — a real shortcut model + recorder control
@@ -52,6 +51,12 @@ struct DevTypeShortcut: Equatable, Codable {
     static let speakSelectionDefault = DevTypeShortcut(
         keyCode: UInt32(kVK_ANSI_S),
         carbonModifiers: UInt32(cmdKey | optionKey)
+    )
+
+    /// Default Cancel Active Task: ⌃⌥⌘X (three-modifier chord that avoids built-in and editor clashes).
+    static let cancelActiveTaskDefault = DevTypeShortcut(
+        keyCode: UInt32(kVK_ANSI_X),
+        carbonModifiers: UInt32(controlKey | optionKey | cmdKey)
     )
 
     /// A Carbon shortcut with no modifier would swallow a plain key system-wide.
@@ -179,6 +184,7 @@ enum BuiltInHotkey: CaseIterable {
     case newSnippetFromClipboard
     case editLastExpandedSnippet
     case cancelActiveTask
+    case focusActivityHUD
 
     var logName: String {
         switch self {
@@ -193,6 +199,7 @@ enum BuiltInHotkey: CaseIterable {
         case .newSnippetFromClipboard: return "New snippet from clipboard"
         case .editLastExpandedSnippet: return "Edit last expanded snippet"
         case .cancelActiveTask: return "Cancel active task"
+        case .focusActivityHUD: return "Focus Activity HUD"
         }
     }
 
@@ -209,6 +216,7 @@ enum BuiltInHotkey: CaseIterable {
         case .newSnippetFromClipboard: return HotkeyPreferences.newSnippetFromClipboardKey
         case .editLastExpandedSnippet: return HotkeyPreferences.editLastExpandedSnippetKey
         case .cancelActiveTask: return HotkeyPreferences.cancelActiveTaskKey
+        case .focusActivityHUD: return HotkeyPreferences.focusActivityHUDKey
         }
     }
 
@@ -224,7 +232,8 @@ enum BuiltInHotkey: CaseIterable {
         case .newSnippetFromSelection: return nil
         case .newSnippetFromClipboard: return nil
         case .editLastExpandedSnippet: return nil
-        case .cancelActiveTask: return nil
+        case .cancelActiveTask: return .cancelActiveTaskDefault
+        case .focusActivityHUD: return nil
         }
     }
 }
@@ -245,6 +254,7 @@ enum HotkeyPreferences {
     static let newSnippetFromClipboardKey = "devtype.hotkey.newSnippetFromClipboard"
     static let editLastExpandedSnippetKey = "devtype.hotkey.editLastExpandedSnippet"
     static let cancelActiveTaskKey = "devtype.hotkey.cancelActiveTask"
+    static let focusActivityHUDKey = "devtype.hotkey.focusActivityHUD"
     static let macrosKey = "devtype.hotkeyMacros"
     static let shortcutsDisabledKey = "devtype.hotkeys.disabled"
 
@@ -407,15 +417,23 @@ enum HotkeyPreferences {
     }
 
     static func resetEditLastExpandedSnippetShortcut() { reset(.editLastExpandedSnippet) }
-    /// Optional global shortcut to cancel the topmost active task in `ActivityStatusHUDPanel`
-    /// even when `EventTapEngine` is paused. Ships unbound (`nil`) so upgrades never introduce
-    /// Carbon hotkey collisions.
+    /// Global shortcut to cancel the topmost active task in `ActivityStatusHUDPanel`
+    /// even when `EventTapEngine` is paused. Defaults to ⌃⌥⌘X; `nil` means explicitly unbound.
     static var cancelActiveTaskShortcut: DevTypeShortcut? {
         get { shortcut(for: .cancelActiveTask) }
         set { setShortcut(newValue, for: .cancelActiveTask) }
     }
 
     static func resetCancelActiveTaskShortcut() { reset(.cancelActiveTask) }
+
+    /// Optional global shortcut to give `ActivityStatusHUDPanel` opt-in keyboard focus without
+    /// activating DevType. Ships unbound (`nil`) so upgrades never introduce Carbon hotkey collisions.
+    static var focusActivityHUDShortcut: DevTypeShortcut? {
+        get { shortcut(for: .focusActivityHUD) }
+        set { setShortcut(newValue, for: .focusActivityHUD) }
+    }
+
+    static func resetFocusActivityHUDShortcut() { reset(.focusActivityHUD) }
 
     /// §4.3: the macro list was readable only by hand-crafting JSON into
     /// `devtype.hotkeyMacros`. Writing goes through here so the Preferences UI
@@ -554,6 +572,10 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
     private var errorTopConstraint: NSLayoutConstraint?
     private var minWidthConstraint: NSLayoutConstraint?
     private var lastSnapshot: ThemeSnapshot
+    private var lastAccessibilityValue: String?
+
+    /// Internal test seam invoked whenever `refreshAccessibility()` posts `.valueChanged`.
+    var valueChangedObserverForTesting: ((String) -> Void)?
 
     private let loc = LocalizationManager.shared
 
@@ -648,7 +670,13 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        beginRecording()
+    }
+
+    private func beginRecording() {
+        guard !isRecording else { return }
         isRecording = true
+        DevTypeAccessibility.announce(loc.s("shortcut.recording"))
     }
 
     // MARK: Capture
@@ -665,7 +693,7 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
         guard isRecording else {
             // Space, Return, or keypad Enter arms the recorder for keyboard-only users.
             if KeyboardNavigation.isSpaceKey(event) || KeyboardNavigation.isConfirmKey(event) {
-                isRecording = true
+                beginRecording()
                 return
             }
             super.keyDown(with: event)
@@ -702,10 +730,11 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
         } else if pendingModifierKey == modifierKey {
             pendingModifierKey = nil
             let recorded = DevTypeShortcut.modifierOnly(modifierKey)
-            isRecording = false
-            validationMessage = nil
             shortcut = recorded
+            validationMessage = nil
+            isRecording = false
             onChange?(recorded)
+            DevTypeAccessibility.announce(loc.s("shortcut.saved", recorded.displayString))
         }
     }
 
@@ -722,16 +751,18 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
         pendingModifierKey = nil
         let code = Int(event.keyCode)
         if code == kVK_Escape {
-            isRecording = false
             validationMessage = nil
+            isRecording = false
+            DevTypeAccessibility.announce(loc.s("shortcut.cancelled"))
             return true
         }
         if code == kVK_Delete || code == kVK_ForwardDelete,
            event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
-            isRecording = false
-            validationMessage = nil
             shortcut = nil
+            validationMessage = nil
+            isRecording = false
             onChange?(nil)
+            DevTypeAccessibility.announce(loc.s("shortcut.cleared"))
             return true
         }
         let carbon = DevTypeShortcut.carbonModifiers(from: event.modifierFlags)
@@ -744,10 +775,11 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
             return true
         }
         let recorded = DevTypeShortcut(keyCode: UInt32(event.keyCode), carbonModifiers: carbon)
-        isRecording = false
-        validationMessage = nil
         shortcut = recorded
+        validationMessage = nil
+        isRecording = false
         onChange?(recorded)
+        DevTypeAccessibility.announce(loc.s("shortcut.saved", recorded.displayString))
         return true
     }
 
@@ -835,7 +867,7 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
 
     override func accessibilityPerformPress() -> Bool {
         window?.makeFirstResponder(self)
-        isRecording = true
+        beginRecording()
         return true
     }
 
@@ -843,15 +875,20 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
         dtSetAccessibilityElement(true)
         setAccessibilityRole(NSAccessibility.Role.button)
         setAccessibilityLabel(recorderAccessibilityLabel)
-        if isRecording {
-            setAccessibilityValue(loc.s("shortcut.recording"))
-        } else {
-            setAccessibilityValue(shortcut?.displayString ?? loc.s("shortcut.none"))
-        }
+        let newValue = isRecording
+            ? loc.s("shortcut.recording")
+            : (shortcut?.displayString ?? loc.s("shortcut.none"))
+        let valueChanged = lastAccessibilityValue != nil && lastAccessibilityValue != newValue
+        lastAccessibilityValue = newValue
+        setAccessibilityValue(newValue)
         if let validationMessage, !validationMessage.isEmpty {
             setAccessibilityHelp("\(validationMessage) \(loc.s("shortcut.help"))")
         } else {
             setAccessibilityHelp(loc.s("shortcut.help"))
+        }
+        if valueChanged, window != nil {
+            valueChangedObserverForTesting?(newValue)
+            NSAccessibility.post(element: self, notification: .valueChanged)
         }
     }
 }
