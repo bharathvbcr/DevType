@@ -12,7 +12,11 @@ import AppKit
 final class AdaptiveFlowRow: NSView, ThemeReactive {
     private static let flexibleTextFieldHuggingPriority = NSLayoutConstraint.Priority(240)
     private static let flexibleRowTrailingPriority = NSLayoutConstraint.Priority(245)
+    /// A row holding one item cannot wrap further, so that item sets the row's minimum width.
     private static let rowTrailingClampPriority = NSLayoutConstraint.Priority(999)
+    /// A row holding several items must yield to its container, or it pins the container to its
+    /// unwrapped width and never learns that it should wrap. Below `.windowSizeStayPut` (500).
+    private static let wrappableRowTrailingClampPriority = NSLayoutConstraint.Priority(490)
 
     let arrangedViews: [NSView]
     private let horizontalSpacing: CGFloat
@@ -154,8 +158,13 @@ final class AdaptiveFlowRow: NSView, ThemeReactive {
                 newConstraints.append(view.topAnchor.constraint(greaterThanOrEqualTo: guide.topAnchor))
                 newConstraints.append(view.bottomAnchor.constraint(lessThanOrEqualTo: guide.bottomAnchor))
 
+                // Auto Layout positions alignment rects, and a label's frame reaches past its
+                // alignment rect. Inset the row ends so no frame lands outside the row.
                 if itemIndex == 0 {
-                    newConstraints.append(view.leadingAnchor.constraint(equalTo: guide.leadingAnchor))
+                    newConstraints.append(view.leadingAnchor.constraint(
+                        equalTo: guide.leadingAnchor,
+                        constant: view.alignmentRectInsets.left
+                    ))
                 } else {
                     newConstraints.append(
                         view.leadingAnchor.constraint(
@@ -166,12 +175,21 @@ final class AdaptiveFlowRow: NSView, ThemeReactive {
                 }
 
                 if itemIndex == rowViews.count - 1 {
-                    let trailingClamp = view.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor)
-                    trailingClamp.priority = Self.rowTrailingClampPriority
+                    let trailingInset = view.alignmentRectInsets.right
+                    let trailingClamp = view.trailingAnchor.constraint(
+                        lessThanOrEqualTo: guide.trailingAnchor,
+                        constant: -trailingInset
+                    )
+                    trailingClamp.priority = rowViews.count > 1
+                        ? Self.wrappableRowTrailingClampPriority
+                        : Self.rowTrailingClampPriority
                     newConstraints.append(trailingClamp)
 
                     if rowHasFlexibleView {
-                        let trailingFill = view.trailingAnchor.constraint(equalTo: guide.trailingAnchor)
+                        let trailingFill = view.trailingAnchor.constraint(
+                            equalTo: guide.trailingAnchor,
+                            constant: -trailingInset
+                        )
                         trailingFill.priority = Self.flexibleRowTrailingPriority
                         newConstraints.append(trailingFill)
                     }
@@ -199,14 +217,14 @@ final class AdaptiveFlowRow: NSView, ThemeReactive {
 
         for view in visibleViews {
             let itemWidth = preferredWidth(for: view)
-            if !currentRow.isEmpty, currentWidth + horizontalSpacing + itemWidth > availableWidth + 0.5 {
+            let trailingInset = view.alignmentRectInsets.right
+            if !currentRow.isEmpty,
+               currentWidth + horizontalSpacing + itemWidth + trailingInset > availableWidth + 0.5 {
                 rows.append(currentRow)
                 currentRow = [view]
-                currentWidth = itemWidth
+                currentWidth = view.alignmentRectInsets.left + itemWidth
             } else {
-                if !currentRow.isEmpty {
-                    currentWidth += horizontalSpacing
-                }
+                currentWidth += currentRow.isEmpty ? view.alignmentRectInsets.left : horizontalSpacing
                 currentRow.append(view)
                 currentWidth += itemWidth
             }

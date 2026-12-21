@@ -366,6 +366,12 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         )
         postPasteHint.translatesAutoresizingMaskIntoConstraints = false
 
+        // A wrapping label otherwise asks for its single-line width, which stretches the whole
+        // pane and leaves the rows below with no reason to wrap.
+        for label in [filterModeHintLabel, unicodeHint, postPasteHint, feedbackLabel] {
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+
         let perAppSectionLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.general.appRules.perAppSection"),
             style: .footnote,
