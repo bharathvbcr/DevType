@@ -385,6 +385,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var secretAccessResolvingObserver: UUID?
     private var countdownTimer: Timer?
     private var isViewVisible = false
+    private var pendingHighlightSetup = false
     private var isCopyingSecret = false
     private var copyButtonHadFocusBeforeCopy = false
     private var hasCompletedInitialLoad = false
@@ -524,6 +525,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         )
         self.readinessCoordinator = resolvedReadinessCoordinator
         self.clock = clock
+        self.pendingHighlightSetup = highlightSetup
         self.onCopy = onCopy
         self.onRepair = onRepair
         self.onOpenPreferences = onOpenPreferences
@@ -927,7 +929,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         refreshClipboardAction()
         refreshVaultHealthBanner()
         refreshVaultSyncStatus()
-        applyInitialFocus(for: readiness.vault)
+        let preferSetupAction = pendingHighlightSetup
+        pendingHighlightSetup = false
+        applyInitialFocus(for: readiness.vault, preferSetupAction: preferSetupAction)
     }
 
     override func viewWillDisappear() {
@@ -961,6 +965,20 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         if isViewLoaded {
             refreshSetupBanner(snapshot: readiness)
         }
+        guard highlight else {
+            pendingHighlightSetup = false
+            return
+        }
+        guard isViewVisible, let window = view.window else {
+            pendingHighlightSetup = true
+            return
+        }
+        pendingHighlightSetup = false
+        guard window.attachedSheet == nil,
+              let setupButton = activeSetupActionButton(for: readiness.vault) else {
+            return
+        }
+        window.makeFirstResponder(setupButton)
     }
 
     private func buildSetupBanner() {
@@ -1145,9 +1163,36 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         rebuildKeyViewLoop()
     }
 
-    private func applyInitialFocus(for vault: OnboardingReadinessSnapshot.VaultReadiness) {
+    private func activeSetupActionButton(
+        for vault: OnboardingReadinessSnapshot.VaultReadiness
+    ) -> NSButton? {
+        guard !setupBanner.isHidden else { return nil }
+        if !vault.isProtectionSatisfied {
+            guard !enableProtectionButton.isHidden, enableProtectionButton.isEnabled else {
+                return nil
+            }
+            return enableProtectionButton
+        }
+        if !vault.hasSecrets {
+            guard !bannerAddSecretButton.isHidden, bannerAddSecretButton.isEnabled else {
+                return nil
+            }
+            return bannerAddSecretButton
+        }
+        return nil
+    }
+
+    private func applyInitialFocus(
+        for vault: OnboardingReadinessSnapshot.VaultReadiness,
+        preferSetupAction: Bool = false
+    ) {
+        guard view.window?.attachedSheet == nil else { return }
         guard !setupBanner.isHidden else {
             view.window?.makeFirstResponder(table)
+            return
+        }
+        if preferSetupAction, let setupButton = activeSetupActionButton(for: vault) {
+            view.window?.makeFirstResponder(setupButton)
             return
         }
         switch vault.initialFocusTarget {
