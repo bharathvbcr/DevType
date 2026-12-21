@@ -226,7 +226,6 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var localTTSReadinessRefresh = EndpointBoundRefreshLifecycle()
     var localTTSReadinessTask: Task<Void, Never>?
 
-
     init(
         operationCenter: AsyncOperationCenter = .shared,
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,

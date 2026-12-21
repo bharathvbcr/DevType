@@ -90,10 +90,12 @@ sigintSource.setEventHandler {
     server.stop()
     exit(0)
 }
+
 sigtermSource.setEventHandler {
     server.stop()
     exit(0)
 }
+
 sigintSource.resume()
 sigtermSource.resume()
 
@@ -102,4 +104,5 @@ DispatchQueue.global(qos: .userInitiated).async {
     server.runLoop()
     exit(0)
 }
+
 dispatchMain()

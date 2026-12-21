@@ -769,10 +769,10 @@ public final class BrowserURLBridge {
         // Fast path: walk up from the focused element to an enclosing AXWebArea (typical when
         // typing inside a webpage input) or read the focused address bar directly.
         if let focusedElement = reader.elementAttribute(
-               kAXFocusedUIElementAttribute as CFString,
-               of: appElement,
-               timeout: axTimeout
-           ) {
+            kAXFocusedUIElementAttribute as CFString,
+            of: appElement,
+            timeout: axTimeout
+        ) {
             if let directURL = readAXURLAttribute(of: focusedElement, reader: reader, timeout: axTimeout) {
                 return .url(directURL)
             }
@@ -836,10 +836,10 @@ public final class BrowserURLBridge {
                     if let fieldURL = readAXURLAttribute(of: current.element, reader: reader, timeout: axTimeout) {
                         addressBarCandidate = fieldURL
                     } else if let value = reader.stringAttribute(
-                        kAXValueAttribute as CFString,
-                        of: current.element,
-                        timeout: axTimeout
-                    ),
+                                  kAXValueAttribute as CFString,
+                                  of: current.element,
+                                  timeout: axTimeout
+                              ),
                               let normalized = normalizeAXURLCandidate(value) {
                         addressBarCandidate = normalized
                     }

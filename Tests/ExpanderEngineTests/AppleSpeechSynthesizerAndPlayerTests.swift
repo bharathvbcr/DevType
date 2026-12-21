@@ -34,29 +34,29 @@ final class AppleSpeechSynthesizerAndPlayerTests: XCTestCase {
         XCTAssertEqual(
             AppleSpeechSynthesizerAdapter.utteranceRate(forSpeed: 1.0),
             defaultRate,
-            accuracy: 0.0001
+            accuracy: 0.0_001
         )
         XCTAssertEqual(
             AppleSpeechSynthesizerAdapter.utteranceRate(forSpeed: 0.5),
             max(minRate, defaultRate * 0.5),
-            accuracy: 0.0001
+            accuracy: 0.0_001
         )
         XCTAssertEqual(
             AppleSpeechSynthesizerAdapter.utteranceRate(forSpeed: 1.5),
             min(maxRate, defaultRate * 1.5),
-            accuracy: 0.0001
+            accuracy: 0.0_001
         )
         XCTAssertEqual(
             AppleSpeechSynthesizerAdapter.utteranceRate(forSpeed: 10.0),
             maxRate,
-            accuracy: 0.0001
+            accuracy: 0.0_001
         )
 
         for invalidSpeed in [0.0, -0.5, -10.0, Double.nan, Double.infinity, -Double.infinity] {
             XCTAssertEqual(
                 AppleSpeechSynthesizerAdapter.utteranceRate(forSpeed: invalidSpeed),
                 defaultRate,
-                accuracy: 0.0001,
+                accuracy: 0.0_001,
                 "Expected default rate fallback for speed \(invalidSpeed)"
             )
         }
@@ -185,7 +185,7 @@ final class AppleSpeechSynthesizerAndPlayerTests: XCTestCase {
         XCTAssertEqual(
             recorded.lastRate ?? -1,
             AppleSpeechSynthesizerAdapter.utteranceRate(forSpeed: 1.5),
-            accuracy: 0.0001
+            accuracy: 0.0_001
         )
     }
 
@@ -387,10 +387,10 @@ final class AppleSpeechSynthesizerAndPlayerTests: XCTestCase {
             XCTFail("Expected floatChannelData for 32-bit float WAV")
             return
         }
-        XCTAssertEqual(floatChannels[0][0], 0.25, accuracy: 0.0001)
-        XCTAssertEqual(floatChannels[1][0], -0.5, accuracy: 0.0001)
-        XCTAssertEqual(floatChannels[0][1], 0.75, accuracy: 0.0001)
-        XCTAssertEqual(floatChannels[1][1], -1.0, accuracy: 0.0001)
+        XCTAssertEqual(floatChannels[0][0], 0.25, accuracy: 0.0_001)
+        XCTAssertEqual(floatChannels[1][0], -0.5, accuracy: 0.0_001)
+        XCTAssertEqual(floatChannels[0][1], 0.75, accuracy: 0.0_001)
+        XCTAssertEqual(floatChannels[1][1], -1.0, accuracy: 0.0_001)
 
         // 2. 32-bit signed integer PCM WAV at a 2-byte-aligned data offset.
         let int32Samples: [Int32] = [100_000, -200_000, Int32.max, Int32.min]

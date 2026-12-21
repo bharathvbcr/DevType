@@ -90,7 +90,7 @@ final class MacroDaemonTests: XCTestCase {
             allowedWorkingDirectories: [tmpDir],
             defaultWorkingDirectory: tmpDir,
             defaultTimeoutMs: 500,
-            maxOutputBytes: 1024
+            maxOutputBytes: 1_024
         )
 
         let okPlan = try MacroAllowlistPolicy.evaluate(
@@ -137,8 +137,8 @@ final class MacroDaemonTests: XCTestCase {
             ],
             allowedWorkingDirectories: [FileManager.default.homeDirectoryForCurrentUser.path, "/private/tmp"],
             defaultWorkingDirectory: "/private/tmp",
-            defaultTimeoutMs: 2000,
-            maxOutputBytes: 4096
+            defaultTimeoutMs: 2_000,
+            maxOutputBytes: 4_096
         )
         let server = MacroDaemonServer(socketPath: socketPath, config: config)
         try server.bindAndListen()

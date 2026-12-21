@@ -276,7 +276,7 @@ final class ScreenshotCaptureTests: XCTestCase {
         ].filter { Self.shouldCapture($0.1) }
         if !tabs.isEmpty {
             let prefsController = PreferencesWindowController()
-            let prefsSize = NSSize(width: 1040, height: 680)
+            let prefsSize = NSSize(width: 1_040, height: 680)
             for (tab, filename) in tabs {
                 prefsController.show(tab: tab, hotkeyManager: nil)
                 if let win = prefsController.window {
@@ -296,7 +296,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             let managerVC = SnippetManagerViewController()
             try capture(
                 view: managerVC.view,
-                size: NSSize(width: 1080, height: 680),
+                size: NSSize(width: 1_080, height: 680),
                 to: outDir.appendingPathComponent("snippet-library.png"),
                 afterPresent: {
                     if managerVC.tableView.numberOfRows > 0 {

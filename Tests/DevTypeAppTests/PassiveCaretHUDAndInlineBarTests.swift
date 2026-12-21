@@ -8,8 +8,8 @@ import XCTest
 final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
 
     private let primaryScreen = CaretAnchorResolver.ScreenDescriptor(
-        frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
-        visibleFrame: CGRect(x: 0, y: 40, width: 1920, height: 1015),
+        frame: CGRect(x: 0, y: 0, width: 1_920, height: 1_080),
+        visibleFrame: CGRect(x: 0, y: 40, width: 1_920, height: 1_015),
         isPrimary: true
     )
 

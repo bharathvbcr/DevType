@@ -236,7 +236,7 @@ public final class AppleSpeechSynthesizerAdapter: SpeechSynthesizer, @unchecked 
             format: format,
             maximumBytes: maximumResponseBytes
         )
-        let latencyMs = Date().timeIntervalSince(startTime) * 1000
+        let latencyMs = Date().timeIntervalSince(startTime) * 1_000
         return SynthesizedAudio(
             data: rendered.data,
             format: format,

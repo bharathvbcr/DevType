@@ -307,7 +307,7 @@ extension SnippetManagerViewController {
         } else {
             // Ensure newly added Tags and Mounted Folders sections expand when they first appear.
             for dynamicSection in [SnippetManagerSidebarSection.mountedFolders, .tags]
-            where visibleSidebarSections.contains(dynamicSection) {
+                where visibleSidebarSections.contains(dynamicSection) {
                 let sectionNode = sidebarNode(for: .section(dynamicSection))
                 if !groupOutline.isItemExpanded(sectionNode), groupOutline.row(forItem: sectionNode) >= 0 {
                     groupOutline.expandItem(sectionNode)

@@ -476,7 +476,7 @@ final class LocalAITransformBenchmarkTests: XCTestCase {
             parameterSummary: "3B",
             recommendedRAMGB: 8,
             byteCount: Int64(payload.count),
-            contextSize: 4096,
+            contextSize: 4_096,
             downloadURL: downloadURL,
             sha256: digest,
             filename: "bench-xpc-3b.gguf",
@@ -627,7 +627,7 @@ private final class BenchFakeLocalLLMRuntimeEngine: LocalLLMRuntimeEngine, @unch
     private let delayPerTokenNanoseconds: UInt64
     private var loaded = false
     private var modelPath: String?
-    private var ctxSize = 4096
+    private var ctxSize = 4_096
 
     init(tokens: [String], delayPerTokenNanoseconds: UInt64 = 0) {
         self.tokens = tokens

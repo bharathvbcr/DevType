@@ -208,6 +208,7 @@ private final class StubSpeechSynthesizer: SpeechSynthesizer, @unchecked Sendabl
     func synthesize(_ request: SynthesisRequest) async throws -> SynthesizedAudio {
         throw VoiceFailure(stage: .synthesis, code: .noReadyProvider, providerID: descriptor.id)
     }
+
     func cancel(sessionID: VoiceSessionID) async {}
 }
 
@@ -225,6 +226,7 @@ private final class StubSynthesisPlayer: SynthesisPlaybackEngine, @unchecked Sen
     func stop() async {
         stopImmediately()
     }
+
     func stopImmediately() {
         lock.lock()
         stops += 1

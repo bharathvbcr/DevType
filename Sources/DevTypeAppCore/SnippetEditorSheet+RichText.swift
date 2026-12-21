@@ -268,6 +268,7 @@ extension SnippetEditorController {
             applyRichTextUnderline(sender)
         }
     }
+
     func updateRichTextModeUI() {
         let richActive = isRichTextMode
         richTextBar?.isHidden = !richActive
