@@ -27,7 +27,7 @@ public struct ApprovedMacroExecution: Equatable, Sendable {
 }
 
 /// Reason `MacroAllowlistPolicy` refused a request.
-public enum MacroPolicyRefusal: String, Equatable, Sendable {
+public enum MacroPolicyRefusal: String, Error, Equatable, Sendable {
     case emptyPayload = "empty_payload"
     case notAllowlisted = "not_allowlisted"
     case workingDirectoryDenied = "working_directory_denied"
