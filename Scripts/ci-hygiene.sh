@@ -96,6 +96,9 @@ else
   ./Scripts/verify-release-docs.sh --check-cask-parity
 fi
 
+echo "==> Generated documentation parity"
+python3 "${ROOT}/Scripts/sync-docs-from-capabilities.py" --check
+
 echo "==> Localization table parity"
 # LocalizationParityTests is the real assertion. This fails the hygiene job
 # before that suite when Korean is dropped from the language enum or a

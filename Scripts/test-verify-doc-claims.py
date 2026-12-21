@@ -1106,6 +1106,20 @@ class DocClaimsTests(unittest.TestCase):
         self.assertIn("unmeasured-zero-latency", retired_ids)
         self.assertIn("unmeasured-realtime-dictation", retired_ids)
 
+    def test_retired_inline_key_and_secret_backup_claims_are_rejected(self):
+        self.emit_fixture("v1.2.0")
+        (self.repo / "CHANGELOG.md").write_text(
+            "- **Inline `%key:` macros are refused instead of pressed at the end.**\n",
+            encoding="utf-8",
+        )
+        (self.repo / "docs/index.html").write_text(
+            "<p>Secret keys are device-only; moving the library is not a portable secret backup.</p>\n",
+            encoding="utf-8",
+        )
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("CHANGELOG.md" in e and "inline" in e.lower() for e in errors), errors)
+        self.assertTrue(any("docs/index.html" in e and "secret" in e.lower() for e in errors), errors)
+
     def test_live_repository_passes_verification(self):
         self.assertEqual(VERIFY.verify_repo(ROOT), [])
 

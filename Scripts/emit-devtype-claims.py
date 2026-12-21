@@ -227,6 +227,20 @@ CANONICAL_RETIRED_CLAIM_PATTERNS: list[dict[str, str]] = [
         "domain": "dictationLatency",
         "reason": "Unmeasured dictation latency claim; dictationLatency is not yet measured in this contract",
     },
+    {
+        "id": "retired-inline-key-refusal",
+        "pattern": r"Inline\s+`?%key:`?\s+macros\s+are\s+refused\s+instead\s+of\s+pressed\s+at\s+the\s+end|Only\s+`?%key:`?\s+macros\s+at\s+the\s+very\s+end\s+of\s+a\s+snippet\s+are\s+pressed",
+        "flags": "i",
+        "domain": "capabilities",
+        "reason": "Contradicted by TextInjectionPipeline and MACRO_REFERENCE.md: typed expansions run inline %key: macros in order; only secrets and secure clipboard paste refuse inline keys",
+    },
+    {
+        "id": "retired-device-only-secret-backup",
+        "pattern": r"moving\s+the\s+library\s+is\s+not\s+a\s+portable\s+secret\s+backup|Secret\s+keys\s+are\s+device-only;\s+moving\s+the\s+library",
+        "flags": "i",
+        "domain": "capabilities",
+        "reason": "Contradicted by SecretSyncVault.swift and SnippetStore+Relocation.swift: opt-in passphrase-encrypted secrets.syncvault sync is supported and preserved when moving a .devtype package",
+    },
 ]
 
 

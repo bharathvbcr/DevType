@@ -75,6 +75,34 @@
     "minPrefixLength": 2,
     "slotKinds": ["digits", "word", "alnum", "any"]
   },
+  "appFilterModes": {
+    "count": 2,
+    "modes": [
+      { "id": "denylist", "ruleStoreId": "allExcept", "title": "Muted Apps (Denylist)" },
+      { "id": "allowlist", "ruleStoreId": "onlyListed", "title": "Allowlist" }
+    ]
+  },
+  "perAppRules": {
+    "fileName": "app-rules.json",
+    "schemaVersion": 1,
+    "supportsEnablement": true,
+    "supportsTriggerOverrides": true,
+    "supportsDeliveryOverrides": true
+  },
+  "invocationModes": {
+    "count": 2,
+    "modes": [
+      { "id": "typedAndSearch", "title": "Typed & Search" },
+      { "id": "searchOnly", "title": "Search-Only" }
+    ]
+  },
+  "secretSync": {
+    "optIn": true,
+    "fileName": "secrets.syncvault",
+    "containerFormat": "devtype-secret-sync-vault",
+    "preservedOnRelocation": true,
+    "includedInFullPackageExportByDefault": true
+  },
   "updates": {
     "automaticCheckDefault": true,
     "automaticCheckOptOut": true,

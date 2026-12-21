@@ -18,6 +18,7 @@ seed_fixture() {
   local dest="$1"
   rm -rf "${dest}"
   mkdir -p "${dest}/Sources/DevTypeAppCore" \
+           "${dest}/Sources/ExpanderEngine/Models" \
            "${dest}/Sources/ExpanderEngine/Sync" \
            "${dest}/Sources/ExpanderEngine/Matching" \
            "${dest}/Sources/ExpanderEngine/AI" \
@@ -27,6 +28,16 @@ seed_fixture() {
            "${dest}/docs/benchmarks"
 
   cp "${ROOT}/docs/capabilities.json" "${dest}/docs/capabilities.json"
+  cp "${ROOT}/Sources/ExpanderEngine/Models/AppMuteStore.swift" \
+     "${dest}/Sources/ExpanderEngine/Models/AppMuteStore.swift"
+  cp "${ROOT}/Sources/ExpanderEngine/Models/AppRuleStore.swift" \
+     "${dest}/Sources/ExpanderEngine/Models/AppRuleStore.swift"
+  cp "${ROOT}/Sources/ExpanderEngine/Models/SnippetModel.swift" \
+     "${dest}/Sources/ExpanderEngine/Models/SnippetModel.swift"
+  cp "${ROOT}/Sources/ExpanderEngine/Models/SecretSyncVault.swift" \
+     "${dest}/Sources/ExpanderEngine/Models/SecretSyncVault.swift"
+  cp "${ROOT}/Sources/ExpanderEngine/Models/SnippetStore+Relocation.swift" \
+     "${dest}/Sources/ExpanderEngine/Models/SnippetStore+Relocation.swift"
   cp "${ROOT}/Sources/DevTypeAppCore/PreferencesWindowController.swift" \
      "${dest}/Sources/DevTypeAppCore/PreferencesWindowController.swift"
   cp "${ROOT}/Sources/DevTypeAppCore/ShortcutReferenceWindowController.swift" \
@@ -373,6 +384,42 @@ p = pathlib.Path(sys.argv[1])
 p.write_text(p.read_text(encoding="utf-8").replace("<li>Espanso Folder</li>", ""), encoding="utf-8")
 PY
 expect_fail "docs/index.html omitting exporter rejected" "${FIXTURE}"
+
+# 7w. Drift: new AppMuteFilterMode case missing from manifest
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/Sources/ExpanderEngine/Models/AppMuteStore.swift" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(
+    p.read_text(encoding="utf-8").replace("    case allowlist\n", "    case allowlist\n    case custom\n"),
+    encoding="utf-8",
+)
+PY
+expect_fail "undeclared AppMuteFilterMode case rejected" "${FIXTURE}"
+
+# 7x. Drift: new SnippetModel.InvocationMode case missing from manifest
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/Sources/ExpanderEngine/Models/SnippetModel.swift" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(
+    p.read_text(encoding="utf-8").replace("        case searchOnly\n", "        case searchOnly\n        case hotkeyOnly\n"),
+    encoding="utf-8",
+)
+PY
+expect_fail "undeclared SnippetModel.InvocationMode case rejected" "${FIXTURE}"
+
+# 7y. Drift: SecretSyncVault.containerFormat changed in Swift source
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/Sources/ExpanderEngine/Models/SecretSyncVault.swift" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(
+    p.read_text(encoding="utf-8").replace("devtype-secret-sync-vault", "devtype-secret-sync-v2"),
+    encoding="utf-8",
+)
+PY
+expect_fail "SecretSyncVault.containerFormat drift rejected" "${FIXTURE}"
 
 # 8. End-to-end release-preflight.sh integration check
 harness_subject "${ROOT}/Scripts/release-preflight.sh" "${TMP_ROOT}"
