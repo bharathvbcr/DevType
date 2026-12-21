@@ -144,7 +144,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     deinit {
         if let mountCoordinatorObserverToken {
             (store.mountCoordinator ?? LibraryMountCoordinator.shared)
-                .removeChangeListener(mountCoordinatorObserverToken)
+                .removeChangeListener(token: mountCoordinatorObserverToken)
         }
         if let vaultStateObserverToken {
             vaultCoordinator.removeStateObserver(vaultStateObserverToken)
@@ -1377,10 +1377,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             title: loc.s("prefs.snippets.library.progress.title"),
             status: loc.s("prefs.snippets.library.progress.preflight"),
             cancelTitle: loc.s("common.cancel"),
-            loc: loc
-        ) {
-            token.cancel()
-        } else {
+            loc: loc,
+            onCancel: { token.cancel() }
+        ) else {
             return
         }
         activeRelocationToken = token

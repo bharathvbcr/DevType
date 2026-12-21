@@ -17,7 +17,7 @@ enum AITransformFlow {
     static func currentWritingContext(
         caretContext: SelectionReader.CaretContext? = nil,
         frontmostContext: EventTapEngine.FrontmostContext = EventTapEngine.shared.frontmostContext,
-        isSecureInputActive: Bool = EventTapEngine.isSecureEventInputEnabledLive()
+        isSecureInputActive: Bool = AXContextChecker.isSecureEventInputEnabledLive()
     ) -> AIWritingContext? {
         let allowedBrowserURL: String? = (frontmostContext.isMuted || isSecureInputActive)
             ? nil
@@ -37,7 +37,7 @@ enum AITransformFlow {
         for sourceApp: NSRunningApplication?,
         browserURLBridge: BrowserURLBridge = .shared,
         appRuleStore: AppRuleStore = .shared,
-        legacyToneOverrides: [String: ToneCategory] = VoicePreferences.perAppToneOverrides
+        legacyToneOverrides: [String: String] = VoicePreferences.perAppToneOverrides
     ) -> AppIntentContext? {
         guard let sourceApp else { return .neutral }
         let normalizedBundleID = sourceApp.bundleIdentifier?
@@ -72,7 +72,7 @@ enum AITransformFlow {
         for sourceApp: NSRunningApplication?,
         browserURLBridge: BrowserURLBridge = .shared,
         appRuleStore: AppRuleStore = .shared,
-        legacyToneOverrides: [String: ToneCategory] = VoicePreferences.perAppToneOverrides
+        legacyToneOverrides: [String: String] = VoicePreferences.perAppToneOverrides
     ) async -> AppIntentContext {
         if let sync = resolveIntentContextSyncIfPossible(
             for: sourceApp,
@@ -96,7 +96,7 @@ enum AITransformFlow {
                     bundleID: bundleID,
                     timeout: BrowserURLBridge.defaultQueryTimeout
                 )
-                continuation.resume(returning: url)
+                continuation.resume(returning: url.resolvedURL)
             }
         }
         return AppIntentClassifier.classify(
@@ -163,8 +163,9 @@ enum AITransformFlow {
             _ inputText: String,
             _ source: SelectionReader.Source,
             _ replacing: SelectionReplacement?,
-            _ writingContext: AIWritingContext?
-        ) -> Void = { inputText, source, replacing, writingContext in
+            _ writingContext: AIWritingContext?,
+            _ sourceBundleID: String?
+        ) -> Void = { inputText, source, replacing, writingContext, sourceBundleID in
             let presentPicker: @MainActor (AIModelAvailability, AppIntentContext) -> Void = { availability, intentContext in
                 guard generation == hotkeyReadGeneration else { return }
                 let modelUnavailable: AIModelAvailability.Reason?
@@ -186,7 +187,7 @@ enum AITransformFlow {
                 AIActionPanel.present(
                     input: inputText,
                     source: source,
-                    sourceAppBundleID: selection.bundleID,
+                    sourceAppBundleID: sourceBundleID,
                     loc: loc,
                     modelUnavailable: modelUnavailable,
                     intentContext: intentContext
@@ -198,7 +199,7 @@ enum AITransformFlow {
                         input: inputText,
                         picked: picked,
                         sourceApp: sourceApp,
-                        sourceAppBundleID: selection.bundleID ?? sourceApp?.bundleIdentifier,
+                        sourceAppBundleID: sourceBundleID ?? sourceApp?.bundleIdentifier,
                         forcePreview: picked.requiresPreview,
                         replacing: replacing,
                         writingContext: writingContext,
@@ -258,7 +259,8 @@ enum AITransformFlow {
                     resolved.text,
                     resolved.source,
                     resolved.replacement,
-                    currentWritingContext(caretContext: nil)
+                    currentWritingContext(caretContext: nil),
+                    resolved.bundleID ?? frontmostApp?.bundleIdentifier
                 )
             case .failure(.emptySelection):
                 // Collapsed caret with no highlighted selection: attempt an on-demand bounded
@@ -278,7 +280,8 @@ enum AITransformFlow {
                         caretContext.combinedContextText,
                         .live,
                         nil,
-                        currentWritingContext(caretContext: caretContext)
+                        currentWritingContext(caretContext: caretContext),
+                        frontmostApp?.bundleIdentifier
                     )
                 }
             case .failure(let failure):
@@ -1111,7 +1114,7 @@ enum AITransformFlow {
             loc: loc,
             operationCenter: .shared,
             startTransform: { completion in
-                AITransformRouter.shared.transform(
+                AITransformRouter.shared.transformStreaming(
                     kind: kind,
                     input: input,
                     customInstructions: customInstructions,
@@ -1120,6 +1123,7 @@ enum AITransformFlow {
                     bundleID: sourceAppBundleID ?? sourceApp?.bundleIdentifier,
                     sourceAppBundleID: sourceAppBundleID ?? sourceApp?.bundleIdentifier,
                     after: nil,
+                    onPartial: nil,
                     completionQueue: .main,
                     completion: completion
                 )

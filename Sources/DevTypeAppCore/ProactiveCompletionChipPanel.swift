@@ -78,7 +78,7 @@ final class ProactiveCompletionChipPanel: NSPanel, ThemeReactive {
         stack.spacing = 4
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        let host = surfaceContainer.contentHost
+        let host = surfaceContainer.contentView
         host.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 12),

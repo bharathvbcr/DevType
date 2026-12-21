@@ -320,6 +320,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// Never persisted into JSON and excluded from `Equatable`/`Hashable`.
     public var mountOrigin: SnippetGroup.MountOrigin?
 
+    /// True when this snippet comes from a read-only mounted folder; edits must be refused.
+    public var isReadOnly: Bool { mountOrigin?.isReadOnly ?? false }
+
     /// This snippet as stored: while `triggerKeyword` (and `triggerAliases`) are still the composed
     /// triggers, the user's own triggers. A trigger edited after folding is kept as edited.
     public var unfoldingGroupAffixes: SnippetModel {

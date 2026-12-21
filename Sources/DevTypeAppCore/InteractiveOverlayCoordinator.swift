@@ -58,7 +58,7 @@ final class InteractiveOverlayCoordinator {
             switch self {
             case .ghostText:
                 return .passiveFloating
-            case .fillIn, .inlineSearch, .aiAction, .aiPreview:
+            case .fillIn, .inlineSearch, .aiAction, .aiPreview, .conflictPicker:
                 return .modalKey
             }
         }

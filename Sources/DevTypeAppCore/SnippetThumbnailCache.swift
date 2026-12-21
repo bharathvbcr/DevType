@@ -247,8 +247,8 @@ final class SnippetThumbnailCache: ResourceGovernorParticipant {
     }
 
     /// Test seam: seeds the cache without decoding a file.
-    func storeForTesting(_ image: NSImage, path: String, edge: CGFloat) {
-        store(image, forKey: key(path, edge: edge))
+    func storeForTesting(_ image: NSImage, path: String, in directory: URL? = nil, edge: CGFloat) {
+        store(image, forKey: key(path, directory: directory, edge: edge))
     }
 
     private static func estimatedBitmapBytes(for image: NSImage) -> Int {

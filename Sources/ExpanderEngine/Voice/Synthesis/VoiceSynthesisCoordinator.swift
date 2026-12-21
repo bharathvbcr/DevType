@@ -29,7 +29,7 @@ public actor VoiceSynthesisCoordinator: SpeechOutputEngine {
     private let registry: SynthesisProviderRegistry
     private let player: any SynthesisPlaybackEngine
     private let safetyGate: SynthesisSafetyGate
-    public let outputCoordinator: SpeechOutputCoordinator
+    public nonisolated let outputCoordinator: SpeechOutputCoordinator
     private let diagnosticsRecorder: VoiceDiagnosticsRecorder
 
     private var activeGeneration: SessionGeneration?

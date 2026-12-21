@@ -421,7 +421,7 @@ final class TriggerConflictPickerController: AccessiblePanelController,
         if let onAnnouncement {
             onAnnouncement(label, .medium)
         } else {
-            announcementCoordinator.announce(label, priority: .medium)
+            announcementCoordinator.announceCoalesced(label, priority: .medium)
         }
     }
 

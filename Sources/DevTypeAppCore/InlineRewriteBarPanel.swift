@@ -372,7 +372,7 @@ private final class InlineRewriteBarController: NSViewController {
 
         titleLabel = DevTypeTheme.makeLabel(
             loc.s(kind.localizationKey),
-            style: .caption1,
+            style: .caption,
             weight: .semibold,
             color: DevTypeTheme.textPrimary
         )

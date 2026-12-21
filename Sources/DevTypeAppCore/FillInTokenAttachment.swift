@@ -131,12 +131,12 @@ final class FillInPillAttachmentCell: NSTextAttachmentCell {
     private let token: FillInTokenKind
 
     private var snapshot: ThemeSnapshot { ThemeEngine.currentSnapshot }
-    private var font: NSFont { snapshot.font(for: .caption, weight: .semibold) }
+    private var pillFont: NSFont { snapshot.font(for: .caption, weight: .semibold) }
     private var horizontalPadding: CGFloat { snapshot.scaled(7) }
     private var iconSize: CGFloat { snapshot.scaled(11) }
     private var iconGap: CGFloat { snapshot.scaled(4) }
     private var pillHeight: CGFloat {
-        let lineHeight = ceil(font.ascender - font.descender)
+        let lineHeight = ceil(pillFont.ascender - pillFont.descender)
         return max(snapshot.scaled(20), lineHeight + snapshot.scaled(6))
     }
 
@@ -163,7 +163,7 @@ final class FillInPillAttachmentCell: NSTextAttachmentCell {
     override func cellSize() -> NSSize {
         let current = snapshot
         let label = token.displayLabel as NSString
-        let textWidth = ceil(label.size(withAttributes: [.font: font]).width)
+        let textWidth = ceil(label.size(withAttributes: [.font: pillFont]).width)
         let totalWidth = horizontalPadding + iconSize + iconGap + textWidth + horizontalPadding
         return NSSize(width: max(totalWidth, current.scaled(44)), height: pillHeight)
     }
@@ -202,7 +202,7 @@ final class FillInPillAttachmentCell: NSTextAttachmentCell {
 
         let label = token.displayLabel as NSString
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
+            .font: pillFont,
             .foregroundColor: DevTypeTheme.textPrimary
         ]
         let textSize = label.size(withAttributes: attrs)

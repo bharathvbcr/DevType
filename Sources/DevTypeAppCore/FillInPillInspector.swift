@@ -233,7 +233,8 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
         rememberLastValueSwitch.identifier = NSUserInterfaceItemIdentifier("fillin.inspector.rememberLastValueSwitch")
         let rememberLabel = DevTypeTheme.makeLabel(
             loc.s("fillin.inspector.rememberLastValue"),
-            font: DevTypeTheme.font(11.5, .medium),
+            style: .caption,
+            weight: .medium,
             color: DevTypeTheme.textPrimary
         )
         rememberLabel.setAccessibilityElement(false)
