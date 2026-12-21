@@ -509,7 +509,7 @@ public struct AbbreviationMatcher {
     /// The snippets sharing `key` that fire under this keystroke's rule, primary first.
     ///
     /// With the conflict picker off, the snippet `lookup` answers for `key` (case-sensitive before
-    /// case-insensitive, then library order) decides alone, as it did through v1.6.1: if its
+    /// case-insensitive, then library order) decides alone, as it did before the picker existed: if its
     /// delimiter rule does not fire here, a duplicate with another rule does not fire in its place.
     /// The rest stay in the list so a failed URL verification can still fall back to them.
     /// `picksConflicts` is only asked when the two answers differ.
