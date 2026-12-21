@@ -225,6 +225,8 @@
 "home.checklist.completed.summary" = "모든 설정 단계를 완료했습니다. 이제 DevType을 사용할 준비가 되었습니다.";
 "home.checklist.action.showSteps" = "단계 보기";
 "home.checklist.action.hideSteps" = "단계 숨기기";
+"home.checklist.state.completed" = "완료됨";
+"home.checklist.state.pending" = "미완료";
 "home.checklist.action.tryNow" = "지금 해보기";
 "home.checklist.action.setUp" = "설정하기";
 "home.checklist.action.openAIPreferences" = "AI 설정";

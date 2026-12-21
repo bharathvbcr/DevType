@@ -234,6 +234,8 @@
 "home.checklist.action.hideSteps" = "Hide Steps";
 "home.checklist.step.expand" = "Try a live expansion";
 "home.checklist.completedInSetup" = "(completed in Setup)";
+"home.checklist.state.completed" = "Completed";
+"home.checklist.state.pending" = "Pending";
 "home.checklist.action.tryNow" = "Try Now";
 "home.checklist.action.setUp" = "Set Up";
 "home.checklist.action.openAIPreferences" = "AI Preferences";
