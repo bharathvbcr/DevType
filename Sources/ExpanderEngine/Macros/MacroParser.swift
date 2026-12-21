@@ -814,7 +814,7 @@ public enum MacroParser {
     /// part) agree; repeated popups still share the first one's options, as #147 intends. A name
     /// reused with another kind is a different question for the user: collapsing it let the first
     /// occurrence win, so a popup reusing a text field's name lost its options.
-    private enum FillFieldKindClass: Hashable {
+    enum FillFieldKindClass: Hashable {
         case text, area, popup, part, conditional
 
         init(_ kind: FillField.Kind) {
@@ -828,7 +828,7 @@ public enum MacroParser {
         }
     }
 
-    private struct FillFieldKey: Hashable {
+    struct FillFieldKey: Hashable {
         let kind: FillFieldKindClass
         let name: String
     }
