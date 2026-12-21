@@ -64,7 +64,10 @@ extension EventTapEngine {
             layout: layout,
             matcher: snapshot.matcher,
             allowPhysicalFallback: allowPhysicalFallback,
-            scopeContext: scopeContext
+            scopeContext: scopeContext,
+            picksConflicts: {
+                self.triggerConflictPickerEnabledProvider() && self.presentTriggerConflictPicker != nil
+            }
         ) else {
             return nil
         }

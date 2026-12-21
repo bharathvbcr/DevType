@@ -506,6 +506,27 @@ public struct AbbreviationMatcher {
         return found
     }
 
+    /// The snippets sharing `key` that fire under this keystroke's rule, primary first.
+    ///
+    /// With the conflict picker off, the snippet `lookup` answers for `key` (case-sensitive before
+    /// case-insensitive, then library order) decides alone, as it did through v1.6.1: if its
+    /// delimiter rule does not fire here, a duplicate with another rule does not fire in its place.
+    /// The rest stay in the list so a failed URL verification can still fall back to them.
+    /// `picksConflicts` is only asked when the two answers differ.
+    private func collisionHits(
+        _ key: String,
+        scopeContext: ScopeMatchContext,
+        picksConflicts: () -> Bool,
+        fires: (SnippetModel) -> Bool
+    ) -> [SnippetModel] {
+        let hits = lookupAll(key, scopeContext: scopeContext, matchesRule: fires)
+        guard let first = hits.first else { return hits }
+        let owner = lookup(key, scopeContext: scopeContext)
+        if owner?.id == first.id || picksConflicts() { return hits }
+        guard let owner, fires(owner) else { return [] }
+        return [owner] + hits.filter { $0.id != owner.id }
+    }
+
     /// Trigger lengths worth testing when a trigger would end at `character`, descending and
     /// capped at `atMost`.
     ///
@@ -567,7 +588,14 @@ public struct AbbreviationMatcher {
 
     /// Finds the longest trigger at the buffer suffix that satisfies firing rules and `scopeContext`
     /// (bundle ID, window title, and browser URL).
-    public func match(characters chars: [Character], scopeContext: ScopeMatchContext) -> AbbreviationMatch? {
+    ///
+    /// `picksConflicts` says whether the runtime conflict picker is on; it chooses how snippets
+    /// sharing a trigger are resolved (see `collisionHits`).
+    public func match(
+        characters chars: [Character],
+        scopeContext: ScopeMatchContext,
+        picksConflicts: () -> Bool = { true }
+    ) -> AbbreviationMatch? {
         guard !chars.isEmpty,
               maxLength > 0 || !parameterizedMatcher.isEmpty || !compiledRegexEntries.isEmpty
         else { return nil }
@@ -643,7 +671,9 @@ public struct AbbreviationMatcher {
                 if trySuffix {
                     let suffixKey = String(chars[start..<n])
                     if hasAnyCollisions {
-                        let hits = lookupAll(suffixKey, scopeContext: scopeContext) { snippet in
+                        let hits = collisionHits(
+                            suffixKey, scopeContext: scopeContext, picksConflicts: picksConflicts
+                        ) { snippet in
                             let effectiveMode = policyOverride?.delimiterMode
                                 ?? snippet.resolvedDelimiterMode(forTrigger: suffixKey)
                             return effectiveMode == .immediate
@@ -698,7 +728,9 @@ public struct AbbreviationMatcher {
                        hasCustomDelimiterSets || overrideHasCustomDelimiters || !Self.isWordCharacter(trailingChar) {
                         let innerKey = String(chars[abbrevStart..<abbrevEnd])
                         if hasAnyCollisions {
-                            let hits = lookupAll(innerKey, scopeContext: scopeContext) { snippet in
+                            let hits = collisionHits(
+                                innerKey, scopeContext: scopeContext, picksConflicts: picksConflicts
+                            ) { snippet in
                                 let effectiveMode = policyOverride?.delimiterMode
                                     ?? snippet.resolvedDelimiterMode(forTrigger: innerKey)
                                 return effectiveMode.requiresDelimiter
