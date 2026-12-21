@@ -128,6 +128,14 @@ extension AppDelegate {
                 completion: completion
             )
         }
+        EventTapEngine.shared.presentTriggerConflictPicker = { triggerText, candidates, armedFocusPID, completion in
+            _ = TriggerConflictPickerPanel.present(
+                triggerText: triggerText,
+                candidates: candidates,
+                armedFocusPID: armedFocusPID,
+                completion: completion
+            )
+        }
         // Typed AI path handoff — always preview in phase 1.
         EventTapEngine.shared.presentAITransform = { [weak self] input, kind, sourceApp, customInstructions, restoreOnCancel in
             AITransformFlow.presentFromEngine(

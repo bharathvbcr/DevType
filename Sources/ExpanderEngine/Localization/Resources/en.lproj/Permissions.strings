@@ -133,6 +133,7 @@
 "ax.announce.expansion.refused.inlineKey" = "Expansion blocked: inline key macro cannot run here";
 "ax.announce.expansion.refused.userInput" = "Expansion cancelled: typing continued";
 "ax.announce.expansion.refused.fillInAborted" = "Expansion cancelled";
+"ax.announce.expansion.refused.conflictPickerCancelled" = "Expansion cancelled: trigger conflict picker closed";
 "ax.announce.expansion.refused.pipelineRefused" = "Expansion refused: target could not accept text";
 "ax.announce.expansion.refused.pipelineFailedSilent" = "Expansion stopped: text could not be fully inserted";
 "ax.announce.expansion.undoSucceeded" = "Expansion undone";

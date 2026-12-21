@@ -352,3 +352,14 @@
 "fillin.tokenBar.label" = "채우기 매크로";
 "fillin.tokenBar.itemLabel" = "%@, %@";
 "fillin.tokenBar.itemHint" = "%@ (%@) 채우기 매크로 편집";
+
+/* Trigger Conflict Picker */
+"conflictPicker.title" = "스니펫 선택";
+"conflictPicker.subtitle" = "%@ · %d개 일치";
+"conflictPicker.list.accessibilityLabel" = "일치하는 스니펫";
+"conflictPicker.hint.pick" = "선택";
+"conflictPicker.hint.navigate" = "이동";
+"conflictPicker.hint.expand" = "확장";
+"conflictPicker.hint.close" = "취소";
+"conflictPicker.row.accessibilityLabel" = "항목 %d: %@";
+"conflictPicker.row.accessibilityLabelNoNumber" = "%@";

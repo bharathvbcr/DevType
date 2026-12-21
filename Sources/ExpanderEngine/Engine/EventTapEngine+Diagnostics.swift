@@ -39,6 +39,8 @@ extension EventTapEngine {
         public var inlineKeyRefused = 0
         /// A fill-in panel was cancelled or had no presenter.
         public var fillInAborted = 0
+        /// A trigger conflict picker was cancelled or target focus did not return.
+        public var conflictPickerCancelled = 0
         /// A typed AI transform was refused before its trigger was erased, or the erase failed.
         public var aiTransformRefused = 0
         /// A cold-miss deferred URL verification resolved to a URL outside the snippet's URL scope.
@@ -57,8 +59,8 @@ extension EventTapEngine {
 
         public var total: Int {
             plannerRefused + secureInputLive + expansionInFlight + userInputAfterArm + focusMoved
-                + gateRefused + renderFailed + inlineKeyRefused + fillInAborted + aiTransformRefused
-                + urlScopeMismatch + skipNextExpansion
+                + gateRefused + renderFailed + inlineKeyRefused + fillInAborted
+                + conflictPickerCancelled + aiTransformRefused + urlScopeMismatch + skipNextExpansion
         }
 
         public var isEmpty: Bool { total == 0 && orphanedSuspensionsRecovered == 0 }
@@ -70,7 +72,7 @@ extension EventTapEngine {
     enum MatchDropReason: String {
         case plannerRefused, secureInputLive, expansionInFlight
         case userInputAfterArm, focusMoved, gateRefused, renderFailed, inlineKeyRefused, fillInAborted
-        case aiTransformRefused, urlScopeMismatch, skipNextExpansion
+        case conflictPickerCancelled, aiTransformRefused, urlScopeMismatch, skipNextExpansion
 
         var refusalReason: ExpansionRefusalReason? {
             switch self {
@@ -83,6 +85,7 @@ extension EventTapEngine {
             case .renderFailed: return .renderFailed
             case .inlineKeyRefused: return .inlineKeyRefused
             case .fillInAborted: return .fillInAborted
+            case .conflictPickerCancelled: return .conflictPickerCancelled
             case .aiTransformRefused: return .aiTransformRefused
             case .urlScopeMismatch: return nil
             case .skipNextExpansion: return nil
@@ -101,7 +104,7 @@ extension EventTapEngine {
         switch reason {
         case "plannerRefused", "secureInputLive", "expansionInFlight", "userInputAfterArm",
              "focusMoved", "gateRefused", "renderFailed", "inlineKeyRefused", "fillInAborted",
-             "aiTransformRefused", "urlScopeMismatch", "skipNextExpansion":
+             "conflictPickerCancelled", "aiTransformRefused", "urlScopeMismatch", "skipNextExpansion":
             safeReason = reason
         default: safeReason = "unknown"
         }
@@ -127,6 +130,7 @@ extension EventTapEngine {
         case "renderFailed": _matchDrops.renderFailed += 1
         case "inlineKeyRefused": _matchDrops.inlineKeyRefused += 1
         case "fillInAborted": _matchDrops.fillInAborted += 1
+        case "conflictPickerCancelled": _matchDrops.conflictPickerCancelled += 1
         case "aiTransformRefused": _matchDrops.aiTransformRefused += 1
         case "urlScopeMismatch": _matchDrops.urlScopeMismatch += 1
         case "skipNextExpansion": _matchDrops.skipNextExpansion += 1
@@ -160,6 +164,7 @@ extension EventTapEngine {
                 + " render-failed=\(drops.renderFailed)"
                 + " inline-key-refused=\(drops.inlineKeyRefused)"
                 + " fill-in-aborted=\(drops.fillInAborted)"
+                + " conflict-picker-cancelled=\(drops.conflictPickerCancelled)"
                 + " ai-refused=\(drops.aiTransformRefused)"
                 + " url-scope-mismatch=\(drops.urlScopeMismatch)"
                 + " skip-next=\(drops.skipNextExpansion))"

@@ -29,6 +29,7 @@ final class InteractiveOverlayCoordinator {
         case inlineSearch
         case aiAction
         case aiPreview
+        case conflictPicker
 
         var orderingContext: String {
             switch self {
@@ -36,6 +37,7 @@ final class InteractiveOverlayCoordinator {
             case .inlineSearch: return "Palette"
             case .aiAction: return "AIAction"
             case .aiPreview: return "AIPreview"
+            case .conflictPicker: return "ConflictPicker"
             }
         }
 
@@ -45,6 +47,7 @@ final class InteractiveOverlayCoordinator {
             case .inlineSearch: return "InlineSearchPanel"
             case .aiAction: return "AIActionPanel"
             case .aiPreview: return "AIPreviewPanel"
+            case .conflictPicker: return "TriggerConflictPickerPanel"
             }
         }
     }

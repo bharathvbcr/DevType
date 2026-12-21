@@ -41,6 +41,8 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private let scriptMacrosBiometrySwitch = NSSwitch()
     private let scriptMacrosTimeoutPopup = DevTypeTheme.makePopUpButton()
     private let repetitionSwitch = NSSwitch()
+    private let triggerConflictPickerSwitch = NSSwitch()
+    var triggerConflictPickerSwitchForTesting: NSSwitch { triggerConflictPickerSwitch }
     private static let scriptTimeoutOptions: [TimeInterval] = [1, 2, 5, 10, 15, 30]
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
@@ -287,6 +289,19 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         // store's `triggerConflicts()` is how the user learns that `:Hi` and `:hi`
         // both live on disk while only one can ever fire.
         let conflictCard = makeCard(title: loc.s("prefs.snippets.conflicts"), symbol: "exclamationmark.triangle.fill")
+        triggerConflictPickerSwitch.state = EventTapEngine.isTriggerConflictPickerEnabled ? .on : .off
+        let conflictPickerRow = makeToggleRow(
+            title: loc.s("prefs.snippets.conflicts.picker"),
+            toggle: triggerConflictPickerSwitch,
+            action: #selector(triggerConflictPickerChanged)
+        )
+        let conflictPickerHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.snippets.conflicts.picker.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        conflictPickerHint.translatesAutoresizingMaskIntoConstraints = false
         conflictsLabel.translatesAutoresizingMaskIntoConstraints = false
         let rescan = CapsuleButton(
             title: loc.s("prefs.snippets.rescan"),
@@ -309,7 +324,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         conflictButtons.orientation = .horizontal
         conflictButtons.spacing = 8
         conflictButtons.translatesAutoresizingMaskIntoConstraints = false
-        stackInCard(conflictCard, views: [conflictsLabel, conflictButtons])
+        stackInCard(
+            conflictCard,
+            views: [conflictPickerRow, conflictPickerHint, conflictsLabel, conflictButtons]
+        )
 
         stack.addArrangedSubview(libraryCard)
         stack.addArrangedSubview(mountedCard)
@@ -320,6 +338,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     override func reload() {
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
+        triggerConflictPickerSwitch.state = EventTapEngine.isTriggerConflictPickerEnabled ? .on : .off
         refreshScriptMacrosCard()
         refreshRetainedDeletedSecretsControls()
         refreshLibraryLocation()
@@ -1827,6 +1846,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     /// Turning this on is a consent decision, not a preference toggle, so the switch does not
     /// take effect until the prompt is confirmed — and springs back if it is not. Turning it
     /// off revokes consent and forgets everything rather than merely pausing.
+    @objc private func triggerConflictPickerChanged() {
+        EventTapEngine.isTriggerConflictPickerEnabled = triggerConflictPickerSwitch.state == .on
+    }
+
     @objc private func repetitionChanged() {
         guard repetitionSwitch.state == .on else {
             TypedRepetitionPreferences.revokeConsent()

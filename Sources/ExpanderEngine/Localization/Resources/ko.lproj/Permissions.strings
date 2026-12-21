@@ -128,6 +128,7 @@
 "ax.announce.expansion.refused.inlineKey" = "확장 차단됨: 여기서는 텍스트 중간의 키 매크로를 실행할 수 없습니다";
 "ax.announce.expansion.refused.userInput" = "확장 취소됨: 입력이 계속되었습니다";
 "ax.announce.expansion.refused.fillInAborted" = "확장이 취소되었습니다";
+"ax.announce.expansion.refused.conflictPickerCancelled" = "확장 취소됨: 트리거 충돌 선택기가 닫혔습니다";
 "ax.announce.expansion.refused.pipelineRefused" = "확장 거부됨: 대상 입력 필드에 텍스트를 삽입할 수 없습니다";
 "ax.announce.expansion.refused.pipelineFailedSilent" = "확장 중단됨: 텍스트를 끝까지 삽입할 수 없습니다";
 "ax.announce.expansion.undoSucceeded" = "확장이 실행 취소되었습니다";

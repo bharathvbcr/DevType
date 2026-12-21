@@ -24,6 +24,8 @@ public enum ExpansionRefusalReason: String, CaseIterable, Equatable, Sendable {
     case userInputAfterArm
     /// Fill-in panel was cancelled or could not be presented.
     case fillInAborted
+    /// Trigger conflict picker was cancelled or target focus could not be restored.
+    case conflictPickerCancelled
     /// TextInjectionPipeline refused delivery (for example target changed or unsafe paste).
     case pipelineRefused
     /// TextInjectionPipeline failed silently without delivering text.
@@ -442,12 +444,38 @@ public final class EventTapEngine {
     /// *and* confirmed the consent prompt.
     public var onRepetitionNoticed: ((TypedRepetitionDetector.Candidate) -> Void)?
 
+    /// User preference: disable the runtime trigger-conflict picker overlay and fall back to
+    /// silent first-match-wins behavior. Conflict picking is enabled by default.
+    public static let triggerConflictPickerDisabledDefaultsKey = "devtype.triggerConflictPicker.disabled"
+
+    public static var isTriggerConflictPickerEnabled: Bool {
+        get { !UserDefaults.standard.bool(forKey: triggerConflictPickerDisabledDefaultsKey) }
+        set { UserDefaults.standard.set(!newValue, forKey: triggerConflictPickerDisabledDefaultsKey) }
+    }
+
+    /// Injectable seam reading `isTriggerConflictPickerEnabled` so tests can toggle behavior
+    /// without mutating `UserDefaults.standard`.
+    var triggerConflictPickerEnabledProvider: () -> Bool = {
+        EventTapEngine.isTriggerConflictPickerEnabled
+    }
+
     /// Present fill-in UI from the app target. `(title, fields, preview, completion)` — completion nil = cancel.
     public var presentFillIn: ((
         String,
         [FillField],
         @escaping ([Int: String]) -> FillInPreview,
         @escaping ([Int: String]?) -> Void
+    ) -> Void)?
+
+    /// Present the runtime trigger-conflict picker overlay from the app target when two or more
+    /// in-scope snippets match the same typed trigger.
+    /// Parameters: typed trigger text, colliding candidates in library order, armed target focus
+    /// PID, and completion `(chosenSnippet, focusRestored)` where `chosenSnippet == nil` cancels.
+    public var presentTriggerConflictPicker: ((
+        _ triggerText: String,
+        _ candidates: [SnippetModel],
+        _ armedFocusPID: pid_t?,
+        _ completion: @escaping (_ chosen: SnippetModel?, _ focusRestored: Bool) -> Void
     ) -> Void)?
 
     /// Typed-path / off-pipeline AI handoff. App target presents the preview (or action)

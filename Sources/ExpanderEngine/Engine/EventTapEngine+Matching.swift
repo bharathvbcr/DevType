@@ -88,7 +88,8 @@ extension EventTapEngine {
             fieldText: decision.fieldText,
             captures: decision.match.captures,
             needsURLVerification: decision.match.needsURLVerification,
-            effectiveDelimiterMode: decision.match.effectiveDelimiterMode
+            effectiveDelimiterMode: decision.match.effectiveDelimiterMode,
+            additionalCandidates: decision.additionalCandidates
         )
     }
 

@@ -151,6 +151,8 @@ final class ExpansionAccessibilityAnnouncer {
             return localization.s("ax.announce.expansion.refused.userInput")
         case .fillInAborted:
             return localization.s("ax.announce.expansion.refused.fillInAborted")
+        case .conflictPickerCancelled:
+            return localization.s("ax.announce.expansion.refused.conflictPickerCancelled")
         case .pipelineRefused:
             return localization.s("ax.announce.expansion.refused.pipelineRefused")
         case .pipelineFailedSilent:

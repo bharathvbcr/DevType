@@ -177,6 +177,8 @@
 "prefs.snippets.restore.kind.pre-migration" = "before directory migration";
 "prefs.snippets.restore.kind.corrupted" = "unreadable library file";
 "prefs.snippets.conflicts" = "Trigger Conflicts";
+"prefs.snippets.conflicts.picker" = "Show conflict picker when multiple snippets share a trigger";
+"prefs.snippets.conflicts.picker.hint" = "When enabled, typing a trigger shared by multiple in-scope snippets opens a keyboard-only picker instead of silently expanding the first match.";
 "prefs.snippets.conflicts.none" = "No conflicting triggers.";
 "prefs.snippets.conflicts.found.one" = "Found %d trigger conflict.";
 "prefs.snippets.conflicts.found.other" = "Found %d trigger conflicts.";
