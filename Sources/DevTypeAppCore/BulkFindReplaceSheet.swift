@@ -191,7 +191,7 @@ struct BulkFindReplacePlan: Equatable {
                 continue
             }
 
-            if snippet.isRTFDFormatted {
+            if snippet.declaresRichTextDocument {
                 if snippet.rtfdPath.isEmpty {
                     skippedCount += 1
                     rows.append(BulkFindReplacePreviewRow(
@@ -518,7 +518,7 @@ enum BulkFindReplaceExecutor {
         var stagedRTFDPaths: [String] = []
         do {
             try RTFDBulkReplacer.validate(query: batch.query)
-            for snippet in targetSnippets where snippet.isRTFDFormatted {
+            for snippet in targetSnippets where snippet.declaresRichTextDocument {
                 guard !snippet.isSecret, !snippet.isImageSnippet, !snippet.isAITransformSnippet else {
                     continue
                 }
@@ -560,7 +560,7 @@ enum BulkFindReplaceExecutor {
                         continue
                     }
 
-                    if snippet.isRTFDFormatted {
+                    if snippet.declaresRichTextDocument {
                         guard let staged = stagedBySnippetID[snippet.id] else { continue }
                         latest[gi].snippets[si].rtfdPath = staged.path
                         latest[gi].snippets[si].replacementText = staged.plainTextFallback
@@ -605,6 +605,13 @@ enum BulkFindReplaceExecutor {
             liveByID[expected.id] == [expected]
         }
     }
+}
+
+private extension SnippetModel {
+    /// Rich text by declared format, even when the package path is missing. `isRTFDFormatted`
+    /// is false for a missing path, which would let a replace rewrite the plain-text fallback
+    /// of a broken rich snippet as if it were ordinary text.
+    var declaresRichTextDocument: Bool { effectiveContentFormat == .rtfd }
 }
 
 // MARK: - Modal Sheet Entry Point
