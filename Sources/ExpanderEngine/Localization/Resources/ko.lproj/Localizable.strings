@@ -163,3 +163,17 @@
 
 /* PR #224: devtype-macrod */
 "alert.import.note.providerMacro.other" = "셸 또는 스크립트 스니펫 %d개를 외부 매크로 공급자 토큰으로 변환했습니다. 사용하기 전에 환경설정에서 로컬 매크로 공급자를 활성화하고 devtype-macrod 허용 목록에 명령을 추가하세요.";
+
+/* Temporary pause controls */
+"menu.pauseTemporarily" = "임시 일시정지";
+"menu.pause.5min" = "5분 동안 일시정지";
+"menu.pause.15min" = "15분 동안 일시정지";
+"menu.pause.1hour" = "1시간 동안 일시정지";
+"menu.pause.untilAppSwitch" = "앱을 전환할 때까지 일시정지";
+"menu.pause.skipNext" = "다음 확장 건너뛰기";
+"status.paused.timed" = "일시정지 (%d분)";
+"status.paused.untilAppSwitch" = "일시정지 (앱 전환까지)";
+"status.skipNext" = "다음 건너뛰기";
+"status.tooltip.paused.timed" = "DevType가 일시 정지되었습니다(%d분 남음).";
+"status.tooltip.paused.untilAppSwitch" = "다른 앱으로 전환할 때까지 DevType가 일시 정지되었습니다.";
+"status.tooltip.skipNext" = "DevType가 다음에 일치하는 확장을 한 번 건너뜁니다.";

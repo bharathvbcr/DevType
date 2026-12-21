@@ -114,6 +114,9 @@ extension AppDelegate {
                 self.refreshStatusItemUI()
             }
         }
+        EventTapEngine.shared.onPauseStateChanged = { [weak self] _ in
+            self?.refreshStatusItemUI()
+        }
         TextInjectionPipeline.shared.onUndoCompleted = { [weak self] succeeded in
             self?.expansionAnnouncer.announceUndoCompleted(succeeded: succeeded)
         }

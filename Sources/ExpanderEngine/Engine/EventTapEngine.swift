@@ -30,6 +30,20 @@ public enum ExpansionRefusalReason: String, CaseIterable, Equatable, Sendable {
     case pipelineFailedSilent
 }
 
+/// Active temporary pause mode on `EventTapEngine`.
+///
+/// Unlike an indefinite user pause (`isEnabled = false`), temporary modes never persist
+/// `ProcessIdentity.userPausedDefaultsKey` across app relaunch and clear automatically on timer
+/// expiry, app switch, or after suppressing a single matched expansion.
+public enum TemporaryPauseMode: Equatable, Sendable {
+    /// Expansion is paused until `until`, then resumes automatically.
+    case timed(until: Date)
+    /// Expansion is paused until a different non-DevType application activates.
+    case untilAppSwitch(originBundleID: String?, originPID: pid_t?)
+    /// Expansion stays enabled, but the next matched trigger is suppressed once and then cleared.
+    case skipNextExpansion
+}
+
 public final class EventTapEngine {
     public static let shared = EventTapEngine()
 
@@ -141,6 +155,12 @@ public final class EventTapEngine {
     var deadKeyComposition = DeadKeyCompositionState()
 
     var _isEnabled: Bool = true
+    /// Active temporary pause mode (timed, until app switch, or skip-next). Guarded by `lock`.
+    var _temporaryPauseMode: TemporaryPauseMode?
+    /// One-shot auto-resume timer for `.timed(until:)`. Guarded by `lock`.
+    var _temporaryPauseTimer: DispatchSourceTimer?
+    /// Monotonic token invalidating stale timer callbacks after cancellation or reschedule. Guarded by `lock`.
+    var _temporaryPauseToken: UInt64 = 0
     var _isTapRunning: Bool = false
     /// Desired tap state set by `start()` and cleared only by an explicit `stop()`. Keeps the
     /// health monitor retrying with backoff after a transient `start()` failure instead of
@@ -168,6 +188,7 @@ public final class EventTapEngine {
     var _onEscapeKey: (@Sendable () -> Bool)?
     var _onExpansionRefused: ((ExpansionRefusalReason) -> Void)?
     var _onMutedContextChanged: ((Bool) -> Void)?
+    var _onPauseStateChanged: ((TemporaryPauseMode?) -> Void)?
 
     // MARK: - §2.1 cached matcher
 
@@ -353,6 +374,13 @@ public final class EventTapEngine {
         set { lock.withLock { _onMutedContextChanged = newValue } }
     }
 
+    /// Invoked asynchronously on the main queue whenever temporary pause state or `isEnabled`
+    /// changes (timed pause armed/expired, app-switch resume, skip-next armed/consumed, or manual toggle).
+    public var onPauseStateChanged: ((TemporaryPauseMode?) -> Void)? {
+        get { lock.withLock { _onPauseStateChanged } }
+        set { lock.withLock { _onPauseStateChanged = newValue } }
+    }
+
     func notifyExpansionRefused(_ reason: ExpansionRefusalReason) {
         let handler = lock.withLock { _onExpansionRefused }
         guard let handler else { return }
@@ -366,6 +394,14 @@ public final class EventTapEngine {
         guard let handler else { return }
         DispatchQueue.main.async {
             handler(isMuted)
+        }
+    }
+
+    func notifyPauseStateChanged(_ mode: TemporaryPauseMode?) {
+        let handler = lock.withLock { _onPauseStateChanged }
+        guard let handler else { return }
+        DispatchQueue.main.async {
+            handler(mode)
         }
     }
 
@@ -583,6 +619,9 @@ public final class EventTapEngine {
     }
 
     deinit {
+        lock.withLock {
+            cancelTemporaryPauseTimerLocked()
+        }
         voiceTriggerLock.withLock {
             cancelVoiceHoldTimerLocked()
         }

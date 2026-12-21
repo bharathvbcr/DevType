@@ -22,6 +22,8 @@ struct EngineDisplayPresentation: Equatable {
         injectIssueIsSafeRefusal: Bool = false,
         isFrontmostAppMuted: Bool = false,
         onboardingPosture: OnboardingPosture = .completedFull,
+        temporaryPauseMode: TemporaryPauseMode? = nil,
+        now: Date = Date(),
         loc: LocalizationManager = .shared
     ) {
         let isSetupDeferred = onboardingPosture == .deferred
@@ -30,6 +32,8 @@ struct EngineDisplayPresentation: Equatable {
             urgentInject: urgentInject,
             isFrontmostAppMuted: isFrontmostAppMuted,
             onboardingPosture: onboardingPosture,
+            temporaryPauseMode: temporaryPauseMode,
+            now: now,
             loc: loc
         )
         let permissionCopy = PermissionCopy.localized(using: loc)
@@ -65,7 +69,15 @@ struct EngineDisplayPresentation: Equatable {
         case .tapFailed:
             toolTip = permissionCopy.tapCreateFailedDespiteListenGuidance
         case .paused:
-            toolTip = loc.s("status.tooltip.paused")
+            switch temporaryPauseMode {
+            case .timed(let until):
+                let remainingMinutes = max(1, Int(ceil(until.timeIntervalSince(now) / 60.0)))
+                toolTip = loc.s("status.tooltip.paused.timed", remainingMinutes)
+            case .untilAppSwitch:
+                toolTip = loc.s("status.tooltip.paused.untilAppSwitch")
+            case .skipNextExpansion, .none:
+                toolTip = loc.s("status.tooltip.paused")
+            }
         case .secure:
             toolTip = loc.s("status.secure.copyHelp", loc.s("menu.copySecret"))
         case .active:
@@ -84,6 +96,8 @@ struct EngineDisplayPresentation: Equatable {
                 )
             } else if isFrontmostAppMuted {
                 toolTip = loc.s("status.tooltip.muted")
+            } else if temporaryPauseMode == .skipNextExpansion {
+                toolTip = loc.s("status.tooltip.skipNext")
             } else {
                 toolTip = loc.s("status.tooltip.active")
             }
@@ -95,6 +109,8 @@ struct EngineDisplayPresentation: Equatable {
         urgentInject: Bool,
         isFrontmostAppMuted: Bool = false,
         onboardingPosture: OnboardingPosture = .completedFull,
+        temporaryPauseMode: TemporaryPauseMode? = nil,
+        now: Date = Date(),
         loc: LocalizationManager = .shared
     ) -> String {
         if urgentInject, display == .active { return loc.s("status.injectIssue") }
@@ -102,9 +118,20 @@ struct EngineDisplayPresentation: Equatable {
         switch display {
         case .active:
             if isSetupDeferred { return loc.s("status.setupIncomplete") }
-            return loc.s(isFrontmostAppMuted ? "status.muted" : "status.active")
+            if isFrontmostAppMuted { return loc.s("status.muted") }
+            if temporaryPauseMode == .skipNextExpansion { return loc.s("status.skipNext") }
+            return loc.s("status.active")
         case .secure: return loc.s("status.secure")
-        case .paused: return loc.s("status.paused")
+        case .paused:
+            switch temporaryPauseMode {
+            case .timed(let until):
+                let remainingMinutes = max(1, Int(ceil(until.timeIntervalSince(now) / 60.0)))
+                return loc.s("status.paused.timed", remainingMinutes)
+            case .untilAppSwitch:
+                return loc.s("status.paused.untilAppSwitch")
+            case .skipNextExpansion, .none:
+                return loc.s("status.paused")
+            }
         case .needsPermissions:
             return loc.s(isSetupDeferred ? "status.setupIncomplete" : "status.needsPermissions")
         case .tapFailed: return loc.s("status.tapFailed")
@@ -143,6 +170,8 @@ struct StatusItemPresentation {
         highlighted: Bool,
         injectIssueIsSafeRefusal: Bool = false,
         onboardingPosture: OnboardingPosture = .completedFull,
+        temporaryPauseMode: TemporaryPauseMode? = nil,
+        now: Date = Date(),
         loc: LocalizationManager = .shared
     ) {
         let isSetupDeferred = onboardingPosture == .deferred
@@ -155,6 +184,8 @@ struct StatusItemPresentation {
             injectIssueIsSafeRefusal: injectIssueIsSafeRefusal,
             isFrontmostAppMuted: isMutedActive,
             onboardingPosture: onboardingPosture,
+            temporaryPauseMode: temporaryPauseMode,
+            now: now,
             loc: loc
         )
         statusName = enginePresentation.statusName

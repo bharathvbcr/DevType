@@ -469,6 +469,19 @@ extension EventTapEngine {
             return Unmanaged.passUnretained(event)
         }
 
+        if consumeSkipNextExpansionIfArmed() {
+            if heldCoordinator.cancelAll(reason: .bufferReset) {
+                DevTypeLog.debounce.debug("[Debounce] hold cancelled — skip-next suppressed match")
+            }
+            resetBuffer()
+            recordMatchDrop(
+                reason: "skipNextExpansion",
+                trigger: match.fieldText,
+                bundleID: context.bundleID
+            )
+            return Unmanaged.passUnretained(event)
+        }
+
         // A longer trigger won — drop any held shorter one and expand this normally. The final
         // key is swallowed as usual and the erase covers the whole matched trigger.
         if heldCoordinator.cancelAll(reason: .longerTriggerWon) {

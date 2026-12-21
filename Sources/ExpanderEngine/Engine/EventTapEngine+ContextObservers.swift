@@ -74,6 +74,9 @@ extension EventTapEngine {
             if let processID, processID > 0, processID != previousPID {
                 browserURLBridge.invalidate(processID: processID)
             }
+            if !isDevTypeFrontmost() {
+                resumeFromAppSwitchIfNeeded(newBundleID: bundleID, newPID: processID)
+            }
         }
 
         installAXWindowObserver(for: processID)
