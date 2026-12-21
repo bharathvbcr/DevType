@@ -152,7 +152,11 @@ final class TriggerDuplicateOrderTests: XCTestCase {
         XCTAssertNil(engine.findMatch(in: "go"))
         XCTAssertEqual(engine.findMatch(in: "go ")?.snippet.title, "B")
 
+        // Enabled with nothing to show it is still off: no picker would appear.
         engine.triggerConflictPickerEnabledProvider = { true }
+        XCTAssertNil(engine.findMatch(in: "go"))
+
+        engine.presentTriggerConflictPicker = { _, _, _, completion in completion(nil, false) }
         XCTAssertEqual(engine.findMatch(in: "go")?.snippet.title, "I")
     }
 }
