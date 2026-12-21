@@ -605,6 +605,9 @@ public final class RichTextDocumentStore {
     public static func prepareDocument(
         from attributedString: NSAttributedString
     ) throws -> PreparedDocument {
+        // Assigning `NSTextAttachment.image` renames the wrapper to "Attachment.png", and the alt
+        // text manifest is keyed by filename, so give every attachment its own name first.
+        let attributedString = Self.withUniqueAttachmentNames(attributedString)
         let fullRange = NSRange(location: 0, length: attributedString.length)
         let wrapper: FileWrapper
         do {
@@ -637,6 +640,31 @@ public final class RichTextDocumentStore {
         }
         let plainFallback = RTFDRichTextCompiler.plainTextFallback(from: attributedString)
         return PreparedDocument(entries: entries, plainTextFallback: plainFallback)
+    }
+
+    private static func withUniqueAttachmentNames(_ source: NSAttributedString) -> NSAttributedString {
+        let result = NSMutableAttributedString(attributedString: source)
+        var used: Set<String> = []
+        source.enumerateAttribute(.attachment, in: NSRange(location: 0, length: source.length)) { value, range, _ in
+            guard let attachment = value as? NSTextAttachment,
+                  let data = attachment.fileWrapper?.regularFileContents else { return }
+            let original = attachment.fileWrapper?.preferredFilename ?? "Attachment.png"
+            let base = (original as NSString).deletingPathExtension
+            let ext = (original as NSString).pathExtension
+            var name = original
+            var counter = 2
+            while !used.insert(name.lowercased()).inserted {
+                name = ext.isEmpty ? "\(base)-\(counter)" : "\(base)-\(counter).\(ext)"
+                counter += 1
+            }
+            let altText = attachment.image?.accessibilityDescription
+                ?? source.attribute(.toolTip, at: range.location, effectiveRange: nil) as? String
+            let wrapper = FileWrapper(regularFileWithContents: data)
+            wrapper.preferredFilename = name
+            result.addAttribute(.attachment, value: NSTextAttachment(fileWrapper: wrapper), range: range)
+            if let altText { result.addAttribute(.toolTip, value: altText, range: range) }
+        }
+        return result
     }
 
     private static func extractAttachmentAltText(from attributedString: NSAttributedString) -> [String: String] {

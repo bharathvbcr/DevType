@@ -247,7 +247,7 @@ final class SnippetEditorComposerToolbarTests: XCTestCase {
         // 2. Blank alt text (e.g. paste/drop) receives a localized non-empty filename fallback.
         XCTAssertTrue(
             controller.embedValidatedImageData(
-                png,
+                try makePNGData(width: 9, height: 7),
                 filename: "team_photo.png",
                 altText: nil,
                 replacing: NSRange(location: controller.replacementView.attributedString().length, length: 0)
