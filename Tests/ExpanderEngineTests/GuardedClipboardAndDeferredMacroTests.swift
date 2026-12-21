@@ -119,17 +119,16 @@ final class GuardedClipboardAndDeferredMacroTests: XCTestCase {
 
     // MARK: - TextInjectionPipeline deferred render + BoardHoldOff
 
-    private func waitUntilLeaseHas(atMost remaining: TimeInterval, _ harness: InjectionHarness) {
-        let deadline = InputClock.monotonicNow() + 2
-        while harness.broker.publicationGateRemaining() > remaining, InputClock.monotonicNow() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
-        }
+    /// The board reads busy to the caller's precondition and twice to `BoardHoldOff`, then free:
+    /// inside its budget, however slow the machine is.
+    private func leaveABoardThatFreesDuringTheHoldOff(_ harness: InjectionHarness) {
+        harness.scriptLeaseReadings([0.09, 0.09, 0.04])
     }
 
     func testPipelineDeferredMacroRenderRunsAfterBoardHoldOffFreesAndReadsRestoredClipboard() throws {
         let harness = try InjectionHarness()
         harness.leaveAnUnreadPayload(in: self, text: "DEVTYPE_INFLIGHT_PAYLOAD")
-        waitUntilLeaseHas(atMost: 0.09, harness)
+        leaveABoardThatFreesDuringTheHoldOff(harness)
         XCTAssertGreaterThan(harness.broker.publicationGateRemaining(), 0, "board must still be busy when inject starts")
 
         harness.seed("say: `clip")
@@ -163,6 +162,7 @@ final class GuardedClipboardAndDeferredMacroTests: XCTestCase {
         )
         harness.pump(in: self, timeout: 5, "deferred clipboard expansion to finish") { finished }
 
+        XCTAssertEqual(harness.scriptedLeaseReadingsLeft, 0, "the hold-off must have waited on a busy board")
         XCTAssertEqual(boardBusyAtRender, false, "Deferred render must run only after BoardHoldOff completes")
         XCTAssertEqual(renderedClipboard, "the user's own clipboard")
         XCTAssertEqual(harness.page.value(of: harness.field), "say: got: the user's own clipboard")
@@ -347,7 +347,9 @@ final class GuardedClipboardAndDeferredMacroTests: XCTestCase {
             clipboardReader: {
                 guard let harness = activeHarness else { return nil }
                 readBoardBusyStates.append(harness.broker.publicationGateRemaining() > 0)
-                return GuardedClipboardReader.readString(from: harness.board)
+                // What the engine reads in the app: the broker's answer, which is the user's
+                // saved clipboard while the restore after a lease is still queued.
+                return GuardedClipboardReader.readString(from: harness.broker)
             }
         )
         activeHarness = driver.harness
@@ -358,16 +360,18 @@ final class GuardedClipboardAndDeferredMacroTests: XCTestCase {
 
         // Mustache {{clipboard}} while board frees inside BoardHoldOff budget
         driver.harness.leaveAnUnreadPayload(in: self, text: "OWN_PAYLOAD_1")
-        waitUntilLeaseHas(atMost: 0.09, driver.harness)
+        leaveABoardThatFreesDuringTheHoldOff(driver.harness)
         XCTAssertGreaterThan(driver.harness.broker.publicationGateRemaining(), 0)
         typeTrigger(";mc", into: driver.engine, harness: driver.harness)
+        XCTAssertEqual(driver.harness.scriptedLeaseReadingsLeft, 0, "the hold-off must have waited on a busy board")
         XCTAssertEqual(driver.harness.page.value(of: driver.harness.field), "M=the user's own clipboard")
 
         // Percent %clipboard while board frees inside BoardHoldOff budget
         driver.harness.leaveAnUnreadPayload(in: self, text: "OWN_PAYLOAD_2")
-        waitUntilLeaseHas(atMost: 0.09, driver.harness)
+        leaveABoardThatFreesDuringTheHoldOff(driver.harness)
         XCTAssertGreaterThan(driver.harness.broker.publicationGateRemaining(), 0)
         typeTrigger(";pc", into: driver.engine, harness: driver.harness)
+        XCTAssertEqual(driver.harness.scriptedLeaseReadingsLeft, 0, "the hold-off must have waited on a busy board")
         XCTAssertEqual(driver.harness.page.value(of: driver.harness.field), "P=the user's own clipboard")
 
         XCTAssertEqual(
