@@ -481,6 +481,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
 
     private var selectedSymbol: String
     private var selectedColorHex: String
+    private var headerBadge: IconBadgeView?
     let symbolField = ThemedTextField(style: .caption2, minimumHeight: 20)
     private let colorWell = NSColorWell()
     private var groupScope: SnippetAppScope = .unscoped
@@ -524,12 +525,10 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         self.validate = validate
         self.validateDraft = validateDraft
         self.onFinish = onFinish
-        self.selectedSymbol = existing?.symbol ?? Self.iconChoices[0]
+        let trimmedSymbol = existing?.symbol.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.selectedSymbol = trimmedSymbol.isEmpty ? Self.iconChoices[0] : trimmedSymbol
         self.selectedColorHex = existing?.colorHex ?? ""
         super.init(nibName: nil, bundle: nil)
-        if !Self.iconChoices.contains(selectedSymbol) {
-            selectedSymbol = Self.iconChoices[0]
-        }
     }
 
     @available(*, unavailable)
@@ -551,11 +550,12 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         // Header
         let isNew = existing == nil
         let badge = IconBadgeView(
-            symbol: isNew ? "folder.badge.plus" : "folder.fill",
-            tint: DevTypeTheme.accent,
+            symbol: selectedSymbol,
+            tint: DevTypeTheme.tint(forGroupColorHex: selectedColorHex),
             size: 34,
             pointSize: 15
         )
+        headerBadge = badge
         let headerLabel = DevTypeTheme.makeLabel(
             loc.s(isNew ? "groupeditor.add" : "groupeditor.edit"),
             style: .headline, weight: .bold,
@@ -641,6 +641,9 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         symbolField.action = #selector(customSymbolEntered)
         symbolField.setAccessibilityLabel(loc.s("groupeditor.symbol.placeholder"))
         symbolField.toolTip = loc.s("groupeditor.symbol.help")
+        if !Self.iconChoices.contains(selectedSymbol) {
+            symbolField.stringValue = selectedSymbol
+        }
         body.addSubview(symbolField)
 
         // Color swatches ("none" + palette)
@@ -1029,6 +1032,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
 
     private func refreshPickers() {
         let tint = DevTypeTheme.tint(forGroupColorHex: selectedColorHex)
+        headerBadge?.setSymbol(selectedSymbol, tint: tint)
         for button in iconButtons {
             button.setSelected(button.symbolName == selectedSymbol, tint: tint)
         }
@@ -1046,6 +1050,8 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
 
     @objc private func iconTapped(_ sender: IconChoiceButton) {
         selectedSymbol = sender.symbolName
+        symbolField.stringValue = ""
+        validationFeedback.clear()
         refreshPickers()
     }
 
@@ -1072,18 +1078,22 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         }
     }
 
+    private var pendingSymbolFieldText: String? {
+        let trimmed = symbolField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     /// Return in the symbol field. Refused unless macOS can actually render the name — a
     /// mistyped symbol would otherwise be stored and draw as nothing in the sidebar, with no
     /// way to tell that from an icon that simply has not loaded.
     @objc private func customSymbolEntered() {
-        let name = symbolField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
+        guard let name = pendingSymbolFieldText else { return }
         guard NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil else {
             showError(loc.s("groupeditor.error.unknownSymbol", name))
             return
         }
         selectedSymbol = name
-        symbolField.stringValue = ""
+        symbolField.stringValue = Self.iconChoices.contains(name) ? "" : name
         validationFeedback.clear()
         // Deselects every grid button on its own when the symbol is not one of them.
         refreshPickers()
@@ -1209,6 +1219,9 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
 
     var hasUnsavedChanges: Bool {
         guard isViewLoaded, let initialDraft else { return false }
+        if let pendingSymbol = pendingSymbolFieldText, pendingSymbol != selectedSymbol {
+            return true
+        }
         return currentDraft != initialDraft
     }
 
@@ -1227,6 +1240,16 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         if let conflict = validate(name) {
             showError(conflict)
             return
+        }
+        if let pendingSymbol = pendingSymbolFieldText, pendingSymbol != selectedSymbol {
+            guard NSImage(systemSymbolName: pendingSymbol, accessibilityDescription: nil) != nil else {
+                showError(loc.s("groupeditor.error.unknownSymbol", pendingSymbol))
+                return
+            }
+            selectedSymbol = pendingSymbol
+            symbolField.stringValue = Self.iconChoices.contains(pendingSymbol) ? "" : pendingSymbol
+            validationFeedback.clear()
+            refreshPickers()
         }
         let policy = Self.expansionPolicyToSave(
             selected: ExpansionPolicy(

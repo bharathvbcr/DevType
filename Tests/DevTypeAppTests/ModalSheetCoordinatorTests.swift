@@ -594,6 +594,262 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertEqual(savedDraft?.symbol, "star.fill")
     }
 
+    func testGroupEditorSheetPreservesNonPresetCustomSymbolAcrossRoundTripAndPreviewsInHeader() throws {
+        var savedDraft: GroupDraft?
+        GroupEditorSheet.present(
+            from: nil,
+            existing: SnippetGroup(name: "Release", symbol: "flame.fill"),
+            validate: { _ in nil },
+            completion: { savedDraft = $0 }
+        )
+        defer { GroupEditorSheet.dismiss() }
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first { $0.isVisible }
+        )
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let placeholder = LocalizationManager.shared.s("groupeditor.symbol.placeholder")
+        let symbolField = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first { $0.isEditable && $0.placeholderString == placeholder }
+        )
+        let nameLabel = LocalizationManager.shared.s("ax.groupeditor.name")
+        let nameField = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first { $0.isEditable && $0.accessibilityLabel() == nameLabel }
+        )
+        let headerBadge = try XCTUnwrap(views.compactMap { $0 as? IconBadgeView }.first)
+        let badgeImageView = try XCTUnwrap(
+            descendants(of: headerBadge).compactMap { $0 as? NSImageView }.first
+        )
+        let iconButtons = views.compactMap { $0 as? IconChoiceButton }
+
+        XCTAssertEqual(symbolField.stringValue, "flame.fill")
+        XCTAssertEqual(
+            badgeImageView.image?.accessibilityDescription,
+            DevTypeAccessibility.symbolDescription("flame.fill")
+        )
+        XCTAssertTrue(
+            iconButtons.allSatisfy { ($0.accessibilityValue() as? Int) == 0 },
+            "Non-preset custom symbol must leave all preset icon buttons unselected"
+        )
+
+        nameField.stringValue = "Release Notes"
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 36, characters: "\r", modifiers: .command)))
+        XCTAssertFalse(GroupEditorSheet.isOpen)
+        XCTAssertEqual(savedDraft?.name, "Release Notes")
+        XCTAssertEqual(savedDraft?.symbol, "flame.fill")
+    }
+
+    func testGroupEditorSheetNonPresetCustomSymbolUpdatesHeaderAndPresetSelectionClearsSymbolField() throws {
+        var savedDraft: GroupDraft?
+        GroupEditorSheet.present(
+            from: nil,
+            existing: SnippetGroup(name: "Work"),
+            validate: { _ in nil },
+            completion: { savedDraft = $0 }
+        )
+        defer { GroupEditorSheet.dismiss() }
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first { $0.isVisible }
+        )
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let placeholder = LocalizationManager.shared.s("groupeditor.symbol.placeholder")
+        let symbolField = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first { $0.isEditable && $0.placeholderString == placeholder }
+        )
+        let headerBadge = try XCTUnwrap(views.compactMap { $0 as? IconBadgeView }.first)
+        let badgeImageView = try XCTUnwrap(
+            descendants(of: headerBadge).compactMap { $0 as? NSImageView }.first
+        )
+        let starButton = try XCTUnwrap(
+            views.compactMap { $0 as? IconChoiceButton }.first { $0.symbolName == "star.fill" }
+        )
+
+        XCTAssertTrue(panel.makeFirstResponder(symbolField))
+        symbolField.stringValue = "  flame.fill  "
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 36, characters: "\r")))
+        XCTAssertTrue(GroupEditorSheet.isOpen)
+        XCTAssertEqual(symbolField.stringValue, "flame.fill")
+        XCTAssertEqual(
+            badgeImageView.image?.accessibilityDescription,
+            DevTypeAccessibility.symbolDescription("flame.fill")
+        )
+
+        // Enter an invalid symbol to surface an inline error, then tap a preset icon.
+        let invalidSymbol = "devtype.nonexistent.symbol.test"
+        symbolField.stringValue = invalidSymbol
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 36, characters: "\r")))
+        let expectedError = LocalizationManager.shared.s("groupeditor.error.unknownSymbol", invalidSymbol)
+        let errorLabel = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first { $0.stringValue == expectedError }
+        )
+        XCTAssertFalse(errorLabel.isHidden)
+
+        starButton.performClick(nil)
+        XCTAssertTrue(symbolField.stringValue.isEmpty, "Selecting a preset icon must clear symbolField")
+        XCTAssertTrue(errorLabel.isHidden, "Selecting a preset icon must clear inline validation feedback")
+        XCTAssertEqual(
+            badgeImageView.image?.accessibilityDescription,
+            DevTypeAccessibility.symbolDescription("star.fill")
+        )
+
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 36, characters: "\r", modifiers: .command)))
+        XCTAssertFalse(GroupEditorSheet.isOpen)
+        XCTAssertEqual(savedDraft?.symbol, "star.fill")
+    }
+
+    func testGroupEditorSheetUncommittedSymbolFieldTriggersDiscardPromptOnCancel() throws {
+        var didCompleteWithDraft: GroupDraft?
+        var completed = false
+        GroupEditorSheet.present(
+            from: nil,
+            existing: SnippetGroup(name: "Work", symbol: "flame.fill"),
+            validate: { _ in nil },
+            completion: {
+                didCompleteWithDraft = $0
+                completed = true
+            }
+        )
+        defer { GroupEditorSheet.dismiss() }
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first { $0.isVisible }
+        )
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let placeholder = LocalizationManager.shared.s("groupeditor.symbol.placeholder")
+        let symbolField = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first { $0.isEditable && $0.placeholderString == placeholder }
+        )
+        XCTAssertEqual(symbolField.stringValue, "flame.fill")
+
+        // Prefilled custom symbol starts clean: Escape without edits must not prompt.
+        var discardPrompts = 0
+        DevTypeAlert.presenterOverride = { _, _, style, buttons, window, handler in
+            discardPrompts += 1
+            XCTAssertEqual(style, .warning)
+            XCTAssertEqual(buttons.count, 2)
+            XCTAssertTrue(window === panel)
+            handler?(0)
+        }
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(discardPrompts, 0, "Unedited custom symbol sheet must close without a discard prompt")
+        XCTAssertFalse(GroupEditorSheet.isOpen)
+        XCTAssertTrue(completed)
+        XCTAssertNil(didCompleteWithDraft)
+
+        // Re-open and type an uncommitted symbol without pressing Return: Escape must prompt.
+        completed = false
+        GroupEditorSheet.present(
+            from: nil,
+            existing: SnippetGroup(name: "Work", symbol: "flame.fill"),
+            validate: { _ in nil },
+            completion: {
+                didCompleteWithDraft = $0
+                completed = true
+            }
+        )
+        let secondPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first { $0.isVisible }
+        )
+        let secondViews = descendants(of: try XCTUnwrap(secondPanel.contentView))
+        let secondSymbolField = try XCTUnwrap(
+            secondViews.compactMap { $0 as? NSTextField }.first { $0.isEditable && $0.placeholderString == placeholder }
+        )
+        secondSymbolField.stringValue = "paperplane.fill"
+
+        DevTypeAlert.presenterOverride = { _, _, style, buttons, window, handler in
+            discardPrompts += 1
+            XCTAssertEqual(style, .warning)
+            XCTAssertEqual(buttons.count, 2)
+            XCTAssertTrue(window === secondPanel)
+            handler?(0)
+        }
+        XCTAssertTrue(secondPanel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(discardPrompts, 1, "Uncommitted symbolField text must trigger discard prompt on cancel")
+        XCTAssertFalse(GroupEditorSheet.isOpen)
+        XCTAssertTrue(completed)
+        XCTAssertNil(didCompleteWithDraft)
+    }
+
+    func testGroupEditorSheetSaveValidatesAndCommitsUncommittedSymbolField() throws {
+        var savedDraft: GroupDraft?
+        GroupEditorSheet.present(
+            from: nil,
+            existing: SnippetGroup(name: "Work"),
+            validate: { _ in nil },
+            completion: { savedDraft = $0 }
+        )
+        defer { GroupEditorSheet.dismiss() }
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first { $0.isVisible }
+        )
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let placeholder = LocalizationManager.shared.s("groupeditor.symbol.placeholder")
+        let symbolField = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first { $0.isEditable && $0.placeholderString == placeholder }
+        )
+
+        // Invalid uncommitted symbol must block save and show inline error.
+        let invalidSymbol = "devtype.unknown.uncommitted.symbol"
+        symbolField.stringValue = invalidSymbol
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 36, characters: "\r", modifiers: .command)))
+        XCTAssertTrue(GroupEditorSheet.isOpen, "Invalid uncommitted symbol must keep sheet open on save")
+        XCTAssertNil(savedDraft)
+        let expectedError = LocalizationManager.shared.s("groupeditor.error.unknownSymbol", invalidSymbol)
+        let errorLabel = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first { $0.stringValue == expectedError }
+        )
+        XCTAssertFalse(errorLabel.isHidden)
+
+        // Valid uncommitted symbol must commit on save without pressing Return first.
+        symbolField.stringValue = "paperplane.fill"
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 36, characters: "\r", modifiers: .command)))
+        XCTAssertFalse(GroupEditorSheet.isOpen)
+        XCTAssertEqual(savedDraft?.symbol, "paperplane.fill")
+    }
+
+    func testGroupEditorSheetClearingSymbolFieldOrKeepingUnavailableSymbolPreservesStoredSymbol() throws {
+        // 1. Clearing symbolField to empty without tapping a preset preserves the active symbol.
+        var firstSavedDraft: GroupDraft?
+        GroupEditorSheet.present(
+            from: nil,
+            existing: SnippetGroup(name: "Work", symbol: "flame.fill"),
+            validate: { _ in nil },
+            completion: { firstSavedDraft = $0 }
+        )
+        defer { GroupEditorSheet.dismiss() }
+
+        let firstPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first { $0.isVisible }
+        )
+        let firstViews = descendants(of: try XCTUnwrap(firstPanel.contentView))
+        let placeholder = LocalizationManager.shared.s("groupeditor.symbol.placeholder")
+        let firstSymbolField = try XCTUnwrap(
+            firstViews.compactMap { $0 as? NSTextField }.first { $0.isEditable && $0.placeholderString == placeholder }
+        )
+        firstSymbolField.stringValue = "   "
+        XCTAssertTrue(firstPanel.performKeyEquivalent(with: try keyEvent(keyCode: 36, characters: "\r", modifiers: .command)))
+        XCTAssertFalse(GroupEditorSheet.isOpen)
+        XCTAssertEqual(firstSavedDraft?.symbol, "flame.fill")
+
+        // 2. An existing group whose custom symbol is unavailable on the current OS preserves it if untouched.
+        var secondSavedDraft: GroupDraft?
+        let unavailableSymbol = "devtype.future.macos.symbol.v99"
+        GroupEditorSheet.present(
+            from: nil,
+            existing: SnippetGroup(name: "Legacy", symbol: unavailableSymbol),
+            validate: { _ in nil },
+            completion: { secondSavedDraft = $0 }
+        )
+        let secondPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first { $0.isVisible }
+        )
+        XCTAssertTrue(secondPanel.performKeyEquivalent(with: try keyEvent(keyCode: 36, characters: "\r", modifiers: .command)))
+        XCTAssertFalse(GroupEditorSheet.isOpen)
+        XCTAssertEqual(secondSavedDraft?.symbol, unavailableSymbol)
+    }
+
     func testConflictResolverSheetEscapeCancelsInlineRenameBeforeDismissingAndRestoresRowFocus() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-conflict-escape-\(UUID().uuidString)", isDirectory: true)
