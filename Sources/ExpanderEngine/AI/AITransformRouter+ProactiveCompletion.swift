@@ -26,6 +26,11 @@ extension AITransformRouter {
             return .failure(.emptyInput)
         }
 
+        let policy = appRuleStore.resolvedAIEgressPolicy(for: context.bundleID)
+        guard policy != .blockAI else {
+            return .failure(.egressBlocked(.appPolicyBlocked))
+        }
+
         let resolution = await resolveBackendForProactiveCompletion(modeOverride: providerModeOverride)
         guard !Task.isCancelled else {
             return .failure(.discarded)
@@ -37,6 +42,10 @@ extension AITransformRouter {
             backend = selected
         case .unavailable(let reason):
             return .failure(.unavailable(reason))
+        }
+        // Text the user has not chosen to send anywhere never leaves the Mac.
+        guard backend.dataLocality == .onDevice else {
+            return .failure(.egressBlocked(.appPolicyLocalOnly))
         }
 
         let prompt = ProactiveCompletionContract.promptFraming(context: context)

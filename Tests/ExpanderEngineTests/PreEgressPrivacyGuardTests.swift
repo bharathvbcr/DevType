@@ -509,4 +509,119 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
         let localInputs = await localBackend.recordedInputs()
         XCTAssertTrue(localInputs.isEmpty)
     }
+
+    // MARK: - Site rule through the real request path (caller passes no page)
+
+    private func cloudModeRouter(
+        cloud: MockBackend,
+        local: MockBackend,
+        rules: AppRuleStore,
+        page: String?
+    ) -> AITransformRouter {
+        AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: nil,
+            localBackend: local,
+            cloudBackend: cloud,
+            cloudAvailabilityProvider: { .available },
+            providerModeProvider: { .cloudProvider },
+            isEnabledProvider: { true },
+            secretLedger: RecentSecretFingerprintLedger(),
+            appRuleStore: rules,
+            pageHostResolver: AISourcePageHostResolver(
+                cached: { _ in AISourcePageHostResolver.host(ofPage: page) },
+                live: { _ in AISourcePageHostResolver.host(ofPage: page) }
+            )
+        )
+    }
+
+    func testCloudRequestFromBankingPageStaysOnDeviceWithoutCallerNamingThePage() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rules = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        let safari = "com.apple.Safari"
+
+        for page in ["https://secure.chase.com/accounts", "mychart.example.org/visits"] {
+            let cloud = MockBackend(backendID: "mock.cloud", dataLocality: .cloud)
+            let local = MockBackend(backendID: "mock.local", dataLocality: .onDevice)
+            let router = cloudModeRouter(cloud: cloud, local: local, rules: rules, page: page)
+            let result = await runTransform(router, input: "Check my balance", sourceAppBundleID: safari)
+            XCTAssertEqual(try result.get(), "OUT: Check my balance")
+            let cloudInputs = await cloud.recordedInputs()
+            XCTAssertTrue(cloudInputs.isEmpty, "\(page) must not reach a cloud provider")
+            XCTAssertEqual(router.resolvedDataLocality(appBundleID: safari), .onDevice, "The badge must agree")
+        }
+    }
+
+    func testCloudRequestFromOrdinaryOrExplicitlyAllowedPageStillUsesCloud() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rules = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        rules.setRule(AppRule(aiEgressPolicy: .allowCloud), for: "com.google.Chrome")
+
+        for (app, page) in [
+            ("com.apple.Safari", "https://notchase.com/"),
+            ("com.google.Chrome", "https://secure.chase.com/")
+        ] {
+            let cloud = MockBackend(backendID: "mock.cloud", dataLocality: .cloud)
+            let local = MockBackend(backendID: "mock.local", dataLocality: .onDevice)
+            let router = cloudModeRouter(cloud: cloud, local: local, rules: rules, page: page)
+            _ = try await runTransform(router, input: "Hello there", sourceAppBundleID: app).get()
+            let cloudInputs = await cloud.recordedInputs()
+            XCTAssertEqual(cloudInputs, ["Hello there"], "\(app) on \(page)")
+        }
+    }
+
+    func testCurrentPageURLFollowsTheOpenPageAndFallsBackToTheCache() {
+        var live: BrowserURLBridge.QueryResult = .url("https://secure.chase.com/")
+        let bridge = BrowserURLBridge(
+            axURLResolver: { _, _ in live },
+            processIDProvider: { _ in 4_242 }
+        )
+        bridge.storeURL("https://news.example.com/", for: BrowserURLCacheKey(processID: 4_242, windowTitle: "News"))
+
+        XCTAssertEqual(bridge.currentPageURL(for: "com.apple.Safari", timeout: 5), "https://secure.chase.com/")
+        live = .failed("not readable")
+        XCTAssertEqual(bridge.currentPageURL(for: "com.apple.Safari", timeout: 5), "https://news.example.com/")
+        XCTAssertNil(bridge.currentPageURL(for: "com.apple.Notes", timeout: 5))
+    }
+
+    func testSharedRouterLooksUpTheBrowserPage() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(
+            contentsOf: root.appendingPathComponent("Sources/ExpanderEngine/AI/AITransformRouter.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(
+            source.contains("self.pageHostResolver = .browser"),
+            "The production router must look up the page; its test initializer defaults to no lookup."
+        )
+    }
+
+    func testProactiveCompletionHonorsBlockAIAndNeverUsesCloud() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rules = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        rules.setRule(AppRule(aiEgressPolicy: .blockAI), for: "com.example.blocked")
+        let cloud = MockBackend(backendID: "mock.cloud", dataLocality: .cloud)
+        let local = MockBackend(backendID: "mock.local", dataLocality: .onDevice)
+        let router = cloudModeRouter(cloud: cloud, local: local, rules: rules, page: nil)
+        func context(_ app: String) -> ProactiveCompletionContext {
+            ProactiveCompletionContext(typedTail: "Please review ", effectivePrefix: "Please review ", bundleID: app)
+        }
+
+        let blocked = await router.completeProactively(context: context("com.example.blocked"))
+        XCTAssertEqual(blocked, .failure(.egressBlocked(.appPolicyBlocked)))
+        let viaCloud = await router.completeProactively(
+            context: context("com.apple.Notes"),
+            providerModeOverride: .cloudProvider
+        )
+        XCTAssertEqual(viaCloud, .failure(.egressBlocked(.appPolicyLocalOnly)))
+
+        let cloudInputs = await cloud.recordedInputs()
+        let localInputs = await local.recordedInputs()
+        XCTAssertTrue(cloudInputs.isEmpty)
+        XCTAssertTrue(localInputs.isEmpty)
+    }
 }

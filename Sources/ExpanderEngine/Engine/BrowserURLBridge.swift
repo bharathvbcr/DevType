@@ -203,6 +203,7 @@ public final class BrowserURLBridge {
     private let queryExecutor: (SupportedBrowser) -> QueryResult
     private let permissionProbe: (SupportedBrowser) -> AutomationPermissionStatus
     private let axURLResolver: (pid_t, TimeInterval) -> QueryResult
+    private let processIDProvider: (String?) -> pid_t?
     private let cacheTTL: TimeInterval
     private let now: () -> Date
 
@@ -210,12 +211,14 @@ public final class BrowserURLBridge {
         queryExecutor: @escaping (SupportedBrowser) -> QueryResult = BrowserURLBridge.liveQueryActiveTabURL,
         permissionProbe: @escaping (SupportedBrowser) -> AutomationPermissionStatus = BrowserURLBridge.liveAutomationStatus,
         axURLResolver: @escaping (pid_t, TimeInterval) -> QueryResult = BrowserURLBridge.liveAXQueryActiveURL,
+        processIDProvider: ((String?) -> pid_t?)? = nil,
         cacheTTL: TimeInterval = BrowserURLBridge.defaultCacheTTL,
         now: @escaping () -> Date = Date.init
     ) {
         self.queryExecutor = queryExecutor
         self.permissionProbe = permissionProbe
         self.axURLResolver = axURLResolver
+        self.processIDProvider = processIDProvider ?? Self.liveProcessID
         self.cacheTTL = max(0, cacheTTL)
         self.now = now
     }
@@ -314,6 +317,33 @@ public final class BrowserURLBridge {
             }
             return nil
         }
+    }
+
+    /// Most recent non-expired URL cached for the running browser `bundleID`.
+    public func cachedPageURL(for bundleID: String?) -> String? {
+        guard canResolveURL(for: bundleID), let processID = processIDProvider(bundleID) else { return nil }
+        return cachedURL(forProcessID: processID)
+    }
+
+    /// URL of the page `bundleID` is showing now. Unlike `resolveBlocking`, a warm cache is only
+    /// the fallback: within its TTL the user may have moved to another page, and a privacy
+    /// decision must follow the page that is open. Never call this on the `CGEventTap` thread.
+    public func currentPageURL(
+        for bundleID: String?,
+        timeout: TimeInterval = defaultQueryTimeout
+    ) -> String? {
+        guard canResolveURL(for: bundleID), let processID = processIDProvider(bundleID) else { return nil }
+        let result = executeAXWithTimeout(processID: processID, timeout: timeout)
+        if case .url(let url) = result {
+            return url
+        }
+        return cachedURL(forProcessID: processID)
+    }
+
+    private static func liveProcessID(for bundleID: String?) -> pid_t? {
+        guard let bundleID else { return nil }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        return (running.first(where: \.isActive) ?? running.first)?.processIdentifier
     }
 
     public func storeURL(_ url: String?, for key: BrowserURLCacheKey) {

@@ -55,7 +55,7 @@ public actor AITransformRouter: AITransformBackend {
     private let styleMemoryStore: WritingStyleMemoryStore
     private let frontmostBundleIDProvider: @Sendable () -> String?
     private let secretLedger: RecentSecretFingerprintLedger
-    private let appRuleStore: AppRuleStore
+    let appRuleStore: AppRuleStore
 
     /// Thread-safe cache of the most recent local endpoint availability probe so synchronous
     /// callers (`AITextTransformSupport.availability`) can observe live local readiness without
@@ -88,6 +88,10 @@ public actor AITransformRouter: AITransformBackend {
     /// Default cooldown window after `.deferredBySystem` or `.rateLimited` before re-probing
     /// a deferred backend in `.automatic` mode.
     public static let defaultFallbackCooldownTTL: TimeInterval = 30.0
+
+    /// Names the page a browser is showing, so the built-in banking and medical site rule applies
+    /// to every request without each caller having to pass the page along.
+    private nonisolated let pageHostResolver: AISourcePageHostResolver
 
     /// Maximum time an interactive UI entry point (hotkey picker, direct hotkey, snippet,
     /// or Home sandbox) waits on a cold local availability probe before falling back while
@@ -131,6 +135,7 @@ public actor AITransformRouter: AITransformBackend {
         self.frontmostBundleIDProvider = { nil }
         self.secretLedger = .shared
         self.appRuleStore = .shared
+        self.pageHostResolver = .browser
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: Self.defaultUnavailableCacheTTL,
             now: Date.init
@@ -160,7 +165,8 @@ public actor AITransformRouter: AITransformBackend {
         styleMemoryStore: WritingStyleMemoryStore = .shared,
         frontmostBundleIDProvider: @escaping @Sendable () -> String? = { nil },
         secretLedger: RecentSecretFingerprintLedger = .shared,
-        appRuleStore: AppRuleStore = .shared
+        appRuleStore: AppRuleStore = .shared,
+        pageHostResolver: AISourcePageHostResolver = .none
     ) {
         self.appleBackend = appleBackend
         self.embeddedBackend = embeddedBackend
@@ -187,6 +193,7 @@ public actor AITransformRouter: AITransformBackend {
         self.frontmostBundleIDProvider = frontmostBundleIDProvider
         self.secretLedger = secretLedger
         self.appRuleStore = appRuleStore
+        self.pageHostResolver = pageHostResolver
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: unavailableCacheTTL,
             now: nowProvider
@@ -243,7 +250,10 @@ public actor AITransformRouter: AITransformBackend {
             }
         }
         if candidate == .cloud {
-            let policy = appRuleStore.resolvedAIEgressPolicy(for: appBundleID, pageHost: pageHost)
+            let policy = appRuleStore.resolvedAIEgressPolicy(
+                for: appBundleID,
+                pageHost: pageHost ?? pageHostResolver.cached(appBundleID)
+            )
             if policy == .localOnly || policy == .blockAI {
                 return .onDevice
             }
@@ -1141,9 +1151,14 @@ public actor AITransformRouter: AITransformBackend {
             }
 
             let effectiveBundleID = sourceAppBundleID ?? bundleID ?? self.frontmostBundleIDProvider()
+            let mode = self.providerModeProvider()
+            var pageHost = sourcePageHost
+            if pageHost == nil, mode == .cloudProvider, kind.requiresModel {
+                pageHost = await self.pageHostResolver.liveHost(for: effectiveBundleID)
+            }
             let egressPolicy = self.appRuleStore.resolvedAIEgressPolicy(
                 for: effectiveBundleID,
-                pageHost: sourcePageHost
+                pageHost: pageHost
             )
             if egressPolicy == .blockAI {
                 DevTypeLog.store.info("[AI] pre-egress blocked reason=appPolicyBlocked")
@@ -1178,7 +1193,6 @@ public actor AITransformRouter: AITransformBackend {
             }
             let candidateStyle = styleContext
                 ?? self.styleMemoryStore.buildPromptContext(for: effectiveBundleID)?.summary
-            let mode = self.providerModeProvider()
             let finalResult: Result<String, AITransformError>
             if mode == .automatic {
                 finalResult = await self.executeAutomaticWithFallback(
