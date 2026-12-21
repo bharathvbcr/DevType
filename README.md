@@ -10,6 +10,19 @@ A native macOS menu bar app for reusable snippets, voice dictation, on-device wr
 
 ![DevType snippet library](docs/assets/screenshots/snippet-library.png)
 
+<table>
+  <tr>
+    <td><img src="docs/assets/screenshots/command-palette.png" alt="DevType Command Palette with live preview" width="100%"></td>
+    <td><img src="docs/assets/screenshots/secrets-vault.png" alt="DevType Trigger-Free Secrets Vault with Touch ID" width="100%"></td>
+    <td><img src="docs/assets/screenshots/snippet-editor-shell.png" alt="DevType Snippet Editor with SHA-256 Script Approval Gate" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Command Palette (<code>⌘/</code>) &amp; Live Preview</sub></td>
+    <td align="center"><sub>Trigger-Free Secrets Vault &amp; Touch ID</sub></td>
+    <td align="center"><sub>SHA-256 Script Approval Gate</sub></td>
+  </tr>
+</table>
+
 ## What you can do
 
 - **Expand a few characters into the text you reuse.** Organize text, image, template, and AI-action snippets into groups. Import TextExpander, Espanso, Typinator (`.tyset` / `.typinator`), DevType Package (`.devtype`), DevType Archive (`.devtypelib`), DevType JSON, Raycast JSON, CSV, Alfred, or macOS Text Replacements snippets from **Preferences → Snippets**, or pick Multiple Sources at once; export to DevType Package (`.devtype`), DevType Package Archive (`.devtype.zip`), DevType Archive (`.devtypelib`), DevType JSON, Espanso YAML, Espanso Folder, CSV, or macOS Text Replacements (`.plist`).
