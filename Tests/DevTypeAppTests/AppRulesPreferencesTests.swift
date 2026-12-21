@@ -16,6 +16,50 @@ final class AppRulesPreferencesTests: XCTestCase {
     /// The unified editor has no keystroke/backspace delay fields, so re-saving an app rule must
     /// keep the delays the rule already carries (set by the Delivery Rules editor before the rules
     /// moved into `app-rules.json`, or migrated from `injection-policies.json`).
+    func testSavingAnAppRuleKeepsTheSettingsTheFormDoesNotShow() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(
+            fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName),
+            selfBundleIdentifierProvider: { "com.devtype.DevType" }
+        )
+        ruleStore.setRule(
+            AppRule(
+                enabled: false,
+                aiIntentProfile: .email,
+                aiActionOrderOverride: [.formal, .proofread],
+                styleLearningPolicy: .mute,
+                styleToneHint: "formal",
+                aiEgressPolicy: .localOnly
+            ),
+            for: "com.example.hidden"
+        )
+        let editor = AppRulesEditorView(
+            ruleStore: ruleStore,
+            timingStore: InjectTimingStore(fileURL: dir.appendingPathComponent("inject-timing.json")),
+            excludedSelfBundleID: { "com.devtype.DevType" },
+            announcement: { _ in },
+            feedbackSound: {}
+        )
+
+        editor.rulesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        editor.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification))
+        editor.appForcePlainTextPopup.selectItem(at: 2) // true
+        editor.saveRuleTapped()
+        XCTAssertNil(editor.validationFeedback)
+
+        let saved = try XCTUnwrap(ruleStore.rule(for: "com.example.hidden"))
+        XCTAssertEqual(saved.injectionPolicy?.forcePlainText, true, "The edited field is saved")
+        XCTAssertFalse(saved.enabled)
+        XCTAssertEqual(saved.aiEgressPolicy, .localOnly)
+        XCTAssertEqual(saved.aiIntentProfile, .email)
+        XCTAssertEqual(saved.aiActionOrderOverride, [.formal, .proofread])
+        XCTAssertEqual(saved.styleLearningPolicy, .mute)
+        XCTAssertEqual(saved.styleToneHint, "formal")
+    }
+
     func testResavingAnAppRuleKeepsItsKeystrokePacing() throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()

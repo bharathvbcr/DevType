@@ -1256,12 +1256,12 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         )
         let deliveryPolicy: AppInjectionPolicy? = candidateDelivery == .default ? nil : candidateDelivery
 
-        let rule = AppRule(
-            enabled: selectedAppEnabled(),
-            expansionPolicy: expansionPolicy,
-            injectionPolicy: deliveryPolicy,
-            aiEgressPolicy: selectedAppAIEgressPolicy()
-        )
+        // Start from the stored rule: it carries AI and writing-style settings this form never shows.
+        var rule = ruleStore.rule(for: canonical) ?? AppRule()
+        rule.enabled = selectedAppEnabled()
+        rule.expansionPolicy = expansionPolicy
+        rule.injectionPolicy = deliveryPolicy
+        rule.aiEgressPolicy = selectedAppAIEgressPolicy()
         ruleStore.setRule(rule, for: canonical)
         if let legacyPolicyStore {
             if let deliveryPolicy {
