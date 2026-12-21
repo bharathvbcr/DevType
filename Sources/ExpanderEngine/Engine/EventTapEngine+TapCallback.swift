@@ -502,6 +502,12 @@ extension EventTapEngine {
             return Unmanaged.passUnretained(event)
         }
 
+        // Dispatch keystroke-driven speculative cancellation and debounced typing-start prewarm
+        // asynchronously onto a `.utility` task — never block or hop actors on the tap thread.
+        if keyAction == .deleteLast || length > 0 {
+            dispatchTypingActivityOffTap(isSecureInput: secureFlag, isMuted: context.isMuted)
+        }
+
         // Typed-repetition detection. Deliberately *after* the mute check and behind a live
         // Secure Input read, and it introduces no new retention: the phrase is the ring buffer
         // that already exists for matching, is already capped at 64 characters, and is already
@@ -802,5 +808,44 @@ extension EventTapEngine {
             frontmostContext: context,
             onFire: onTriggered
         )
+    }
+
+    /// Dispatches speculative keystroke invalidation and cooldown-gated typing-start prewarming
+    /// asynchronously onto a `.utility` task so the `CGEventTap` callback thread never touches
+    /// AppKit, synchronous AX IPC, or actor hops.
+    func dispatchTypingActivityOffTap(isSecureInput: Bool, isMuted: Bool) {
+        let cancelHandler = proactiveSpeculativeCancelHandler
+        let isSecure = isSecureInput || liveSecureInputProbe()
+        let shouldPrewarm = claimProactivePrewarmSlotIfEligible(
+            isSecureInput: isSecure,
+            isMuted: isMuted
+        )
+        let prewarmHandler = shouldPrewarm ? proactivePrewarmHandler : nil
+        Task.detached(priority: .utility) {
+            cancelHandler()
+            if let prewarmHandler {
+                await prewarmHandler("typingStart")
+            }
+        }
+    }
+
+    /// Evaluates Secure Input, mute state, AI enablement, and the 1-second cooldown window under
+    /// `proactivePrewarmLock` without touching AppKit or AX IPC.
+    func claimProactivePrewarmSlotIfEligible(isSecureInput: Bool, isMuted: Bool) -> Bool {
+        guard !isSecureInput, !isMuted, isAIEnabledProvider() else {
+            return false
+        }
+        let current = now()
+        let cooldown = max(AITransformRouter.defaultPrewarmCooldown, proactivePrewarmCooldown)
+        return proactivePrewarmLock.withLock {
+            if let last = _lastProactivePrewarmAt {
+                let elapsed = current.timeIntervalSince(last)
+                if elapsed >= 0, elapsed < cooldown {
+                    return false
+                }
+            }
+            _lastProactivePrewarmAt = current
+            return true
+        }
     }
 }

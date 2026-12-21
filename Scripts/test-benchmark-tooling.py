@@ -1323,6 +1323,8 @@ class LocalAIEvalScriptTests(unittest.TestCase):
             "ai_transform.single_shot_prewarmed_ttft",
             "ai_transform.single_shot_prewarmed_total",
             "ai_transform.multiline_proofread_total",
+            "ai_proactive.prewarmed_ttft",
+            "ai_proactive.keystroke_cancel_ms",
         ):
             self.assertIn(metric_id, latency)
             self.assertGreater(latency[metric_id]["baselineMs"], 0)

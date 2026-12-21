@@ -757,6 +757,21 @@ public final class EventTapEngine {
     /// end-to-end benchmarks and tests.
     var expansionEnvironment: ExpansionEnvironment = .live
 
+    /// Minimum spacing between proactive typing-start / focus-change prewarm triggers.
+    var proactivePrewarmCooldown: TimeInterval = AITransformRouter.defaultPrewarmCooldown
+    let proactivePrewarmLock = UnfairLock()
+    var _lastProactivePrewarmAt: Date?
+    /// Injectable AI-enabled check for proactive prewarming (production reads `AIPreferences.isEnabled`).
+    var isAIEnabledProvider: @Sendable () -> Bool = { AIPreferences.isEnabled }
+    /// Injectable asynchronous prewarm sink (production routes to `AITransformRouter.shared.prewarm`).
+    var proactivePrewarmHandler: @Sendable (String) async -> Void = { trigger in
+        await AITransformRouter.shared.prewarm(kind: .proofread, customInstructions: nil, trigger: trigger)
+    }
+    /// Injectable speculative cancellation sink invoked asynchronously on real keystrokes.
+    var proactiveSpeculativeCancelHandler: @Sendable () -> Void = {
+        _ = AITransformRouter.shared.cancelSpeculativeTransforms(reason: "keystroke")
+    }
+
     let matchDropLock = UnfairLock()
     var _matchDrops = MatchDropCounters()
 
