@@ -755,4 +755,54 @@ extension SnippetEditorController {
         ])
         return strip
     }
+
+    /// Inline collapsing validation strip attached directly beneath `chipsScroll` for
+    /// custom tag rule errors.
+    func makeTagErrorStrip() -> NSView {
+        let strip = ThemedSurfaceView(
+            background: { DevTypeTheme.accent.withAlphaComponent(0.10) },
+            border: { DevTypeTheme.accent.withAlphaComponent(0.28) },
+            borderWidth: 1,
+            cornerRadius: 8,
+            observesDisplayOptions: true
+        )
+        strip.translatesAutoresizingMaskIntoConstraints = false
+        strip.isHidden = true
+
+        let icon = NSImageView()
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.image = DevTypeTheme.tintedSymbol(
+            "exclamationmark.circle",
+            size: 12,
+            weight: .semibold,
+            color: DevTypeTheme.accentBright
+        )
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.dtSetAccessibilityElement(false)
+
+        tagErrorLabel.translatesAutoresizingMaskIntoConstraints = false
+        tagErrorLabel.maximumNumberOfLines = 2
+        tagErrorLabel.lineBreakMode = .byWordWrapping
+        tagErrorLabel.cell?.wraps = true
+        tagErrorLabel.cell?.isScrollable = false
+        tagErrorLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 40 - 34
+        tagErrorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tagErrorLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
+        tagErrorLabel.setAccessibilityLabel(loc.s("ax.editor.tagError"))
+
+        strip.addSubview(icon)
+        strip.addSubview(tagErrorLabel)
+
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: strip.leadingAnchor, constant: 9),
+            icon.centerYAnchor.constraint(equalTo: strip.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 13),
+            icon.heightAnchor.constraint(equalToConstant: 13),
+
+            tagErrorLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            tagErrorLabel.trailingAnchor.constraint(equalTo: strip.trailingAnchor, constant: -9),
+            tagErrorLabel.centerYAnchor.constraint(equalTo: strip.centerYAnchor)
+        ])
+        return strip
+    }
 }

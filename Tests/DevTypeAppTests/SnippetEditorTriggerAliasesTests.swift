@@ -406,7 +406,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         )
         defer { window.close() }
 
-        // Delimiter-bearing tag blocks Save, preserves text in the field editor, and announces rejection.
+        // Delimiter-bearing tag blocks Save, preserves text in the field editor, shows inline error, and announces rejection.
         XCTAssertTrue(window.makeFirstResponder(controller.tagTokenField))
         let tagEditor = try XCTUnwrap(controller.tagTokenField.currentEditor())
         let tagEnd = (tagEditor.string as NSString).length
@@ -415,7 +415,11 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         controller.saveFromKeyboard()
 
         XCTAssertFalse(didPersist)
-        XCTAssertEqual(announcements.last, LocalizationManager.shared.s("ax.announce.editor.tagRejected"))
+        let punctuationError = LocalizationManager.shared.s("editor.error.tag.forbiddenPunctuation")
+        XCTAssertEqual(announcements.last, punctuationError)
+        XCTAssertEqual(controller.tagErrorStrip?.isHidden, false)
+        XCTAssertEqual(controller.tagErrorLabel.stringValue, punctuationError)
+        XCTAssertTrue(controller.tagTokenField.isInvalid)
         XCTAssertTrue(
             controller.tagTokenField.uncommittedEditorText.contains("billing;urgent"),
             "Rejected tag text must remain in the field editor for correction"
@@ -431,8 +435,65 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         controller.saveTapped()
 
         XCTAssertFalse(didPersist)
-        XCTAssertEqual(announcements.last, LocalizationManager.shared.s("ax.announce.editor.tagRejected"))
+        let tooLongError = LocalizationManager.shared.s("editor.error.tag.tooLong", SnippetTagSuggester.maximumTagLength)
+        XCTAssertEqual(announcements.last, tooLongError)
+        XCTAssertEqual(controller.tagErrorStrip?.isHidden, false)
+        XCTAssertEqual(controller.tagErrorLabel.stringValue, tooLongError)
+        XCTAssertTrue(controller.tagTokenField.isInvalid)
         XCTAssertTrue(controller.tagTokenField.uncommittedEditorText.contains(overlong))
+    }
+
+    func testTagValidationReasonsShowInlineErrorAndClearOnEdit() {
+        XCTAssertEqual(SnippetTagSuggester.validateTag("  ---  "), .invalid(.empty))
+        XCTAssertEqual(
+            SnippetTagSuggester.validateTag(String(repeating: "x", count: SnippetTagSuggester.maximumTagLength + 1)),
+            .invalid(.tooLong)
+        )
+        XCTAssertEqual(SnippetTagSuggester.validateTag("billing;urgent"), .invalid(.forbiddenPunctuation))
+        XCTAssertEqual(SnippetTagSuggester.validateTag("one two three four"), .invalid(.tooManyWords))
+        XCTAssertEqual(SnippetTagSuggester.validateTag("Work", existing: ["work"]), .duplicate)
+        XCTAssertEqual(SnippetTagSuggester.validateTag("  Meeting Notes "), .accept("meeting notes"))
+
+        let target = SnippetModel(
+            title: "Signature",
+            triggerKeyword: ":sig",
+            replacementText: "Best regards",
+            tags: ["work"]
+        )
+        let group = SnippetGroup(name: "General", snippets: [target])
+        var announcements: [String] = []
+        let controller = makeController(
+            existing: target,
+            groups: [group],
+            announcement: { announcements.append($0) }
+        )
+
+        // More than 3 words shows the word-count error inline and announces it.
+        XCTAssertFalse(controller.addTag("one two three four"))
+        let tooManyWordsError = LocalizationManager.shared.s(
+            "editor.error.tag.tooManyWords",
+            SnippetTagSuggester.maximumTagWords
+        )
+        XCTAssertEqual(controller.tagErrorStrip?.isHidden, false)
+        XCTAssertEqual(controller.tagErrorLabel.stringValue, tooManyWordsError)
+        XCTAssertTrue(controller.tagTokenField.isInvalid)
+        XCTAssertEqual(announcements.last, tooManyWordsError)
+
+        // Punctuation-only tag that trims to empty shows the empty-tag error inline.
+        XCTAssertFalse(controller.addTag("---"))
+        let emptyError = LocalizationManager.shared.s("editor.error.tag.empty")
+        XCTAssertEqual(controller.tagErrorStrip?.isHidden, false)
+        XCTAssertEqual(controller.tagErrorLabel.stringValue, emptyError)
+        XCTAssertTrue(controller.tagTokenField.isInvalid)
+        XCTAssertEqual(announcements.last, emptyError)
+
+        // Editing tagTokenField clears the inline error and border tint.
+        controller.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: controller.tagTokenField)
+        )
+        XCTAssertEqual(controller.tagErrorStrip?.isHidden, true)
+        XCTAssertTrue(controller.tagErrorLabel.stringValue.isEmpty)
+        XCTAssertFalse(controller.tagTokenField.isInvalid)
     }
 
     // MARK: - Tip tests ported onto aliasTokenField (lane A2: #465 replaces the alias chips)

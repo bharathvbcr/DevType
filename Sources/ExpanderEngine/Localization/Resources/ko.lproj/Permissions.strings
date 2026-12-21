@@ -140,7 +140,12 @@
 "ax.fillin.builder.insertDynamicDefault" = "동적 기본값 매크로 삽입";
 "ax.fillin.builder.resolvedDefaultPreview" = "기본값 결과 미리보기";
 "ax.fillin.resetField" = "%@을(를) 동적 기본값으로 재설정";
-"ax.announce.editor.tagRejected" = "태그를 추가할 수 없습니다. 쉼표 없이 고유한 태그를 입력하세요.";
+"ax.announce.editor.tagRejected" = "태그를 추가할 수 없습니다. 세미콜론, 쉼표, 따옴표 없이 최대 24자, 최대 3단어로 입력하세요.";
+"ax.editor.tagError" = "태그 유효성 검사";
+"editor.error.tag.empty" = "문자 또는 숫자가 포함된 태그를 입력하세요.";
+"editor.error.tag.tooLong" = "태그는 최대 %d자까지 입력할 수 있습니다.";
+"editor.error.tag.tooManyWords" = "태그는 최대 %d단어까지 입력할 수 있습니다.";
+"editor.error.tag.forbiddenPunctuation" = "태그에는 세미콜론, 쉼표, 따옴표를 포함할 수 없습니다.";
 "onboarding.title" = "DevType 설정";
 "onboarding.subtitle" = "권한을 허용하여 즉시 확장을 사용하세요";
 "onboarding.step" = "%d / %d 단계";

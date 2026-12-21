@@ -249,6 +249,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     var isMarkdownPreviewActive = false
     let errorLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
     let bodyErrorLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
+    let tagErrorLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
     let charCountLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
     weak var replacementCaption: NSTextField?
     var editorContainer: NSView!
@@ -259,6 +260,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     var bodyErrorStrip: NSView?
     var bodyErrorHeightConstraint: NSLayoutConstraint?
     var bodyErrorTopConstraint: NSLayoutConstraint?
+    var tagErrorStrip: NSView?
+    var tagErrorHeightConstraint: NSLayoutConstraint?
+    var tagErrorTopConstraint: NSLayoutConstraint?
     var scriptTrustCard: NSView?
     var scriptTrustHeightConstraint: NSLayoutConstraint?
     var scriptTrustTopConstraint: NSLayoutConstraint?
@@ -293,6 +297,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     let scriptApprovalHandler: ScriptApprovalHandler
     /// The option-chip row, held so suggestion chips can be appended to and removed from it.
     weak var chipsRow: NSStackView?
+    weak var chipsScrollView: NSScrollView?
     private var chipsRowHeightConstraint: NSLayoutConstraint?
     private var chipsScrollHeightConstraint: NSLayoutConstraint?
     var macroButton: NSButton!
@@ -832,7 +837,12 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             right: 0
         )
         chipsScroll.documentView = chipsRow
+        self.chipsScrollView = chipsScroll
         root.addSubview(chipsScroll)
+
+        let tagErrorStrip = makeTagErrorStrip()
+        self.tagErrorStrip = tagErrorStrip
+        root.addSubview(tagErrorStrip)
 
         let chipsRowHeight = chipsRow.heightAnchor.constraint(equalToConstant: SnippetEditorSheet.chipRowHeight)
         chipsRowHeightConstraint = chipsRowHeight
@@ -962,11 +972,17 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let scriptTrustTop = scriptTrustCard.topAnchor.constraint(equalTo: bodyErrorStrip.bottomAnchor, constant: 0)
         scriptTrustTopConstraint = scriptTrustTop
 
+        // Tag validation strip collapses to zero height and zero top gap until needed.
+        let tagErrorHeight = tagErrorStrip.heightAnchor.constraint(equalToConstant: 0)
+        tagErrorHeightConstraint = tagErrorHeight
+        let tagErrorTop = tagErrorStrip.topAnchor.constraint(equalTo: chipsScroll.bottomAnchor, constant: 0)
+        tagErrorTopConstraint = tagErrorTop
+
         // The footer transaction error takes no space until there is something to say.
         errorLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 40
         let errorHeight = errorLabel.heightAnchor.constraint(equalToConstant: 0)
         errorHeightConstraint = errorHeight
-        let chipsToError = chipsScroll.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -4)
+        let chipsToError = tagErrorStrip.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -4)
         chipsToErrorConstraint = chipsToError
         let errorBottom = errorLabel.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: 0)
         errorBottomConstraint = errorBottom
@@ -1024,6 +1040,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             editorMinHeight,
             bodyErrorHeight,
             bodyErrorTop,
+            tagErrorHeight,
+            tagErrorTop,
             scriptTrustHeight,
             scriptTrustTop,
             errorHeight,
@@ -1120,6 +1138,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             chipsScroll.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
             chipsScrollHeight,
 
+            tagErrorStrip.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            tagErrorStrip.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
+
             // §3: anchored UP from the divider rather than DOWN from the chips.
             // Top-anchored, a two-line error grew straight through the hairline
             // and the buttons; from here it grows into the gap above itself.
@@ -1171,6 +1192,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         updateRichTextStyleControlSymbols(for: snapshot)
         if isRTFDBodyLocked {
             rtfdLoadBannerHeightConstraint?.constant = measuredRTFDLoadBannerHeight(snapshot: snapshot)
+        }
+        if tagErrorStrip?.isHidden == false, !tagErrorLabel.stringValue.isEmpty {
+            applyTagError(tagErrorLabel.stringValue)
         }
         if !isRichTextMode && !(plainChip?.isOn ?? true) && isMarkdownPreviewActive {
             markdownPreviewController.updateAppearance(
@@ -1337,6 +1361,10 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         }
         if notification.object as? NSTokenField === aliasTokenField {
             syncAliasTokensChange()
+            return
+        }
+        if notification.object as? NSTokenField === tagTokenField {
+            syncTagFieldTextChange()
         }
     }
 
@@ -1349,10 +1377,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     func control(_ control: NSControl, textShouldEndEditing fieldEditor: NSText) -> Bool {
-        if control === tagTokenField {
-            return validateUncommittedTags(in: fieldEditor.string)
-        }
-        return true
+        true
     }
     // MARK: Actions
 

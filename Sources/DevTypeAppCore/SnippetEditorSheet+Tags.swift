@@ -146,49 +146,147 @@ extension SnippetEditorController {
         // Tokenization and normalization are handled by `NSTokenFieldDelegate`.
     }
 
-    /// Programmatically adds a single tag through the same `SnippetTagSuggester.normalizedTags`
+    /// Programmatically adds a single tag through the same `SnippetTagSuggester.validateTag`
     /// boundary used by `NSTokenFieldDelegate`.
     @discardableResult
     func addTag(_ raw: String) -> Bool {
-        let accepted = SnippetTagSuggester.normalizedTags([raw], existing: keptExistingTags)
-        guard let tag = accepted.first else {
+        switch Self.tagTokenDisposition(raw, existing: keptExistingTags) {
+        case .accept(let tag):
+            var tags = keptExistingTags
+            tags.append(tag)
+            tagTokenField.objectValue = tags
+            if firstCommittedInvalidTagReason() == nil {
+                applyTagError(nil)
+            }
+            return true
+        case .duplicate:
             NSSound.beep()
             announcement(loc.s("ax.announce.editor.tagRejected"))
             return false
+        case .invalid(let reason):
+            presentTagRejection(reason: reason, focusField: false, shake: true)
+            return false
         }
-        var tags = keptExistingTags
-        tags.append(tag)
-        tagTokenField.objectValue = tags
-        return true
     }
 
-    /// Validates uncommitted text in `tagTokenField` before ending field editing so invalid
-    /// delimiter-bearing, overlong, or duplicate tags are rejected without silent data loss.
+    /// Validates uncommitted text in `tagTokenField` before Save so invalid delimiter-bearing,
+    /// overlong, multi-word, or empty tags are rejected without silent data loss.
     /// The one rule for a typed tag token: accepted in normalized form, an exact duplicate of a
-    /// tag already present (dropped silently, so it never blocks Save), or invalid.
+    /// tag already present (dropped silently, so it never blocks Save), or invalid with a reason.
     enum TagTokenDisposition: Equatable {
         case accept(String)
         case duplicate
-        case invalid
+        case invalid(SnippetTagSuggester.TagRejectionReason)
     }
 
     static func tagTokenDisposition(_ raw: String, existing: [String]) -> TagTokenDisposition {
-        if let tag = SnippetTagSuggester.normalizedTags([raw], existing: existing).first {
+        switch SnippetTagSuggester.validateTag(raw, existing: existing) {
+        case .accept(let tag):
             return .accept(tag)
-        }
-        if !SnippetTagSuggester.normalizedTags([raw], existing: []).isEmpty {
+        case .duplicate:
             return .duplicate
+        case .invalid(let reason):
+            return .invalid(reason)
         }
-        return .invalid
+    }
+
+    func tagErrorMessage(for reason: SnippetTagSuggester.TagRejectionReason) -> String {
+        switch reason {
+        case .empty:
+            return loc.s("editor.error.tag.empty")
+        case .tooLong:
+            return loc.s("editor.error.tag.tooLong", SnippetTagSuggester.maximumTagLength)
+        case .tooManyWords:
+            return loc.s("editor.error.tag.tooManyWords", SnippetTagSuggester.maximumTagWords)
+        case .forbiddenPunctuation:
+            return loc.s("editor.error.tag.forbiddenPunctuation")
+        }
+    }
+
+    func applyTagError(_ message: String?) {
+        guard let message, !message.isEmpty else {
+            tagErrorLabel.stringValue = ""
+            tagErrorLabel.setAccessibilityValue("")
+            tagErrorStrip?.isHidden = true
+            tagErrorHeightConstraint?.constant = 0
+            tagErrorTopConstraint?.constant = 0
+            tagTokenField.isInvalid = false
+            if isViewLoaded { view.layoutSubtreeIfNeeded() }
+            return
+        }
+        tagErrorLabel.stringValue = message
+        tagErrorLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
+        tagErrorLabel.setAccessibilityValue(message)
+        tagErrorStrip?.isHidden = false
+        tagTokenField.isInvalid = true
+        let font = tagErrorLabel.font ?? DevTypeTheme.font(.micro, .medium)
+        let bounds = (message as NSString).boundingRect(
+            with: NSSize(width: tagErrorLabel.preferredMaxLayoutWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        let lineCap = 2 * ceil(font.boundingRectForFont.height) + 12
+        tagErrorHeightConstraint?.constant = max(24, min(lineCap, ceil(bounds.height) + 12))
+        tagErrorTopConstraint?.constant = 4
+        if isViewLoaded { view.layoutSubtreeIfNeeded() }
+    }
+
+    func scrollTagTokenFieldIntoView() {
+        chipsRow?.layoutSubtreeIfNeeded()
+        if let chipsScrollView, let documentView = chipsScrollView.documentView {
+            let rectInDocument = tagTokenField.convert(tagTokenField.bounds, to: documentView)
+            documentView.scrollToVisible(rectInDocument)
+        } else {
+            tagTokenField.scrollToVisible(tagTokenField.bounds)
+        }
+    }
+
+    func syncTagFieldTextChange() {
+        applyTagError(nil)
+    }
+
+    private func firstCommittedInvalidTagReason() -> SnippetTagSuggester.TagRejectionReason? {
+        var running: [String] = []
+        for token in tagTokenField.committedTokens {
+            switch Self.tagTokenDisposition(token, existing: running) {
+            case .accept(let tag):
+                running.append(tag)
+            case .duplicate:
+                continue
+            case .invalid(let reason):
+                return reason
+            }
+        }
+        return nil
+    }
+
+    private func presentTagRejection(
+        reason: SnippetTagSuggester.TagRejectionReason,
+        focusField: Bool,
+        shake: Bool
+    ) {
+        let message = tagErrorMessage(for: reason)
+        applyTagError(message)
+        scrollTagTokenFieldIntoView()
+        if focusField {
+            view.window?.makeFirstResponder(tagTokenField)
+        }
+        if shake {
+            shakeAttentionView(tagTokenField)
+        }
+        NSSound.beep()
+        announcement(message)
     }
 
     /// Normalizes tokens committed by ending the edit (blur or Save), which AppKit adds without
     /// consulting `tokenField(_:shouldAdd:at:)`. Exact duplicates are dropped silently; invalid
-    /// tokens are kept so Save rejects them with an announcement instead of losing them.
+    /// tokens are kept so Save rejects them with an announcement instead of losing them, and
+    /// inline validation feedback is updated without trapping focus.
     func normalizeCommittedTagTokens() {
         let raw = tagTokenField.committedTokens
         var running: [String] = []
         var result: [String] = []
+        var firstInvalidReason: SnippetTagSuggester.TagRejectionReason?
         for token in raw {
             switch Self.tagTokenDisposition(token, existing: running) {
             case .accept(let tag):
@@ -196,25 +294,43 @@ extension SnippetEditorController {
                 result.append(tag)
             case .duplicate:
                 continue
-            case .invalid:
+            case .invalid(let reason):
+                if firstInvalidReason == nil {
+                    firstInvalidReason = reason
+                }
                 result.append(token)
             }
         }
         if result != raw {
             tagTokenField.objectValue = result
         }
+        if let reason = firstInvalidReason {
+            let message = tagErrorMessage(for: reason)
+            applyTagError(message)
+            announcement(message)
+        } else {
+            applyTagError(nil)
+        }
     }
 
     func validateUncommittedTags(in editorString: String) -> Bool {
         let rawUncommitted = GlassTokenField.extractUncommittedText(from: editorString)
         guard !rawUncommitted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            if firstCommittedInvalidTagReason() == nil {
+                applyTagError(nil)
+            }
             return true
         }
         let segments = rawUncommitted
             .components(separatedBy: tagTokenField.tokenizingCharacterSet)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        guard !segments.isEmpty else { return true }
+        guard !segments.isEmpty else {
+            if firstCommittedInvalidTagReason() == nil {
+                applyTagError(nil)
+            }
+            return true
+        }
 
         var runningExisting = tagTokenField.liveCommittedTokens
         for segment in segments {
@@ -223,17 +339,20 @@ extension SnippetEditorController {
                 runningExisting.append(normalized)
             case .duplicate:
                 continue
-            case .invalid:
-                NSSound.beep()
-                announcement(loc.s("ax.announce.editor.tagRejected"))
+            case .invalid(let reason):
+                presentTagRejection(reason: reason, focusField: false, shake: true)
                 return false
             }
+        }
+        if firstCommittedInvalidTagReason() == nil {
+            applyTagError(nil)
         }
         return true
     }
 
     /// Finalizes and validates custom tags before Save (covering both active field editors and
-    /// headless programmatic edits). Returns `false` and preserves invalid text when rejected.
+    /// headless programmatic edits). Returns `false` and preserves invalid text when rejected,
+    /// scrolling `tagTokenField` into view and routing focus back to it.
     func finalizeAndValidateTagsForSave() -> Bool {
         if let editor = tagTokenField.currentEditor() {
             guard validateUncommittedTags(in: editor.string) else {
@@ -241,7 +360,10 @@ extension SnippetEditorController {
             }
         }
         let rawTokens = tagTokenField.committedTokens
-        guard !rawTokens.isEmpty else { return true }
+        guard !rawTokens.isEmpty else {
+            applyTagError(nil)
+            return true
+        }
 
         var runningExisting: [String] = []
         var normalized: [String] = []
@@ -252,15 +374,15 @@ extension SnippetEditorController {
                 normalized.append(tag)
             case .duplicate:
                 continue
-            case .invalid:
-                NSSound.beep()
-                announcement(loc.s("ax.announce.editor.tagRejected"))
+            case .invalid(let reason):
+                presentTagRejection(reason: reason, focusField: true, shake: true)
                 return false
             }
         }
         if normalized != rawTokens {
             tagTokenField.objectValue = normalized
         }
+        applyTagError(nil)
         return true
     }
 
@@ -317,6 +439,7 @@ extension SnippetEditorController {
             var runningExisting = tagTokenField.liveCommittedTokens
             var accepted: [String] = []
             var rejectedNonEmpty: [String] = []
+            var firstInvalidReason: SnippetTagSuggester.TagRejectionReason?
             for raw in rawStrings {
                 let candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !candidate.isEmpty else { continue }
@@ -326,27 +449,31 @@ extension SnippetEditorController {
                     accepted.append(normalized)
                 case .duplicate:
                     continue
-                case .invalid:
+                case .invalid(let reason):
+                    if firstInvalidReason == nil {
+                        firstInvalidReason = reason
+                    }
                     rejectedNonEmpty.append(candidate)
                 }
             }
             // Whitespace-only input and exact duplicates are silent no-ops.
             if !rejectedNonEmpty.isEmpty {
-                NSSound.beep()
-                announcement(loc.s("ax.announce.editor.tagRejected"))
-                if !rejectedNonEmpty.isEmpty {
-                    let preserved = rejectedNonEmpty.joined(separator: ", ")
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, let editor = self.tagTokenField.currentEditor() else { return }
-                        let existingText = editor.string
-                        let range = NSRange(location: (existingText as NSString).length, length: 0)
-                        editor.replaceCharacters(in: range, with: preserved)
-                        editor.selectedRange = NSRange(
-                            location: range.location,
-                            length: (preserved as NSString).length
-                        )
-                    }
+                if let reason = firstInvalidReason {
+                    presentTagRejection(reason: reason, focusField: false, shake: true)
                 }
+                let preserved = rejectedNonEmpty.joined(separator: ", ")
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, let editor = self.tagTokenField.currentEditor() else { return }
+                    let existingText = editor.string
+                    let range = NSRange(location: (existingText as NSString).length, length: 0)
+                    editor.replaceCharacters(in: range, with: preserved)
+                    editor.selectedRange = NSRange(
+                        location: range.location,
+                        length: (preserved as NSString).length
+                    )
+                }
+            } else if firstCommittedInvalidTagReason() == nil {
+                applyTagError(nil)
             }
             return accepted
         }

@@ -1578,7 +1578,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         )
         _ = editor.view
         XCTAssertFalse(editor.addTag("   "))
-        XCTAssertEqual(editorAnnouncements.last, loc.s("ax.announce.editor.tagRejected"))
+        XCTAssertEqual(editorAnnouncements.last, loc.s("editor.error.tag.empty"))
 
         // 6. InlineSearchController announces arrow selection.
         let store = try makeStore(snippets: [
