@@ -32,6 +32,7 @@ public enum AIProviderMode: String, Sendable, Equatable, CaseIterable {
 public enum AIPreferences {
     public static let enabledKey = SelectionMonitor.aiEnabledDefaultsKey
     public static let typedTriggersEnabledKey = SelectionMonitor.typedTriggersEnabledDefaultsKey
+    public static let writingContextEnabledKey = SelectionMonitor.writingContextEnabledDefaultsKey
     public static let typedPathAllowlistKey = "devtype.ai.typedPathAllowlist"
 
     private static func outputModeKey(for kind: AITransformKind) -> String {
@@ -64,6 +65,19 @@ public enum AIPreferences {
         get { UserDefaults.standard.bool(forKey: typedTriggersEnabledKey) }
         set {
             UserDefaults.standard.set(newValue, forKey: typedTriggersEnabledKey)
+            SelectionMonitor.shared.syncWithPreferences()
+        }
+    }
+
+    /// Whether passive background `SelectionMonitor` caching of surrounding caret prose is
+    /// enabled for AI writing context.
+    ///
+    /// Defaults **off** so fresh installs do not read surrounding text in non-muted apps until
+    /// explicitly opted in, independently of `isTypedTriggersEnabled`.
+    public static var isWritingContextEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: writingContextEnabledKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: writingContextEnabledKey)
             SelectionMonitor.shared.syncWithPreferences()
         }
     }

@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import ExpanderEngine
 import SourceTreeTestSupport
 import XCTest
@@ -1030,6 +1031,59 @@ final class AITransformFlowTests: XCTestCase {
         FillInPanel.dismissFromOutsideInteraction()
         XCTAssertEqual(cancelCount, 1, "Cancelling FillInPanel must invoke onCancel")
         XCTAssertEqual(injectCount, 0)
+    }
+
+    func testCaptureWritingContextSnapshotUsesSingleReadSemanticsAndMatchesBundle() {
+        let monitor = SelectionMonitor(defaults: .standard, environment: .fixed())
+        let element = AXUIElementCreateSystemWide()
+        monitor.seedCaretContextForTesting(
+            SelectionMonitor.CachedCaretContext(
+                preCaretText: "Following up on ",
+                postCaretText: " — let me know.",
+                bundleID: "com.google.Chrome",
+                timestamp: Date(),
+                element: element
+            )
+        )
+
+        let frontmost = EventTapEngine.FrontmostContext(
+            bundleID: "com.google.Chrome",
+            processID: 888,
+            windowTitle: "Inbox - Gmail",
+            browserURL: "https://mail.google.com/mail/u/0/#inbox"
+        )
+
+        let first = AITransformFlow.captureWritingContextSnapshot(
+            selectionMonitor: monitor,
+            frontmostContext: frontmost,
+            sourceBundleID: "com.google.Chrome",
+            focusedElement: element,
+            requireSameElement: true
+        )
+        XCTAssertEqual(first?.preCaretText, "Following up on ")
+        XCTAssertEqual(first?.postCaretText, " — let me know.")
+        XCTAssertEqual(first?.browserURL, "https://mail.google.com/mail/u/0/#inbox")
+        XCTAssertNil(monitor.rawCachedCaretContext(), "Single-read snapshot must consume CachedCaretContext")
+
+        // Second capture has no caret text left, only the still-active browser URL.
+        let second = AITransformFlow.captureWritingContextSnapshot(
+            selectionMonitor: monitor,
+            frontmostContext: frontmost,
+            sourceBundleID: "com.google.Chrome",
+            focusedElement: element,
+            requireSameElement: true
+        )
+        XCTAssertNil(second?.preCaretText)
+        XCTAssertNil(second?.postCaretText)
+        XCTAssertEqual(second?.browserURL, "https://mail.google.com/mail/u/0/#inbox")
+
+        // Mismatched source bundle does not attach Chrome's browser URL.
+        let mismatched = AITransformFlow.captureWritingContextSnapshot(
+            selectionMonitor: monitor,
+            frontmostContext: frontmost,
+            sourceBundleID: "com.apple.Notes"
+        )
+        XCTAssertNil(mismatched)
     }
 }
 

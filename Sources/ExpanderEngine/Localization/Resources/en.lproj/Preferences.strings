@@ -245,6 +245,8 @@
 "prefs.ai.privacy" = "Runs locally on your Mac. Explicit hotkey, palette, and Home sandbox actions are ready immediately.";
 "prefs.ai.typedTriggers" = "Background selection caching for typed triggers";
 "prefs.ai.typedTriggers.hint" = "Optional. Watches text selections via Accessibility so typed AI triggers can transform selected text.";
+"prefs.ai.writingContext" = "Background caret context for AI writing";
+"prefs.ai.writingContext.hint" = "Optional. Continuously reads bounded text around the typing caret in non-muted apps. Active browser URL caching may trigger macOS Automation permission dialogs unless Accessibility-only mode is selected.";
 "prefs.ai.localOnly.hint" = "Local transforms (such as Remove Markdown) work immediately on this Mac. Turn this off to disable the AI shortcut and palette actions.";
 "prefs.ai.availability" = "Model status: %@";
 "prefs.ai.provider" = "AI Provider";

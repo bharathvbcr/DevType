@@ -255,6 +255,8 @@ public final class EventTapEngine {
     var _frontmostContext = FrontmostContext()
     /// Local-first Apple Events browser URL bridge (injectable for tests).
     var browserURLBridge: BrowserURLBridge = .shared
+    /// Master AI enablement provider for eager browser URL caching (injectable for tests).
+    var isAIEnabledProvider: () -> Bool = { AIPreferences.isEnabled }
     /// Main-runloop `AXObserver` tracking focused window and title changes for the frontmost app.
     var axWindowObserver: AXObserver?
     var axObservedPID: pid_t?

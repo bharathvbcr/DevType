@@ -34,15 +34,65 @@ public enum AITransformPipeline {
         }
     }
 
-    /// Resolves the canonical system instructions for a transform kind and optional custom prompt.
+    /// Single-read snapshot of ambient writing context captured at trigger time from
+    /// `SelectionMonitor` (`CachedCaretContext`) and `EventTapEngine` (`FrontmostContext.browserURL`).
+    public struct WritingContext: Equatable, Sendable {
+        public let preCaretText: String?
+        public let postCaretText: String?
+        public let browserURL: String?
+        public let bundleID: String?
+
+        public init(
+            preCaretText: String? = nil,
+            postCaretText: String? = nil,
+            browserURL: String? = nil,
+            bundleID: String? = nil
+        ) {
+            let trimmedURL = browserURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedBundle = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.preCaretText = preCaretText?.isEmpty == true ? nil : preCaretText
+            self.postCaretText = postCaretText?.isEmpty == true ? nil : postCaretText
+            self.browserURL = trimmedURL?.isEmpty == true ? nil : trimmedURL
+            self.bundleID = trimmedBundle?.isEmpty == true ? nil : trimmedBundle
+        }
+
+        public var isEmpty: Bool {
+            preCaretText == nil && postCaretText == nil && browserURL == nil
+        }
+
+        /// Formats non-empty ambient writing context for inclusion in system instructions.
+        public func formattedContextBlock() -> String? {
+            guard !isEmpty else { return nil }
+            var lines: [String] = []
+            if let browserURL {
+                lines.append("Active URL: \(browserURL)")
+            }
+            if let preCaretText {
+                lines.append("Text before caret: \(preCaretText)")
+            }
+            if let postCaretText {
+                lines.append("Text after caret: \(postCaretText)")
+            }
+            return lines.joined(separator: "\n")
+        }
+    }
+
+    /// Resolves the canonical system instructions for a transform kind, optional custom prompt,
+    /// and optional ambient writing context snapshot.
     public static func resolvedInstructions(
         kind: AITransformKind,
-        customInstructions: String?
+        customInstructions: String?,
+        writingContext: WritingContext? = nil
     ) -> String {
-        guard let extra = AIActionSelection.normalized(customInstructions ?? "") else {
-            return kind.instructions
+        var resolved = kind.instructions
+        if let extra = AIActionSelection.normalized(customInstructions ?? "") {
+            resolved += "\n\nAdditional instructions:\n" + extra
         }
-        return kind.instructions + "\n\nAdditional instructions:\n" + extra
+        if let contextBlock = writingContext?.formattedContextBlock() {
+            resolved += "\n\nAmbient writing context (for tone and surface awareness only; do not echo):\n"
+                + contextBlock
+        }
+        return resolved
     }
 
     /// Formats a chat-style prompt for raw completion engines (such as `llama.cpp`) using
@@ -63,6 +113,7 @@ public enum AITransformPipeline {
         kind: AITransformKind,
         input: String,
         customInstructions: String?,
+        writingContext: WritingContext? = nil,
         contextSize: Int,
         attempt: Int,
         streamPartials: Bool,
@@ -84,7 +135,11 @@ public enum AITransformPipeline {
             return .failure(.missingInstructions)
         }
 
-        let instructions = resolvedInstructions(kind: kind, customInstructions: customInstructions)
+        let instructions = resolvedInstructions(
+            kind: kind,
+            customInstructions: customInstructions,
+            writingContext: writingContext
+        )
         let markdownPolicy = AIMarkdownStripper.policy(
             for: kind,
             customInstructions: customInstructions,

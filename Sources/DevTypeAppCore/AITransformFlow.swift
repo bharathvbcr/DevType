@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import ExpanderEngine
 
 /// Shared entry points for the AI hotkey palette and the typed-path engine handoff.
@@ -10,6 +11,44 @@ enum AITransformFlow {
     /// overwrite, or `nil` for an insert at the caret (the typed path, whose selection the
     /// trigger's own keystrokes already replaced).
     typealias Inject = (_ text: String, _ sourceApp: NSRunningApplication?, _ replacing: SelectionReplacement?) -> Void
+
+    /// Captures a single-read O(1) ambient writing context snapshot combining cached caret prose
+    /// from `SelectionMonitor` and cached `FrontmostContext.browserURL` from `EventTapEngine`.
+    ///
+    /// Performs zero live AX IPC or Apple Events calls. Consumes `CachedCaretContext` at most
+    /// once so subsequent triggers cannot reuse a stale caret snapshot.
+    static func captureWritingContextSnapshot(
+        selectionMonitor: SelectionMonitor = .shared,
+        frontmostContext: EventTapEngine.FrontmostContext = EventTapEngine.shared.frontmostContext,
+        sourceBundleID: String? = nil,
+        focusedElement: AXUIElement? = nil,
+        requireSameElement: Bool = false
+    ) -> AITransformPipeline.WritingContext? {
+        let caret = selectionMonitor.consumeCaretContext(
+            focusedElement: focusedElement,
+            requireSameElement: requireSameElement
+        )
+        let targetBundle = sourceBundleID ?? caret?.bundleID ?? frontmostContext.bundleID
+        let caretMatchesBundle: Bool
+        if let caret, let targetBundle, !targetBundle.isEmpty {
+            caretMatchesBundle = caret.bundleID.caseInsensitiveCompare(targetBundle) == .orderedSame
+        } else {
+            caretMatchesBundle = caret != nil
+        }
+        let urlMatchesBundle: Bool
+        if let frontBundle = frontmostContext.bundleID, let targetBundle, !targetBundle.isEmpty {
+            urlMatchesBundle = frontBundle.caseInsensitiveCompare(targetBundle) == .orderedSame
+        } else {
+            urlMatchesBundle = frontmostContext.browserURL != nil
+        }
+        let snapshot = AITransformPipeline.WritingContext(
+            preCaretText: caretMatchesBundle ? caret?.preCaretText : nil,
+            postCaretText: caretMatchesBundle ? caret?.postCaretText : nil,
+            browserURL: urlMatchesBundle ? frontmostContext.browserURL : nil,
+            bundleID: targetBundle
+        )
+        return snapshot.isEmpty ? nil : snapshot
+    }
 
     /// Hotkey path: gate on prefs / OS / selection, then show the action picker.
     static func presentFromHotkey(
@@ -42,6 +81,12 @@ enum AITransformFlow {
             )
             return
         }
+
+        // Capture ambient caret + browser URL context once in O(1) memory time before focus moves.
+        let triggerFrontmostApp = NSWorkspace.shared.frontmostApplication
+        let writingContext = captureWritingContextSnapshot(
+            sourceBundleID: triggerFrontmostApp?.bundleIdentifier
+        )
 
         // Typed outcome, not `Result?`: the reason decides the message. "Select text first" is
         // actively misleading when the real cause is a revoked AX grant or Secure Input.
@@ -101,6 +146,7 @@ enum AITransformFlow {
                         sourceApp: sourceApp,
                         forcePreview: picked.requiresPreview,
                         replacing: selection.replacement,
+                        writingContext: writingContext,
                         modelAvailable: modelUnavailable == nil,
                         nestedSnippetLookup: nestedSnippetLookup(),
                         loc: loc,
@@ -260,6 +306,7 @@ enum AITransformFlow {
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
+        writingContext: AITransformPipeline.WritingContext? = nil,
         modelAvailable: Bool? = nil,
         nestedSnippetLookup: @escaping (String) -> String?,
         clipboardText: @autoclosure () -> String? = GuardedClipboardReader.readString(),
@@ -292,6 +339,7 @@ enum AITransformFlow {
                 forcePreview: shouldForcePreview,
                 restoreOnCancel: restoreOnCancel,
                 replacing: replacing,
+                writingContext: writingContext,
                 modelAvailable: modelAvailable,
                 loc: loc,
                 checklistStore: checklistStore,
@@ -663,10 +711,13 @@ enum AITransformFlow {
         sourceApp: NSRunningApplication?,
         customInstructions: String? = nil,
         restoreOnCancel: String? = nil,
+        writingContext: AITransformPipeline.WritingContext? = nil,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
         onInject: @escaping Inject
     ) {
+        let resolvedContext = writingContext
+            ?? captureWritingContextSnapshot(sourceBundleID: sourceApp?.bundleIdentifier)
         // `replacing: nil` on purpose: typing the trigger already replaced the selection, and the
         // erase removed the trigger, so the result is an insert at the caret — there is no
         // selection left for it to overwrite.
@@ -678,6 +729,7 @@ enum AITransformFlow {
             forcePreview: true,
             restoreOnCancel: restoreOnCancel,
             replacing: nil,
+            writingContext: resolvedContext,
             loc: loc,
             checklistStore: checklistStore,
             onInject: onInject
@@ -787,6 +839,7 @@ enum AITransformFlow {
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
+        writingContext: AITransformPipeline.WritingContext? = nil,
         modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
@@ -795,6 +848,7 @@ enum AITransformFlow {
         onCancel: (() -> Void)? = nil,
         onInject: @escaping Inject
     ) {
+        _ = writingContext
         let mode: AIOutputMode = forcePreview
             ? .preview
             : AIPreferences.outputMode(for: kind)

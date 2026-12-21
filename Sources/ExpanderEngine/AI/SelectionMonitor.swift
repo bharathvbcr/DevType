@@ -26,6 +26,11 @@ public final class SelectionMonitor {
     /// Alias for `typedTriggersEnabledDefaultsKey` retained for existing callers and tests.
     public static let featureEnabledDefaultsKey = typedTriggersEnabledDefaultsKey
 
+    /// Prefs key that opts AI writing context into passive background caret caching. Default off:
+    /// continuous background caret monitoring reads surrounding text in non-muted apps and must
+    /// stay explicitly opt-in independently of `typedTriggersEnabledDefaultsKey`.
+    public static let writingContextEnabledDefaultsKey = "devtype.ai.writingContextEnabled"
+
     /// Prefs key that opts speech triggers into background selection caching. Default off:
     /// the passive monitor reads the focused element's selected text on every AX focus or
     /// selection change, and that must stay something a user turns on (with AI), not something
@@ -81,10 +86,53 @@ public final class SelectionMonitor {
         }
     }
 
+    /// Bounded surrounding text snapshot captured around a collapsed typing caret.
+    ///
+    /// Validated on read by TTL, mute/secure-input state, and `CFEqual` element identity.
+    public struct CachedCaretContext: Equatable, Sendable {
+        public let preCaretText: String
+        public let postCaretText: String
+        public let bundleID: String
+        public let timestamp: Date
+        /// AX element that owned the caret when this snapshot was captured.
+        public var element: AXUIElement? { elementHandle?.element }
+        private let elementHandle: AXElementHandle?
+
+        public init(
+            preCaretText: String,
+            postCaretText: String,
+            bundleID: String,
+            timestamp: Date = Date(),
+            element: AXUIElement? = nil
+        ) {
+            self.preCaretText = preCaretText
+            self.postCaretText = postCaretText
+            self.bundleID = bundleID
+            self.timestamp = timestamp
+            self.elementHandle = element.map(AXElementHandle.init)
+        }
+
+        public var isEmpty: Bool {
+            preCaretText.isEmpty && postCaretText.isEmpty
+        }
+
+        public func isFresh(asOf now: Date = Date(), maxAge: TimeInterval = SelectionMonitor.defaultTTL) -> Bool {
+            let age = now.timeIntervalSince(timestamp)
+            return maxAge.isFinite && maxAge >= 0 && age.isFinite && age >= 0 && age <= maxAge
+        }
+
+        public func matchesElement(_ other: AXUIElement?) -> Bool {
+            guard let stored = element, let other else { return false }
+            return CFEqual(stored, other)
+        }
+    }
+
     private let lock = UnfairLock()
     private var cache: CachedSelection?
     /// AX element that owned the cached text — used for same-element checks at expand time.
     private var cacheElement: AXUIElement?
+    /// Latest bounded caret context captured for a collapsed caret in a non-muted, non-secure field.
+    private var caretCache: CachedCaretContext?
     private var changeToken: UInt64 = 0
     /// When the full attribute ladder last ran, for `shouldRunFallbackLadder`.
     private var lastFallbackLadderAt: Date?
@@ -139,6 +187,8 @@ public final class SelectionMonitor {
         }
         /// The AX reads a notification triggers. They run on `refreshQueue`, never on main.
         var axReads: AXReads = .live
+        /// Clock source used for rate limiting and cache timestamps (injectable for tests).
+        var now: () -> Date = Date.init
 
         public init(
             isSecureInputActive: @escaping () -> Bool,
@@ -187,6 +237,7 @@ public final class SelectionMonitor {
         var isElementSecure: (AXUIElement) -> Bool = { _ in false }
         var ownerBundleID: (AXUIElement) -> String?
         var copySelectedText: (_ element: AXUIElement, _ allowFallbackAttributes: Bool) -> String?
+        var copyCaretContext: (_ element: AXUIElement) -> SelectionReader.CaretContext? = { _ in nil }
 
         static let live = AXReads(
             isProcessTrusted: { AXContextChecker.shared.isProcessTrusted() },
@@ -200,6 +251,9 @@ public final class SelectionMonitor {
                 SelectionReader.copySelectedText(
                     from: $0, allowFallbackAttributes: $1, allowValueSlice: false
                 )
+            },
+            copyCaretContext: {
+                SelectionReader.copyCaretContext(from: $0)
             }
         )
     }
@@ -232,6 +286,21 @@ public final class SelectionMonitor {
         }
     }
 
+    /// Whether AI writing context opts into passive background caret caching. `false` when unset,
+    /// activating `SelectionMonitor` independently of `typedTriggersEnabledDefaultsKey`.
+    public var isWritingContextEnabled: Bool {
+        get { defaults.bool(forKey: Self.writingContextEnabledDefaultsKey) }
+        set {
+            defaults.set(newValue, forKey: Self.writingContextEnabledDefaultsKey)
+            syncWithPreferences()
+        }
+    }
+
+    /// True when AI writing-context caret caching is actively enabled.
+    public var isCaretContextCachingEnabled: Bool {
+        isAIEnabled && isWritingContextEnabled
+    }
+
     /// Whether speech triggers keep the background selection cache active. `false` when unset,
     /// so the passive monitor runs only for a user who opted in (typed AI triggers, or this key).
     public var isSpeechTriggersEnabled: Bool {
@@ -242,11 +311,12 @@ public final class SelectionMonitor {
         }
     }
 
-    /// True whenever either typed AI triggers (with AI enabled) or speech triggers require
-    /// background selection caching.
+    /// True whenever typed AI triggers (with AI enabled), AI writing context (with AI enabled),
+    /// or speech triggers require background AX observation.
     public var isFeatureEnabled: Bool {
         get {
-            (isAIEnabled && isTypedTriggersEnabled) || isSpeechTriggersEnabled
+            (isAIEnabled && (isTypedTriggersEnabled || isWritingContextEnabled))
+                || isSpeechTriggersEnabled
         }
         set {
             isTypedTriggersEnabled = newValue
@@ -391,11 +461,100 @@ public final class SelectionMonitor {
         return snapshot
     }
 
+    /// Latest cached caret context, or `nil` when absent / expired / muted / secure / mismatched.
+    public func cachedCaretContext(
+        maxAge: TimeInterval = defaultTTL,
+        asOf now: Date = Date(),
+        focusedElement: AXUIElement? = nil,
+        requireSameElement: Bool = false
+    ) -> CachedCaretContext? {
+        lock.lock()
+        let snapshot = caretCache
+        lock.unlock()
+
+        guard let snapshot,
+              isCaretContextEligible(
+                  snapshot,
+                  maxAge: maxAge,
+                  now: now,
+                  focusedElement: focusedElement,
+                  requireSameElement: requireSameElement
+              ) else {
+            return nil
+        }
+        return snapshot
+    }
+
+    /// Single-read snapshot consume for proactive AI triggers and transform flows.
+    ///
+    /// Returns `nil` when absent, expired, muted, secure, or (when `requireSameElement` is true)
+    /// when `focusedElement` does not match the cached element via `CFEqual`.
+    @discardableResult
+    public func consumeCaretContext(
+        maxAge: TimeInterval = defaultTTL,
+        asOf now: Date = Date(),
+        focusedElement: AXUIElement? = nil,
+        requireSameElement: Bool = true
+    ) -> CachedCaretContext? {
+        lock.lock()
+        let snapshot = caretCache
+        lock.unlock()
+
+        guard let snapshot else { return nil }
+        guard snapshot.isFresh(asOf: now, maxAge: maxAge),
+              !snapshot.isEmpty,
+              !environment.isMuted(snapshot.bundleID),
+              !environment.isSecureInputActive() else {
+            return nil
+        }
+
+        if requireSameElement {
+            guard snapshot.matchesElement(focusedElement) else {
+                _ = takeCaretCache(ifMatching: snapshot)
+                return nil
+            }
+        }
+
+        return takeCaretCache(ifMatching: snapshot)
+    }
+
+    /// Unfiltered caret context snapshot for diagnostics and tests.
+    public func rawCachedCaretContext() -> CachedCaretContext? {
+        lock.lock()
+        let snapshot = caretCache
+        lock.unlock()
+        return snapshot
+    }
+
+    private func isCaretContextEligible(
+        _ snapshot: CachedCaretContext,
+        maxAge: TimeInterval,
+        now: Date,
+        focusedElement: AXUIElement?,
+        requireSameElement: Bool
+    ) -> Bool {
+        guard snapshot.isFresh(asOf: now, maxAge: maxAge) else { return false }
+        guard !snapshot.isEmpty else { return false }
+        if environment.isMuted(snapshot.bundleID) { return false }
+        if environment.isSecureInputActive() { return false }
+        if requireSameElement, !snapshot.matchesElement(focusedElement) { return false }
+        return true
+    }
+
+    private func takeCaretCache(ifMatching snapshot: CachedCaretContext) -> CachedCaretContext? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard caretCache == snapshot else { return nil }
+        caretCache = nil
+        return snapshot
+    }
+
     /// Test / recovery hook.
     public func clearCache() {
         lock.lock()
         cache = nil
         cacheElement = nil
+        caretCache = nil
         lock.unlock()
     }
 
@@ -407,6 +566,7 @@ public final class SelectionMonitor {
         if let epoch, epoch != self.epoch { return }
         cache = nil
         cacheElement = nil
+        caretCache = nil
     }
 
     /// Retire every read in flight or queued: its result describes a focus that is gone.
@@ -437,6 +597,13 @@ public final class SelectionMonitor {
         cache = selection
         cacheElement = element
         changeToken = max(changeToken, selection.changeToken)
+        lock.unlock()
+    }
+
+    /// Inject a caret context cache entry (unit tests).
+    public func seedCaretContextForTesting(_ context: CachedCaretContext) {
+        lock.lock()
+        caretCache = context
         lock.unlock()
     }
 
@@ -706,7 +873,7 @@ public final class SelectionMonitor {
         // read through `rawCachedSelection()` precisely because a hotkey types nothing into the
         // selection and so does not need the allowlist's protection. Configuring an allowlist
         // used to silently disable Prompt Enhance everywhere outside it.
-        refreshCacheFromFocus(bundleID: bundleID, context: context)
+        refreshCacheFromFocus(bundleID: bundleID, context: context, now: environment.now())
     }
 
     // MARK: - Own-process guard
@@ -825,6 +992,7 @@ public final class SelectionMonitor {
         lock.unlock()
 
         var text = primary
+        var caretContext: SelectionReader.CaretContext?
         if Self.shouldRunFallbackLadder(
             primaryFoundText: !(primary?.isEmpty ?? true),
             lastLadderAt: lastLadderAt,
@@ -834,6 +1002,9 @@ public final class SelectionMonitor {
             lastFallbackLadderAt = now
             lock.unlock()
             text = environment.axReads.copySelectedText(element, true)
+            if text?.isEmpty != false, isCaretContextCachingEnabled {
+                caretContext = environment.axReads.copyCaretContext(element)
+            }
         }
         applySelectionRefresh(
             text: text,
@@ -842,6 +1013,16 @@ public final class SelectionMonitor {
             frontmostIsOwnProcess: context.frontmostIsOwnProcess,
             epoch: context.epoch
         )
+        if isCaretContextCachingEnabled {
+            applyCaretRefresh(
+                caretContext: caretContext,
+                bundleID: owner,
+                element: element,
+                frontmostIsOwnProcess: context.frontmostIsOwnProcess,
+                epoch: context.epoch,
+                now: now
+            )
+        }
     }
 
     /// Shared refresh logic used by live AX notifications and unit tests.
@@ -900,9 +1081,40 @@ public final class SelectionMonitor {
             text: text,
             bundleID: bundleID,
             changeToken: token,
-            timestamp: Date()
+            timestamp: environment.now()
         )
         cacheElement = element
+    }
+
+    private func applyCaretRefresh(
+        caretContext: SelectionReader.CaretContext?,
+        bundleID: String,
+        element: AXUIElement,
+        frontmostIsOwnProcess: Bool,
+        epoch: UInt64,
+        now: Date
+    ) {
+        guard Self.mayApplyRefresh(
+            frontmostIsOwnProcess: frontmostIsOwnProcess,
+            focusedElementIsOwnProcess: Self.elementBelongsToOwnProcess(element)
+        ) else { return }
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard epoch == self.epoch else { return }
+
+        if let previousElement = caretCache?.element, !CFEqual(previousElement, element) {
+            caretCache = nil
+        }
+
+        guard let caretContext, !caretContext.isEmpty else { return }
+        caretCache = CachedCaretContext(
+            preCaretText: caretContext.preCaretText,
+            postCaretText: caretContext.postCaretText,
+            bundleID: bundleID,
+            timestamp: now,
+            element: element
+        )
     }
 }
 

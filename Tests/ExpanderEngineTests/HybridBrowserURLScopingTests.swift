@@ -362,6 +362,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
 
         let engine = EventTapEngine()
         engine.browserURLBridge = bridge
+        engine.isAIEnabledProvider = { false }
         engine.setFrontmostContextForTesting(
             EventTapEngine.FrontmostContext(bundleID: "com.apple.Safari", processID: 500)
         )
@@ -374,7 +375,123 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { settle.fulfill() }
         wait(for: [settle], timeout: 1.0)
 
-        XCTAssertEqual(queryCount, 0, "Apple Events must never run without enabled URL-scoped snippets")
+        XCTAssertEqual(queryCount, 0, "Apple Events must never run when both URL-scoped snippets and AI are off")
+    }
+
+    func testBrowserURLRefreshesEagerlyForSupportedBrowsersWhenAIEnabledWithZeroURLSnippets() {
+        let urls = [
+            "https://mail.google.com/mail/u/0/#inbox",
+            "https://app.slack.com/client/T123/C456",
+            "https://chatgpt.com/c/abc",
+            "https://claude.ai/chat/xyz"
+        ]
+        let lock = NSLock()
+        var nextIndex = 0
+        var lastQueriedExpectation: XCTestExpectation?
+
+        let bridge = BrowserURLBridge(
+            queryExecutor: { _ in
+                lock.lock()
+                let idx = min(nextIndex, urls.count - 1)
+                nextIndex += 1
+                let exp = lastQueriedExpectation
+                lastQueriedExpectation = nil
+                lock.unlock()
+                exp?.fulfill()
+                return .url(urls[idx])
+            },
+            permissionProbe: { _ in .authorized }
+        )
+
+        let engine = EventTapEngine()
+        engine.browserURLBridge = bridge
+        engine.isAIEnabledProvider = { true }
+        engine.snippets = [
+            SnippetModel(title: "Plain", triggerKeyword: ":pl", replacementText: "plain")
+        ]
+        XCTAssertFalse(engine.matchSnapshot.hasAnyURLScopedSnippets)
+
+        // 1. Browser activation refreshes URL eagerly (Gmail).
+        let expActivation = expectation(description: "activation refresh")
+        lock.lock()
+        lastQueriedExpectation = expActivation
+        lock.unlock()
+        engine.updateFrontmostContext(bundleID: "com.google.Chrome", processID: 610)
+        wait(for: [expActivation], timeout: 1.0)
+        let deadline1 = Date().addingTimeInterval(1.0)
+        while engine.frontmostContext.browserURL != urls[0], Date() < deadline1 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(engine.frontmostContext.browserURL, urls[0])
+
+        // 2. Window title change refreshes URL eagerly (Slack Web).
+        let expTitle = expectation(description: "title refresh")
+        lock.lock()
+        lastQueriedExpectation = expTitle
+        lock.unlock()
+        engine.handleWindowTitleUpdate(pid: 610, title: "Slack | general")
+        wait(for: [expTitle], timeout: 1.0)
+        let deadline2 = Date().addingTimeInterval(1.0)
+        while engine.frontmostContext.browserURL != urls[1], Date() < deadline2 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(engine.frontmostContext.browserURL, urls[1])
+
+        // 3. Focused-element change refreshes URL eagerly (ChatGPT).
+        let expFocus = expectation(description: "focus refresh")
+        lock.lock()
+        lastQueriedExpectation = expFocus
+        lock.unlock()
+        engine.handleFocusedElementChange(pid: 610)
+        wait(for: [expFocus], timeout: 1.0)
+        let deadline3 = Date().addingTimeInterval(1.0)
+        while engine.frontmostContext.browserURL != urls[2], Date() < deadline3 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(engine.frontmostContext.browserURL, urls[2])
+
+        // 4. Switching tabs to Claude.ai refreshes URL eagerly.
+        let expClaude = expectation(description: "claude refresh")
+        lock.lock()
+        lastQueriedExpectation = expClaude
+        lock.unlock()
+        engine.handleWindowTitleUpdate(pid: 610, title: "Claude")
+        wait(for: [expClaude], timeout: 1.0)
+        let deadline4 = Date().addingTimeInterval(1.0)
+        while engine.frontmostContext.browserURL != urls[3], Date() < deadline4 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(engine.frontmostContext.browserURL, urls[3])
+    }
+
+    func testMutedBrowserSkipsEagerAIBrowserURLRefresh() {
+        var queryCount = 0
+        let bridge = BrowserURLBridge(
+            queryExecutor: { _ in
+                queryCount += 1
+                return .url("https://mail.google.com")
+            },
+            permissionProbe: { _ in .authorized }
+        )
+
+        let engine = EventTapEngine()
+        engine.browserURLBridge = bridge
+        engine.isAIEnabledProvider = { true }
+        engine.snippets = []
+        engine.setFrontmostContextForTesting(
+            EventTapEngine.FrontmostContext(
+                bundleID: "com.google.Chrome",
+                processID: 611,
+                isMuted: true
+            )
+        )
+        engine.handleWindowTitleUpdate(pid: 611, title: "Inbox - Gmail")
+
+        let settle = expectation(description: "settle muted")
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { settle.fulfill() }
+        wait(for: [settle], timeout: 1.0)
+
+        XCTAssertEqual(queryCount, 0, "Muted browsers must not trigger eager AI browser URL refreshes")
     }
 
     func testWindowTitleUpdateRefreshesBrowserURLWhenURLScopedSnippetApplies() {

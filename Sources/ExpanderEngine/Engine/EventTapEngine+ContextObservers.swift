@@ -90,8 +90,8 @@ extension EventTapEngine {
     // MARK: - AXObserver window-title cache + conditional browser URL refresh
 
     /// Updates cached `windowTitle` for `pid`, checks the in-memory `(processID, windowTitle)`
-    /// browser URL cache, and triggers an asynchronous Apple Events refresh only when the active
-    /// snippet snapshot has an enabled URL-scoped rule for the frontmost browser.
+    /// browser URL cache, and triggers an asynchronous refresh when either the active snippet
+    /// snapshot has an enabled URL-scoped rule for the frontmost browser or AI is enabled.
     func handleWindowTitleUpdate(pid: pid_t, title: String?) {
         let normalizedTitle: String?
         if let title {
@@ -134,16 +134,30 @@ extension EventTapEngine {
         }
     }
 
+    /// True when `bundleID` should trigger an off-tap browser URL refresh — either because
+    /// `snapshot` has an enabled URL-scoped snippet for that browser, or because AI is enabled
+    /// and the frontmost app is not muted.
+    func shouldRefreshBrowserURL(
+        for context: FrontmostContext,
+        bundleID: String,
+        snapshot: SnippetMatchSnapshot
+    ) -> Bool {
+        if snapshot.requiresBrowserURLResolution(for: bundleID) {
+            return true
+        }
+        return isAIEnabledProvider() && !context.isMuted
+    }
+
     /// Refreshes the active browser tab URL asynchronously on `BrowserURLBridge`'s background queue
-    /// if and only if `snapshot` contains at least one enabled URL-scoped snippet applicable to
-    /// `context.bundleID` and the browser is supported & not denied.
+    /// whenever either `snapshot` requires URL resolution for `context.bundleID` or AI is enabled
+    /// (in a non-muted supported browser that is not denied).
     func scheduleBrowserURLRefreshIfNeeded(
         for context: FrontmostContext,
         snapshot: SnippetMatchSnapshot
     ) {
         guard let key = context.urlCacheKey,
               let bundleID = context.bundleID,
-              snapshot.requiresBrowserURLResolution(for: bundleID),
+              shouldRefreshBrowserURL(for: context, bundleID: bundleID, snapshot: snapshot),
               browserURLBridge.canResolveURL(for: bundleID)
         else {
             return

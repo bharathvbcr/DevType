@@ -104,4 +104,86 @@ final class SelectionMonitorBenchmarkTests: XCTestCase {
         )
         XCTAssertLessThan(afterMin, beforeMin / 4, "The callback must cost a small fraction of the inline read")
     }
+
+    /// Coalesced per-keystroke caret refreshes in an Electron-style app (where primary
+    /// `kAXSelectedText` returns empty and caret context runs via the fallback ladder) must not
+    /// block the main thread and must stay within the `fallbackLadderMinInterval` IPC rate limit.
+    func testCoalescedPerKeystrokeElectronCaretRefreshStaysOffMainAndRateLimited() {
+        let suite = "SelectionMonitorBenchmarkTests.electron.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: SelectionMonitor.aiEnabledDefaultsKey)
+        defaults.set(true, forKey: SelectionMonitor.writingContextEnabledDefaultsKey)
+
+        let element = AXUIElementCreateSystemWide()
+        let countLock = NSLock()
+        var caretIPCReads = 0
+        var clock = Date(timeIntervalSinceReferenceDate: 10_000.0)
+
+        var environment = SelectionMonitor.Environment.fixed()
+        environment.now = {
+            countLock.lock()
+            defer { countLock.unlock() }
+            return clock
+        }
+        environment.frontmostBundleID = { "com.microsoft.VSCode" }
+        environment.axReads = SelectionMonitor.AXReads(
+            isProcessTrusted: { true },
+            queryFocusedElement: {
+                self.spin(self.queryMicros)
+                return .available(element)
+            },
+            isElementSecure: { _ in false },
+            ownerBundleID: { _ in
+                self.spin(self.ownerMicros)
+                return nil
+            },
+            copySelectedText: { _, _ in
+                self.spin(self.selectedTextMicros)
+                return nil
+            },
+            copyCaretContext: { _ in
+                self.spin(self.selectedTextMicros)
+                countLock.lock()
+                caretIPCReads += 1
+                countLock.unlock()
+                return SelectionReader.CaretContext(
+                    preCaretText: "func render() { ",
+                    postCaretText: " }"
+                )
+            }
+        )
+
+        let monitor = SelectionMonitor(defaults: defaults, environment: environment)
+        let burstCount = 60
+        let burstMainMs = BenchmarkGate.threadCPUMilliseconds {
+            for _ in 0..<burstCount {
+                monitor.handleAXNotification()
+            }
+        }
+        monitor.waitForRefreshesForTesting()
+
+        let inlineSingleMs = BenchmarkGate.threadCPUMilliseconds {
+            countLock.lock()
+            clock = clock.addingTimeInterval(SelectionMonitor.fallbackLadderMinInterval + 0.05)
+            countLock.unlock()
+            monitor.performRefreshInlineForBenchmark(bundleID: "com.microsoft.VSCode")
+        }
+
+        countLock.lock()
+        let totalCaretReads = caretIPCReads
+        countLock.unlock()
+
+        XCTAssertLessThanOrEqual(
+            totalCaretReads,
+            2,
+            "A 60-keystroke burst within fallbackLadderMinInterval plus one post-window refresh must execute at most 2 caret IPC reads"
+        )
+        XCTAssertLessThan(
+            burstMainMs,
+            inlineSingleMs * 5,
+            "60 coalesced notification hops on main (\(burstMainMs) ms) must stay far below uncoalesced inline AX IPC"
+        )
+        XCTAssertEqual(monitor.rawCachedCaretContext()?.preCaretText, "func render() { ")
+    }
 }

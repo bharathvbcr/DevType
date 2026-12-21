@@ -22,10 +22,13 @@ public struct BrowserURLCacheKey: Hashable, Sendable {
 /// front window.
 ///
 /// Guardrails:
-/// - Never executes Apple Events or Accessibility tree traversal on the `CGEventTap` thread.
-/// - Never queries unless the active snippet snapshot contains at least one enabled URL-scoped
-///   snippet applicable to the frontmost browser.
-/// - Enforces a strict timeout, depth limit, and node visit cap on every query.
+/// - Never executes Apple Events or Accessibility tree traversal on the `CGEventTap` thread or
+///   the main thread.
+/// - Queries only for supported browsers when either the active snippet snapshot contains an
+///   enabled URL-scoped snippet for that browser or AI context caching is enabled in a non-muted
+///   browser.
+/// - Enforces a strict timeout, `maxOutstandingScripts` concurrency cap, depth limit, and node
+///   visit cap on every query.
 /// - Expires cache entries after `defaultCacheTTL` so SPA route changes do not serve stale URLs.
 public final class BrowserURLBridge {
     public static let shared = BrowserURLBridge()
@@ -47,7 +50,7 @@ public final class BrowserURLBridge {
     /// Maximum children inspected per Accessibility container during bounded BFS.
     private static let maxAXChildrenPerNode = 48
 
-    /// Browsers supported for URL-scoped snippets across Tier 1 (Apple Events) and Tier 2 (AX).
+    /// Browsers supported for URL-scoped snippets and AI surface context across Tier 1 (Apple Events) and Tier 2 (AX).
     public enum SupportedBrowser: String, CaseIterable, Hashable, Sendable {
         case safari = "com.apple.Safari"
         case chrome = "com.google.Chrome"

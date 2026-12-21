@@ -56,6 +56,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     weak var hotkeyManager: HotkeyManager?
     private let aiEnabledSwitch = NSSwitch()
     private let aiTypedTriggersSwitch = NSSwitch()
+    private let aiWritingContextSwitch = NSSwitch()
     private let aiRemoveMarkdownSwitch = NSSwitch()
     private let aiTagSuggestionsSwitch = NSSwitch()
     private let aiSemanticRoutingSwitch = NSSwitch()
@@ -265,6 +266,19 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         )
         typedTriggersHint.translatesAutoresizingMaskIntoConstraints = false
 
+        let writingContextRow = makeToggleRow(
+            title: loc.s("prefs.ai.writingContext"),
+            toggle: aiWritingContextSwitch,
+            action: #selector(aiWritingContextChanged)
+        )
+        let writingContextHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.writingContext.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        writingContextHint.translatesAutoresizingMaskIntoConstraints = false
+
         aiAvailabilityLabel.translatesAutoresizingMaskIntoConstraints = false
         stackInCard(
             enableCard,
@@ -278,6 +292,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
                 typedTriggersDivider,
                 typedTriggersRow,
                 typedTriggersHint,
+                writingContextRow,
+                writingContextHint,
                 aiAvailabilityLabel
             ]
         )
@@ -498,6 +514,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
 
         aiTypedTriggersSwitch.state = AIPreferences.isTypedTriggersEnabled ? .on : .off
         aiTypedTriggersSwitch.isEnabled = AIPreferences.isEnabled
+        aiWritingContextSwitch.state = AIPreferences.isWritingContextEnabled ? .on : .off
+        aiWritingContextSwitch.isEnabled = AIPreferences.isEnabled
         aiRemoveMarkdownSwitch.state = AIPreferences.removesMarkdown ? .on : .off
         aiTagSuggestionsSwitch.state = SnippetTagSuggester.isEnabled ? .on : .off
         aiSemanticRoutingSwitch.state = AIPreferences.isSemanticRoutingEnabled ? .on : .off
@@ -608,6 +626,10 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
 
     @objc private func aiTypedTriggersChanged() {
         AIPreferences.isTypedTriggersEnabled = aiTypedTriggersSwitch.state == .on
+    }
+
+    @objc private func aiWritingContextChanged() {
+        AIPreferences.isWritingContextEnabled = aiWritingContextSwitch.state == .on
     }
 
     @objc private func aiRemoveMarkdownChanged() {

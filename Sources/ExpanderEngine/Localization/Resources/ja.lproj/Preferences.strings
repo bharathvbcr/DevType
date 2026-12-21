@@ -241,6 +241,8 @@
 "prefs.ai.privacy" = "この Mac 上でローカルに実行されます。ショートカット、パレット、ホームのサンドボックス操作はすぐに利用できます。";
 "prefs.ai.typedTriggers" = "入力型トリガー用のバックグラウンド選択キャッシュ";
 "prefs.ai.typedTriggers.hint" = "任意。アクセシビリティ経由で選択テキストを監視し、入力型 AI トリガーが選択中のテキストを変換できるようにします。";
+"prefs.ai.writingContext" = "AI 文章作成用のバックグラウンドキャレットコンテキスト";
+"prefs.ai.writingContext.hint" = "任意。ミュートされていないアプリで入力キャレット周辺の限定テキストを継続的に読み取ります。アクティブなブラウザ URL のキャッシュは、アクセシビリティ専用モードを選択しない限り macOS のオートメーション権限ダイアログを表示する場合があります。";
 "prefs.ai.localOnly.hint" = "Markdown の削除などのローカル変換はこの Mac ですぐに使えます。AI ショートカットとパレット操作を無効にするにはオフにしてください。";
 "prefs.ai.availability" = "モデルの状態: %@";
 "prefs.ai.provider" = "AI プロバイダ";
