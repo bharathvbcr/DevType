@@ -213,6 +213,8 @@ extension EventTapEngine {
         }
 
         let needsClipboard = MacroRenderer.referencesClipboard(inResolvedContent: nestedResolved, captures: captures)
+        let needsBrowserURL = MacroRenderer.referencesBrowserURL(inResolvedContent: nestedResolved, captures: captures)
+        let contextSnapshot = resolveExpansionContextSnapshot(needsBrowserURL: needsBrowserURL, env: env)
         let hasFillIn: Bool
         if needsClipboard,
            nestedResolved.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 {
@@ -240,7 +242,8 @@ extension EventTapEngine {
                 gateFocus: mainProbe.decision.focus.element,
                 trace: trace,
                 triggerCaseShape: caseShape,
-                captures: captures
+                captures: captures,
+                contextSnapshot: contextSnapshot
             )
             return
         }
@@ -251,7 +254,8 @@ extension EventTapEngine {
         let renderContext = MacroRenderContext(
             clipboardText: clipboardSnapshot ?? "",
             selectedText: selectedText,
-            captures: captures
+            captures: captures,
+            contextSnapshot: contextSnapshot
         )
 
         let firstPass = MacroRenderer.expand(
@@ -297,27 +301,28 @@ extension EventTapEngine {
                         Self.reactivateFillInTarget(
                             targetPID: resolvedTargetPID,
                             isTerminated: { targetApp?.isTerminated ?? true },
-                            activate: { targetApp?.activate() }
-                        ) { outcome in
-                            self.processingQueue.async {
-                                let reinjectKey: SwallowedKey
-                                let reason: String
-                                switch outcome {
-                                case .restored:
-                                    reinjectKey = swallowed
-                                    reason = "Fill-in cancelled"
-                                case .unavailable(let cause):
-                                    reinjectKey = .notSwallowed
-                                    reason = "Fill-in cancelled (target focus unavailable: \(cause.reason))"
+                            activate: { targetApp?.activate() },
+                            completion: { outcome in
+                                self.processingQueue.async {
+                                    let reinjectKey: SwallowedKey
+                                    let reason: String
+                                    switch outcome {
+                                    case .restored:
+                                        reinjectKey = swallowed
+                                        reason = "Fill-in cancelled"
+                                    case .unavailable(let cause):
+                                        reinjectKey = .notSwallowed
+                                        reason = "Fill-in cancelled (target focus unavailable: \(cause.reason))"
+                                    }
+                                    self.refuseAfterSwallow(
+                                        reason: reason,
+                                        drop: .fillInAborted,
+                                        erasePlan: erasePlan,
+                                        swallowed: reinjectKey
+                                    )
                                 }
-                                self.refuseAfterSwallow(
-                                    reason: reason,
-                                    drop: .fillInAborted,
-                                    erasePlan: erasePlan,
-                                    swallowed: reinjectKey
-                                )
                             }
-                        }
+                        )
                         return
                     }
                     // When the user pinned the fill-in panel and switched to another app to
@@ -558,27 +563,28 @@ extension EventTapEngine {
                         Self.reactivateFillInTarget(
                             targetPID: resolvedTargetPID,
                             isTerminated: { targetApp?.isTerminated ?? true },
-                            activate: { targetApp?.activate() }
-                        ) { outcome in
-                            self.processingQueue.async {
-                                let reinjectKey: SwallowedKey
-                                let reason: String
-                                switch outcome {
-                                case .restored:
-                                    reinjectKey = swallowed
-                                    reason = "Fill-in cancelled"
-                                case .unavailable(let cause):
-                                    reinjectKey = .notSwallowed
-                                    reason = "Fill-in cancelled (target focus unavailable: \(cause.reason))"
+                            activate: { targetApp?.activate() },
+                            completion: { outcome in
+                                self.processingQueue.async {
+                                    let reinjectKey: SwallowedKey
+                                    let reason: String
+                                    switch outcome {
+                                    case .restored:
+                                        reinjectKey = swallowed
+                                        reason = "Fill-in cancelled"
+                                    case .unavailable(let cause):
+                                        reinjectKey = .notSwallowed
+                                        reason = "Fill-in cancelled (target focus unavailable: \(cause.reason))"
+                                    }
+                                    self.refuseAfterSwallow(
+                                        reason: reason,
+                                        drop: .fillInAborted,
+                                        erasePlan: erasePlan,
+                                        swallowed: reinjectKey
+                                    )
                                 }
-                                self.refuseAfterSwallow(
-                                    reason: reason,
-                                    drop: .fillInAborted,
-                                    erasePlan: erasePlan,
-                                    swallowed: reinjectKey
-                                )
                             }
-                        }
+                        )
                         return
                     }
                     Self.reactivateFillInTarget(
@@ -1090,6 +1096,35 @@ extension EventTapEngine {
         return clipboard
     }
 
+    /// Resolves an immutable `ExpansionContextSnapshot` on `processingQueue`.
+    /// Calls `BrowserURLBridge.resolveBlocking` strictly when the snippet references a URL macro
+    /// and `FrontmostContext.browserURL` is nil, bounded by `BrowserURLBridge.defaultQueryTimeout`.
+    private func resolveExpansionContextSnapshot(
+        needsBrowserURL: Bool,
+        env: ExpansionEnvironment
+    ) -> ExpansionContextSnapshot {
+        let frontmost = contextLock.withLock { _frontmostContext }
+        var resolvedBrowserURL = frontmost.browserURL
+        if needsBrowserURL, resolvedBrowserURL == nil, let bundleID = frontmost.bundleID {
+            let result = browserURLBridge.resolveBlocking(
+                key: frontmost.urlCacheKey,
+                bundleID: bundleID,
+                timeout: BrowserURLBridge.defaultQueryTimeout
+            )
+            if let url = result.resolvedURL {
+                resolvedBrowserURL = url
+                if let key = frontmost.urlCacheKey {
+                    contextLock.lock()
+                    if _frontmostContext.urlCacheKey == key {
+                        _frontmostContext.browserURL = url
+                    }
+                    contextLock.unlock()
+                }
+            }
+        }
+        return env.expansionContextSnapshot(frontmost, resolvedBrowserURL)
+    }
+
     /// Hands a clipboard-macro snippet to `TextInjectionPipeline` with a deferred render closure
     /// that runs inside `injectOnMain` only after `BoardHoldOff.untilFree` completes.
     private func finishDeferredClipboardInject(
@@ -1107,7 +1142,8 @@ extension EventTapEngine {
         gateFocus: AXUIElement? = nil,
         trace: ExpansionTraceRecorder? = nil,
         triggerCaseShape: TriggerCaseShape = .asWritten,
-        captures: [String: String] = [:]
+        captures: [String: String] = [:],
+        contextSnapshot: ExpansionContextSnapshot = .empty
     ) {
         let env = expansionEnvironment
         if case .abort = inputClock.decide(quiescence) {
@@ -1148,7 +1184,8 @@ extension EventTapEngine {
             let renderContext = MacroRenderContext(
                 clipboardText: clipboardText,
                 selectedText: selectedText,
-                captures: captures
+                captures: captures,
+                contextSnapshot: contextSnapshot
             )
             let resolved = MacroRenderer.expand(
                 content: snippet.replacementText,

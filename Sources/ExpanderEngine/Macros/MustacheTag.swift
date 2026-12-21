@@ -20,6 +20,12 @@ public enum MustacheTag: Equatable, Sendable {
     case script(command: String?)
     case snippet(abbreviation: String)
     case capture(name: String)
+    case url(spec: String?)
+    case app
+    case appID
+    case window
+    case user
+    case username
     case unknown(name: String, spec: String?)
 }
 
@@ -95,6 +101,25 @@ public enum MustacheTagParser {
                 return .snippet(abbreviation: spec)
             }
             return .unknown(name: name, spec: spec)
+        case "url":
+            if let spec {
+                let normalized = spec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if normalized == "host" || normalized == "path" {
+                    return .url(spec: normalized)
+                }
+                return .unknown(name: name, spec: spec)
+            }
+            return .url(spec: nil)
+        case "app" where spec == nil:
+            return .app
+        case "app_id" where spec == nil:
+            return .appID
+        case "window" where spec == nil:
+            return .window
+        case "user" where spec == nil:
+            return .user
+        case "username" where spec == nil:
+            return .username
         default:
             return .unknown(name: name, spec: spec)
         }

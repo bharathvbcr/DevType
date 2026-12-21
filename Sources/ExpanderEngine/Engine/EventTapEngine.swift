@@ -196,6 +196,9 @@ public final class EventTapEngine {
         public typealias URLCacheKey = BrowserURLCacheKey
 
         public var bundleID: String?
+        /// Frontmost application's localized display name, cached on the main thread during app
+        /// activation so `{{app}}` / `%app%` macros never query `NSWorkspace` off-main.
+        public var appName: String?
         /// PWA-canonicalized bundle ID (`AXWriteCapabilityStore.canonicalBundleID(_:)`).
         public var canonicalBundleID: String?
         public var processID: pid_t?
@@ -226,6 +229,7 @@ public final class EventTapEngine {
 
         public init(
             bundleID: String? = nil,
+            appName: String? = nil,
             canonicalBundleID: String? = nil,
             processID: pid_t? = nil,
             executablePath: String? = nil,
@@ -237,6 +241,7 @@ public final class EventTapEngine {
             compiledDelimiterSet: CompiledDelimiterSet? = nil
         ) {
             self.bundleID = bundleID
+            self.appName = appName
             self.canonicalBundleID = canonicalBundleID
                 ?? bundleID.map { AXWriteCapabilityStore.canonicalBundleID($0) }
             self.processID = processID

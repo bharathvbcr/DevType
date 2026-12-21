@@ -112,6 +112,12 @@
 "voice.speech.macro.selection" = "selection";
 "voice.speech.macro.uuid" = "UUID";
 "voice.speech.macro.random" = "random value";
+"voice.speech.macro.url" = "URL";
+"voice.speech.macro.app" = "application";
+"voice.speech.macro.appID" = "application identifier";
+"voice.speech.macro.window" = "window title";
+"voice.speech.macro.user" = "user name";
+"voice.speech.macro.username" = "username";
 
 /* Dictation History Browser */
 "voice.history.title" = "Dictation History";

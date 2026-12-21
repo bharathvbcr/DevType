@@ -49,6 +49,7 @@ public enum MacroCategory: String, CaseIterable {
     case fillIns
     case textTransforms
     case dynamic
+    case context
     case keys
     case nested
 
@@ -59,6 +60,7 @@ public enum MacroCategory: String, CaseIterable {
         case .fillIns: return "macro.category.fill"
         case .textTransforms: return "macro.category.transform"
         case .dynamic: return "macro.category.dynamic"
+        case .context: return "macro.category.context"
         case .keys: return "macro.category.keys"
         case .nested: return "macro.category.nested"
         }
@@ -189,6 +191,27 @@ enum PaletteMacroTable {
         String(MacroCounterStore.shared.value(for: name))
     }
 
+    /// Deterministic, side-effect-free sample context used for palette live examples so
+    /// drawing palette rows never queries `NSWorkspace`, `BrowserURLBridge`, or `NSUserName()`.
+    private static let sampleContextSnapshot = ExpansionContextSnapshot(
+        browserURL: "https://github.com/bharathvbcr/DevType/issues/42",
+        appName: "Safari",
+        appBundleID: "com.apple.Safari",
+        windowTitle: "DevType — Issue #42",
+        userFullName: "Ada Lovelace",
+        userShortName: "ada"
+    )
+
+    /// Context-macro example rendered by the real engine against `sampleContextSnapshot`.
+    fileprivate static func contextExample(_ token: String) -> String {
+        let environment = MacroEnvironment(contextSnapshot: sampleContextSnapshot)
+        return MacroRenderer.expand(
+            content: token,
+            clipboardText: "",
+            environment: environment
+        ).text
+    }
+
     // MARK: Table
 
     private static func buildAll() -> [MacroDescriptor] {
@@ -198,6 +221,7 @@ enum PaletteMacroTable {
         result.append(contentsOf: fillIns())
         result.append(contentsOf: textTransforms())
         result.append(contentsOf: dynamicValues())
+        result.append(contentsOf: contextValues())
         result.append(contentsOf: keys())
         result.append(contentsOf: nested())
         return result
@@ -554,6 +578,139 @@ enum PaletteMacroTable {
                 template: "{{calc: ⟦12 * 4⟧}}",
                 keywords: "calc calculate math arithmetic sum mustache",
                 example: { PaletteMacroTable.mustacheExample($0) }
+            )
+        ]
+    }
+
+    // MARK: App, browser & user context
+
+    private static func contextValues() -> [MacroDescriptor] {
+        [
+            MacroDescriptor(
+                id: "context.url",
+                category: .context,
+                nameKey: "macro.context.url",
+                detailKey: "macro.context.url.detail",
+                template: "{{url}}",
+                keywords: "url browser tab link page address mustache",
+                example: { PaletteMacroTable.contextExample($0) }
+            ),
+            MacroDescriptor(
+                id: "context.urlHost",
+                category: .context,
+                nameKey: "macro.context.urlHost",
+                detailKey: "macro.context.urlHost.detail",
+                template: "{{url:host}}",
+                keywords: "url host domain site browser mustache",
+                example: { PaletteMacroTable.contextExample($0) }
+            ),
+            MacroDescriptor(
+                id: "context.urlPath",
+                category: .context,
+                nameKey: "macro.context.urlPath",
+                detailKey: "macro.context.urlPath.detail",
+                template: "{{url:path}}",
+                keywords: "url path route browser mustache",
+                example: { PaletteMacroTable.contextExample($0) }
+            ),
+            MacroDescriptor(
+                id: "context.app",
+                category: .context,
+                nameKey: "macro.context.app",
+                detailKey: "macro.context.app.detail",
+                template: "{{app}}",
+                keywords: "app application frontmost active name mustache",
+                example: { PaletteMacroTable.contextExample($0) }
+            ),
+            MacroDescriptor(
+                id: "context.appID",
+                category: .context,
+                nameKey: "macro.context.appID",
+                detailKey: "macro.context.appID.detail",
+                template: "{{app_id}}",
+                keywords: "app_id bundle id identifier application mustache",
+                example: { PaletteMacroTable.contextExample($0) }
+            ),
+            MacroDescriptor(
+                id: "context.window",
+                category: .context,
+                nameKey: "macro.context.window",
+                detailKey: "macro.context.window.detail",
+                template: "{{window}}",
+                keywords: "window title active frontmost mustache",
+                example: { PaletteMacroTable.contextExample($0) }
+            ),
+            MacroDescriptor(
+                id: "context.user",
+                category: .context,
+                nameKey: "macro.context.user",
+                detailKey: "macro.context.user.detail",
+                template: "{{user}}",
+                keywords: "user full name macos account mustache",
+                example: { PaletteMacroTable.contextExample($0) }
+            ),
+            MacroDescriptor(
+                id: "context.username",
+                category: .context,
+                nameKey: "macro.context.username",
+                detailKey: "macro.context.username.detail",
+                template: "{{username}}",
+                keywords: "username short user login handle macos mustache",
+                example: { PaletteMacroTable.contextExample($0) }
+            ),
+            MacroDescriptor(
+                id: "context.url.te",
+                category: .context,
+                nameKey: "macro.context.url",
+                detailKey: "macro.context.url.detail",
+                template: "%url%",
+                keywords: "url browser tab link page address textexpander",
+                example: { PaletteMacroTable.contextExample($0) }
+            ),
+            MacroDescriptor(
+                id: "context.app.te",
+                category: .context,
+                nameKey: "macro.context.app",
+                detailKey: "macro.context.app.detail",
+                template: "%app%",
+                keywords: "app application frontmost active name textexpander",
+                example: { PaletteMacroTable.contextExample($0) }
+            ),
+            MacroDescriptor(
+                id: "context.appID.te",
+                category: .context,
+                nameKey: "macro.context.appID",
+                detailKey: "macro.context.appID.detail",
+                template: "%app_id%",
+                keywords: "app_id bundle id identifier application textexpander",
+                example: { PaletteMacroTable.contextExample($0) }
+            ),
+            MacroDescriptor(
+                id: "context.window.te",
+                category: .context,
+                nameKey: "macro.context.window",
+                detailKey: "macro.context.window.detail",
+                template: "%window%",
+                keywords: "window title active frontmost textexpander",
+                example: { PaletteMacroTable.contextExample($0) }
+            ),
+            MacroDescriptor(
+                id: "context.user.te",
+                category: .context,
+                nameKey: "macro.context.user",
+                detailKey: "macro.context.user.detail",
+                template: "%user%",
+                keywords: "user full name macos account textexpander",
+                example: { PaletteMacroTable.contextExample($0) }
+            ),
+            MacroDescriptor(
+                id: "context.username.te",
+                category: .context,
+                nameKey: "macro.context.username",
+                detailKey: "macro.context.username.detail",
+                template: "%username%",
+                keywords: "username short user login handle macos textexpander",
+                example: { PaletteMacroTable.contextExample($0) }
             )
         ]
     }

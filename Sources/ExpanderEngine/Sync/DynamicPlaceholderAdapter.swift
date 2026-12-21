@@ -65,6 +65,7 @@ public enum DynamicPlaceholderAdapter {
         case snippet(trigger: String)
         case textArgument(name: String, defaultValue: String?)
         case popupArgument(name: String, options: [String], defaultValue: String?)
+        case url
         case unsupported(keyword: String)
     }
 
@@ -455,7 +456,7 @@ public enum DynamicPlaceholderAdapter {
     // MARK: - Typinator Dialect
 
     private static let typinatorUnsupportedKeywords: Set<String> = [
-        "delay", "mouse", "file", "url", "case", "set", "include", "if"
+        "delay", "mouse", "file", "case", "set", "include", "if"
     ]
 
     private static func parseTypinatorToken(
@@ -488,6 +489,17 @@ public enum DynamicPlaceholderAdapter {
         // Comments, counters, and Typinator variables: `{#...}`
         if trimmed.hasPrefix("#") {
             return unsupportedNode(keyword: "variable", rawToken: rawToken, span: span)
+        }
+
+        // Typinator active browser URL: `{url}`
+        if trimmed.lowercased() == "url" {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .url,
+                replacement: "{{url}}",
+                confidence: .exact
+            )
         }
 
         // Typinator clipboard shorthand: `{clip}`, `{clip:upper}`, `{clip | lower}`

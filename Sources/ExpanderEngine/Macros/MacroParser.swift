@@ -54,6 +54,12 @@ public enum MacroToken: Equatable {
     case caseEnd
     case shell(command: String)
     case script(command: String)
+    case url(spec: String?)
+    case app
+    case appID
+    case window
+    case user
+    case username
 }
 
 /// A single predicate that must hold for a dependent fill-in field to be active/visible.
@@ -187,7 +193,9 @@ public enum MacroParser {
         // §3.5
         "random", "counter", "case", "uuid",
         // Opt-in approved shell & script macros
-        "shell", "script"
+        "shell", "script",
+        // Native context macros with optional part specifier
+        "url"
     ]
 
     /// Keywords using the bare `%keyword%` shape (no body).
@@ -196,7 +204,14 @@ public enum MacroParser {
         (literal: "%fillcondend%", token: .fillCondEnd),
         // §3.5
         (literal: "%caseend%", token: .caseEnd),
-        (literal: "%uuid%", token: .uuid(spec: ""))
+        (literal: "%uuid%", token: .uuid(spec: "")),
+        // Native context macros
+        (literal: "%url%", token: .url(spec: nil)),
+        (literal: "%app%", token: .app),
+        (literal: "%app_id%", token: .appID),
+        (literal: "%window%", token: .window),
+        (literal: "%user%", token: .user),
+        (literal: "%username%", token: .username)
     ]
 
     public static func parse(_ content: String) -> [MacroToken] {
@@ -453,7 +468,8 @@ public enum MacroParser {
     /// anyone writes, while the case block around the selection is the documented composition.
     private static let sectionMarkersAfterBody = [
         "fillbranch:", "fillcond:", "fillcondend%", "fillpart:", "fillpartend%",
-        "filltext:", "fillarea:", "fillpopup:", "selection", "clipboard", "caseend%"
+        "filltext:", "fillarea:", "fillpopup:", "selection", "clipboard", "caseend%",
+        "url%", "url:", "app%", "app_id%", "window%", "user%", "username%"
     ]
 
     /// True when `text` (the characters after a `%%` pair) starts one of `sectionMarkersAfterBody`.
@@ -568,6 +584,15 @@ public enum MacroParser {
             return .shell(command: body)
         case "script":
             return .script(command: body)
+        case "url":
+            let normalized = body.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if normalized.isEmpty {
+                return .url(spec: nil)
+            }
+            if normalized == "host" || normalized == "path" {
+                return .url(spec: normalized)
+            }
+            return nil
         case "fillpopup":
             let parsed = parseFillPopupBody(body)
             return .fillPopup(name: parsed.name, options: parsed.options, defaultValue: parsed.defaultValue)
@@ -805,6 +830,16 @@ public enum MacroParser {
         case .caseEnd: return "%caseend%"
         case .shell(let command): return "%shell:\(command)%"
         case .script(let command): return "%script:\(command)%"
+        case .url(let spec):
+            if let spec, !spec.isEmpty {
+                return "%url:\(spec)%"
+            }
+            return "%url%"
+        case .app: return "%app%"
+        case .appID: return "%app_id%"
+        case .window: return "%window%"
+        case .user: return "%user%"
+        case .username: return "%username%"
         }
     }
 
@@ -1071,7 +1106,8 @@ public enum MacroParser {
         case .text(let s):
             return !s.isEmpty
         case .fillText, .fillArea, .fillPopup, .snippet, .clipboard, .selection,
-             .cursor, .date, .textExpanderDateToken, .uuid, .random, .counter, .shell, .script:
+             .cursor, .date, .textExpanderDateToken, .uuid, .random, .counter, .shell, .script,
+             .url, .app, .appID, .window, .user, .username:
             return true
         case .key, .dateOffset, .fillPartStart, .fillPartEnd, .fillCondStart, .fillBranch, .fillCondEnd,
              .caseStart, .caseChainStart, .caseEnd:
@@ -1536,6 +1572,18 @@ public enum MacroParser {
                 case .failure:
                     out.failure = .scriptExecutionFailed
                 }
+            case .url(let spec):
+                out.append(environment.contextSnapshot.urlValue(spec: spec), literal: true)
+            case .app:
+                out.append(environment.contextSnapshot.appName ?? "", literal: true)
+            case .appID:
+                out.append(environment.contextSnapshot.appBundleID ?? "", literal: true)
+            case .window:
+                out.append(environment.contextSnapshot.windowTitle ?? "", literal: true)
+            case .user:
+                out.append(environment.contextSnapshot.userFullName ?? "", literal: true)
+            case .username:
+                out.append(environment.contextSnapshot.userShortName ?? "", literal: true)
             case .fillPartStart, .fillPartEnd, .fillCondStart, .fillBranch, .fillCondEnd:
                 break
             }
@@ -1675,6 +1723,18 @@ public enum MacroParser {
                 _ = caseStack.popLast()
             case .shell, .script:
                 appendText(MacroParser.literal(of: token), applyCase: false)
+            case .url(let spec):
+                appendText(environment.contextSnapshot.urlValue(spec: spec))
+            case .app:
+                appendText(environment.contextSnapshot.appName ?? "")
+            case .appID:
+                appendText(environment.contextSnapshot.appBundleID ?? "")
+            case .window:
+                appendText(environment.contextSnapshot.windowTitle ?? "")
+            case .user:
+                appendText(environment.contextSnapshot.userFullName ?? "")
+            case .username:
+                appendText(environment.contextSnapshot.userShortName ?? "")
             }
         }
 
