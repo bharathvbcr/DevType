@@ -974,6 +974,7 @@
 "inspector.readonly.parameterizedTrigger" = "パラメータ付きトリガーはここでは読み取り専用です。詳細エディタでプレースホルダを編集してください。";
 "inspector.readonly.executableScript" = "実行可能スクリプトスニペットは詳細エディタで信頼レビューが必要です。";
 "inspector.readonly.aiTransform" = "AI 変換スニペットはここでは読み取り専用です。詳細エディタで AI 設定を変更してください。";
+"inspector.readonly.rtfdLoadFailed" = "リッチテキストを読み込めませんでした。書式を保護するため本文は読み取り専用です。";
 "inspector.error.scriptRequiresAdvanced" = "シェルおよびスクリプトマクロは詳細エディタで作成・承認してください。";
 "inspector.error.fillInRequiresAdvanced" = "入力フィールドマクロは詳細エディタで作成してください。";
 "inspector.error.parameterizedRequiresAdvanced" = "パラメータ付きトリガーのプレースホルダは詳細エディタで設定してください。";

@@ -2273,4 +2273,281 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         )
         XCTAssertEqual(toggleAnnouncement.1, .medium)
     }
+
+    @MainActor
+    func testInspectorLiveValidationAnnouncesCoalescedWithoutDuplicatingCmdS() {
+        var pendingBlocks: [() -> Void] = []
+        var cancelledIndices: Set<Int> = []
+        var announced: [(String, NSAccessibilityPriorityLevel)] = []
+
+        let announcementCoordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, priority, _ in
+                announced.append((message, priority))
+            },
+            schedule: { _, block in
+                let index = pendingBlocks.count
+                pendingBlocks.append(block)
+                return {
+                    cancelledIndices.insert(index)
+                }
+            }
+        )
+        let coordinator = SnippetManagerAccessibilityCoordinator(
+            announcementCoordinator: announcementCoordinator
+        )
+        let inspector = SnippetInspectorPaneController(
+            loc: LocalizationManager.shared,
+            accessibilityCoordinator: coordinator
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 640),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = inspector
+        window.makeKeyAndOrderFront(nil)
+        window.layoutIfNeeded()
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let snippetA = SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "Body A")
+        let snippetB = SnippetModel(title: "Beta", triggerKeyword: ";b", replacementText: "Body B")
+        let group = SnippetGroup(name: "General", snippets: [snippetA, snippetB])
+        inspector.groupsProvider = { [group] }
+        inspector.display(.single(.init(snippet: snippetA, groupName: group.name, groupID: group.id)))
+
+        func flushPendingAnnouncements() {
+            let snapshotCount = pendingBlocks.count
+            for index in 0..<snapshotCount where !cancelledIndices.contains(index) {
+                cancelledIndices.insert(index)
+                pendingBlocks[index]()
+            }
+        }
+
+        // Duplicate trigger schedules a coalesced .high announcement.
+        inspector.triggerField.stringValue = ";b"
+        inspector.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: inspector.triggerField)
+        )
+        XCTAssertTrue(announced.isEmpty)
+        flushPendingAnnouncements()
+        XCTAssertEqual(announced.count, 1)
+        XCTAssertEqual(announced[0].0, inspector.triggerErrorLabel.stringValue)
+        XCTAssertEqual(announced[0].1, .high)
+
+        // Rapid edits while the same error persists are deduplicated.
+        inspector.titleField.stringValue = "Alpha Edited"
+        inspector.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: inspector.titleField)
+        )
+        flushPendingAnnouncements()
+        XCTAssertEqual(announced.count, 1)
+
+        // Fixing both fields resets history so a subsequent repeat announces again.
+        inspector.triggerField.stringValue = ";a"
+        inspector.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: inspector.triggerField)
+        )
+        flushPendingAnnouncements()
+        XCTAssertEqual(announced.count, 1)
+
+        inspector.triggerField.stringValue = ";b"
+        inspector.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: inspector.triggerField)
+        )
+        flushPendingAnnouncements()
+        XCTAssertEqual(announced.count, 2)
+        XCTAssertEqual(announced[1].0, inspector.triggerErrorLabel.stringValue)
+        XCTAssertEqual(announced[1].1, .high)
+
+        // Invoking Cmd+S (saveTapped) before the coalesced timer fires announces once and cancels pending speech.
+        announced.removeAll()
+        inspector.triggerField.stringValue = ";a"
+        inspector.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: inspector.triggerField)
+        )
+        inspector.bodyTextView.string = ""
+        inspector.textDidChange(Notification(name: NSText.didChangeNotification, object: inspector.bodyTextView))
+        inspector.saveTapped()
+        flushPendingAnnouncements()
+
+        XCTAssertEqual(announced.count, 1)
+        XCTAssertEqual(announced[0].0, inspector.bodyErrorLabel.stringValue)
+        XCTAssertEqual(announced[0].1, .high)
+    }
+
+    @MainActor
+    func testInspectorRTFDLoadFailureShowsReadOnlyBannerAnnouncesAndRecovers() throws {
+        defer { DevTypeAccessibility.announcementObserverForTesting = nil }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KeyboardVoiceOverRTFDTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let rtfdStore = RichTextDocumentStore(directory: tempDir)
+        let rtfdPath = try rtfdStore.save(
+            attributedString: NSAttributedString(
+                string: "Materialized Rich Body",
+                attributes: [.font: NSFont.boldSystemFont(ofSize: 13)]
+            )
+        )
+        let packageURL = try XCTUnwrap(rtfdStore.containedURL(forRTFDPath: rtfdPath))
+        let stashedURL = packageURL.deletingLastPathComponent().appendingPathComponent("stashed-\(rtfdPath)")
+        try FileManager.default.moveItem(at: packageURL, to: stashedURL)
+
+        let editableRTFD = SnippetModel(
+            title: "Rich Snippet",
+            triggerKeyword: ";rich",
+            replacementText: "Fallback",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: rtfdPath
+        )
+        let group = SnippetGroup(name: "General", snippets: [editableRTFD])
+
+        let loc = LocalizationManager.shared
+        let inspector = SnippetInspectorPaneController(loc: loc)
+        inspector.richTextStore = rtfdStore
+        inspector.groupsProvider = { [group] }
+        _ = inspector.view
+
+        var announced: [(String, NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announced.append((message, priority))
+        }
+
+        inspector.display(.single(.init(snippet: editableRTFD, groupName: group.name, groupID: group.id)))
+
+        let expectedFailureMessage = loc.s("inspector.readonly.rtfdLoadFailed")
+        XCTAssertTrue(inspector.rtfdLoadFailed)
+        XCTAssertFalse(inspector.bodyTextView.isEditable)
+        XCTAssertFalse(inspector.readOnlyBanner.isHidden)
+        XCTAssertEqual(inspector.readOnlyBannerLabel.stringValue, expectedFailureMessage)
+        XCTAssertEqual(announced.count, 1)
+        XCTAssertEqual(announced[0].0, expectedFailureMessage)
+        XCTAssertEqual(announced[0].1, .high)
+
+        // Materializing the package restores editability and hides the read-only banner for editable snippets.
+        try FileManager.default.moveItem(at: stashedURL, to: packageURL)
+        NotificationCenter.default.post(
+            name: RichTextDocumentStore.didMaterializePackageNotification,
+            object: rtfdStore,
+            userInfo: ["path": rtfdPath, "url": packageURL]
+        )
+        let editableDeadline = Date().addingTimeInterval(1.0)
+        while inspector.rtfdLoadFailed && Date() < editableDeadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+
+        XCTAssertFalse(inspector.rtfdLoadFailed)
+        XCTAssertTrue(inspector.bodyTextView.isEditable)
+        XCTAssertTrue(inspector.readOnlyBanner.isHidden)
+
+        // When a snippet already has a readOnlyReason, recovery preserves that banner text.
+        try FileManager.default.moveItem(at: packageURL, to: stashedURL)
+        let regexRTFD = SnippetModel(
+            title: "Regex Rich Snippet",
+            triggerKeyword: "^;rich$",
+            replacementText: "Fallback",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: rtfdPath,
+            isRegexTrigger: true
+        )
+        let regexGroup = SnippetGroup(name: "General", snippets: [regexRTFD])
+        inspector.groupsProvider = { [regexGroup] }
+        inspector.display(.single(.init(snippet: regexRTFD, groupName: regexGroup.name, groupID: regexGroup.id)))
+
+        XCTAssertTrue(inspector.rtfdLoadFailed)
+        XCTAssertFalse(inspector.readOnlyBanner.isHidden)
+        XCTAssertEqual(inspector.readOnlyBannerLabel.stringValue, expectedFailureMessage)
+
+        try FileManager.default.moveItem(at: stashedURL, to: packageURL)
+        NotificationCenter.default.post(
+            name: RichTextDocumentStore.didMaterializePackageNotification,
+            object: rtfdStore,
+            userInfo: ["path": rtfdPath, "url": packageURL]
+        )
+        let regexDeadline = Date().addingTimeInterval(1.0)
+        while inspector.rtfdLoadFailed && Date() < regexDeadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+
+        XCTAssertFalse(inspector.rtfdLoadFailed)
+        XCTAssertFalse(inspector.readOnlyBanner.isHidden)
+        XCTAssertEqual(inspector.readOnlyBannerLabel.stringValue, loc.s("inspector.readonly.regexTrigger"))
+    }
+
+    @MainActor
+    func testInspectorActionRowWrapsWithoutClippingAt310ptAnd15xTextScale() {
+        defer {
+            DevTypeAccessibility.textScaleOverride = nil
+            ThemeEngine.shared.resetSimulation()
+        }
+
+        DevTypeAccessibility.textScaleOverride = 1.5
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+
+        let inspector = SnippetInspectorPaneController(loc: LocalizationManager.shared)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 310, height: 640),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = inspector
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let snippet = SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "Body A")
+        let group = SnippetGroup(name: "General", snippets: [snippet])
+        inspector.groupsProvider = { [group] }
+        inspector.display(.single(.init(snippet: snippet, groupName: group.name, groupID: group.id)))
+
+        // Make the draft dirty so Save, Revert, and Advanced Editor are all visible.
+        inspector.titleField.stringValue = "Alpha Edited"
+        inspector.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: inspector.titleField)
+        )
+
+        window.layoutIfNeeded()
+        inspector.view.layoutSubtreeIfNeeded()
+        inspector.actionRow.layoutSubtreeIfNeeded()
+        window.layoutIfNeeded()
+
+        let buttons: [NSView] = [inspector.saveButton, inspector.revertButton, inspector.advancedEditorButton]
+        for button in buttons {
+            XCTAssertFalse(button.isHidden)
+        }
+        XCTAssertTrue(inspector.actionRow.isWrapped)
+        XCTAssertGreaterThanOrEqual(inspector.actionRow.rowCountForTesting, 2)
+        XCTAssertEqual(inspector.actionRow.subviews, buttons)
+
+        var framesInRow: [NSRect] = []
+        for button in buttons {
+            let rectInRow = button.convert(button.bounds, to: inspector.actionRow)
+            XCTAssertGreaterThanOrEqual(rectInRow.minX, -0.5)
+            XCTAssertLessThanOrEqual(rectInRow.maxX, inspector.actionRow.bounds.width + 0.5)
+
+            let rectInInspector = button.convert(button.bounds, to: inspector.view)
+            XCTAssertGreaterThanOrEqual(rectInInspector.minX, -0.5)
+            XCTAssertLessThanOrEqual(rectInInspector.maxX, inspector.view.bounds.width + 0.5)
+
+            framesInRow.append(rectInRow)
+        }
+
+        for i in 0..<framesInRow.count {
+            for j in (i + 1)..<framesInRow.count {
+                XCTAssertFalse(
+                    framesInRow[i].insetBy(dx: 0.5, dy: 0.5).intersects(framesInRow[j].insetBy(dx: 0.5, dy: 0.5)),
+                    "Action row buttons must not overlap (\(framesInRow[i]) vs \(framesInRow[j]))"
+                )
+            }
+        }
+    }
 }
