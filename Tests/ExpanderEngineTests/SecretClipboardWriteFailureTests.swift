@@ -1179,6 +1179,58 @@ final class SecretClipboardWriteFailureTests: XCTestCase {
         XCTAssertEqual(writer.currentString, "plain-text")
     }
 
+    func testCopyClearAndParkedRestoreAllScopeWritesToCurrentHostOnly() {
+        let clipboard = SecretClipboard()
+        let writer = Writer(failure: .none)
+        var fireAutoClear: (() -> Void)?
+
+        // 1. Copy without parked snapshot, then clearIfStillOurs.
+        XCTAssertTrue(clipboard.copyResult(
+            "secret-local",
+            pasteboardWriter: writer,
+            broker: nil,
+            schedule: { action, _ in fireAutoClear = action }
+        ).didCopy)
+        XCTAssertEqual(writer.preparedOptions, [.currentHostOnly])
+
+        fireAutoClear?()
+        XCTAssertEqual(writer.preparedOptions, [.currentHostOnly, .currentHostOnly])
+
+        // 2. Copy with a parked snapshot, then restore via clearIfStillOurs.
+        let (broker, board) = park("parked-user-clipboard")
+        defer { board.releaseGlobally() }
+        let parkedWriter = Writer(failure: .none)
+        var fireParkedClear: (() -> Void)?
+
+        XCTAssertTrue(clipboard.copyResult(
+            "secret-with-parked",
+            pasteboardWriter: parkedWriter,
+            broker: broker,
+            schedule: { action, _ in fireParkedClear = action }
+        ).didCopy)
+        XCTAssertEqual(parkedWriter.preparedOptions, [.currentHostOnly])
+
+        fireParkedClear?()
+        XCTAssertEqual(parkedWriter.currentString, "parked-user-clipboard")
+        XCTAssertEqual(parkedWriter.preparedOptions, [.currentHostOnly, .currentHostOnly])
+
+        // 3. Failed secret copy restores parked snapshot via prepareForNewContents(with: .currentHostOnly).
+        let (failBroker, failBoard) = park("parked-on-failure")
+        defer { failBoard.releaseGlobally() }
+        let failWriter = Writer(failure: .concealed)
+        XCTAssertEqual(
+            SecretClipboard().copyResult(
+                "secret-fail",
+                pasteboardWriter: failWriter,
+                broker: failBroker,
+                schedule: { _, _ in }
+            ),
+            .writeFailed
+        )
+        XCTAssertEqual(failWriter.currentString, "parked-on-failure")
+        XCTAssertEqual(failWriter.preparedOptions, [.currentHostOnly, .currentHostOnly])
+    }
+
     private func park(
         _ text: String,
         extra: [NSPasteboard.PasteboardType: Data] = [:]

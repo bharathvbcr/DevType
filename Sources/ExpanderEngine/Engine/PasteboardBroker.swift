@@ -362,6 +362,9 @@ public final class PasteboardBroker {
             target.isCurrent(checkRange: checkRange, checkElement: checkElement)
         }
         var snapshot: (NSPasteboard) -> PasteboardSnapshot? = { PasteboardBroker.snapshotPasteboard($0) }
+        var prepareForNewContents: (NSPasteboard, NSPasteboard.ContentsOptions) -> Int = {
+            $0.prepareForNewContents(with: $1)
+        }
         var appRespondsToAX: (pid_t) -> Bool = { AXContextChecker.appRespondsToAX(pid: $0) }
 
         static let live = Environment()
@@ -854,14 +857,14 @@ public final class PasteboardBroker {
         let priorSnapshot = acquireUserClipboardSnapshot(pasteboard: pasteboard)
         return performUserClipboardWrite(
             priorSnapshot: priorSnapshot,
-            clearContents: { pasteboard.prepareForNewContents(with: []) },
+            clearContents: { environment.prepareForNewContents(pasteboard, []) },
             currentChangeCount: { pasteboard.changeCount },
             writes: representations.map { type, data in { pasteboard.setData(data, forType: type) } },
             restoreSnapshot: { snapshot, owned in
                 Self.restoreUserClipboardSnapshot(
                     snapshot,
                     ownedChangeCount: owned,
-                    prepareForNewContents: { pasteboard.prepareForNewContents(with: $0) },
+                    prepareForNewContents: { environment.prepareForNewContents(pasteboard, $0) },
                     currentChangeCount: { pasteboard.changeCount },
                     writeObjects: { pasteboard.writeObjects($0) }
                 )
@@ -1936,8 +1939,9 @@ public final class PasteboardBroker {
                 : acquireUserClipboardSnapshot(pasteboard: pasteboard)
             let generation = beginRestoreGeneration()
             let publication = Self.publishClipboard(
-                on: pasteboard,
                 policy: .transientExpansion,
+                prepareForNewContents: { environment.prepareForNewContents(pasteboard, $0) },
+                currentChangeCount: { pasteboard.changeCount },
                 writes: [{
                     guard let item = Self.payloadItem(
                         representations: representations,
@@ -2433,8 +2437,9 @@ public final class PasteboardBroker {
                     } else {
                         // An empty snapshot restores to an empty board: leaving the captured selection up
                         // would hand it to every clipboard manager watching the board.
-                        _ = pasteboard.prepareForNewContents(
-                            with: PasteboardWritePolicy.clipboardRestore.contentsOptions
+                        _ = environment.prepareForNewContents(
+                            pasteboard,
+                            PasteboardWritePolicy.clipboardRestore.contentsOptions
                         )
                     }
                 } else {
@@ -2683,7 +2688,7 @@ public final class PasteboardBroker {
             snapshot,
             ownedChangeCount: ownedChangeCount,
             prepareForNewContents: { options in
-                recoveryOwnedCount = pasteboard.prepareForNewContents(with: options)
+                recoveryOwnedCount = environment.prepareForNewContents(pasteboard, options)
                 return recoveryOwnedCount
             },
             currentChangeCount: { pasteboard.changeCount },
@@ -2737,8 +2742,9 @@ public final class PasteboardBroker {
             defer { Self.publicationLock.unlock() }
             if currentRestoreGeneration() == ticket.generation,
                pasteboard.changeCount == ticket.targetChangeCount {
-                pasteboard.prepareForNewContents(
-                    with: PasteboardWritePolicy.clipboardRestore.contentsOptions
+                _ = environment.prepareForNewContents(
+                    pasteboard,
+                    PasteboardWritePolicy.clipboardRestore.contentsOptions
                 )
             }
             clearPendingTicket(generation: ticket.generation)
@@ -2753,8 +2759,9 @@ public final class PasteboardBroker {
         }
         guard currentRestoreGeneration() == ticket.generation else { return }
         let outcome = Self.publishClipboard(
-            on: pasteboard,
             policy: .clipboardRestore,
+            prepareForNewContents: { environment.prepareForNewContents(pasteboard, $0) },
+            currentChangeCount: { pasteboard.changeCount },
             writes: [{ pasteboard.writeObjects(restoredItems) }],
             expectedChangeCount: ticket.targetChangeCount
         )
