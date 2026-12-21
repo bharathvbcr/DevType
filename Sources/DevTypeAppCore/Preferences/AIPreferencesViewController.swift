@@ -51,7 +51,9 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private let featureAvailable: Bool
     private let showExperimentalLappi: Bool
     private let modelStorage: LocalModelStorageManager
+    private let styleMemoryStore: WritingStyleMemoryStore
     private var modelObserverToken: UUID?
+    private var styleMemoryObserverToken: UUID?
 
     weak var hotkeyManager: HotkeyManager?
     private let aiEnabledSwitch = NSSwitch()
@@ -103,6 +105,27 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     var isOutputModesExpanded: Bool {
         outputModesDisclosureButton?.isExpanded ?? false
     }
+    let writingMemorySwitch = NSSwitch()
+    private let writingMemorySummaryLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .footnote, weight: .medium,
+        color: DevTypeTheme.textPrimary,
+        wrapping: true
+    )
+    var writingMemoryDisclosureButton: AccessibleDisclosureButton?
+    private let writingMemoryListContainer = PreferenceRowView()
+    private let writingMemoryItemsStack = NSStackView()
+    private var writingMemoryResetButton: CapsuleButton?
+    private var writingMemoryEntries: [WritingStyleInspectorEntry] = []
+    var isWritingMemoryExpanded: Bool {
+        writingMemoryDisclosureButton?.isExpanded ?? false
+    }
+    var writingMemorySummaryText: String {
+        writingMemorySummaryLabel.stringValue
+    }
+    var writingMemoryDisplayedEntries: [WritingStyleInspectorEntry] {
+        writingMemoryEntries
+    }
     let allowlistEditor: AppListEditorView
 
     var aiAllowlistField: NSTextField { allowlistEditor.bundleIDField }
@@ -118,11 +141,13 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     init(
         featureAvailable: Bool = true,
         showExperimentalLappi: Bool = AIPreferencesViewController.shouldShowExperimentalLappi(),
-        modelStorage: LocalModelStorageManager = .shared
+        modelStorage: LocalModelStorageManager = .shared,
+        styleMemoryStore: WritingStyleMemoryStore = .shared
     ) {
         self.featureAvailable = featureAvailable
         self.showExperimentalLappi = showExperimentalLappi
         self.modelStorage = modelStorage
+        self.styleMemoryStore = styleMemoryStore
         allowlistEditor = Self.makeAllowlistEditor()
         super.init()
         allowlistEditor.onAdd = { [weak self] bundleIDs in
@@ -142,11 +167,19 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
                 self?.refreshLiveAvailability()
             }
         }
+        styleMemoryObserverToken = styleMemoryStore.addListener { [weak self] in
+            DispatchQueue.main.async {
+                self?.refreshWritingMemoryUI()
+            }
+        }
     }
 
     deinit {
         if let token = modelObserverToken {
             modelStorage.removeObserver(token)
+        }
+        if let token = styleMemoryObserverToken {
+            styleMemoryStore.removeListener(token)
         }
         localModelScanTask?.cancel()
         availabilityRefreshTask?.cancel()
@@ -365,6 +398,9 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         }
         stackInCard(behaviorCard, views: behaviorRows)
 
+        // Writing memory (encrypted local style profile)
+        let writingMemoryCard = makeWritingMemoryCard()
+
         // Per-action output modes
         let modesCard = makeCard(title: loc.s("prefs.ai.outputModes"), symbol: "arrow.left.arrow.right")
         let modesHint = DevTypeTheme.makeLabel(
@@ -483,7 +519,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
 
         stackInCard(allowCard, views: [allowHint, allowlistEditor])
 
-        let cards = [enableCard, hotkeyCard, behaviorCard, modesCard, allowCard]
+        let cards = [enableCard, hotkeyCard, behaviorCard, writingMemoryCard, modesCard, allowCard]
         for card in cards {
             stack.addArrangedSubview(card)
         }
@@ -528,8 +564,239 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             popup.selectItem(at: index)
         }
         refreshOutputModesSummary()
+        refreshWritingMemoryUI()
         allowlistEditor.setItems(AIPreferences.typedPathAllowlist)
         allowlistEditor.refreshQuickAction()
+    }
+
+    private func makeWritingMemoryCard() -> GlassCardView {
+        let card = makeCard(title: loc.s("prefs.ai.writingMemory.card"), symbol: "brain.head.profile")
+        let enableRow = makeToggleRow(
+            title: loc.s("prefs.ai.writingMemory.enable"),
+            toggle: writingMemorySwitch,
+            action: #selector(writingMemoryEnabledChanged)
+        )
+        let privacyHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.writingMemory.privacy"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        privacyHint.translatesAutoresizingMaskIntoConstraints = false
+
+        writingMemorySummaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        writingMemorySummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let inspectButton = AccessibleDisclosureButton(
+            collapsedTitle: loc.s("prefs.ai.writingMemory.inspect"),
+            expandedTitle: loc.s("prefs.ai.writingMemory.hide"),
+            targetContainer: writingMemoryListContainer,
+            isExpanded: false
+        )
+        writingMemoryDisclosureButton = inspectButton
+
+        let resetButton = CapsuleButton(
+            title: loc.s("prefs.ai.writingMemory.reset"),
+            symbol: "trash",
+            style: .destructive,
+            target: self,
+            action: #selector(resetWritingMemoryClicked)
+        )
+        writingMemoryResetButton = resetButton
+
+        let actionsStack = NSStackView(views: [inspectButton, resetButton])
+        actionsStack.orientation = .horizontal
+        actionsStack.alignment = .centerY
+        actionsStack.spacing = 8
+        actionsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let summaryRow = PreferenceRowView()
+        summaryRow.translatesAutoresizingMaskIntoConstraints = false
+        summaryRow.addSubview(writingMemorySummaryLabel)
+        summaryRow.addSubview(actionsStack)
+        NSLayoutConstraint.activate([
+            writingMemorySummaryLabel.leadingAnchor.constraint(equalTo: summaryRow.leadingAnchor),
+            writingMemorySummaryLabel.centerYAnchor.constraint(equalTo: summaryRow.centerYAnchor),
+            writingMemorySummaryLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: actionsStack.leadingAnchor,
+                constant: -12
+            ),
+            actionsStack.trailingAnchor.constraint(equalTo: summaryRow.trailingAnchor),
+            actionsStack.topAnchor.constraint(greaterThanOrEqualTo: summaryRow.topAnchor),
+            actionsStack.bottomAnchor.constraint(lessThanOrEqualTo: summaryRow.bottomAnchor),
+            actionsStack.centerYAnchor.constraint(equalTo: summaryRow.centerYAnchor),
+            summaryRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 26)
+        ])
+
+        writingMemoryListContainer.translatesAutoresizingMaskIntoConstraints = false
+        writingMemoryItemsStack.orientation = .vertical
+        writingMemoryItemsStack.alignment = .leading
+        writingMemoryItemsStack.spacing = 8
+        writingMemoryItemsStack.translatesAutoresizingMaskIntoConstraints = false
+        writingMemoryListContainer.addSubview(writingMemoryItemsStack)
+        NSLayoutConstraint.activate([
+            writingMemoryItemsStack.topAnchor.constraint(equalTo: writingMemoryListContainer.topAnchor, constant: 4),
+            writingMemoryItemsStack.leadingAnchor.constraint(equalTo: writingMemoryListContainer.leadingAnchor),
+            writingMemoryItemsStack.trailingAnchor.constraint(equalTo: writingMemoryListContainer.trailingAnchor),
+            writingMemoryItemsStack.bottomAnchor.constraint(equalTo: writingMemoryListContainer.bottomAnchor)
+        ])
+
+        stackInCard(card, views: [enableRow, privacyHint, summaryRow, writingMemoryListContainer])
+        refreshWritingMemoryUI()
+        return card
+    }
+
+    func refreshWritingMemoryUI() {
+        let isLearningActive = !styleMemoryStore.isPaused
+        writingMemorySwitch.state = isLearningActive ? .on : .off
+
+        let entries = styleMemoryStore.inspectEntries()
+        writingMemoryEntries = entries
+        let summaryKey = isLearningActive
+            ? "prefs.ai.writingMemory.summary.active"
+            : "prefs.ai.writingMemory.summary.paused"
+        writingMemorySummaryLabel.stringValue = loc.s(summaryKey, entries.count)
+        writingMemoryResetButton?.isEnabled = !entries.isEmpty || styleMemoryStore.isPaused
+
+        for subview in writingMemoryItemsStack.arrangedSubviews {
+            writingMemoryItemsStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+
+        let topHairline = DevTypeTheme.makeHairline()
+        writingMemoryItemsStack.addArrangedSubview(topHairline)
+        topHairline.widthAnchor.constraint(equalTo: writingMemoryItemsStack.widthAnchor).isActive = true
+
+        if entries.isEmpty {
+            let emptyLabel = DevTypeTheme.makeLabel(
+                loc.s("prefs.ai.writingMemory.empty"),
+                style: .caption,
+                color: DevTypeTheme.textTertiary,
+                wrapping: true
+            )
+            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+            writingMemoryItemsStack.addArrangedSubview(emptyLabel)
+            emptyLabel.widthAnchor.constraint(equalTo: writingMemoryItemsStack.widthAnchor).isActive = true
+            return
+        }
+
+        for entry in entries {
+            let row = makeWritingMemoryEntryRow(entry)
+            writingMemoryItemsStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: writingMemoryItemsStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func makeWritingMemoryEntryRow(_ entry: WritingStyleInspectorEntry) -> NSView {
+        let row = PreferenceRowView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let kindKey: String
+        let badgeTint: NSColor
+        switch entry.kind {
+        case .vocabulary:
+            kindKey = "prefs.ai.writingMemory.kind.vocabulary"
+            badgeTint = DevTypeTheme.accent
+        case .phrase:
+            kindKey = "prefs.ai.writingMemory.kind.phrase"
+            badgeTint = DevTypeTheme.statusGreen
+        case .appTone:
+            kindKey = "prefs.ai.writingMemory.kind.appTone"
+            badgeTint = DevTypeTheme.statusOrange
+        }
+        let kindBadge = PillBadgeView(text: loc.s(kindKey), tint: badgeTint, showsDot: false)
+        kindBadge.translatesAutoresizingMaskIntoConstraints = false
+        kindBadge.setContentHuggingPriority(.required, for: .horizontal)
+
+        let titleLabel = DevTypeTheme.makeLabel(
+            entry.title,
+            style: .footnote,
+            weight: .medium,
+            color: DevTypeTheme.textPrimary,
+            wrapping: true
+        )
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let detailLabel = DevTypeTheme.makeLabel(
+            entry.detail,
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let textStack = NSStackView(views: [titleLabel, detailLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let deleteButton = CapsuleButton(
+            title: loc.s("prefs.ai.writingMemory.delete"),
+            style: .secondary,
+            target: self,
+            action: #selector(deleteWritingMemoryEntryClicked(_:))
+        )
+        deleteButton.identifier = NSUserInterfaceItemIdentifier(entry.id)
+        deleteButton.setAccessibilityLabel(
+            loc.s("prefs.ai.writingMemory.delete.accessibility", entry.title)
+        )
+        deleteButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        row.addSubview(kindBadge)
+        row.addSubview(textStack)
+        row.addSubview(deleteButton)
+        NSLayoutConstraint.activate([
+            kindBadge.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            kindBadge.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            textStack.leadingAnchor.constraint(equalTo: kindBadge.trailingAnchor, constant: 8),
+            textStack.topAnchor.constraint(equalTo: row.topAnchor, constant: 2),
+            textStack.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -2),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: deleteButton.leadingAnchor, constant: -8),
+            deleteButton.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            deleteButton.centerYAnchor.constraint(equalTo: row.centerYAnchor)
+        ])
+        return row
+    }
+
+    @objc private func writingMemoryEnabledChanged() {
+        styleMemoryStore.setPaused(writingMemorySwitch.state != .on)
+        refreshWritingMemoryUI()
+    }
+
+    @objc private func deleteWritingMemoryEntryClicked(_ sender: NSButton) {
+        guard let entryID = sender.identifier?.rawValue, !entryID.isEmpty else { return }
+        deleteWritingMemoryEntry(id: entryID)
+    }
+
+    @discardableResult
+    func deleteWritingMemoryEntry(id: String) -> Bool {
+        let deleted = styleMemoryStore.deleteEntry(id: id)
+        refreshWritingMemoryUI()
+        return deleted
+    }
+
+    @objc private func resetWritingMemoryClicked() {
+        DevTypeAlert.confirm(
+            title: loc.s("prefs.ai.writingMemory.reset.title"),
+            message: loc.s("prefs.ai.writingMemory.reset.message"),
+            confirmTitle: loc.s("prefs.ai.writingMemory.reset.confirm"),
+            destructive: true,
+            window: view.window
+        ) { [weak self] in
+            self?.performWritingMemoryReset()
+        }
+    }
+
+    func performWritingMemoryReset() {
+        styleMemoryStore.reset()
+        refreshWritingMemoryUI()
+        statusAnnouncer.announce(
+            loc.s("prefs.ai.writingMemory.reset.done"),
+            priority: .medium,
+            deduplicate: false
+        )
     }
 
     private func makeHotkeyCard() -> GlassCardView {

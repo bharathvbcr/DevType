@@ -34,15 +34,41 @@ public enum AITransformPipeline {
         }
     }
 
-    /// Resolves the canonical system instructions for a transform kind and optional custom prompt.
+    /// Resolves the canonical system instructions for a transform kind, optional custom prompt,
+    /// and optional bounded local-only writing style summary.
     public static func resolvedInstructions(
         kind: AITransformKind,
-        customInstructions: String?
+        customInstructions: String?,
+        styleContext: String? = nil
     ) -> String {
-        guard let extra = AIActionSelection.normalized(customInstructions ?? "") else {
-            return kind.instructions
+        var resolved = kind.instructions
+        if let boundedStyle = boundedStyleInstructions(styleContext) {
+            resolved += "\n\nLocal writing style preferences:\n" + boundedStyle
         }
-        return kind.instructions + "\n\nAdditional instructions:\n" + extra
+        if let extra = AIActionSelection.normalized(customInstructions ?? "") {
+            resolved += "\n\nAdditional instructions:\n" + extra
+        }
+        return resolved
+    }
+
+    /// Caps any injected style summary to a fixed token and character budget so small local
+    /// models never truncate user text.
+    public static func boundedStyleInstructions(
+        _ rawStyleContext: String?,
+        maxTokens: Int = WritingStyleMemoryStore.defaultPromptTokenBudget,
+        maxCharacters: Int = WritingStyleMemoryStore.maximumPromptCharacters
+    ) -> String? {
+        guard let rawStyleContext else { return nil }
+        let trimmed = rawStyleContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, maxTokens > 0, maxCharacters > 0 else { return nil }
+        var candidate = trimmed.count > maxCharacters
+            ? String(trimmed.prefix(maxCharacters)).trimmingCharacters(in: .whitespacesAndNewlines)
+            : trimmed
+        while !candidate.isEmpty && AITokenBudget.estimateTokensHeuristic(candidate) > maxTokens {
+            let nextLength = max(0, candidate.count - 16)
+            candidate = String(candidate.prefix(nextLength)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return candidate.isEmpty ? nil : candidate
     }
 
     /// Formats a chat-style prompt for raw completion engines (such as `llama.cpp`) using
@@ -63,6 +89,7 @@ public enum AITransformPipeline {
         kind: AITransformKind,
         input: String,
         customInstructions: String?,
+        styleContext: String? = nil,
         contextSize: Int,
         attempt: Int,
         streamPartials: Bool,
@@ -84,7 +111,11 @@ public enum AITransformPipeline {
             return .failure(.missingInstructions)
         }
 
-        let instructions = resolvedInstructions(kind: kind, customInstructions: customInstructions)
+        let instructions = resolvedInstructions(
+            kind: kind,
+            customInstructions: customInstructions,
+            styleContext: styleContext
+        )
         let markdownPolicy = AIMarkdownStripper.policy(
             for: kind,
             customInstructions: customInstructions,

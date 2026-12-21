@@ -9,9 +9,23 @@ public enum AppFilterMode: String, Codable, CaseIterable, Equatable, Sendable {
     case onlyListed
 }
 
+/// Per-application writing-style learning policy controlling whether DevType captures
+/// vocabulary or phrasing habits from an application.
+public enum AppStyleLearningPolicy: String, Codable, CaseIterable, Equatable, Sendable {
+    /// Inherit the global Writing Memory setting (paused when global learning is paused).
+    case inherit
+    /// Temporarily pause habit learning in this application while still allowing expansion.
+    case pause
+    /// Permanently mute habit learning and style adaptation in this application.
+    case mute
+}
+
 /// Consolidated per-application rule combining enablement, optional trigger/delimiter override,
-/// and optional text-injection delivery override.
+/// optional text-injection delivery override, and optional per-app writing-style preferences.
 public struct AppRule: Codable, Equatable, Sendable {
+    /// Maximum character length for a per-app tone hint stored in `app-rules.json`.
+    public static let maximumStyleToneHintLength = 80
+
     /// Whether expansion is enabled in this application.
     /// In `.allExcept` mode, `false` mutes/blocks the app.
     /// In `.onlyListed` mode, `true` allows the app.
@@ -21,22 +35,50 @@ public struct AppRule: Codable, Equatable, Sendable {
     public var expansionPolicy: ExpansionPolicy?
     /// Optional per-app delivery override. `nil` inherits the global `AppInjectionPolicy`.
     public var injectionPolicy: AppInjectionPolicy?
+    /// Optional per-app writing-style learning policy. `nil` behaves as `.inherit`.
+    public var styleLearningPolicy: AppStyleLearningPolicy?
+    /// Optional per-app tone hint (e.g. "concise and casual" for chat, "formal" for email).
+    public var styleToneHint: String?
 
     public init(
         enabled: Bool = true,
         expansionPolicy: ExpansionPolicy? = nil,
-        injectionPolicy: AppInjectionPolicy? = nil
+        injectionPolicy: AppInjectionPolicy? = nil,
+        styleLearningPolicy: AppStyleLearningPolicy? = nil,
+        styleToneHint: String? = nil
     ) {
         self.enabled = enabled
         self.expansionPolicy = expansionPolicy
         self.injectionPolicy = injectionPolicy?.sanitized()
+        self.styleLearningPolicy = styleLearningPolicy
+        self.styleToneHint = Self.sanitizedToneHint(styleToneHint)
+    }
+
+    var hasStyleOverride: Bool {
+        (styleLearningPolicy != nil && styleLearningPolicy != .inherit) || styleToneHint != nil
+    }
+
+    private static func sanitizedToneHint(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let collapsed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !collapsed.isEmpty else { return nil }
+        if collapsed.count <= maximumStyleToneHintLength {
+            return collapsed
+        }
+        return String(collapsed.prefix(maximumStyleToneHintLength))
     }
 
     func sanitized() -> AppRule {
         AppRule(
             enabled: enabled,
             expansionPolicy: expansionPolicy,
-            injectionPolicy: injectionPolicy?.sanitized()
+            injectionPolicy: injectionPolicy?.sanitized(),
+            styleLearningPolicy: styleLearningPolicy == .inherit ? nil : styleLearningPolicy,
+            styleToneHint: styleToneHint
         )
     }
 }
@@ -401,6 +443,54 @@ public final class AppRuleStore {
         rule(for: bundleID)?.injectionPolicy
     }
 
+    /// Resolves the effective writing-style learning policy for `bundleID`.
+    /// Blocked/muted apps always resolve to `.mute` (fail-closed).
+    public func styleLearningPolicy(for bundleID: String?) -> AppStyleLearningPolicy {
+        guard let bundleID,
+              !bundleID.isEmpty,
+              !isSelfBundleIdentifier(bundleID),
+              let canonical = Self.normalizeBundleID(bundleID) else {
+            return .inherit
+        }
+        if isBlocked(canonical) {
+            return .mute
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return lockedRule(forCanonical: canonical)?.styleLearningPolicy ?? .inherit
+    }
+
+    /// Returns the per-app writing-style tone hint for `bundleID`, or `nil` when unset or muted.
+    public func styleToneHint(for bundleID: String?) -> String? {
+        guard let bundleID,
+              !bundleID.isEmpty,
+              !isSelfBundleIdentifier(bundleID),
+              let canonical = Self.normalizeBundleID(bundleID),
+              !isBlocked(canonical) else {
+            return nil
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let rule = lockedRule(forCanonical: canonical),
+              rule.styleLearningPolicy != .mute else {
+            return nil
+        }
+        return rule.styleToneHint
+    }
+
+    /// Returns all per-app rules that carry a non-default writing-style policy or tone hint.
+    public func allStylePreferences() -> [(bundleID: String, policy: AppStyleLearningPolicy, toneHint: String?)] {
+        lock.lock()
+        let snapshot = document.rules
+        lock.unlock()
+        return snapshot
+            .compactMap { key, rule -> (bundleID: String, policy: AppStyleLearningPolicy, toneHint: String?)? in
+                guard rule.hasStyleOverride else { return nil }
+                return (bundleID: key, policy: rule.styleLearningPolicy ?? .inherit, toneHint: rule.styleToneHint)
+            }
+            .sorted { $0.bundleID.localizedCaseInsensitiveCompare($1.bundleID) == .orderedAscending }
+    }
+
     /// Returns all per-app rules that define a delivery policy override.
     public func allInjectionPolicies() -> [(bundleID: String, policy: AppInjectionPolicy)] {
         lock.lock()
@@ -537,7 +627,9 @@ public final class AppRuleStore {
             let updated = AppRule(
                 enabled: enabled,
                 expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: existing?.injectionPolicy
+                injectionPolicy: existing?.injectionPolicy,
+                styleLearningPolicy: existing?.styleLearningPolicy,
+                styleToneHint: existing?.styleToneHint
             )
             let isRedundantDefault: Bool
             switch doc.filterMode {
@@ -545,10 +637,12 @@ public final class AppRuleStore {
                 isRedundantDefault = updated.enabled
                     && updated.expansionPolicy == nil
                     && updated.injectionPolicy == nil
+                    && !updated.hasStyleOverride
             case .onlyListed:
                 isRedundantDefault = !updated.enabled
                     && updated.expansionPolicy == nil
                     && updated.injectionPolicy == nil
+                    && !updated.hasStyleOverride
             }
             if !isRedundantDefault {
                 doc.rules[canonical] = updated
@@ -575,8 +669,47 @@ public final class AppRuleStore {
             doc.rules[canonical] = AppRule(
                 enabled: existing?.enabled ?? true,
                 expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: clean
+                injectionPolicy: clean,
+                styleLearningPolicy: existing?.styleLearningPolicy,
+                styleToneHint: existing?.styleToneHint
             )
+        }
+    }
+
+    public func setStylePreferences(
+        learningPolicy: AppStyleLearningPolicy?,
+        toneHint: String?,
+        for bundleID: String
+    ) {
+        guard let canonical = Self.normalizeBundleID(bundleID),
+              !isSelfBundleIdentifier(canonical) else {
+            return
+        }
+        persistSynchronized { doc in
+            let existing = Self.popMatching(canonical, in: &doc.rules)
+            let updated = AppRule(
+                enabled: existing?.enabled ?? true,
+                expansionPolicy: existing?.expansionPolicy,
+                injectionPolicy: existing?.injectionPolicy,
+                styleLearningPolicy: learningPolicy == .inherit ? nil : learningPolicy,
+                styleToneHint: toneHint
+            ).sanitized()
+            let isRedundantDefault: Bool
+            switch doc.filterMode {
+            case .allExcept:
+                isRedundantDefault = updated.enabled
+                    && updated.expansionPolicy == nil
+                    && updated.injectionPolicy == nil
+                    && !updated.hasStyleOverride
+            case .onlyListed:
+                isRedundantDefault = !updated.enabled
+                    && updated.expansionPolicy == nil
+                    && updated.injectionPolicy == nil
+                    && !updated.hasStyleOverride
+            }
+            if !isRedundantDefault {
+                doc.rules[canonical] = updated
+            }
         }
     }
 
@@ -588,6 +721,7 @@ public final class AppRuleStore {
             let isRedundantDefault = doc.filterMode == .allExcept
                 && existing.enabled
                 && existing.expansionPolicy == nil
+                && !existing.hasStyleOverride
             if !isRedundantDefault {
                 doc.rules[canonical] = existing
             }
@@ -613,7 +747,8 @@ public final class AppRuleStore {
                     rule.enabled = true
                     if doc.filterMode == .allExcept,
                        rule.expansionPolicy == nil,
-                       rule.injectionPolicy == nil {
+                       rule.injectionPolicy == nil,
+                       !rule.hasStyleOverride {
                         doc.rules.removeValue(forKey: key)
                     } else {
                         doc.rules[key] = rule
@@ -625,7 +760,9 @@ public final class AppRuleStore {
                 doc.rules[canonical] = AppRule(
                     enabled: false,
                     expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: existing?.injectionPolicy
+                    injectionPolicy: existing?.injectionPolicy,
+                    styleLearningPolicy: existing?.styleLearningPolicy,
+                    styleToneHint: existing?.styleToneHint
                 )
             }
         }
@@ -652,7 +789,9 @@ public final class AppRuleStore {
                 doc.rules[canonical] = AppRule(
                     enabled: false,
                     expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: existing?.injectionPolicy
+                    injectionPolicy: existing?.injectionPolicy,
+                    styleLearningPolicy: existing?.styleLearningPolicy,
+                    styleToneHint: existing?.styleToneHint
                 )
             }
         }
@@ -662,13 +801,14 @@ public final class AppRuleStore {
     public func replaceInjectionPolicies(_ snapshot: AppInjectionPolicySnapshot) {
         persistSynchronized { doc in
             doc.globalInjectionPolicy = snapshot.globalPolicy.sanitized()
-            // Clear existing delivery overrides while preserving enablement and trigger overrides.
+            // Clear existing delivery overrides while preserving enablement, trigger, and style overrides.
             for key in Array(doc.rules.keys) {
                 guard var rule = doc.rules[key] else { continue }
                 rule.injectionPolicy = nil
                 if doc.filterMode == .allExcept,
                    rule.enabled,
-                   rule.expansionPolicy == nil {
+                   rule.expansionPolicy == nil,
+                   !rule.hasStyleOverride {
                     doc.rules.removeValue(forKey: key)
                 } else {
                     doc.rules[key] = rule
@@ -684,7 +824,9 @@ public final class AppRuleStore {
                 doc.rules[canonical] = AppRule(
                     enabled: existing?.enabled ?? true,
                     expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: rawPolicy.sanitized()
+                    injectionPolicy: rawPolicy.sanitized(),
+                    styleLearningPolicy: existing?.styleLearningPolicy,
+                    styleToneHint: existing?.styleToneHint
                 )
             }
         }
