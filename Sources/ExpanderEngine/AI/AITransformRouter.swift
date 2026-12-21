@@ -27,6 +27,9 @@ public actor AITransformRouter: AITransformBackend {
     /// Coalesces concurrent local availability probes for the same endpoint and cache generation.
     private var inFlightLocalProbe: InFlightLocalProbe?
 
+    /// Single-flight handle for the active proactive completion request, superseded on every new request.
+    var activeProactiveCompletionHandle: AITransformDiscardHandle?
+
     private struct InFlightLocalProbe {
         let endpointKey: String
         let generation: UInt64
@@ -712,13 +715,17 @@ public actor AITransformRouter: AITransformBackend {
 
     // MARK: - Resolution
 
-    private enum Resolution {
+    enum Resolution {
         case backend(any AITransformBackend)
         case unavailable(AIModelAvailability.Reason)
     }
 
-    private func resolveBackend() async -> Resolution {
-        switch providerModeProvider() {
+    func resolveBackendForProactiveCompletion(modeOverride: AIProviderMode?) async -> Resolution {
+        await resolveBackend(modeOverride: modeOverride)
+    }
+
+    private func resolveBackend(modeOverride: AIProviderMode? = nil) async -> Resolution {
+        switch modeOverride ?? providerModeProvider() {
         case .appleIntelligence:
             guard let appleBackend else {
                 if case .unavailable(let reason) = AITextTransformSupport.appleAvailability {

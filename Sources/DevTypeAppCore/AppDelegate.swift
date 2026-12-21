@@ -22,6 +22,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var secretVaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared
     var secretVaultOperationCoordinator: SecretVaultOperationCoordinator = .shared
     var onboardingReadinessCoordinator: OnboardingReadinessCoordinator = .shared
+    var proactiveCompletionCoordinator: ProactiveCompletionCoordinator?
     var nestedResolverCache: (revision: UInt64, resolver: NestedSnippetResolver)?
     var snippetWindowController: NSWindowController?
     var snippetManagerRenderedLanguage: AppLanguage?

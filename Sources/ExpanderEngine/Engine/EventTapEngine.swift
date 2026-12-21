@@ -96,6 +96,15 @@ public final class EventTapEngine {
     /// §3.9: longest trigger the buffer can hold. Anything longer can never fire —
     /// see `overlongTriggerDiagnostics()`.
     public static let maxBufferCapacity = 64
+    /// Separate RAM-only typing context capacity for proactive completions.
+    /// Kept isolated from the 64-char `ringBuffer` so `AbbreviationMatcher` and
+    /// `TypedRepetitionDetector` remain completely unchanged.
+    public static let proactiveContextBufferCapacity = 512
+    /// Separate RAM-only typing context ring buffer (never persisted to disk or logged).
+    /// Guarded by `lock`.
+    var proactiveContextBuffer = CharacterRingBuffer(
+        capacity: EventTapEngine.proactiveContextBufferCapacity
+    )
     /// UTF-16 units fetched per keyDown. Stack scratch, not a heap allocation (§2.3).
     static let unicodeScratchCapacity = 128
     /// UTF-16 length of the most recent keyDown that appended to the buffer (for AX erase math).
@@ -186,9 +195,21 @@ public final class EventTapEngine {
     var _matchingSuspendOwners: [(id: UUID?, reason: String, since: Date)] = []
     var _isSecureInputActive: Bool = false
     var _onEscapeKey: (@Sendable () -> Bool)?
+    var _onProactiveCompletionKey: (@Sendable (ProactiveCompletionKeyAction) -> Bool)?
+    var _onProactiveCompletionTriggered: (@Sendable (ProactiveCompletionScheduleRequest) -> Void)?
+    var _onProactiveCompletionCancelled: (@Sendable (ProactiveCompletionCancelReason) -> Void)?
+    var _proactiveCompletionEnabledProvider: @Sendable () -> Bool = {
+        AIPreferences.isProactiveCompletionEnabled
+    }
+    var _proactiveCompletionAllowedProvider: @Sendable (String) -> Bool = {
+        AIPreferences.isProactiveCompletionAllowed(bundleID: $0)
+    }
     var _onExpansionRefused: ((ExpansionRefusalReason) -> Void)?
     var _onMutedContextChanged: ((Bool) -> Void)?
     var _onPauseStateChanged: ((TemporaryPauseMode?) -> Void)?
+
+    /// Dedicated pause-debounced scheduler for proactive completions (runs off `TapRunLoopThread`).
+    public var proactiveCompletionScheduler = ProactiveCompletionScheduler()
 
     // MARK: - §2.1 cached matcher
 
@@ -493,6 +514,55 @@ public final class EventTapEngine {
     public var onVoiceHandsFreeStart: (() -> Void)?
     /// Dispatched asynchronously on the main queue when a second tap stops hands-free dictation.
     public var onVoiceHandsFreeStop: (() -> Void)?
+
+    /// Key action intercepted by the tap while a proactive completion chip is visible.
+    public enum ProactiveCompletionKeyAction: Equatable, Sendable {
+        /// Bare `Tab`: accept the full completion suggestion.
+        case acceptFull
+        /// `Option+Right`: accept the next word of the completion suggestion.
+        case acceptNextWord
+        /// Bare `Escape`: dismiss the completion suggestion.
+        case dismiss
+    }
+
+    /// Optional non-activating key-intercept handler for an active proactive completion chip.
+    /// Invoked on `TapRunLoopThread` ONLY for `Tab`, `Option+Right`, or bare `Escape`.
+    /// Return `true` ONLY when a completion chip is currently visible and consumed the key;
+    /// return `false` to pass the key through unmodified.
+    public var onProactiveCompletionKey: (@Sendable (ProactiveCompletionKeyAction) -> Bool)? {
+        get { lock.withLock { _onProactiveCompletionKey } }
+        set { lock.withLock { _onProactiveCompletionKey = newValue } }
+    }
+
+    /// Invoked off `TapRunLoopThread` when the pause-debounced proactive completion timer fires.
+    public var onProactiveCompletionTriggered: (@Sendable (ProactiveCompletionScheduleRequest) -> Void)? {
+        get { lock.withLock { _onProactiveCompletionTriggered } }
+        set { lock.withLock { _onProactiveCompletionTriggered = newValue } }
+    }
+
+    /// Invoked off `TapRunLoopThread` when pending/active proactive completion state is cancelled.
+    public var onProactiveCompletionCancelled: (@Sendable (ProactiveCompletionCancelReason) -> Void)? {
+        get { lock.withLock { _onProactiveCompletionCancelled } }
+        set { lock.withLock { _onProactiveCompletionCancelled = newValue } }
+    }
+
+    /// Snapshot of the RAM-only 512-character proactive completion context buffer.
+    public var proactiveContextBufferSnapshot: String {
+        lock.withLock { String(proactiveContextBuffer.makeArray()) }
+    }
+
+    /// Clears the RAM-only 512-character proactive completion buffer and cancels any pending timer.
+    public func clearProactiveContextBuffer(reason: ProactiveCompletionCancelReason = .manual) {
+        lock.withLock {
+            proactiveContextBuffer.removeAll()
+        }
+        cancelProactiveCompletionSchedule(reason: reason)
+    }
+
+    func cancelProactiveCompletionSchedule(reason: ProactiveCompletionCancelReason) {
+        let onCancel = lock.withLock { _onProactiveCompletionCancelled }
+        proactiveCompletionScheduler.cancel(reason: reason, onCancel: onCancel)
+    }
 
     public var isVoiceSessionActive: Bool {
         voiceTriggerLock.withLock { _isVoiceSessionActive }

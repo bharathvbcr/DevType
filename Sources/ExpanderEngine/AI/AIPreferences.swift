@@ -424,6 +424,190 @@ public enum AIPreferences {
             UserDefaults.standard.set(clamped, forKey: embeddedIdleUnloadSecondsKey)
         }
     }
+
+    // MARK: - Proactive completion
+
+    public static let proactiveCompletionEnabledKey = "devtype.ai.proactiveCompletion.enabled"
+    public static let proactiveCompletionDebounceMsKey = "devtype.ai.proactiveCompletion.debounceMs"
+    public static let proactiveCompletionAllowlistKey = "devtype.ai.proactiveCompletion.allowlist"
+    public static let proactiveCompletionBlocklistKey = "devtype.ai.proactiveCompletion.blocklist"
+
+    /// Default pause debounce before triggering a proactive completion (400 ms).
+    public static let defaultProactiveCompletionDebounceMs = 400
+    /// Valid range for the pause debounce delay in milliseconds.
+    public static let proactiveCompletionDebounceMsRange = 150...2_000
+
+    /// Opt-in toggle for pause-debounced proactive inline completion.
+    /// Defaults **off** (`false`) so fresh installs never run background completion until opted in.
+    public static var isProactiveCompletionEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: proactiveCompletionEnabledKey) }
+        set { UserDefaults.standard.set(newValue, forKey: proactiveCompletionEnabledKey) }
+    }
+
+    /// Pause debounce delay in milliseconds before proactive completion runs.
+    /// Defaults to `defaultProactiveCompletionDebounceMs` (400 ms), clamped to `150...2000`.
+    public static var proactiveCompletionDebounceMs: Int {
+        get {
+            guard UserDefaults.standard.object(forKey: proactiveCompletionDebounceMsKey) != nil else {
+                return defaultProactiveCompletionDebounceMs
+            }
+            let raw = UserDefaults.standard.integer(forKey: proactiveCompletionDebounceMsKey)
+            return min(
+                proactiveCompletionDebounceMsRange.upperBound,
+                max(proactiveCompletionDebounceMsRange.lowerBound, raw)
+            )
+        }
+        set {
+            let clamped = min(
+                proactiveCompletionDebounceMsRange.upperBound,
+                max(proactiveCompletionDebounceMsRange.lowerBound, newValue)
+            )
+            UserDefaults.standard.set(clamped, forKey: proactiveCompletionDebounceMsKey)
+        }
+    }
+
+    /// Pause debounce interval in seconds derived from `proactiveCompletionDebounceMs`.
+    public static var proactiveCompletionDebounceInterval: TimeInterval {
+        Double(proactiveCompletionDebounceMs) / 1_000.0
+    }
+
+    /// Bundle IDs allowed to use proactive completion. Empty = all non-blocked apps, except that
+    /// an undecodable stored value fails closed in `isProactiveCompletionAllowed(bundleID:)`.
+    public static var proactiveCompletionAllowlist: [String] {
+        get {
+            if case .value(let decoded) = PersistedFileLoader.readDefaultsValue(
+                [String].self,
+                store: "AI proactive completion allowlist",
+                key: proactiveCompletionAllowlistKey
+            ) {
+                return decoded.filter { !$0.isEmpty }.sorted()
+            }
+            return []
+        }
+        set {
+            let cleaned = Array(Set(newValue.filter { !$0.isEmpty })).sorted()
+            guard let data = try? JSONEncoder().encode(cleaned) else { return }
+            UserDefaults.standard.set(data, forKey: proactiveCompletionAllowlistKey)
+        }
+    }
+
+    /// True when a stored proactive completion allowlist exists but cannot be decoded.
+    public static var proactiveCompletionAllowlistIsUnreadable: Bool {
+        if case .undecodable = PersistedFileLoader.readDefaultsValue(
+            [String].self,
+            store: "AI proactive completion allowlist",
+            key: proactiveCompletionAllowlistKey
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /// Bundle IDs explicitly excluded from proactive completion.
+    public static var proactiveCompletionBlocklist: [String] {
+        get {
+            if case .value(let decoded) = PersistedFileLoader.readDefaultsValue(
+                [String].self,
+                store: "AI proactive completion blocklist",
+                key: proactiveCompletionBlocklistKey
+            ) {
+                return decoded.filter { !$0.isEmpty }.sorted()
+            }
+            return []
+        }
+        set {
+            let cleaned = Array(Set(newValue.filter { !$0.isEmpty })).sorted()
+            guard let data = try? JSONEncoder().encode(cleaned) else { return }
+            UserDefaults.standard.set(data, forKey: proactiveCompletionBlocklistKey)
+        }
+    }
+
+    /// True when a stored proactive completion blocklist exists but cannot be decoded.
+    public static var proactiveCompletionBlocklistIsUnreadable: Bool {
+        if case .undecodable = PersistedFileLoader.readDefaultsValue(
+            [String].self,
+            store: "AI proactive completion blocklist",
+            key: proactiveCompletionBlocklistKey
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /// Evaluates per-app allowlist/blocklist access for proactive completion.
+    /// Fails closed whenever either stored list is undecodable or the bundle ID is DevType itself.
+    public static func isProactiveCompletionAllowed(bundleID: String) -> Bool {
+        guard !isSelfBundleIdentifier(bundleID) else { return false }
+
+        let blocklist: [String]
+        switch PersistedFileLoader.readDefaultsValue(
+            [String].self,
+            store: "AI proactive completion blocklist",
+            key: proactiveCompletionBlocklistKey
+        ) {
+        case .undecodable:
+            return false
+        case .unset:
+            blocklist = []
+        case .value(let decoded):
+            blocklist = decoded.filter { !$0.isEmpty }
+        }
+
+        if !bundleID.isEmpty,
+           blocklist.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) {
+            return false
+        }
+
+        let allowlist: [String]
+        switch PersistedFileLoader.readDefaultsValue(
+            [String].self,
+            store: "AI proactive completion allowlist",
+            key: proactiveCompletionAllowlistKey
+        ) {
+        case .undecodable:
+            return false
+        case .unset:
+            allowlist = []
+        case .value(let decoded):
+            allowlist = decoded.filter { !$0.isEmpty }
+        }
+
+        if allowlist.isEmpty { return true }
+        guard !bundleID.isEmpty else { return false }
+        return allowlist.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
+    }
+
+    public static func addProactiveCompletionAllowlistApp(_ bundleID: String) {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSelfBundleIdentifier(trimmed) else { return }
+        var list = proactiveCompletionAllowlist
+        if list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) { return }
+        list.append(trimmed)
+        proactiveCompletionAllowlist = list
+    }
+
+    public static func removeProactiveCompletionAllowlistApps(_ bundleIDs: [String]) {
+        let remove = Set(bundleIDs.map { $0.lowercased() })
+        proactiveCompletionAllowlist = proactiveCompletionAllowlist.filter {
+            !remove.contains($0.lowercased())
+        }
+    }
+
+    public static func addProactiveCompletionBlocklistApp(_ bundleID: String) {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var list = proactiveCompletionBlocklist
+        if list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) { return }
+        list.append(trimmed)
+        proactiveCompletionBlocklist = list
+    }
+
+    public static func removeProactiveCompletionBlocklistApps(_ bundleIDs: [String]) {
+        let remove = Set(bundleIDs.map { $0.lowercased() })
+        proactiveCompletionBlocklist = proactiveCompletionBlocklist.filter {
+            !remove.contains($0.lowercased())
+        }
+    }
 }
 
 // MARK: - Localization keys for AI errors / availability

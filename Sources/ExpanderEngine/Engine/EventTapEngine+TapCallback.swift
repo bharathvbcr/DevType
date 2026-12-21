@@ -98,6 +98,7 @@ extension EventTapEngine {
                 )
             }
             replayTypeAhead(stranded, heldFor: holdPID, reason: "caret moved (click)")
+            cancelProactiveCompletionSchedule(reason: .mouseClick)
             resetBuffer()
             // §3.1: same rule as escape/arrows below — the caret moved, so the recorded expansion
             // no longer describes what sits in front of it. Clicks were the one caret move that
@@ -136,6 +137,7 @@ extension EventTapEngine {
         let suspended = _matchingSuspendCount > 0
         let replayInFlight = _replayInFlight
         let onEscapeKey = _onEscapeKey
+        let onProactiveCompletionKey = _onProactiveCompletionKey
         lock.unlock()
 
         // Pass through while inject+restore owns the critical section.
@@ -191,6 +193,25 @@ extension EventTapEngine {
             noteBypassedRealKey()
             resetBuffer()
             pipeline.clearLastExpansion()
+            return nil
+        }
+
+        // Non-activating key interception for a visible proactive completion chip:
+        // Tab (accept full), Option+Right (accept next word), and bare Escape (dismiss).
+        // Only swallows when the handler returns `true` (chip visible and handled).
+        if let onProactiveCompletionKey,
+           let action = Self.proactiveCompletionKeyAction(for: event),
+           onProactiveCompletionKey(action) {
+            noteBypassedRealKey()
+            lock.withLock {
+                ringBuffer.removeAll()
+                layoutBuffer.clear()
+                lastEventUTF16Count = 1
+            }
+            pipeline.clearLastExpansion()
+            if action == .dismiss {
+                cancelProactiveCompletionSchedule(reason: .dismissed)
+            }
             return nil
         }
 
@@ -309,7 +330,7 @@ extension EventTapEngine {
         // A preflight refusal returns the key only while its source context remains current.
         // Later input revokes queued undo through the shared injection continuation guard.
         if keyAction == .deleteLast,
-           flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty,
+           flags.isDisjoint(with: [.maskCommand, .maskAlternate, .maskControl, .maskShift]),
            pipeline.undoLastExpansion(
                heldBackspace: SwallowedKey(
                    didSwallow: true,
@@ -366,20 +387,24 @@ extension EventTapEngine {
         if keyAction == .deleteLast {
             if deadKeyComposition.recordDelete() == .clearBuffer {
                 ringBuffer.removeAll()
+                proactiveContextBuffer.removeAll()
                 layoutBuffer.clear()
                 lastEventUTF16Count = 1
             } else {
                 ringBuffer.removeLast()
+                proactiveContextBuffer.removeLast()
                 lastEventUTF16Count = 1
             }
         } else if length > 0 {
             if deadKeyComposition.recordCommittedText(at: eventTime) == .clearBuffer {
                 ringBuffer.removeAll()
+                proactiveContextBuffer.removeAll()
                 layoutBuffer.clear()
                 lastEventUTF16Count = 1
             }
             // §2.3: the ring evicts its own oldest entry — no O(n) `removeFirst` memmove per key.
             ringBuffer.append(contentsOf: unicodeStr)
+            proactiveContextBuffer.append(contentsOf: unicodeStr)
             // AX ranges are UTF-16; keep erase math in the same units.
             lastEventUTF16Count = max(1, unicodeStr.utf16.count)
         }
@@ -402,9 +427,17 @@ extension EventTapEngine {
         // §2.3: hand the matcher `[Character]` directly. The old path built a `String` here that
         // `AbbreviationMatcher.match` immediately undid with `Array(buffer)`.
         let bufferCharacters = ringBuffer.makeArray()
+        let proactiveTail = String(proactiveContextBuffer.makeArray())
         let layoutSnapshot = allowPhysical ? layoutBuffer : LayoutBuffer.idle
         let lastUTF16Count = lastEventUTF16Count
         lock.unlock()
+
+        // Any new keystroke or backspace immediately cancels pending/visible proactive completion.
+        if keyAction == .deleteLast {
+            cancelProactiveCompletionSchedule(reason: .backspace)
+        } else if length > 0 {
+            cancelProactiveCompletionSchedule(reason: .newKeystroke)
+        }
 
         // Hot path: muted check + matcher + sync-safe planner gate only.
         // Heavy AX (secure/IME/focus) stays off-callback; refuse there reinjects the swallow.
@@ -414,6 +447,7 @@ extension EventTapEngine {
             if heldCoordinator.cancelAll(reason: .unobservedInput) {
                 DevTypeLog.debounce.debug("[Debounce] hold cancelled — frontmost app is muted")
             }
+            clearProactiveContextBuffer(reason: .muted)
             return Unmanaged.passUnretained(event)
         }
 
@@ -466,6 +500,13 @@ extension EventTapEngine {
                 prefixIndex: snapshotState.prefixIndex,
                 bundleID: context.bundleID
             )
+            if keyAction != .deleteLast, length > 0 {
+                scheduleProactiveCompletionIfEligible(
+                    typedTail: proactiveTail,
+                    lastCharacter: unicodeStr.last,
+                    context: context
+                )
+            }
             return Unmanaged.passUnretained(event)
         }
 
@@ -481,6 +522,9 @@ extension EventTapEngine {
             )
             return Unmanaged.passUnretained(event)
         }
+
+        // Snippet trigger always takes priority over proactive completions.
+        cancelProactiveCompletionSchedule(reason: .snippetMatched)
 
         // A longer trigger won — drop any held shorter one and expand this normally. The final
         // key is swallowed as usual and the erase covers the whole matched trigger.
@@ -646,5 +690,62 @@ extension EventTapEngine {
             )
         }
         return nil // Swallow only after sync-safe planner allow
+    }
+
+    // MARK: - Proactive completion tap helpers
+
+    /// Pure classification of non-activating proactive completion chip control keys:
+    /// bare `Tab` (accept full), `Option+Right` (accept next word), and bare `Escape` (dismiss).
+    public static func proactiveCompletionKeyAction(
+        keyCode: Int64,
+        flags: CGEventFlags,
+        isAutorepeat: Bool
+    ) -> ProactiveCompletionKeyAction? {
+        guard !isAutorepeat else { return nil }
+        let noModifiers = flags.isDisjoint(with: [.maskCommand, .maskAlternate, .maskControl, .maskShift])
+        if keyCode == Int64(kVK_Tab), noModifiers {
+            return .acceptFull
+        }
+        if keyCode == Int64(kVK_Escape), noModifiers {
+            return .dismiss
+        }
+        if keyCode == Int64(kVK_RightArrow),
+           flags.contains(.maskAlternate),
+           flags.isDisjoint(with: [.maskCommand, .maskControl, .maskShift]) {
+            return .acceptNextWord
+        }
+        return nil
+    }
+
+    private static func proactiveCompletionKeyAction(for event: CGEvent) -> ProactiveCompletionKeyAction? {
+        proactiveCompletionKeyAction(
+            keyCode: event.getIntegerValueField(.keyboardEventKeycode),
+            flags: event.flags,
+            isAutorepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        )
+    }
+
+    private func scheduleProactiveCompletionIfEligible(
+        typedTail: String,
+        lastCharacter: Character?,
+        context: FrontmostContext
+    ) {
+        let (onTriggered, enabledProvider, allowedProvider) = lock.withLock {
+            (
+                _onProactiveCompletionTriggered,
+                _proactiveCompletionEnabledProvider,
+                _proactiveCompletionAllowedProvider
+            )
+        }
+        guard let onTriggered, enabledProvider() else { return }
+        guard allowedProvider(context.bundleID ?? "") else { return }
+        guard !context.isMuted else { return }
+
+        proactiveCompletionScheduler.schedule(
+            typedTail: typedTail,
+            lastCharacter: lastCharacter,
+            frontmostContext: context,
+            onFire: onTriggered
+        )
     }
 }

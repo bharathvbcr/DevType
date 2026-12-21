@@ -193,6 +193,7 @@ extension EventTapEngine {
             _isSecureInputActive = newValue
             if newValue && changed {
                 ringBuffer.removeAll()
+                proactiveContextBuffer.removeAll()
                 layoutBuffer.clear()
                 lastEventUTF16Count = 1
             }
@@ -203,6 +204,7 @@ extension EventTapEngine {
                 // on its timer — the deferred gate would refuse anyway where AX is readable,
                 // but in an AX-opaque app the cancel here is the actual protection.
                 heldCoordinator.cancelAll(reason: .unobservedInput)
+                cancelProactiveCompletionSchedule(reason: .secureInput)
             }
         }
     }
