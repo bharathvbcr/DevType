@@ -33,4 +33,11 @@ enum WindowOrdering {
         logCaught(DTOrderFrontRegardlessCatchingException(window), context: context)
         logCaught(DTMakeKeyCatchingException(window), context: context)
     }
+
+    /// Orders a passive non-activating panel in front without making it key or activating `NSApp`.
+    /// Goes through the ObjC `@catch` trampoline without calling `DTMakeKeyCatchingException`.
+    static func orderNonActivatingFront(_ window: NSWindow?, context: String) {
+        guard let window else { return }
+        logCaught(DTOrderFrontRegardlessCatchingException(window), context: context)
+    }
 }

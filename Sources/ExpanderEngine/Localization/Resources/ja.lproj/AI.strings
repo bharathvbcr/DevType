@@ -177,3 +177,5 @@
 "ai.panel.customPromptLabel" = "カスタムAI指示";
 "ai.undo.restored" = "元のテキストを復元しました";
 "ai.undo.empty" = "元に戻す項目はありません";
+"ai.ghost.tabHint" = "Tab";
+"ai.inlineBar.expand" = "拡大";

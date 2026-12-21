@@ -177,3 +177,5 @@
 "ai.panel.customPromptLabel" = "사용자 지정 AI 지침";
 "ai.undo.restored" = "원본 텍스트를 복원했습니다";
 "ai.undo.empty" = "실행 취소할 항목이 없습니다";
+"ai.ghost.tabHint" = "Tab";
+"ai.inlineBar.expand" = "확장";

@@ -177,3 +177,5 @@
 "ai.panel.customPromptLabel" = "Custom AI instruction";
 "ai.undo.restored" = "Restored original text";
 "ai.undo.empty" = "Nothing to undo";
+"ai.ghost.tabHint" = "Tab";
+"ai.inlineBar.expand" = "Expand";

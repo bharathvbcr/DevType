@@ -87,7 +87,8 @@ enum AIPreviewPanel {
         generationRunner: AIPreviewGenerationRunner? = nil,
         availabilityProbe: (@Sendable () async -> AIModelAvailability)? = nil,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil,
-        speechController: VoiceSpeechController = .shared
+        speechController: VoiceSpeechController = .shared,
+        initialResult: String? = nil
     ) {
         if isOpen { close() }
         open(
@@ -105,13 +106,16 @@ enum AIPreviewPanel {
             generationRunner: generationRunner,
             availabilityProbe: availabilityProbe,
             onAnnouncement: onAnnouncement,
-            speechController: speechController
+            speechController: speechController,
+            initialResult: initialResult
         )
     }
 
     static var activeSpeechControlBar: InlineSpeechControlBar? { controller?.speechControlBar }
     static var activeSpeechSession: InlineSpeechSessionController? { controller?.speechSession }
     static var activeFocusManagerForTesting: WindowFocusManager? { controller?.focusManagerForTesting }
+    static var activeResultTextForTesting: String? { controller?.currentResultText }
+    static var activePanelSizeForTesting: NSSize? { panel?.frame.size }
 
     /// Closing always stops generation. There used to be a `discard: false` path for the
     /// Replace button, on the theory that an accepted result had nothing left to cancel —
@@ -155,7 +159,8 @@ enum AIPreviewPanel {
         generationRunner: AIPreviewGenerationRunner?,
         availabilityProbe: (@Sendable () async -> AIModelAvailability)?,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?,
-        speechController: VoiceSpeechController
+        speechController: VoiceSpeechController,
+        initialResult: String?
     ) {
         let sourceApp = deliveryContext.externalSourceApp
         let token = UUID()
@@ -210,7 +215,8 @@ enum AIPreviewPanel {
             generationRunner: generationRunner,
             availabilityProbe: availabilityProbe,
             onAnnouncement: onAnnouncement,
-            speechController: speechController
+            speechController: speechController,
+            initialResult: initialResult
         )
         panel.contentView = controller.view
         panel.dtLockContentSize(panelSize)
@@ -873,7 +879,9 @@ private final class AIPreviewController: NSViewController {
     }
 
     private var resultText = ""
+    private var initialResult: String?
     private var presentationState: AIPreviewPresentationState = .loading
+    var currentResultText: String { resultText }
     private var showingDiff = false
     private var diffMode: DiffMode = .unified
 
@@ -971,12 +979,14 @@ private final class AIPreviewController: NSViewController {
         generationRunner: AIPreviewGenerationRunner?,
         availabilityProbe: (@Sendable () async -> AIModelAvailability)?,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?,
-        speechController: VoiceSpeechController = .shared
+        speechController: VoiceSpeechController = .shared,
+        initialResult: String? = nil
     ) {
         self.input = input
         self.kind = kind
         self.sourceApp = sourceApp
         self.authoredInstructions = customInstructions
+        self.initialResult = initialResult
         let resolvedModelAvailable = modelAvailable
             ?? (generationRunner != nil || AITextTransformSupport.availability == .available)
         self.modelAvailable = resolvedModelAvailable
@@ -1504,6 +1514,13 @@ private final class AIPreviewController: NSViewController {
 
     func startGeneration() {
         refreshModelAvailabilityIfNeeded()
+        if let seeded = initialResult, !seeded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            initialResult = nil
+            generation &+= 1
+            let generation = self.generation
+            applyCompletion(.success(seeded), generation: generation)
+            return
+        }
         beginTransform()
     }
 
