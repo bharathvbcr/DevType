@@ -334,3 +334,4 @@
 "fillin.inspector.includeByDefault" = "Include by default";
 "fillin.inspector.invalidPartContent" = "Content cannot include %fillpartend%, %fillpart:, %case:, or %caseend%.";
 "fillin.inspector.apply" = "Apply";
+"fillin.pill.accessibilityHelp" = "Activate to edit this fill-in field.";

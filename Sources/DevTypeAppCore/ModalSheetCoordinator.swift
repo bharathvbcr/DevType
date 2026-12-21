@@ -746,16 +746,35 @@ class FormMultilineTextView: NSTextView {
     /// a formatting key equivalent (`⌘B`, `⌘I`, `⌘U`). Return `true` when handled.
     var onRichTextFormattingKeyEquivalent: ((RichTextFormattingCommand) -> Bool)?
 
+    /// Optional hook invoked from `performKeyEquivalent(with:)` while this view holds focus
+    /// (or is detached in unit tests). Return `true` when the key equivalent was handled.
+    var onPerformKeyEquivalent: ((NSEvent) -> Bool)?
+
+    /// Optional hook invoked from `menu(for:)` so controllers can prepend contextual actions
+    /// (such as editing a fill-in macro at the caret).
+    var onBuildContextMenu: ((NSEvent, NSMenu) -> Void)?
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let isFocused = window == nil || window?.firstResponder === self
+        if isFocused,
+           onPerformKeyEquivalent?(event) == true {
+            return true
+        }
         if isRichText,
            isEditable,
-           (window == nil || window?.firstResponder === self),
+           isFocused,
            let onRichTextFormattingKeyEquivalent,
            let command = Self.richTextFormattingCommand(for: event),
            onRichTextFormattingKeyEquivalent(command) {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let baseMenu = super.menu(for: event) ?? NSMenu()
+        onBuildContextMenu?(event, baseMenu)
+        return baseMenu
     }
 
     static func richTextFormattingCommand(for event: NSEvent) -> RichTextFormattingCommand? {

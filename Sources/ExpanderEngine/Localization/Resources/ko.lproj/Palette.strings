@@ -332,3 +332,4 @@
 "fillin.inspector.includeByDefault" = "기본으로 포함";
 "fillin.inspector.invalidPartContent" = "내용에 %fillpartend%, %fillpart:, %case:, %caseend%를 포함할 수 없습니다.";
 "fillin.inspector.apply" = "적용";
+"fillin.pill.accessibilityHelp" = "활성화하여 이 입력 필드를 편집합니다.";

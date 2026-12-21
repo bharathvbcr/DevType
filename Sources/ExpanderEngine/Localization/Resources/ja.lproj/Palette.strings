@@ -332,3 +332,4 @@
 "fillin.inspector.includeByDefault" = "デフォルトで含める";
 "fillin.inspector.invalidPartContent" = "内容に %fillpartend%、%fillpart:、%case:、%caseend% は含められません。";
 "fillin.inspector.apply" = "適用";
+"fillin.pill.accessibilityHelp" = "操作してこの入力フィールドを編集します。";

@@ -1,7 +1,7 @@
 import AppKit
 import ExpanderEngine
 
-extension SnippetEditorController {
+extension SnippetEditorController: NSPopoverDelegate {
     /// Presents `FillInPillInspectorController` in a transient popover anchored to `rect`
     /// inside `replacementView`, updating the underlying serialized macro range on Apply.
     func presentPillInspector(
@@ -9,11 +9,17 @@ extension SnippetEditorController {
         replacingRawRange rawRange: NSRange,
         anchoredAt rect: NSRect
     ) {
-        activePillPopover?.close()
+        if let existing = activePillPopover {
+            existing.delegate = nil
+            existing.close()
+            activePillPopover = nil
+        }
+
         let popover = NSPopover()
         popover.behavior = .transient
+        popover.delegate = self
         popover.animates = !DevTypeAccessibility.reduceMotion
-        popover.contentViewController = FillInPillInspectorController(
+        let inspector = FillInPillInspectorController(
             token: token,
             loc: loc,
             onApply: { [weak self, weak popover] updated in
@@ -25,7 +31,7 @@ extension SnippetEditorController {
                 let text = self.replacementView.string as NSString
                 guard rawRange.location != NSNotFound,
                       NSMaxRange(rawRange) <= text.length else {
-                    popover?.performClose(nil)
+                    self.closePillInspectorPopoverAndRestoreFocus(popover)
                     return
                 }
                 if self.replacementView.shouldChangeText(in: rawRange, replacementString: updatedMacro) {
@@ -36,14 +42,67 @@ extension SnippetEditorController {
                     )
                 }
                 self.refreshPreview()
-                popover?.performClose(nil)
+                self.closePillInspectorPopoverAndRestoreFocus(popover)
             },
-            onCancel: { [weak popover] in
-                popover?.performClose(nil)
+            onCancel: { [weak self, weak popover] in
+                self?.closePillInspectorPopoverAndRestoreFocus(popover)
             }
         )
-        popover.show(relativeTo: rect, of: replacementView, preferredEdge: .maxY)
+        popover.contentViewController = inspector
         activePillPopover = popover
+        if replacementView.window != nil {
+            popover.show(relativeTo: rect, of: replacementView, preferredEdge: .maxY)
+            inspector.focusInitialField()
+        }
+    }
+
+    func popoverDidShow(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover,
+              popover === activePillPopover,
+              let inspector = popover.contentViewController as? FillInPillInspectorController
+        else {
+            return
+        }
+        inspector.focusInitialField()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover,
+              popover === activePillPopover
+        else {
+            return
+        }
+        popover.delegate = nil
+        activePillPopover = nil
+        restoreFocusToReplacementViewAfterPillInspectorClose()
+    }
+
+    private func closePillInspectorPopoverAndRestoreFocus(_ popover: NSPopover?) {
+        if let popover {
+            if popover.isShown {
+                popover.performClose(nil)
+            }
+            if activePillPopover === popover {
+                popover.delegate = nil
+                activePillPopover = nil
+                restoreFocusToReplacementViewAfterPillInspectorClose()
+            }
+        } else {
+            restoreFocusToReplacementViewAfterPillInspectorClose()
+        }
+    }
+
+    func restoreFocusToReplacementViewAfterPillInspectorClose() {
+        guard let window = viewIfLoaded?.window,
+              window.attachedSheet == nil,
+              replacementView.window === window,
+              KeyViewLoopCoordinator.isEligible(replacementView)
+        else {
+            return
+        }
+        if window.firstResponder !== replacementView {
+            window.makeFirstResponder(replacementView)
+        }
     }
 
     /// Presents the pill inspector for the fill-in macro token under the caret (if any).
@@ -76,6 +135,20 @@ extension SnippetEditorController {
         let rect = rectForCharacterRange(match)
         presentPillInspector(for: token, replacingRawRange: match, anchoredAt: rect)
         return true
+    }
+
+    /// Returns `true` when the current caret in `replacementView` touches a `%fill...%` macro.
+    var isCaretOnFillInMacro: Bool {
+        let source = replacementView.string
+        guard !source.isEmpty else { return false }
+        let caret = replacementView.selectedRange().location
+        return Self.fillInMacroRanges(in: source).contains { range in
+            caret >= range.location && caret <= NSMaxRange(range)
+        }
+    }
+
+    @objc func editFillInPillFromContextMenu(_ sender: Any?) {
+        _ = presentFillInPillInspectorAtCaret()
     }
 
     private func rectForCharacterRange(_ range: NSRange) -> NSRect {

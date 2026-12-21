@@ -452,6 +452,21 @@ extension SnippetEditorController {
         // Snippet bodies legitimately need tab characters: plain Tab inserts one (after
         // stepping through any pending macro placeholders); Control-Tab / Shift-Tab move focus.
         replacementView.plainTabInsertsLiteralTab = true
+        replacementView.onPerformKeyEquivalent = { [weak self] event in
+            guard let self, FillInEditorTextView.isEditPillShortcut(event) else { return false }
+            return self.presentFillInPillInspectorAtCaret()
+        }
+        replacementView.onBuildContextMenu = { [weak self] _, menu in
+            guard let self, self.isCaretOnFillInMacro else { return }
+            let item = NSMenuItem(
+                title: self.loc.s("fillin.builder.editTitle"),
+                action: #selector(SnippetEditorController.editFillInPillFromContextMenu(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            menu.insertItem(.separator(), at: 0)
+            menu.insertItem(item, at: 0)
+        }
         replacementScroll = scroll
 
         let toolbarRule = DevTypeTheme.makeHairline()

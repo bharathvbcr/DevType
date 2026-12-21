@@ -482,7 +482,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     required init?(coder: NSCoder) { nil }
 
     deinit {
+        activePillPopover?.delegate = nil
         activePillPopover?.close()
+        activePillPopover = nil
         if let handle = auditionHandle {
             if let token = auditionHandleObserverToken {
                 handle.removeStateObserver(token)
@@ -1594,7 +1596,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     @objc func cancelTapped() {
+        activePillPopover?.delegate = nil
         activePillPopover?.close()
+        activePillPopover = nil
         guard !isSaving else { return }
         if let onRequestCancel {
             onRequestCancel()
