@@ -71,7 +71,7 @@ public enum AppIntentProfile: String, CaseIterable, Sendable, Codable, Hashable 
     public var prioritizedActions: [AITransformKind] {
         switch self {
         case .email:
-            return [.proofread, .formal, .rewrite, .condense, .friendly]
+            return [.formal, .proofread, .rewrite, .condense, .friendly]
         case .workChat:
             return [.proofread, .condense, .rewrite, .friendly, .bulletize]
         case .personalChat:
