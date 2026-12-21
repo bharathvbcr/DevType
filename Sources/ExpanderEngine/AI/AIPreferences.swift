@@ -29,6 +29,8 @@ public enum AIProviderMode: String, Sendable, Equatable, CaseIterable {
         switch self {
         case .automatic, .appleIntelligence, .embeddedLocalLLM, .localLLM:
             return .onDevice
+        case .cloudProvider:
+            return .cloud
         }
     }
 }

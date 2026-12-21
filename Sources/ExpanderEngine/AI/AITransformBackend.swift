@@ -136,6 +136,29 @@ public protocol AITransformBackend: Sendable {
 }
 
 public extension AITransformBackend {
+    func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        intentContext: AppIntentContext?,
+        after previous: AITransformDiscardHandle?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: intentContext,
+            styleContext: nil,
+            after: previous,
+            onPartial: nil,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
     static var defaultRequestPriority: AIRequestPriority { .explicit }
     var executionLocality: AITransformBackendLocality { .externalCloud }
     var dataLocality: AIDataLocality { .onDevice }

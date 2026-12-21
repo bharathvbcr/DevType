@@ -16,6 +16,7 @@ public enum DevTypeLog {
     public static let identity = Logger(subsystem: subsystem, category: "Identity")
     public static let app = Logger(subsystem: subsystem, category: "App")
     public static let store = Logger(subsystem: subsystem, category: "Store")
+    public static let macroProvider = Logger(subsystem: subsystem, category: "MacroProvider")
 
     /// Prefix-debounce hold lifecycle (arm / extend / fire / cancel / absorbed races).
     ///

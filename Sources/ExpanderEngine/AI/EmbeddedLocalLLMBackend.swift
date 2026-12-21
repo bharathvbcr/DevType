@@ -533,7 +533,8 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
     private func evictWorker(reason: String) async {
         idleUnloadTask?.cancel()
         idleUnloadTask = nil
-        let hadLoadedModel = loadedModelID != nil || await engine.isLoaded()
+        let engineLoaded = await engine.isLoaded()
+        let hadLoadedModel = loadedModelID != nil || engineLoaded
         let metrics = await engine.terminateWorker()
         loadedModelID = nil
         if hadLoadedModel || metrics != nil {
@@ -665,6 +666,7 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         case .cloudProviderUnreachable: return "cloudProviderUnreachable"
         case .cloudResponseTooLarge: return "cloudResponseTooLarge"
         case .egressBlocked(let reason): return "egressBlocked.\(reason.rawValue)"
+        case .deferredBySystem: return "deferredBySystem"
         case .discarded: return "discarded"
         case .unknown: return "unknown"
         }

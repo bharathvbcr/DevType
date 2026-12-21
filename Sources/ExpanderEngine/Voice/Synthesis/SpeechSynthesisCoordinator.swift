@@ -1170,7 +1170,10 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
 
             // Per-utterance observers already received `.paused` before `resume()` entered
             // `.resuming`, so deferring back to `.paused` must not emit a duplicate `.paused`.
-            let deferredGen = advanceGeneration()
+            guard let deferredGen = await outputCoordinator.advanceGeneration(for: self) else {
+                return
+            }
+            generation = deferredGen
             backend.resetForRouteChange()
             transition(to: .paused(generation: deferredGen, progress: progress))
             return

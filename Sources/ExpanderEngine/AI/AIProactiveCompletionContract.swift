@@ -1,7 +1,7 @@
 import Foundation
 
 /// Typed rejection reason when a proactive completion candidate fails validation or leak checks.
-public enum ProactiveCompletionRejection: String, Sendable, Equatable {
+public enum ProactiveCompletionRejection: String, Error, Sendable, Equatable {
     case empty
     case promptLeak
     case repeatsPrefix

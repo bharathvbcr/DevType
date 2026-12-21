@@ -988,7 +988,7 @@ public final class WritingStyleMemoryStore: @unchecked Sendable {
         return Data(bytes)
     }
 
-    private static func defaultIsSecureFieldFocused() -> Bool {
+    public static func defaultIsSecureFieldFocused() -> Bool {
         if Thread.isMainThread,
            let responder = NSApp?.keyWindow?.firstResponder,
            responder is NSSecureTextField {

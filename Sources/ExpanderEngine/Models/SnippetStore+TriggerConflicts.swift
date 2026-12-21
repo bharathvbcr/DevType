@@ -142,7 +142,7 @@ extension SnippetStore {
                 return (
                     .refused(.failed(LocalizationManager.shared.s(
                         "mount.error.readOnly",
-                        origin.displayName
+                        origin.mountDisplayName
                     ))),
                     nil
                 )
@@ -222,7 +222,7 @@ extension SnippetStore {
                     return (
                         .refused(.failed(LocalizationManager.shared.s(
                             "mount.error.unavailable",
-                            origin.displayName
+                            origin.mountDisplayName
                         ))),
                         nil
                     )

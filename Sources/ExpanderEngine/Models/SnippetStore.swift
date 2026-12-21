@@ -1098,7 +1098,7 @@ public final class SnippetStore {
         )
     }
 
-    static func defaultWatcherFactory(_ fileURL: URL) -> StoreWatching? {
+    public static func defaultWatcherFactory(_ fileURL: URL) -> StoreWatching? {
         let location = LibraryLocation.resolve(from: fileURL)
         if location.isDirectory {
             let rootWatcher = DirectoryWatcher(directoryURL: location.rootDirectory)
