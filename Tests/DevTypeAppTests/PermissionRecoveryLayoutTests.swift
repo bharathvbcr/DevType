@@ -216,6 +216,7 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
         )
         let controller = PermissionRecoveryController(
             permissionSnapshotProvider: { initialStatus.snapshot },
+            siblingPathsProvider: { [] },
             refreshCoordinatorStatus: { _ in initialStatus },
             latestCoordinatorStatusProvider: { initialStatus },
             engineStateProvider: {
@@ -507,6 +508,7 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
             let controller = PermissionRecoveryController(
                 permissionSnapshotProvider: { missingSnapshot },
                 bundlePathProvider: { ProcessIdentity.preferredInstalledAppPath },
+                siblingPathsProvider: { [] },
                 refreshCoordinatorStatus: { _ in status },
                 latestCoordinatorStatusProvider: { status },
                 engineStateProvider: {
@@ -568,6 +570,7 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
             let controller = PermissionRecoveryController(
                 permissionSnapshotProvider: { missingSnapshot },
                 bundlePathProvider: { ProcessIdentity.preferredInstalledAppPath },
+                siblingPathsProvider: { [] },
                 refreshCoordinatorStatus: { _ in initialStatus },
                 latestCoordinatorStatusProvider: { initialStatus },
                 engineStateProvider: {

@@ -68,6 +68,8 @@ final class PermissionRecoveryController: NSViewController {
 
     private let permissionSnapshotProvider: () -> PermissionSnapshot
     private let bundlePathProvider: () -> String
+    /// Other running DevType copies, which the guidance asks the user to quit.
+    private let siblingPathsProvider: () -> [String]
     private let requestHandler: ((PermissionKind) -> Void)?
     private let relaunchHandler: (() -> Bool)?
     private let requestSettleInterval: TimeInterval
@@ -136,6 +138,7 @@ final class PermissionRecoveryController: NSViewController {
     init(
         permissionSnapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
         bundlePathProvider: @escaping () -> String = { ProcessIdentity.shared.bundlePath },
+        siblingPathsProvider: @escaping () -> [String] = { ProcessIdentity.shared.siblingPaths() },
         requestHandler: ((PermissionKind) -> Void)? = nil,
         dragCompanion: PermissionDragCompanionController? = nil,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
@@ -156,6 +159,7 @@ final class PermissionRecoveryController: NSViewController {
     ) {
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.bundlePathProvider = bundlePathProvider
+        self.siblingPathsProvider = siblingPathsProvider
         self.requestHandler = requestHandler
         self.relaunchHandler = relaunchHandler
         // The default helper reads the same snapshot seam as this window, not live TCC.
@@ -691,7 +695,7 @@ final class PermissionRecoveryController: NSViewController {
         let resolvedCDHash = cdHash ?? identity.cachedCodeDirectoryHash
         let designatedRequirement = identity.cachedDesignatedRequirementString
 
-        let siblings = identity.siblingPaths()
+        let siblings = siblingPathsProvider()
         let appsExists = FileManager.default.fileExists(atPath: ProcessIdentity.preferredInstalledAppPath)
         // Include on-disk `.build/DevType.app` even when that copy is not running. Read from the
         // async cache — resolving it inline would spawn `mdfind` on the main thread on every
@@ -1093,7 +1097,7 @@ final class PermissionRecoveryController: NSViewController {
         didRequest: Bool
     ) {
         let identity = ProcessIdentity.shared
-        let siblings = identity.siblingPaths()
+        let siblings = siblingPathsProvider()
 
         if !result.didOpen {
             DevTypeLog.permission.error(
@@ -1201,7 +1205,7 @@ final class PermissionRecoveryController: NSViewController {
             for: kind,
             bundleID: identity.bundleIdentifier,
             appPath: identity.bundlePath,
-            siblingPaths: identity.siblingPaths(),
+            siblingPaths: siblingPathsProvider(),
             binaryPath: identity.executablePath
         )
         settingsFallbackLabel.isHidden = false
