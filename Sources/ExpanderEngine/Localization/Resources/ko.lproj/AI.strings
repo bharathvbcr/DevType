@@ -63,6 +63,7 @@
 "ai.kind.tomarkdown" = "마크다운으로 변환";
 "ai.kind.totable" = "표로 변환";
 "ai.kind.custom" = "사용자 지정";
+"ai.kind.complete" = "인라인 자동완성";
 "ai.kind.proofread.description" = "문법, 맞춤법, 오타를 교정합니다";
 "ai.kind.rewrite.description" = "명확성, 흐름, 어조를 개선합니다";
 "ai.kind.paraphrase.description" = "다른 표현으로 바꿔 씁니다";
@@ -88,6 +89,7 @@
 "ai.kind.tomarkdown.description" = "일반 텍스트를 Markdown으로 구성합니다";
 "ai.kind.totable.description" = "텍스트를 표로 구성합니다";
 "ai.kind.custom.description" = "사용자 지정 지시를 적용합니다";
+"ai.kind.complete.description" = "커서 위치의 짧은 이어쓰기를 제안합니다";
 "ai.palette.title" = "AI 변환";
 "ai.palette.subtitle" = "선택한 텍스트에 적용할 동작을 고르세요.";
 "ai.palette.localOnly" = "Apple Intelligence를 사용할 수 없습니다 — 로컬에서 실행되는 동작만 표시합니다.";
@@ -177,3 +179,8 @@
 "ai.panel.customPromptLabel" = "사용자 지정 AI 지침";
 "ai.undo.restored" = "원본 텍스트를 복원했습니다";
 "ai.undo.empty" = "실행 취소할 항목이 없습니다";
+"ai.complete.popover.title" = "인라인 자동완성";
+"ai.complete.loading" = "이어쓰기 제안 생성 중…";
+"ai.complete.empty" = "제안할 이어쓰기가 없습니다.";
+"ai.complete.footer" = "↑↓ 선택 · Return 또는 Tab 삽입 · Esc 닫기";
+"ai.complete.noContext" = "커서 앞에 몇 글자를 입력한 뒤 인라인 자동완성을 다시 시도하세요.";

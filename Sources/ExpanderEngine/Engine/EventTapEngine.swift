@@ -166,6 +166,9 @@ public final class EventTapEngine {
     var _matchingSuspendOwners: [(id: UUID?, reason: String, since: Date)] = []
     var _isSecureInputActive: Bool = false
     var _onEscapeKey: (@Sendable () -> Bool)?
+    /// Optional Phase 2 typing-pause observer. Remains `nil` unless the user opts into
+    /// automatic pause-triggered inline completion, keeping the Phase 1 hot path zero-overhead.
+    var _onTypingActivity: (@Sendable (_ bundleID: String?, _ isTypingCharacter: Bool) -> Void)?
     var _onExpansionRefused: ((ExpansionRefusalReason) -> Void)?
     var _onMutedContextChanged: ((Bool) -> Void)?
 

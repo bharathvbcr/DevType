@@ -152,6 +152,26 @@ extension AppDelegate {
         EventTapEngine.shared.onEscapeKey = {
             ExpansionFeedbackCoordinator.shared.handleEscapeKey()
         }
+        syncInlineCompletionPauseController()
+    }
+
+    /// Attaches or detaches the Phase 2 typing-pause observer on `EventTapEngine.shared`.
+    /// When `AIPreferences.isInlineCompletionPauseEnabled` is `false` (Phase 1 default),
+    /// `EventTapEngine.shared.onTypingActivity` stays `nil` for zero hot-path overhead.
+    func syncInlineCompletionPauseController() {
+        guard AIPreferences.isEnabled, AIPreferences.isInlineCompletionPauseEnabled else {
+            inlineCompletionPauseController?.cancel()
+            inlineCompletionPauseController = nil
+            EventTapEngine.shared.onTypingActivity = nil
+            return
+        }
+        let controller = inlineCompletionPauseController ?? InlineCompletionPauseController { [weak self] _ in
+            self?.presentInlineCompletion(silentOnFailure: true)
+        }
+        inlineCompletionPauseController = controller
+        EventTapEngine.shared.onTypingActivity = { [weak controller] bundleID, isTypingCharacter in
+            controller?.handleTypingActivity(bundleID: bundleID, isTypingCharacter: isTypingCharacter)
+        }
     }
 
     func registerHotkeys() {
@@ -160,6 +180,9 @@ extension AppDelegate {
         }
         hotkeyManager.onAIPalette = { [weak self] in
             self?.presentAIPalette()
+        }
+        hotkeyManager.onInlineCompletion = { [weak self] in
+            self?.presentInlineCompletion()
         }
         hotkeyManager.onVoiceDictation = {
             VoiceDictationController.shared.handleCarbonVoiceHotkeyPressed()

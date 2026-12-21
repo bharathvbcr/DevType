@@ -715,25 +715,33 @@ extension EventTapEngine {
                     return
                 }
 
-                // Consume is single-use so a second trigger cannot reuse the same stale text.
-                // Same-element check (CFEqual) makes the longer TTL safe.
-                let weakAXBlocked = SelectionMonitor.shared.hasWeakAXBlockedSelection()
-                // The element comes from the focus resolution this closure already holds (§2.2) —
-                // `consumeSelection` runs no AX query of its own on this main-thread path.
-                guard let selection = SelectionMonitor.shared.consumeSelection(
-                    focusedElement: focus.element
-                ) else {
-                    self.refuseAfterSwallow(
-                        reason: weakAXBlocked ? "AI selection weak-AX" : "AI selection unavailable",
-                        drop: .aiTransformRefused,
-                        erasePlan: erasePlan,
-                        swallowed: swallowed
-                    )
-                    let hintKey = weakAXBlocked
-                        ? Self.aiWeakAXHintKey
-                        : Self.aiSelectionUnavailableHintKey
-                    self.presentAITransformHint?(Self.aiSelectionHintTitleKey, hintKey)
-                    return
+                // `.complete` reads the caret prefix directly after erasing the trigger and does
+                // not require a non-empty text selection.
+                let selectedText: String
+                if kind == .complete {
+                    selectedText = ""
+                } else {
+                    // Consume is single-use so a second trigger cannot reuse the same stale text.
+                    // Same-element check (CFEqual) makes the longer TTL safe.
+                    let weakAXBlocked = SelectionMonitor.shared.hasWeakAXBlockedSelection()
+                    // The element comes from the focus resolution this closure already holds (§2.2) —
+                    // `consumeSelection` runs no AX query of its own on this main-thread path.
+                    guard let selection = SelectionMonitor.shared.consumeSelection(
+                        focusedElement: focus.element
+                    ) else {
+                        self.refuseAfterSwallow(
+                            reason: weakAXBlocked ? "AI selection weak-AX" : "AI selection unavailable",
+                            drop: .aiTransformRefused,
+                            erasePlan: erasePlan,
+                            swallowed: swallowed
+                        )
+                        let hintKey = weakAXBlocked
+                            ? Self.aiWeakAXHintKey
+                            : Self.aiSelectionUnavailableHintKey
+                        self.presentAITransformHint?(Self.aiSelectionHintTitleKey, hintKey)
+                        return
+                    }
+                    selectedText = selection.text
                 }
 
                 guard self.presentAITransform != nil else {
@@ -780,7 +788,6 @@ extension EventTapEngine {
                     // Expansion ends here — panel owns the rest. Do not hold `_isExpanding`.
                     self.endExpansion()
                     let sourceApp = NSWorkspace.shared.frontmostApplication
-                    let selectedText = selection.text
                     guard let presenter = self.presentAITransform else {
                         DevTypeLog.eventTap.error(
                             "[EventTap] AI transform presenter cleared after erase — trigger already removed"

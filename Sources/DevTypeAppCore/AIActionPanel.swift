@@ -33,7 +33,7 @@ struct AIActionPresentation: Equatable {
             return .preserves
         case .condense, .mergeRewrite, .gitCommitMessage, .removeMarkdown:
             return .shortens
-        case .expand, .generateDocstring, .generateUnitTests, .explainCode, .explainRegex:
+        case .expand, .generateDocstring, .generateUnitTests, .explainCode, .explainRegex, .complete:
             return .expands
         case .rewrite, .paraphrase, .formal, .friendly, .bulletize, .promptEnhance,
              .toJson, .sqlQuery, .fixCode, .custom, .toMarkdown, .toTable:

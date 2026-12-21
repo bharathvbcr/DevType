@@ -387,6 +387,9 @@ enum AITransformFlow {
     /// The hotkey press whose selection read may still act. Main-thread only.
     private static var hotkeyReadGeneration: UInt64 = 0
 
+    /// The inline-completion request whose caret-prefix read may still act. Main-thread only.
+    private static var inlineCompletionGeneration: UInt64 = 0
+
     /// The snippet AI launch whose focus wait / selection read may still act. Main-thread only.
     private static var snippetReadGeneration: UInt64 = 0
 
@@ -654,6 +657,127 @@ enum AITransformFlow {
         }
     }
 
+    /// Explicit or Phase 2 pause-triggered inline completion entry point.
+    ///
+    /// Bypasses `SelectionReader.readSelectionForExplicitAIAction` (no non-empty selection
+    /// required, never synthesizes ⌘C), reads up to 512 chars preceding the caret via
+    /// `SelectionReader.readCaretPrefix` (falling back to the 64-char `CharacterRingBuffer`),
+    /// attaches local snippet grounding from `EventTapEngine.shared.matchSnapshot`, routes
+    /// `.complete` through `AITransformRouter` using `AIProviderMode.automatic`, and presents
+    /// the compact `InlineCompletionPopover`. Chosen continuations deliver via `onInject` with
+    /// `replacing: nil` (`erasePlan: .empty`), keeping `AIPromptLeakGuard` and
+    /// `TextInjectionPipeline` safety intact.
+    static func presentInlineCompletion(
+        sourceApp explicitSourceApp: NSRunningApplication? = nil,
+        silentOnFailure: Bool = false,
+        loc: LocalizationManager = .shared,
+        onInject: @escaping Inject
+    ) {
+        guard AIPreferences.isEnabled else {
+            if !silentOnFailure {
+                softAlert(
+                    title: loc.s("ai.alert.disabled.title"),
+                    message: loc.s("ai.alert.disabled.message"),
+                    loc: loc
+                )
+            }
+            return
+        }
+
+        let targetApp = explicitSourceApp ?? NSWorkspace.shared.frontmostApplication
+        if SourceAppDelivery.entryUnavailability(sourceApp: targetApp) == .ownProcess {
+            if !silentOnFailure {
+                softAlert(
+                    title: loc.s("ai.complete.popover.title"),
+                    message: loc.s("ai.complete.noContext"),
+                    loc: loc
+                )
+            }
+            return
+        }
+
+        inlineCompletionGeneration &+= 1
+        let generation = inlineCompletionGeneration
+
+        SelectionReader.readCaretPrefix { outcome in
+            guard generation == inlineCompletionGeneration else { return }
+            let prefixResult: SelectionReader.CaretPrefixResult
+            switch outcome {
+            case .prefix(let resolved):
+                prefixResult = resolved
+            case .failure(let failure):
+                if !silentOnFailure {
+                    let message: String
+                    if case .appMuted(let bundleID) = failure {
+                        message = loc.s(failure.localizationKey, bundleID)
+                    } else {
+                        message = loc.s(failure.localizationKey)
+                    }
+                    softAlert(
+                        title: loc.s("ai.complete.popover.title"),
+                        message: message,
+                        loc: loc
+                    )
+                }
+                return
+            }
+
+            let frontmost = EventTapEngine.shared.frontmostContext
+            let scopeContext = ScopeMatchContext(
+                bundleID: prefixResult.bundleID ?? frontmost.bundleID,
+                windowTitle: frontmost.windowTitle,
+                browserURL: frontmost.browserURL,
+                executablePath: frontmost.executablePath
+            )
+            let grounding = InlineCompletionContext.buildGroundingInstructions(
+                caretPrefix: prefixResult.text,
+                snapshot: EventTapEngine.shared.matchSnapshot,
+                scopeContext: scopeContext
+            )
+
+            let openPopover: @MainActor (AIModelAvailability) -> Void = { availability in
+                guard generation == inlineCompletionGeneration else { return }
+                switch availability {
+                case .available:
+                    InlineCompletionPopover.present(
+                        caretPrefix: prefixResult.text,
+                        sourceApp: targetApp,
+                        customInstructions: grounding,
+                        loc: loc,
+                        onInsert: { chosen, app in
+                            // `replacing: nil` -> insert at caret via `erasePlan: .empty`
+                            // through `AppDelegate.injectAIReplacement` + `AIPromptLeakGuard`.
+                            onInject(chosen, app, nil)
+                        }
+                    )
+                case .unavailable(let reason):
+                    if !silentOnFailure {
+                        softAlert(
+                            title: loc.s("ai.alert.unavailable.title"),
+                            message: localizedAvailability(reason, loc: loc),
+                            loc: loc
+                        )
+                    }
+                }
+            }
+
+            let syncAvailability = AITransformRouter.shared.synchronousAvailability(for: .complete)
+            if case .available = syncAvailability {
+                MainActor.assumeIsolated {
+                    openPopover(.available)
+                }
+                return
+            }
+            Task { @MainActor in
+                let liveAvailability = await AITransformRouter.shared.refreshedAvailability(
+                    for: .complete,
+                    interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
+                )
+                openPopover(liveAvailability)
+            }
+        }
+    }
+
     /// Typed / engine path: always preview in phase 1 (no headless direct-replace).
     /// `restoreOnCancel` is the erased trigger text — re-injected via `erasePlan: .empty` if
     /// the user dismisses the preview so they are not left with neither trigger nor result.
@@ -667,6 +791,16 @@ enum AITransformFlow {
         checklistStore: OnboardingChecklistStore = .shared,
         onInject: @escaping Inject
     ) {
+        if kind == .complete {
+            presentInlineCompletion(
+                sourceApp: sourceApp,
+                silentOnFailure: false,
+                loc: loc,
+                onInject: onInject
+            )
+            return
+        }
+
         // `replacing: nil` on purpose: typing the trigger already replaced the selection, and the
         // erase removed the trigger, so the result is an insert at the caret — there is no
         // selection left for it to overwrite.

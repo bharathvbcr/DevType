@@ -41,6 +41,12 @@ struct DevTypeShortcut: Equatable, Codable {
         carbonModifiers: UInt32(cmdKey | optionKey)
     )
 
+    /// Default Inline Completion: ⌥Space.
+    static let inlineCompletionDefault = DevTypeShortcut(
+        keyCode: UInt32(kVK_Space),
+        carbonModifiers: UInt32(optionKey)
+    )
+
     /// Default Voice Dictation: ⌘⌥V
     static let voiceDefault = DevTypeShortcut(
         keyCode: UInt32(kVK_ANSI_V),
@@ -175,6 +181,7 @@ struct DevTypeShortcut: Equatable, Codable {
 enum BuiltInHotkey: CaseIterable {
     case inlineSearch
     case aiPalette
+    case inlineCompletion
     case voiceDictation
     case speakSelection
     case pauseResumeSpeech
@@ -190,6 +197,7 @@ enum BuiltInHotkey: CaseIterable {
         switch self {
         case .inlineSearch: return "inline search"
         case .aiPalette: return "AI palette"
+        case .inlineCompletion: return "Inline completion"
         case .voiceDictation: return "Voice dictation"
         case .speakSelection: return "Speak selection"
         case .pauseResumeSpeech: return "Pause or resume speech"
@@ -207,6 +215,7 @@ enum BuiltInHotkey: CaseIterable {
         switch self {
         case .inlineSearch: return HotkeyPreferences.inlineSearchKey
         case .aiPalette: return HotkeyPreferences.aiPaletteKey
+        case .inlineCompletion: return HotkeyPreferences.inlineCompletionKey
         case .voiceDictation: return HotkeyPreferences.voiceKey
         case .speakSelection: return HotkeyPreferences.speakSelectionKey
         case .pauseResumeSpeech: return HotkeyPreferences.pauseResumeSpeechKey
@@ -224,6 +233,7 @@ enum BuiltInHotkey: CaseIterable {
         switch self {
         case .inlineSearch: return .inlineSearchDefault
         case .aiPalette: return .aiPaletteDefault
+        case .inlineCompletion: return .inlineCompletionDefault
         case .voiceDictation: return .voiceDefault
         case .speakSelection: return .speakSelectionDefault
         case .pauseResumeSpeech: return nil
@@ -245,6 +255,7 @@ enum BuiltInHotkey: CaseIterable {
 enum HotkeyPreferences {
     static let inlineSearchKey = "devtype.hotkey.inlineSearch"
     static let aiPaletteKey = "devtype.hotkey.aiPalette"
+    static let inlineCompletionKey = "devtype.hotkey.inlineCompletion"
     static let voiceKey = "devtype.voice.hotkey"
     static let speakSelectionKey = "devtype.hotkey.speakSelection"
     static let pauseResumeSpeechKey = "devtype.hotkey.pauseResumeSpeech"
@@ -349,6 +360,13 @@ enum HotkeyPreferences {
     }
 
     static func resetAIPaletteShortcut() { reset(.aiPalette) }
+
+    static var inlineCompletionShortcut: DevTypeShortcut? {
+        get { shortcut(for: .inlineCompletion) }
+        set { setShortcut(newValue, for: .inlineCompletion) }
+    }
+
+    static func resetInlineCompletionShortcut() { reset(.inlineCompletion) }
 
     static var voiceShortcut: DevTypeShortcut? {
         get { shortcut(for: .voiceDictation) }

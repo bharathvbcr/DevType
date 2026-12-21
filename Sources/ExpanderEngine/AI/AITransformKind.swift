@@ -55,6 +55,8 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
     case translateTelugu = "totelugu"
     /// English → Hindi, written in English letters.
     case translateHindi = "tohindi"
+    /// Short caret-aware continuation suggested inline without requiring a text selection.
+    case complete
     case custom
 
     /// Case-insensitive lookup used by snippet `aiTransform` and the action palette.
@@ -99,6 +101,8 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
             return "Generate an optimized SQL query for:\n\n"
         case .mergeRewrite:
             return "Merge the text below into one piece:\n\n"
+        case .complete:
+            return "Continue the text immediately after the caret:\n\n"
         case .rewrite, .paraphrase, .expand, .condense, .formal, .friendly,
              .bulletize, .promptEnhance, .custom:
             return Self.genericFraming
@@ -108,9 +112,11 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
         }
     }
 
-    /// Palette actions (excludes `custom`, which needs caller-supplied instructions).
+    /// Palette actions (excludes `custom`, which needs caller-supplied instructions,
+    /// and `complete`, which runs from the dedicated inline-completion popover rather
+    /// than the selection-based transform palette).
     public static var builtInPalette: [AITransformKind] {
-        allCases.filter { $0 != .custom }
+        allCases.filter { $0 != .custom && $0 != .complete }
     }
 
     /// The actions the AI palette offers, given whether the on-device model is usable.
@@ -298,6 +304,17 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
             Return ONLY the romanized Hindi translation — never Devanagari script, and no
             English gloss, commentary, labels, or notes.
             """
+        case .complete:
+            return """
+            You are an inline writing assistant. The user's input is the text immediately
+            preceding their caret. Suggest 1 to 3 short, natural continuations that pick up
+            from the exact last character of the input.
+
+            Separate distinct continuations with a line containing only "---".
+            Never repeat the input prefix. Match the author's language, tone, and spacing.
+            Keep each continuation concise (a few words to one short sentence).
+            Return ONLY the continuation text — no numbering, bullets, quotes, labels, or commentary.
+            """
         case .custom:
             return """
             You transform the user's text according to the additional instructions
@@ -381,7 +398,7 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
         case .proofread, .translate, .translateTelugu, .translateHindi, .toJson,
              .sqlQuery, .fixCode, .removeMarkdown, .toTable:
             return 0.2
-        case .promptEnhance, .toMarkdown:
+        case .promptEnhance, .toMarkdown, .complete:
             return 0.35
         case .rewrite, .paraphrase, .condense, .mergeRewrite, .formal, .friendly, .bulletize, .explainCode, .generateDocstring, .explainRegex, .gitCommitMessage:
             return 0.4
@@ -402,7 +419,7 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
             return true
         case .rewrite, .paraphrase, .expand, .condense, .mergeRewrite, .formal,
              .friendly, .bulletize, .promptEnhance, .explainCode, .generateDocstring,
-             .generateUnitTests, .gitCommitMessage, .custom, .toMarkdown:
+             .generateUnitTests, .gitCommitMessage, .custom, .toMarkdown, .complete:
             return false
         }
     }
@@ -420,7 +437,7 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
         case .rewrite, .paraphrase, .expand, .condense, .mergeRewrite, .formal,
              .friendly, .bulletize, .promptEnhance, .explainCode, .generateDocstring,
              .fixCode, .toJson, .generateUnitTests, .gitCommitMessage,
-             .explainRegex, .sqlQuery, .custom, .toMarkdown, .toTable:
+             .explainRegex, .sqlQuery, .custom, .toMarkdown, .toTable, .complete:
             return .unconstrained
         }
     }
@@ -437,7 +454,7 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
              .friendly, .bulletize, .promptEnhance, .explainCode, .generateDocstring,
              .fixCode, .toJson, .generateUnitTests, .gitCommitMessage,
              .explainRegex, .sqlQuery, .translate, .translateTelugu,
-             .translateHindi, .custom, .toMarkdown, .toTable:
+             .translateHindi, .custom, .toMarkdown, .toTable, .complete:
             return .unconstrained
         }
     }
@@ -465,7 +482,8 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
              .mergeRewrite:
             return .stripPreservingLayout
         case .rewrite, .paraphrase, .expand, .condense, .formal, .friendly,
-             .explainCode, .explainRegex, .gitCommitMessage, .custom, .removeMarkdown:
+             .explainCode, .explainRegex, .gitCommitMessage, .custom, .removeMarkdown,
+             .complete:
             return .strip
         // `.toMarkdown` above all: the automatic pass would otherwise delete the exact
         // formatting this kind was asked to produce.
@@ -493,7 +511,7 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
              .generateDocstring, .fixCode, .toJson, .generateUnitTests,
              .gitCommitMessage, .explainRegex, .sqlQuery,
              .translate, .translateTelugu, .translateHindi, .custom, .toMarkdown,
-             .toTable:
+             .toTable, .complete:
             return true
         }
     }
@@ -510,7 +528,7 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
              .friendly, .bulletize, .promptEnhance, .explainCode, .generateDocstring,
              .fixCode, .toJson, .generateUnitTests, .gitCommitMessage,
              .explainRegex, .sqlQuery, .custom, .removeMarkdown, .toMarkdown,
-             .toTable:
+             .toTable, .complete:
             return false
         }
     }
@@ -525,7 +543,7 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
              .friendly, .bulletize, .promptEnhance, .explainCode, .generateDocstring,
              .fixCode, .toJson, .generateUnitTests, .gitCommitMessage, .explainRegex,
              .sqlQuery, .translate, .translateTelugu, .translateHindi, .custom,
-             .toMarkdown, .toTable:
+             .toMarkdown, .toTable, .complete:
             return .preview
         }
     }
@@ -561,6 +579,7 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
         case .toMarkdown: return 1.4        // syntax on top of every line it structures
         case .toTable: return 1.6            // a header and a rule on top of the cells
         case .removeMarkdown: return 1.0     // unused: no generation to budget for
+        case .complete: return 0.5           // short inline continuations, capped separately
         }
     }
 
@@ -578,7 +597,7 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
         case .rewrite, .paraphrase, .expand, .condense, .mergeRewrite, .promptEnhance,
              .explainCode, .generateDocstring, .fixCode, .toJson,
              .generateUnitTests, .gitCommitMessage, .explainRegex,
-             .sqlQuery, .custom, .toMarkdown, .toTable:
+             .sqlQuery, .custom, .toMarkdown, .toTable, .complete:
             return false
         }
     }
@@ -596,7 +615,7 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
         case .proofread, .explainCode, .generateDocstring, .fixCode, .toJson,
              .generateUnitTests, .gitCommitMessage, .explainRegex, .sqlQuery,
              .removeMarkdown, .toMarkdown, .toTable, .translate, .translateTelugu,
-             .translateHindi:
+             .translateHindi, .complete:
             return false
         }
     }

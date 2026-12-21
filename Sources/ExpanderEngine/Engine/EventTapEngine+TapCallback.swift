@@ -88,7 +88,9 @@ extension EventTapEngine {
             let holdPID = _typeAhead.holdPID
             let wasHolding = _typeAhead.isHolding
             let stranded = _typeAhead.flushForCaretChange()
+            let onTypingActivity = _onTypingActivity
             lock.unlock()
+            onTypingActivity?(nil, false)
             // The click abandons an inject that has not begun writing. Its terminator is settled,
             // not typed: whether a post from here lands before or after the click is unverified,
             // and after it the caret is wherever the user clicked (see the surrender's doc).
@@ -136,6 +138,7 @@ extension EventTapEngine {
         let suspended = _matchingSuspendCount > 0
         let replayInFlight = _replayInFlight
         let onEscapeKey = _onEscapeKey
+        let onTypingActivity = _onTypingActivity
         lock.unlock()
 
         // Pass through while inject+restore owns the critical section.
@@ -230,6 +233,7 @@ extension EventTapEngine {
         }
 
         guard enabled && !secureFlag && !suspended else {
+            onTypingActivity?(nil, false)
             noteBypassedRealKey()
             pipeline.clearLastExpansion()
             discardStateForBypassedInput(
@@ -254,6 +258,7 @@ extension EventTapEngine {
         }
 
         if EventTapEngine.shouldResetBuffer(flags: flags, keyCode: keyCode) {
+            onTypingActivity?(nil, false)
             noteBypassedRealKey()
             resetBuffer()
             // §3.1: escape / arrows / chorded keys mean the caret probably moved, so the recorded
@@ -457,6 +462,10 @@ extension EventTapEngine {
         )
 
         guard let match = matchResult else {
+            if let onTypingActivity {
+                let isTypingChar = length > 0 && keyAction != .deleteLast
+                onTypingActivity(context.bundleID, isTypingChar)
+            }
             // No match. If a shorter trigger is being held, this keystroke decides its fate:
             // either the user is still typing toward a longer trigger, or no longer trigger can
             // follow and the held one must fire now (with the characters typed meanwhile).
@@ -471,6 +480,7 @@ extension EventTapEngine {
 
         // A longer trigger won — drop any held shorter one and expand this normally. The final
         // key is swallowed as usual and the erase covers the whole matched trigger.
+        onTypingActivity?(context.bundleID, false)
         if heldCoordinator.cancelAll(reason: .longerTriggerWon) {
             DevTypeLog.debounce.info("[Debounce] hold released — longer trigger matched and expands now")
         }

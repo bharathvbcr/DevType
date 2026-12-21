@@ -64,6 +64,7 @@ enum SnippetTemplateCatalog {
         case .removeMarkdown: return ":md"
         case .toMarkdown: return ":tomd"
         case .toTable: return ":tbl"
+        case .complete: return ":cmp"
         case .custom: return ":ai"
         }
     }
@@ -95,6 +96,7 @@ enum SnippetTemplateCatalog {
         case .removeMarkdown: label = "Remove Markdown"
         case .toMarkdown: label = "Format as Markdown"
         case .toTable: label = "Format as Table"
+        case .complete: label = "Inline Complete"
         case .custom: label = "Custom"
         }
         return "Select text, then type this trigger. DevType applies “\(label)” on-device (Preferences → AI)."

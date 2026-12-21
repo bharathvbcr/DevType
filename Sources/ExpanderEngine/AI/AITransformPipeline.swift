@@ -217,13 +217,17 @@ public enum AITransformPipeline {
         let instructionTokens = AITokenBudget.estimateTokensHeuristic(instructions)
         let framingTokens = AITokenBudget.estimateTokensHeuristic(kind.framing)
         let inputTokens = AITokenBudget.estimateTokensHeuristic(input)
-        return try AITokenBudget.evaluate(
+        let budget = try AITokenBudget.evaluate(
             inputTokens: inputTokens,
             instructionTokens: instructionTokens,
             framingTokens: framingTokens,
             contextSize: contextSize,
             tokenBudgetMultiplier: kind.tokenBudgetMultiplier
         )
+        if kind == .complete {
+            return min(budget, InlineCompletionContext.maxResponseTokens)
+        }
+        return budget
     }
 
     private static func generateValidated(

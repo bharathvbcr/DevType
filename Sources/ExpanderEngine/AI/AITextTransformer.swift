@@ -1938,13 +1938,16 @@ public actor AITextTransformer {
             framingTokens = f
         }
         let inputTokens = await estimateTokenCount(input)
-        let maxResponse = try AITokenBudget.evaluate(
+        let rawMaxResponse = try AITokenBudget.evaluate(
             inputTokens: inputTokens,
             instructionTokens: instructionTokens,
             framingTokens: framingTokens,
             contextSize: context,
             tokenBudgetMultiplier: kind.tokenBudgetMultiplier
         )
+        let maxResponse = kind == .complete
+            ? min(rawMaxResponse, InlineCompletionContext.maxResponseTokens)
+            : rawMaxResponse
         return (maxResponse, context)
     }
 

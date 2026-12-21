@@ -99,6 +99,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speechEnabledObserver: NSObjectProtocol?
     /// Privacy-aware admission gate enforced before Speak Selection playback.
     var speechAdmissionGate: SpeechSynthesisAdmissionGate = .live()
+    /// Phase 2 opt-in pause controller for allowlisted-app inline completion suggestions.
+    var inlineCompletionPauseController: InlineCompletionPauseController?
     /// Selection reader closure used by Speak Selection triggers (injectable for tests).
     var speakSelectionReader: (@escaping (SelectionReader.Outcome) -> Void) -> Void = { completion in
         SelectionReader.readSelectionForExplicitUserAction(completion: completion)
@@ -419,6 +421,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             self?.updateDynamicMenuItems()
             self?.syncVoiceEventTapConfiguration()
+            self?.syncInlineCompletionPauseController()
         }
 
         // §5.2: Differentiate Without Color / Reduce Motion / Reduce Transparency

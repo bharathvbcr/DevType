@@ -203,6 +203,84 @@ public enum AIPreferences {
         typedPathAllowlist = typedPathAllowlist.filter { !remove.contains($0.lowercased()) }
     }
 
+    // MARK: - Inline completion pause trigger (Phase 2 opt-in)
+
+    public static let inlineCompletionPauseEnabledKey = "devtype.ai.inlineCompletionPauseEnabled"
+    public static let inlineCompletionAllowlistKey = "devtype.ai.inlineCompletionAllowlist"
+
+    /// Pause interval in seconds before Phase 2 opt-in automatic inline completion triggers.
+    public static let inlineCompletionPauseDelaySeconds: TimeInterval = 0.5
+
+    /// Phase 2 opt-in toggle for pause-triggered inline completion.
+    ///
+    /// Defaults **off** so Phase 1 has zero background inference or keystroke-pause activity
+    /// until the user explicitly enables it and adds target apps to `inlineCompletionAllowlist`.
+    public static var isInlineCompletionPauseEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: inlineCompletionPauseEnabledKey) }
+        set { UserDefaults.standard.set(newValue, forKey: inlineCompletionPauseEnabledKey) }
+    }
+
+    /// Bundle IDs explicitly opted into Phase 2 pause-triggered inline completion.
+    ///
+    /// Unlike `typedPathAllowlist` (where empty means all apps), an empty
+    /// `inlineCompletionAllowlist` permits **no** apps so pause-triggered completions can never
+    /// run globally by accident.
+    public static var inlineCompletionAllowlist: [String] {
+        get {
+            if case .value(let decoded) = PersistedFileLoader.readDefaultsValue(
+                [String].self,
+                store: "AI inline completion allowlist",
+                key: inlineCompletionAllowlistKey
+            ) {
+                return decoded.filter { !$0.isEmpty }.sorted()
+            }
+            return []
+        }
+        set {
+            let cleaned = Array(Set(newValue.filter { !$0.isEmpty })).sorted()
+            guard let data = try? JSONEncoder().encode(cleaned) else { return }
+            UserDefaults.standard.set(data, forKey: inlineCompletionAllowlistKey)
+        }
+    }
+
+    /// Returns `true` only when AI is enabled, Phase 2 pause-triggered completion is opted in,
+    /// and `bundleID` is explicitly listed in `inlineCompletionAllowlist` (fail-closed on
+    /// empty or unreadable allowlist, and self-excluded).
+    public static func isInlineCompletionPauseAllowed(bundleID: String?) -> Bool {
+        guard isEnabled, isInlineCompletionPauseEnabled else { return false }
+        guard let raw = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              !isSelfBundleIdentifier(raw) else {
+            return false
+        }
+        guard case .value(let decoded) = PersistedFileLoader.readDefaultsValue(
+            [String].self,
+            store: "AI inline completion allowlist",
+            key: inlineCompletionAllowlistKey
+        ) else {
+            return false
+        }
+        let cleaned = decoded.filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { return false }
+        return cleaned.contains { $0.caseInsensitiveCompare(raw) == .orderedSame }
+    }
+
+    public static func addInlineCompletionApp(_ bundleID: String) {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSelfBundleIdentifier(trimmed) else { return }
+        var list = inlineCompletionAllowlist
+        if list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) { return }
+        list.append(trimmed)
+        inlineCompletionAllowlist = list
+    }
+
+    public static func removeInlineCompletionApps(_ bundleIDs: [String]) {
+        let remove = Set(bundleIDs.map { $0.lowercased() })
+        inlineCompletionAllowlist = inlineCompletionAllowlist.filter {
+            !remove.contains($0.lowercased())
+        }
+    }
+
     // MARK: - Provider & local LLM model
 
     public static let providerModeKey = "devtype.ai.providerMode"

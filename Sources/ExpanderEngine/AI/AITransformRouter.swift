@@ -98,9 +98,35 @@ public actor AITransformRouter: AITransformBackend {
         }
     }
 
+    /// Resolves the effective provider mode for a transform kind.
+    ///
+    /// `.complete` uses `AIProviderMode.automatic` so Apple Foundation Models run on macOS 26+
+    /// while macOS 14–25 transparently fall back to `EmbeddedLocalLLMBackend` and
+    /// `LocalHTTPTransformBackend`.
+    public static func effectiveProviderMode(
+        for kind: AITransformKind,
+        configuredMode: AIProviderMode
+    ) -> AIProviderMode {
+        kind == .complete ? .automatic : configuredMode
+    }
+
     /// Synchronous availability snapshot for non-async callers.
     public nonisolated func synchronousAvailability() -> AIModelAvailability {
-        switch providerModeProvider() {
+        synchronousAvailability(providerMode: providerModeProvider())
+    }
+
+    /// Synchronous availability snapshot for a specific transform kind.
+    public nonisolated func synchronousAvailability(for kind: AITransformKind) -> AIModelAvailability {
+        synchronousAvailability(
+            providerMode: Self.effectiveProviderMode(
+                for: kind,
+                configuredMode: providerModeProvider()
+            )
+        )
+    }
+
+    private nonisolated func synchronousAvailability(providerMode: AIProviderMode) -> AIModelAvailability {
+        switch providerMode {
         case .appleIntelligence:
             return AITextTransformSupport.appleAvailability
         case .embeddedLocalLLM:
@@ -207,15 +233,32 @@ public actor AITransformRouter: AITransformBackend {
     ) async -> AIModelAvailability {
         await resolveAvailability(
             honorUnavailableCache: false,
-            interactiveBudget: max(0, interactiveBudget)
+            interactiveBudget: max(0, interactiveBudget),
+            providerMode: providerModeProvider()
+        )
+    }
+
+    /// Interactive availability check for a specific transform kind (routing `.complete` via `.automatic`).
+    public func refreshedAvailability(
+        for kind: AITransformKind,
+        interactiveBudget: TimeInterval
+    ) async -> AIModelAvailability {
+        await resolveAvailability(
+            honorUnavailableCache: false,
+            interactiveBudget: max(0, interactiveBudget),
+            providerMode: Self.effectiveProviderMode(
+                for: kind,
+                configuredMode: providerModeProvider()
+            )
         )
     }
 
     private func resolveAvailability(
         honorUnavailableCache: Bool,
-        interactiveBudget: TimeInterval? = nil
+        interactiveBudget: TimeInterval? = nil,
+        providerMode: AIProviderMode? = nil
     ) async -> AIModelAvailability {
-        switch providerModeProvider() {
+        switch providerMode ?? providerModeProvider() {
         case .appleIntelligence:
             if let appleBackend {
                 return await appleBackend.availability()
@@ -559,7 +602,11 @@ public actor AITransformRouter: AITransformBackend {
                 return
             }
 
-            let resolution = await self.resolveBackend()
+            let effectiveMode = Self.effectiveProviderMode(
+                for: kind,
+                configuredMode: self.providerModeProvider()
+            )
+            let resolution = await self.resolveBackend(providerMode: effectiveMode)
             guard !Task.isCancelled else {
                 once.complete(.failure(.discarded))
                 return
@@ -640,8 +687,8 @@ public actor AITransformRouter: AITransformBackend {
         case unavailable(AIModelAvailability.Reason)
     }
 
-    private func resolveBackend() async -> Resolution {
-        switch providerModeProvider() {
+    private func resolveBackend(providerMode: AIProviderMode? = nil) async -> Resolution {
+        switch providerMode ?? providerModeProvider() {
         case .appleIntelligence:
             guard let appleBackend else {
                 if case .unavailable(let reason) = AITextTransformSupport.appleAvailability {

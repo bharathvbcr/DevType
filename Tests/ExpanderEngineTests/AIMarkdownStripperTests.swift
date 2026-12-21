@@ -412,7 +412,7 @@ final class AIMarkdownStripperTests: XCTestCase {
         // Prose.
         let prose: [AITransformKind] = [.rewrite, .paraphrase, .expand, .condense, .formal,
                                         .friendly, .explainCode, .explainRegex,
-                                        .gitCommitMessage, .custom, .removeMarkdown]
+                                        .gitCommitMessage, .custom, .removeMarkdown, .complete]
 
         for kind in preserved {
             XCTAssertEqual(kind.markdownPolicy, .preserve, "\(kind.rawValue) must not be stripped")

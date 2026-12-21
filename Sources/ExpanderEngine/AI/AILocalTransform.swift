@@ -35,7 +35,8 @@ public enum AILocalTransform {
              .formal, .friendly, .bulletize, .promptEnhance, .explainCode,
              .generateDocstring, .fixCode, .toJson, .generateUnitTests,
              .gitCommitMessage, .explainRegex, .sqlQuery,
-             .translate, .translateTelugu, .translateHindi, .custom, .toMarkdown, .toTable:
+             .translate, .translateTelugu, .translateHindi, .custom, .toMarkdown, .toTable,
+             .complete:
             return nil
         }
     }

@@ -241,10 +241,10 @@ public enum SelectionReader {
     /// back on main. There is no synchronous form: one would let a caller put the whole ladder
     /// back on the main thread. Called off main it hops to main first (async, never `main.sync`,
     /// which could deadlock a main thread that is waiting on this queue).
-    private static func readOffMain(
+    static func readOffMain<T>(
         platform: Platform,
-        _ read: @escaping (FrontmostApp) -> Outcome,
-        completion: @escaping (Outcome) -> Void
+        _ read: @escaping (FrontmostApp) -> T,
+        completion: @escaping (T) -> Void
     ) {
         let dispatch = {
             let frontmost = platform.frontmostApp()
@@ -1076,7 +1076,7 @@ public enum SelectionReader {
 
     /// `kAXValue` sliced by the selected range, for elements implementing neither parameterized
     /// string attribute.
-    private static func copyValueSubstring(_ element: AXUIElement, _ range: AXValue) -> String? {
+    static func copyValueSubstring(_ element: AXUIElement, _ range: AXValue) -> String? {
         var cfRange = CFRange(location: 0, length: 0)
         guard AXValueGetValue(range, .cfRange, &cfRange) else { return nil }
         return copyValueSubstring(utf16Range: cfRange) { attribute in

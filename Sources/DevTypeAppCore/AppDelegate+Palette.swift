@@ -905,4 +905,13 @@ extension AppDelegate {
             }
         )
     }
+
+    func presentInlineCompletion(silentOnFailure: Bool = false) {
+        AITransformFlow.presentInlineCompletion(
+            silentOnFailure: silentOnFailure,
+            onInject: { [weak self] text, sourceApp, replacing in
+                self?.injectAIReplacement(text: text, sourceApp: sourceApp, replacing: replacing)
+            }
+        )
+    }
 }

@@ -277,6 +277,8 @@ extension CommandPaletteCatalog {
                 "remove formatting", "strip formatting", "remove bold", "remove asterisks",
                 "clean markdown", "demarkdown", "unformat"
             ]
+        case .complete:
+            return ["complete", "inline complete", "autocomplete", "continue", "finish sentence"]
         case .custom:
             return ["custom"]
         }

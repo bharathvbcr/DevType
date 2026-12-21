@@ -57,7 +57,8 @@ final class RuntimeLocalizationUXTests: XCTestCase {
             .translate: .preserves,
             .translateTelugu: .preserves,
             .translateHindi: .preserves,
-            .custom: .rewrites
+            .custom: .rewrites,
+            .complete: .expands
         ]
 
         XCTAssertEqual(Set(expected.keys), Set(AITransformKind.allCases))

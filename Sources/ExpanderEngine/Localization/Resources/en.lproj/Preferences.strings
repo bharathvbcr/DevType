@@ -259,6 +259,9 @@
 "prefs.ai.hotkey" = "AI Palette Hotkey";
 "prefs.ai.hotkey.hint" = "Opens the AI action palette over the current selection. Default is ⌘⌥A.";
 "prefs.ai.hotkey.reset" = "Use Default (⌘⌥A)";
+"prefs.ai.inlineCompletion.hotkey" = "Inline Completion Hotkey";
+"prefs.ai.inlineCompletion.hotkey.hint" = "Opens the compact inline completion popover at the caret without needing a selection. Default is ⌥Space.";
+"prefs.ai.inlineCompletion.hotkey.reset" = "Use Default (⌥Space)";
 "prefs.ai.behavior" = "Assistant Behavior";
 "prefs.ai.outputModes" = "Output Mode per Action";
 "prefs.ai.outputModes.hint" = "Direct replaces the selection immediately. Preview streams into a panel so you can Replace, Copy, Retry, or Cancel.";
@@ -292,6 +295,11 @@
 "prefs.ai.allowlist.bundleID" = "Bundle ID (e.g. com.apple.TextEdit)";
 "prefs.ai.allowlist.addFrontmost" = "Allow Frontmost App";
 "prefs.ai.allowlist.allowRecent" = "Allow %@";
+"prefs.ai.inlineCompletion.card" = "Inline Completion Auto-Trigger";
+"prefs.ai.inlineCompletion.pauseToggle" = "Suggest inline completions after a brief typing pause";
+"prefs.ai.inlineCompletion.pauseHint" = "Off by default. Only triggers after a 500 ms pause in apps you explicitly add below, never during Secure Input or password entry.";
+"prefs.ai.inlineCompletion.allowlist" = "Auto-Trigger App Allowlist";
+"prefs.ai.inlineCompletion.allowlist.empty" = "No apps allowlisted — auto-trigger will not run in any app.";
 "prefs.tab.voice" = "Voice";
 "prefs.voice.permission.card" = "Voice Permissions & Privacy";
 "prefs.voice.permission.hint" = "Microphone access captures speech. Apple Speech, Local AI, and Local Whisper keep audio on this Mac. Gemini uploads recorded audio to Google only after you consent.";

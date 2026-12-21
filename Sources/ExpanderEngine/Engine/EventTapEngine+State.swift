@@ -104,6 +104,29 @@ extension EventTapEngine {
         return _matchSnapshot
     }
 
+    /// Snapshot of the live 64-character typing ring buffer for caret-prefix fallback when AX is
+    /// unreadable. Does not expand `maxBufferCapacity`.
+    public func ringBufferSnapshot() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return ringBuffer.stringValue
+    }
+
+    /// Optional Phase 2 typing-activity hook invoked off the main thread when non-nil.
+    /// Leave `nil` when Phase 2 pause-triggered inline completion is disabled.
+    public var onTypingActivity: (@Sendable (_ bundleID: String?, _ isTypingCharacter: Bool) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onTypingActivity
+        }
+        set {
+            lock.lock()
+            _onTypingActivity = newValue
+            lock.unlock()
+        }
+    }
+
     /// §2.3: last known frontmost app context (bundle ID, PID, mute + terminal verdicts).
     /// Updated from the `didActivateApplication` observer, never read from AppKit on the tap thread.
     public var frontmostContext: FrontmostContext {

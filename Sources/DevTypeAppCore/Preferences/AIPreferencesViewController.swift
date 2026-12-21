@@ -37,7 +37,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     static func outputModeCategory(for kind: AITransformKind) -> OutputModeCategory {
         switch kind {
         case .proofread, .rewrite, .paraphrase, .expand, .condense, .mergeRewrite,
-             .formal, .friendly, .bulletize, .promptEnhance, .custom:
+             .formal, .friendly, .bulletize, .promptEnhance, .complete, .custom:
             return .writing
         case .explainCode, .generateDocstring, .fixCode, .generateUnitTests,
              .gitCommitMessage, .explainRegex, .sqlQuery:
@@ -91,6 +91,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private var modelPrimaryButtons: [String: CapsuleButton] = [:]
     private var modelDeleteButtons: [String: CapsuleButton] = [:]
     private var aiPaletteRecorder: ShortcutRecorderView?
+    private var inlineCompletionRecorder: ShortcutRecorderView?
+    private let inlineCompletionPauseSwitch = NSSwitch()
     private var aiOutputModePopups: [AITransformKind: NSPopUpButton] = [:]
     private let outputModesSummaryLabel = DevTypeTheme.makeLabel(
         "",
@@ -104,6 +106,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         outputModesDisclosureButton?.isExpanded ?? false
     }
     let allowlistEditor: AppListEditorView
+    let inlineCompletionAllowlistEditor: AppListEditorView
 
     var aiAllowlistField: NSTextField { allowlistEditor.bundleIDField }
 
@@ -124,6 +127,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         self.showExperimentalLappi = showExperimentalLappi
         self.modelStorage = modelStorage
         allowlistEditor = Self.makeAllowlistEditor()
+        inlineCompletionAllowlistEditor = Self.makeInlineCompletionAllowlistEditor()
         super.init()
         allowlistEditor.onAdd = { [weak self] bundleIDs in
             for bundleID in bundleIDs {
@@ -133,6 +137,18 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         }
         allowlistEditor.onRemove = { [weak self] bundleIDs in
             AIPreferences.removeTypedPathApps(bundleIDs)
+            self?.reload()
+        }
+        inlineCompletionAllowlistEditor.onAdd = { [weak self] bundleIDs in
+            for bundleID in bundleIDs {
+                AIPreferences.addInlineCompletionApp(bundleID)
+            }
+            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+            self?.reload()
+        }
+        inlineCompletionAllowlistEditor.onRemove = { [weak self] bundleIDs in
+            AIPreferences.removeInlineCompletionApps(bundleIDs)
+            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
             self?.reload()
         }
         modelObserverToken = modelStorage.addObserver { [weak self] _, _ in
@@ -159,6 +175,26 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
                 columnIdentifier: "aiAllow",
                 tableAccessibilityLabel: loc.s("prefs.ai.allowlist"),
                 emptyMessage: loc.s("prefs.ai.allowlist.empty"),
+                bundleIDPlaceholder: loc.s("prefs.ai.allowlist.bundleID"),
+                quickActionSymbol: "plus.app",
+                quickActionTitleFormat: { loc.s("prefs.ai.allowlist.allowRecent", $0) },
+                noRecentAppTitle: loc.s("applist.noRecentApp"),
+                chooseAppTitle: loc.s("appscope.chooseApp"),
+                addTitle: loc.s("common.add"),
+                removeTitle: loc.s("common.remove"),
+                duplicateMessage: loc.s("appscope.bundleID.duplicate"),
+                selfExcludedMessage: loc.s("applist.error.selfExcluded")
+            )
+        )
+    }
+
+    private static func makeInlineCompletionAllowlistEditor() -> AppListEditorView {
+        let loc = LocalizationManager.shared
+        return AppListEditorView(
+            configuration: AppListEditorConfiguration(
+                columnIdentifier: "aiInlineCompleteAllow",
+                tableAccessibilityLabel: loc.s("prefs.ai.inlineCompletion.allowlist"),
+                emptyMessage: loc.s("prefs.ai.inlineCompletion.allowlist.empty"),
                 bundleIDPlaceholder: loc.s("prefs.ai.allowlist.bundleID"),
                 quickActionSymbol: "plus.app",
                 quickActionTitleFormat: { loc.s("prefs.ai.allowlist.allowRecent", $0) },
@@ -483,7 +519,23 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
 
         stackInCard(allowCard, views: [allowHint, allowlistEditor])
 
-        let cards = [enableCard, hotkeyCard, behaviorCard, modesCard, allowCard]
+        // Phase 2 opt-in inline completion pause trigger & per-app allowlist
+        let inlineCard = makeCard(title: loc.s("prefs.ai.inlineCompletion.card"), symbol: "text.cursor")
+        let inlinePauseRow = makeToggleRow(
+            title: loc.s("prefs.ai.inlineCompletion.pauseToggle"),
+            toggle: inlineCompletionPauseSwitch,
+            action: #selector(inlineCompletionPauseChanged)
+        )
+        let inlinePauseHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.inlineCompletion.pauseHint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        inlinePauseHint.translatesAutoresizingMaskIntoConstraints = false
+        stackInCard(inlineCard, views: [inlinePauseRow, inlinePauseHint, inlineCompletionAllowlistEditor])
+
+        let cards = [enableCard, hotkeyCard, behaviorCard, modesCard, allowCard, inlineCard]
         for card in cards {
             stack.addArrangedSubview(card)
         }
@@ -494,6 +546,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         guard isViewLoaded else { return }
         aiEnabledSwitch.state = AIPreferences.isEnabled ? .on : .off
         aiPaletteRecorder?.setShortcut(HotkeyPreferences.aiPaletteShortcut)
+        inlineCompletionRecorder?.setShortcut(HotkeyPreferences.inlineCompletionShortcut)
         guard featureAvailable else { return }
 
         aiTypedTriggersSwitch.state = AIPreferences.isTypedTriggersEnabled ? .on : .off
@@ -530,6 +583,10 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         refreshOutputModesSummary()
         allowlistEditor.setItems(AIPreferences.typedPathAllowlist)
         allowlistEditor.refreshQuickAction()
+        inlineCompletionPauseSwitch.state = AIPreferences.isInlineCompletionPauseEnabled ? .on : .off
+        inlineCompletionPauseSwitch.isEnabled = AIPreferences.isEnabled
+        inlineCompletionAllowlistEditor.setItems(AIPreferences.inlineCompletionAllowlist)
+        inlineCompletionAllowlistEditor.refreshQuickAction()
     }
 
     private func makeHotkeyCard() -> GlassCardView {
@@ -560,7 +617,54 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         recorderRow.orientation = .horizontal
         recorderRow.spacing = 10
         recorderRow.translatesAutoresizingMaskIntoConstraints = false
-        stackInCard(hotkeyCard, views: [hotkeyHint, recorderRow])
+
+        let completeDivider = HairlineView()
+        completeDivider.translatesAutoresizingMaskIntoConstraints = false
+
+        let completeTitle = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.inlineCompletion.hotkey"),
+            style: .caption2,
+            weight: .semibold,
+            color: DevTypeTheme.textPrimary
+        )
+        completeTitle.translatesAutoresizingMaskIntoConstraints = false
+
+        let completeHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.inlineCompletion.hotkey.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        completeHint.translatesAutoresizingMaskIntoConstraints = false
+
+        let completeRecorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.inlineCompletionShortcut,
+            accessibilityLabel: loc.s("prefs.ai.inlineCompletion.hotkey")
+        )
+        completeRecorder.onChange = { [weak self] shortcut in
+            self?.applyInlineCompletionShortcut(shortcut)
+        }
+        inlineCompletionRecorder = completeRecorder
+        let completeResetButton = CapsuleButton(
+            title: loc.s("prefs.ai.inlineCompletion.hotkey.reset"),
+            symbol: "arrow.counterclockwise",
+            style: .secondary,
+            target: self,
+            action: #selector(resetInlineCompletionShortcut)
+        )
+        let completeRow = NSStackView(views: [completeRecorder, completeResetButton])
+        completeRow.orientation = .horizontal
+        completeRow.spacing = 10
+        completeRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(hotkeyCard, views: [
+            hotkeyHint,
+            recorderRow,
+            completeDivider,
+            completeTitle,
+            completeHint,
+            completeRow
+        ])
         return hotkeyCard
     }
 
@@ -655,6 +759,21 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     @objc private func resetAIPaletteShortcut() {
         HotkeyPreferences.resetAIPaletteShortcut()
         applyAIPaletteShortcut(.aiPaletteDefault)
+    }
+
+    private func applyInlineCompletionShortcut(_ shortcut: DevTypeShortcut?) {
+        HotkeyBindingApply.apply(shortcut, .inlineCompletion, hotkeyManager, loc, view.window, reload)
+    }
+
+    @objc private func resetInlineCompletionShortcut() {
+        HotkeyPreferences.resetInlineCompletionShortcut()
+        applyInlineCompletionShortcut(.inlineCompletionDefault)
+    }
+
+    @objc private func inlineCompletionPauseChanged() {
+        AIPreferences.isInlineCompletionPauseEnabled = inlineCompletionPauseSwitch.state == .on
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        reload()
     }
 
     // MARK: - Embedded Local LLM Model Manager

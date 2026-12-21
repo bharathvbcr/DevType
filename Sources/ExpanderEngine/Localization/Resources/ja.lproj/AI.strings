@@ -63,6 +63,7 @@
 "ai.kind.tomarkdown" = "Markdown に整形";
 "ai.kind.totable" = "表に整形";
 "ai.kind.custom" = "カスタム";
+"ai.kind.complete" = "インライン補完";
 "ai.kind.proofread.description" = "文法・スペル・誤字を修正します";
 "ai.kind.rewrite.description" = "明確さ・流れ・トーンを改善します";
 "ai.kind.paraphrase.description" = "別の言葉で言い換えます";
@@ -88,6 +89,7 @@
 "ai.kind.tomarkdown.description" = "プレーンテキストを Markdown に整えます";
 "ai.kind.totable.description" = "テキストを表に整えます";
 "ai.kind.custom.description" = "カスタム指示を適用します";
+"ai.kind.complete.description" = "カーソル位置の短い続きを提案します";
 "ai.palette.title" = "AI 変換";
 "ai.palette.subtitle" = "選択したテキストに対する操作を選んでください。";
 "ai.palette.localOnly" = "Apple Intelligence を利用できません — ローカルで実行できる操作のみ表示しています。";
@@ -177,3 +179,8 @@
 "ai.panel.customPromptLabel" = "カスタムAI指示";
 "ai.undo.restored" = "元のテキストを復元しました";
 "ai.undo.empty" = "元に戻す項目はありません";
+"ai.complete.popover.title" = "インライン補完";
+"ai.complete.loading" = "続きの候補を生成中…";
+"ai.complete.empty" = "補完候補がありません。";
+"ai.complete.footer" = "↑↓ 選択 · Return または Tab 挿入 · Esc 閉じる";
+"ai.complete.noContext" = "カーソルの前に少し文字を入力してから、インライン補完をもう一度お試しください。";

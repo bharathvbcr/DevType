@@ -255,6 +255,9 @@
 "prefs.ai.hotkey" = "AI 팔레트 단축키";
 "prefs.ai.hotkey.hint" = "현재 선택 위에 AI 동작 팔레트를 엽니다. 기본값은 ⌘⌥A입니다.";
 "prefs.ai.hotkey.reset" = "기본값 사용 (⌘⌥A)";
+"prefs.ai.inlineCompletion.hotkey" = "인라인 자동완성 단축키";
+"prefs.ai.inlineCompletion.hotkey.hint" = "텍스트를 선택하지 않고 커서 위치에서 인라인 자동완성 팝오버를 엽니다. 기본값은 ⌥Space입니다.";
+"prefs.ai.inlineCompletion.hotkey.reset" = "기본값 사용 (⌥Space)";
 "prefs.ai.behavior" = "어시스턴트 동작";
 "prefs.ai.outputModes" = "동작별 출력 방식";
 "prefs.ai.outputModes.hint" = "직접은 선택을 즉시 바꿉니다. 미리보기는 패널로 스트리밍되어 바꾸기, 복사, 다시 시도, 취소를 할 수 있습니다.";
@@ -288,6 +291,11 @@
 "prefs.ai.allowlist.bundleID" = "번들 ID (예: com.apple.TextEdit)";
 "prefs.ai.allowlist.addFrontmost" = "최상위 앱 허용";
 "prefs.ai.allowlist.allowRecent" = "%@ 허용";
+"prefs.ai.inlineCompletion.card" = "인라인 자동완성 자동 트리거";
+"prefs.ai.inlineCompletion.pauseToggle" = "잠시 입력을 멈추면 인라인 자동완성 제안";
+"prefs.ai.inlineCompletion.pauseHint" = "기본값은 꺼짐입니다. 아래에 명시적으로 추가한 앱에서만 500ms 입력 정지 후 동작하며 보안 입력이나 암호 입력 중에는 실행되지 않습니다.";
+"prefs.ai.inlineCompletion.allowlist" = "자동 트리거 앱 허용 목록";
+"prefs.ai.inlineCompletion.allowlist.empty" = "허용된 앱이 없음 — 어떤 앱에서도 자동 트리거가 실행되지 않습니다.";
 "prefs.tab.voice" = "음성";
 "prefs.voice.permission.card" = "음성 권한 및 개인정보 보호";
 "prefs.voice.permission.hint" = "마이크 권한은 음성을 캡처합니다. Apple Speech, 로컬 AI, 로컬 Whisper는 이 Mac에서 처리되며 Gemini는 동의 후 녹음 오디오를 Google로 전송합니다.";

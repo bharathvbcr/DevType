@@ -23,6 +23,7 @@ final class HotkeyManager {
 
     var onInlineSearch: (() -> Void)?
     var onAIPalette: (() -> Void)?
+    var onInlineCompletion: (() -> Void)?
     var onVoiceDictation: (() -> Void)?
     var onSpeakSelection: (() -> Void)?
     var onPauseResumeSpeech: (() -> Void)?
@@ -51,6 +52,9 @@ final class HotkeyManager {
 
     /// Persisted in `devtype.hotkey.aiPalette`. Defaults to ⌘⌥A. `nil` means explicitly unbound.
     var aiPaletteShortcut: DevTypeShortcut? = HotkeyPreferences.aiPaletteShortcut
+
+    /// Persisted in `devtype.hotkey.inlineCompletion`. Defaults to ⌥Space. `nil` means explicitly unbound.
+    var inlineCompletionShortcut: DevTypeShortcut? = HotkeyPreferences.inlineCompletionShortcut
 
     /// Persisted in `devtype.voice.hotkey`. Defaults to ⌘⌥V. `nil` means explicitly unbound.
     var voiceShortcut: DevTypeShortcut? = HotkeyPreferences.voiceShortcut
@@ -113,6 +117,7 @@ final class HotkeyManager {
         switch kind {
         case .inlineSearch: inlineSearchShortcut = shortcut
         case .aiPalette: aiPaletteShortcut = shortcut
+        case .inlineCompletion: inlineCompletionShortcut = shortcut
         case .voiceDictation: voiceShortcut = shortcut
         case .speakSelection: speakSelectionShortcut = shortcut
         case .pauseResumeSpeech: pauseResumeSpeechShortcut = shortcut
@@ -227,6 +232,7 @@ final class HotkeyManager {
         switch kind {
         case .inlineSearch: return inlineSearchShortcut
         case .aiPalette: return aiPaletteShortcut
+        case .inlineCompletion: return inlineCompletionShortcut
         case .voiceDictation: return voiceShortcut
         case .speakSelection: return speakSelectionShortcut
         case .pauseResumeSpeech: return pauseResumeSpeechShortcut
@@ -352,6 +358,7 @@ final class HotkeyManager {
                 switch kind {
                 case .inlineSearch: self?.onInlineSearch?()
                 case .aiPalette: self?.onAIPalette?()
+                case .inlineCompletion: self?.onInlineCompletion?()
                 case .voiceDictation: self?.onVoiceDictation?()
                 case .speakSelection: self?.onSpeakSelection?()
                 case .pauseResumeSpeech: self?.onPauseResumeSpeech?()
