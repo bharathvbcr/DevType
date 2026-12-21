@@ -346,6 +346,7 @@ final class TriggerConflictResolutionTests: XCTestCase {
             .persisted
         )
         let updated = store.loadGroups().flatMap(\.snippets).first { $0.id == target.id }
+        XCTAssertEqual(updated?.invocationMode, .searchOnly)
         XCTAssertEqual(updated?.triggerKeyword, "")
         XCTAssertEqual(updated?.triggerAliases, [])
         XCTAssertEqual(updated?.isRegexTrigger, false)

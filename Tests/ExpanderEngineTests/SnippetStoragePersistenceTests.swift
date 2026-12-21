@@ -159,7 +159,7 @@ final class SnippetStoragePersistenceTests: XCTestCase {
             ])
         ]
         let conflicts = SnippetStore.triggerConflicts(in: groups)
-        XCTAssertFalse(conflicts.contains { $0.kind == .emptyTrigger })
+        XCTAssertTrue(conflicts.contains { $0.kind == .emptyTrigger })
         XCTAssertTrue(conflicts.contains { $0.kind == .duplicateTrigger && $0.trigger == ":a" })
         XCTAssertFalse(conflicts.contains { $0.trigger == ":b" })
     }

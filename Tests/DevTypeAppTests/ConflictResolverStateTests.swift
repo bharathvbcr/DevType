@@ -203,18 +203,26 @@ final class ConflictResolverStateTests: XCTestCase {
         let insensitive = snippet(":Hi", title: "Insensitive", caseSensitive: false)
         let sensitive = snippet(":Hi", title: "Sensitive", caseSensitive: true)
         let empty = snippet("", title: "Draft")
+        let searchOnlyEmpty = SnippetModel(
+            title: "Search Only Draft",
+            triggerKeyword: "",
+            replacementText: "Search only",
+            invocationMode: .searchOnly
+        )
         let short = snippet("`go", title: "Short")
         let long = snippet("`going", title: "Long")
         let duplicateA = snippet(":dup", title: "First")
         let duplicateB = snippet(":dup", title: "Second")
         let snapshot = ConflictResolverSnapshot(
             groups: [SnippetGroup(name: "G", snippets: [
-                insensitive, sensitive, empty, short, long, duplicateA, duplicateB,
+                insensitive, sensitive, empty, searchOnlyEmpty, short, long, duplicateA, duplicateB
             ])],
             detectionEnabled: true
         )
 
-        XCTAssertNil(snapshot.rows.first { $0.conflict.kind == .emptyTrigger })
+        let emptyRow = try XCTUnwrap(snapshot.rows.first { $0.conflict.kind == .emptyTrigger })
+        XCTAssertEqual(emptyRow.items.map(\.snippet.id), [empty.id])
+        XCTAssertEqual(emptyRow.items.map(\.isWinner), [false])
 
         let caseRow = try XCTUnwrap(snapshot.rows.first { $0.conflict.kind == .caseShadow })
         XCTAssertEqual(caseRow.items.map(\.snippet.id), [insensitive.id, sensitive.id])

@@ -159,12 +159,21 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         controller.triggerDidChange()
 
         XCTAssertTrue(controller.aliasScrollView?.isHidden ?? false)
-        XCTAssertEqual(controller.formState.triggerValidation, .empty)
+        XCTAssertEqual(controller.formState.triggerValidation, .emptySubmitted)
+        XCTAssertFalse(controller.formState.isSaveEnabled)
+        XCTAssertEqual(controller.switchToSearchOnlyButton?.isHidden, false)
+
+        controller.saveTapped()
+        XCTAssertNil(persistedSnippet)
+
+        controller.switchToSearchOnlyTapped()
+        XCTAssertEqual(controller.formState.triggerValidation, .valid)
         XCTAssertTrue(controller.formState.isSaveEnabled)
 
         controller.saveTapped()
         wait(for: [savedExpectation], timeout: 2.0)
 
+        XCTAssertEqual(persistedSnippet?.invocationMode, .searchOnly)
         XCTAssertEqual(persistedSnippet?.triggerKeyword, "")
         XCTAssertEqual(persistedSnippet?.triggerAliases, [])
         XCTAssertEqual(persistedSnippet?.isRegexTrigger, false)
