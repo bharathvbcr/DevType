@@ -408,12 +408,24 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertFalse(plainLoop.contains(where: { $0 === controller.markdownPreviewToggle }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.caseModePopup }))
         XCTAssertFalse(plainLoop.contains(where: { $0 === controller.removeImageButton }))
-        XCTAssertTrue(plainLoop.contains(where: { $0 === controller.aliasTokenField }))
+        // A blank trigger has nothing to alias (search-only, e83f707a5), so the strip is collapsed.
+        XCTAssertFalse(plainLoop.contains(where: { $0 === controller.aliasTokenField }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.appScopeChip }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.tagTokenField }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.macroButton }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.fillInButton }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.imageButton }))
+
+        // Typing a trigger reveals the alias field, between the trigger field and the composer.
+        controller.triggerField.stringValue = ":loop"
+        controller.triggerDidChange()
+        let triggeredLoop = walkLoop(from: controller.titleField)
+        assertClosedLoop(triggeredLoop)
+        let triggerIdx = try XCTUnwrap(triggeredLoop.firstIndex(where: { $0 === controller.triggerField }))
+        let aliasIdx = try XCTUnwrap(triggeredLoop.firstIndex(where: { $0 === controller.aliasTokenField }))
+        let bodyIdx = try XCTUnwrap(triggeredLoop.firstIndex(where: { $0 === controller.replacementView }))
+        XCTAssertLessThan(triggerIdx, aliasIdx)
+        XCTAssertLessThan(aliasIdx, bodyIdx)
 
         // Toggle Plain Text OFF -> Markdown toolbar buttons and Preview toggle enter the loop before replacementView.
         controller.chipTapped(controller.plainChip)
