@@ -62,6 +62,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private let lappiAskSwitch = NSSwitch()
     private let lappiRecordSwitch = NSSwitch()
     private var providerPill: PillBadgeView?
+    private var privacyNoteLabel: NSTextField?
     private let providerPopup = DevTypeTheme.makePopUpButton()
     private let localLLMConfigContainer = NSStackView()
     private let localLLMEndpointField = NSTextField()
@@ -250,6 +251,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             wrapping: true
         )
         privacyNote.translatesAutoresizingMaskIntoConstraints = false
+        privacyNoteLabel = privacyNote
 
         let typedTriggersDivider = DevTypeTheme.makeHairline()
         let typedTriggersRow = makeToggleRow(
@@ -998,6 +1000,19 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     }
 
     private func updateProviderPill(for mode: AIProviderMode) {
+        let activeLocality: AIDataLocality = mode.dataLocality == .cloud
+            ? .cloud
+            : AITransformRouter.shared.activeDataLocality(forBundleID: nil)
+        if activeLocality == .cloud {
+            providerPill?.update(text: loc.s("prefs.ai.pill.cloud"), tint: DevTypeTheme.statusOrange)
+            switch AppRuleStore.shared.cloudEgressMode() {
+            case .onlyListed:
+                privacyNoteLabel?.stringValue = loc.s("prefs.ai.privacy.cloud.onlyListed")
+            case .allExceptBlocked:
+                privacyNoteLabel?.stringValue = loc.s("prefs.ai.privacy.cloud.allExceptBlocked")
+            }
+            return
+        }
         switch mode {
         case .appleIntelligence:
             providerPill?.update(text: "Apple Intelligence", tint: DevTypeTheme.accent)
@@ -1008,6 +1023,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         case .automatic:
             providerPill?.update(text: loc.s("prefs.ai.pill.onDevice"), tint: DevTypeTheme.accent)
         }
+        privacyNoteLabel?.stringValue = loc.s("prefs.ai.privacy")
     }
 
     private func applyAvailabilityPresentation(_ availability: AIModelAvailability) {

@@ -74,6 +74,10 @@ public enum AITransformError: Error, Equatable, Sendable {
     case localEndpointInvalid
     /// The local LLM server response exceeded `LocalEndpointSecurity`'s byte budget.
     case localResponseTooLarge
+    /// Cloud egress was hard-blocked before any network dispatch (Touch ID secret, private key, or blocked app).
+    case egressBlocked(CloudEgressBlockReason)
+    /// Cloud egress requires explicit user consent in `AIPreviewPanel` before dispatch.
+    case egressConsentRequired([CloudEgressFinding])
     case unknown(String)
 
     /// `ModelManagerServices.ModelManagerError` 1013, anywhere in the error's wrapped causes.
@@ -1313,6 +1317,8 @@ public actor AITextTransformer {
         case .localServerUnreachable: return "localServerUnreachable"
         case .localEndpointInvalid: return "localEndpointInvalid"
         case .localResponseTooLarge: return "localResponseTooLarge"
+        case .egressBlocked(let reason): return "egressBlocked:\(reason.rawValue)"
+        case .egressConsentRequired: return "egressConsentRequired"
         case .unknown: return "unknown"
         }
     }

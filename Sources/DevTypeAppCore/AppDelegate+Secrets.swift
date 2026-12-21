@@ -135,6 +135,7 @@ extension AppDelegate {
             self?.rebuildSecretsMenu()
         }
         let lockToken = coordinator.addLockObserver { [weak self] in
+            RecentSecretFingerprintLedger.shared.purgeAll()
             self?.rebuildSecretsMenu()
         }
         cancelBiometricLockMenuObservers = {

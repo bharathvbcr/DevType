@@ -23,6 +23,14 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         wrapping: true
     )
 
+    let cloudEgressModePopup = DevTypeTheme.makePopUpButton()
+    private let cloudEgressModeHintLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textTertiary,
+        wrapping: true
+    )
+
     let globalBackendPopup = DevTypeTheme.makePopUpButton()
     let globalShortcutRecorder: ShortcutRecorderView
     private(set) var globalResetShortcutButton: CapsuleButton!
@@ -40,6 +48,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
     private(set) var appResetShortcutButton: CapsuleButton!
     let appPostPasteActionsPopup = DevTypeTheme.makePopUpButton()
     let appForcePlainTextPopup = DevTypeTheme.makePopUpButton()
+    let appCloudEgressPopup = DevTypeTheme.makePopUpButton()
     let appSettleDelayField = NSTextField()
     private(set) var quickActionButton: CapsuleButton!
     private(set) var chooseAppButton: CapsuleButton!
@@ -170,6 +179,10 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         selectFilterMode(mode)
         updateFilterModeHint(for: mode)
 
+        let egressMode = ruleStore.cloudEgressMode()
+        selectCloudEgressMode(egressMode)
+        updateCloudEgressModeHint(for: egressMode)
+
         let global = currentGlobalDeliveryPolicy()
         selectBackend(global.backend, in: globalBackendPopup)
         globalShortcutRecorder.setShortcut(global.pasteShortcut?.devTypeShortcut)
@@ -219,6 +232,20 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         filterModeRow.translatesAutoresizingMaskIntoConstraints = false
 
         filterModeHintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        configureCloudEgressModePopup()
+        let cloudEgressModeLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.appRules.cloudEgressMode"),
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+        let cloudEgressModeRow = NSStackView(views: [cloudEgressModeLabel, cloudEgressModePopup])
+        cloudEgressModeRow.orientation = .horizontal
+        cloudEgressModeRow.alignment = .centerY
+        cloudEgressModeRow.spacing = 8
+        cloudEgressModeRow.translatesAutoresizingMaskIntoConstraints = false
+
+        cloudEgressModeHintLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let globalSectionLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.general.deliveryRules.globalSection"),
@@ -507,6 +534,21 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         appForcePlainTextRow.spacing = 8
         appForcePlainTextRow.translatesAutoresizingMaskIntoConstraints = false
 
+        configureAppCloudEgressPopup()
+        let appCloudEgressLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.appRules.cloudEgress"),
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+        let appCloudEgressRow = NSStackView(views: [
+            appCloudEgressLabel,
+            appCloudEgressPopup
+        ])
+        appCloudEgressRow.orientation = .horizontal
+        appCloudEgressRow.alignment = .centerY
+        appCloudEgressRow.spacing = 8
+        appCloudEgressRow.translatesAutoresizingMaskIntoConstraints = false
+
         saveRuleButton = CapsuleButton(
             title: loc.s("prefs.general.appRules.saveRule"),
             symbol: "plus",
@@ -547,6 +589,8 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         let rootStack = NSStackView(views: [
             filterModeRow,
             filterModeHintLabel,
+            cloudEgressModeRow,
+            cloudEgressModeHintLabel,
             globalSectionLabel,
             globalControlsRow,
             globalPostPasteRow,
@@ -561,6 +605,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             appRuleControlsRow,
             appPostPasteRow,
             appForcePlainTextRow,
+            appCloudEgressRow,
             actionRow,
             feedbackBanner
         ])
@@ -577,6 +622,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
             rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
             filterModeHintLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            cloudEgressModeHintLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             unicodeHint.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             postPasteHint.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             tableContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
@@ -677,6 +723,80 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         case .onlyListed:
             filterModeHintLabel.stringValue = loc.s("prefs.general.appRules.filterMode.hint.onlyListed")
         }
+    }
+
+    private func configureCloudEgressModePopup() {
+        cloudEgressModePopup.translatesAutoresizingMaskIntoConstraints = false
+        cloudEgressModePopup.removeAllItems()
+        for mode in CloudEgressMode.allCases {
+            cloudEgressModePopup.addItem(withTitle: cloudEgressModeTitle(for: mode))
+            cloudEgressModePopup.lastItem?.representedObject = mode.rawValue
+        }
+        cloudEgressModePopup.target = self
+        cloudEgressModePopup.action = #selector(cloudEgressModeChanged)
+        cloudEgressModePopup.setAccessibilityLabel(loc.s("prefs.general.appRules.cloudEgressMode"))
+    }
+
+    private func selectCloudEgressMode(_ mode: CloudEgressMode) {
+        for (index, item) in CloudEgressMode.allCases.enumerated() where item == mode {
+            cloudEgressModePopup.selectItem(at: index)
+            return
+        }
+    }
+
+    private func selectedCloudEgressMode() -> CloudEgressMode {
+        guard let raw = cloudEgressModePopup.selectedItem?.representedObject as? String,
+              let mode = CloudEgressMode(rawValue: raw) else {
+            return .allExceptBlocked
+        }
+        return mode
+    }
+
+    private func cloudEgressModeTitle(for mode: CloudEgressMode) -> String {
+        switch mode {
+        case .allExceptBlocked: return loc.s("prefs.general.appRules.cloudEgressMode.allExceptBlocked")
+        case .onlyListed: return loc.s("prefs.general.appRules.cloudEgressMode.onlyListed")
+        }
+    }
+
+    private func updateCloudEgressModeHint(for mode: CloudEgressMode) {
+        switch mode {
+        case .allExceptBlocked:
+            cloudEgressModeHintLabel.stringValue = loc.s("prefs.general.appRules.cloudEgressMode.hint.allExceptBlocked")
+        case .onlyListed:
+            cloudEgressModeHintLabel.stringValue = loc.s("prefs.general.appRules.cloudEgressMode.hint.onlyListed")
+        }
+    }
+
+    private func configureAppCloudEgressPopup() {
+        appCloudEgressPopup.translatesAutoresizingMaskIntoConstraints = false
+        appCloudEgressPopup.removeAllItems()
+        appCloudEgressPopup.addItem(withTitle: loc.s("prefs.general.appRules.cloudEgress.inherit"))
+        appCloudEgressPopup.lastItem?.representedObject = nil
+        appCloudEgressPopup.addItem(withTitle: loc.s("prefs.general.appRules.cloudEgress.allow"))
+        appCloudEgressPopup.lastItem?.representedObject = true
+        appCloudEgressPopup.addItem(withTitle: loc.s("prefs.general.appRules.cloudEgress.block"))
+        appCloudEgressPopup.lastItem?.representedObject = false
+        appCloudEgressPopup.setAccessibilityLabel(loc.s("prefs.general.appRules.cloudEgress"))
+        selectAppCloudEgress(nil)
+    }
+
+    private func selectAppCloudEgress(_ allowed: Bool?) {
+        guard let allowed else {
+            appCloudEgressPopup.selectItem(at: 0)
+            return
+        }
+        appCloudEgressPopup.selectItem(at: allowed ? 1 : 2)
+    }
+
+    private func selectedAppCloudEgress() -> Bool? {
+        appCloudEgressPopup.selectedItem?.representedObject as? Bool
+    }
+
+    private func cloudEgressSummaryTitle(for allowed: Bool) -> String {
+        allowed
+            ? loc.s("prefs.general.appRules.cloudEgress.allow")
+            : loc.s("prefs.general.appRules.cloudEgress.block")
     }
 
     private func configureAppStatusPopup() {
@@ -997,6 +1117,13 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         reload()
     }
 
+    @objc func cloudEgressModeChanged() {
+        let mode = selectedCloudEgressMode()
+        ruleStore.setCloudEgressMode(mode)
+        updateCloudEgressModeHint(for: mode)
+        reload()
+    }
+
     @objc func globalBackendChanged() {
         var policy = currentGlobalDeliveryPolicy()
         policy.backend = selectedBackend(in: globalBackendPopup)
@@ -1139,7 +1266,8 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         let rule = AppRule(
             enabled: selectedAppEnabled(),
             expansionPolicy: expansionPolicy,
-            injectionPolicy: deliveryPolicy
+            injectionPolicy: deliveryPolicy,
+            cloudEgressAllowed: selectedAppCloudEgress()
         )
         ruleStore.setRule(rule, for: canonical)
         if let legacyPolicyStore {
@@ -1168,6 +1296,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         appResetShortcutButton.isEnabled = false
         selectAppPostPasteActionMode(nil)
         selectAppForcePlainText(nil)
+        selectAppCloudEgress(nil)
         appSettleDelayField.stringValue = ""
         updateDelimiterControlsVisibility()
     }
@@ -1213,6 +1342,9 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             if let forcePlainText = delivery.forcePlainText {
                 parts.append(forcePlainTextTitle(for: forcePlainText))
             }
+        }
+        if let cloudAllowed = entry.rule.cloudEgressAllowed {
+            parts.append(cloudEgressSummaryTitle(for: cloudAllowed))
         }
         if let settleSeconds = timingStore.persistedPostPasteSettleProfile(forBundleID: entry.bundleID) {
             let settleMs = Int((settleSeconds * 1_000).rounded())
@@ -1263,6 +1395,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         appResetShortcutButton.isEnabled = delivery.pasteShortcut != nil
         selectAppPostPasteActionMode(delivery.postPasteActions)
         selectAppForcePlainText(delivery.forcePlainText)
+        selectAppCloudEgress(entry.rule.cloudEgressAllowed)
         if let settleSeconds = timingStore.persistedPostPasteSettleProfile(forBundleID: entry.bundleID) {
             appSettleDelayField.stringValue = "\(Int((settleSeconds * 1_000).rounded()))"
         } else {

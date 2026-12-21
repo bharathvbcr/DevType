@@ -725,3 +725,17 @@
 "prefs.voice.localTTS.endpointInvalid.message" = "Local Neural TTS only accepts http:// or https:// loopback URLs (127.0.0.1, localhost, or [::1]) without embedded credentials.";
 "prefs.voice.localTTS.privacyNote" = "Plaintext snippet text is sent over 127.0.0.1 to whatever local process listens on this port. Secrets and password fields are always refused.";
 
+/* Cloud Egress Policy & Privacy Copy */
+"prefs.ai.pill.cloud" = "Cloud AI (Guarded)";
+"prefs.ai.privacy.cloud.allExceptBlocked" = "Selected text may be sent to your configured cloud provider except in blocked sensitive apps. Touch ID secrets and private keys are always blocked, and detected PII/credentials require consent.";
+"prefs.ai.privacy.cloud.onlyListed" = "Cloud AI is restricted to explicitly allowed apps in App Rules. All other apps stay on-device; Touch ID secrets and private keys are always blocked.";
+"prefs.general.appRules.cloudEgressMode" = "Cloud AI Egress";
+"prefs.general.appRules.cloudEgressMode.allExceptBlocked" = "All apps except sensitive/blocked";
+"prefs.general.appRules.cloudEgressMode.onlyListed" = "Only explicitly allowed apps";
+"prefs.general.appRules.cloudEgressMode.hint.allExceptBlocked" = "Password managers, terminals, and apps marked Local Only never send text to cloud AI providers.";
+"prefs.general.appRules.cloudEgressMode.hint.onlyListed" = "Only apps explicitly marked Allow Cloud below may use cloud AI providers; all other apps stay strictly on-device.";
+"prefs.general.appRules.cloudEgress" = "Cloud AI";
+"prefs.general.appRules.cloudEgress.inherit" = "Use global policy";
+"prefs.general.appRules.cloudEgress.allow" = "Allow Cloud";
+"prefs.general.appRules.cloudEgress.block" = "Local Only";
+

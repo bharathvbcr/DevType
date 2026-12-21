@@ -121,10 +121,46 @@ final class AppStringKeyCoverageTests: XCTestCase {
             .assetsUnavailable, .decodingFailure, .refusal, .concurrentRequests,
             .unsupportedGuide, .languageDrift, .unexpectedRewrite, .promptEcho, .discarded,
             .deferredBySystem, .localServerUnreachable, .localEndpointInvalid,
-            .localResponseTooLarge, .unknown("x")
+            .localResponseTooLarge, .egressBlocked(.recentTouchIDSecret),
+            .egressConsentRequired([]), .unknown("x")
         ]
         for error in errors {
             assertResolves(error.localizationKey, origin: "AITransformError.\(error)")
+        }
+    }
+
+    func testCloudEgressAndRouteKeysResolve() {
+        for key in [
+            "ai.error.egressBlocked",
+            "ai.error.egressConsentRequired",
+            "ai.route.local",
+            "ai.route.cloud",
+            "ai.route.switchToLocal",
+            "ai.route.switchedToLocal",
+            "ai.egress.consent.title",
+            "ai.egress.consent.detail",
+            "ai.egress.consent.runLocal",
+            "ai.egress.consent.maskAndSend",
+            "prefs.ai.pill.cloud",
+            "prefs.ai.privacy.cloud.allExceptBlocked",
+            "prefs.ai.privacy.cloud.onlyListed",
+            "prefs.general.appRules.cloudEgressMode",
+            "prefs.general.appRules.cloudEgressMode.allExceptBlocked",
+            "prefs.general.appRules.cloudEgressMode.onlyListed",
+            "prefs.general.appRules.cloudEgressMode.hint.allExceptBlocked",
+            "prefs.general.appRules.cloudEgressMode.hint.onlyListed",
+            "prefs.general.appRules.cloudEgress",
+            "prefs.general.appRules.cloudEgress.inherit",
+            "prefs.general.appRules.cloudEgress.allow",
+            "prefs.general.appRules.cloudEgress.block"
+        ] {
+            assertResolves(key, origin: "CloudEgressGuard / UI")
+        }
+        for reason in CloudEgressBlockReason.allCases {
+            assertResolves(reason.localizationKey, origin: "CloudEgressBlockReason.\(reason.rawValue)")
+        }
+        for category in CloudEgressFindingCategory.allCases {
+            assertResolves(category.localizationKey, origin: "CloudEgressFindingCategory.\(category.rawValue)")
         }
     }
 

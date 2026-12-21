@@ -721,3 +721,17 @@
 "prefs.voice.localTTS.endpointInvalid.message" = "ローカルニューラル TTS は認証情報を含まない http:// または https:// のループバック URL（127.0.0.1、localhost、[::1]）のみ許可します。";
 "prefs.voice.localTTS.privacyNote" = "スニペットの平文テキストは 127.0.0.1 経由でこのポートで待機中のローカルプロセスに送信されます。シークレットとパスワード欄は常に拒否されます。";
 
+/* Cloud Egress Policy & Privacy Copy */
+"prefs.ai.pill.cloud" = "クラウド AI（保護あり）";
+"prefs.ai.privacy.cloud.allExceptBlocked" = "ブロックされた機密アプリを除き、選択したテキストが設定済みのクラウドプロバイダに送信される場合があります。Touch ID シークレットと秘密鍵は常にブロックされ、検出された個人情報や認証情報は送信前に確認が必要です。";
+"prefs.ai.privacy.cloud.onlyListed" = "クラウド AI はアプリルールで明示的に許可されたアプリのみに制限されます。その他のアプリはオンデバイスで実行され、Touch ID シークレットと秘密鍵は常にブロックされます。";
+"prefs.general.appRules.cloudEgressMode" = "クラウド AI 送信ポリシー";
+"prefs.general.appRules.cloudEgressMode.allExceptBlocked" = "機密・ブロック済みアプリを除くすべて";
+"prefs.general.appRules.cloudEgressMode.onlyListed" = "明示的に許可したアプリのみ";
+"prefs.general.appRules.cloudEgressMode.hint.allExceptBlocked" = "パスワードマネージャー、ターミナル、およびローカル専用に設定されたアプリはクラウド AI にテキストを送信しません。";
+"prefs.general.appRules.cloudEgressMode.hint.onlyListed" = "下で「クラウドを許可」に設定されたアプリのみがクラウド AI を使用でき、その他のアプリはオンデバイスのみで動作します。";
+"prefs.general.appRules.cloudEgress" = "クラウド AI";
+"prefs.general.appRules.cloudEgress.inherit" = "グローバル設定を継承";
+"prefs.general.appRules.cloudEgress.allow" = "クラウドを許可";
+"prefs.general.appRules.cloudEgress.block" = "ローカルのみ";
+

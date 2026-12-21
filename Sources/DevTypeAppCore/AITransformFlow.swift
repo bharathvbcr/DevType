@@ -89,6 +89,7 @@ enum AITransformFlow {
                 AIActionPanel.present(
                     input: selection.text,
                     source: selection.source,
+                    sourceBundleID: selection.bundleID,
                     loc: loc,
                     modelUnavailable: modelUnavailable
                 ) { picked, sourceApp in
@@ -99,6 +100,7 @@ enum AITransformFlow {
                         input: selection.text,
                         picked: picked,
                         sourceApp: sourceApp,
+                        sourceBundleID: sourceApp?.bundleIdentifier ?? selection.bundleID,
                         forcePreview: picked.requiresPreview,
                         replacing: selection.replacement,
                         modelAvailable: modelUnavailable == nil,
@@ -213,6 +215,7 @@ enum AITransformFlow {
                     input: selection.text,
                     picked: picked,
                     sourceApp: frontmostApp,
+                    sourceBundleID: frontmostApp?.bundleIdentifier ?? selection.bundleID,
                     forcePreview: picked.requiresPreview,
                     replacing: selection.replacement,
                     modelAvailable: modelAvailable ?? (availability == .available),
@@ -257,6 +260,7 @@ enum AITransformFlow {
         input: String,
         picked: AIActionSelection,
         sourceApp: NSRunningApplication?,
+        sourceBundleID: String? = nil,
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
@@ -273,6 +277,7 @@ enum AITransformFlow {
         onInject: @escaping Inject
     ) {
         let shouldForcePreview = forcePreview || picked.requiresPreview
+        let effectiveBundleID = sourceBundleID ?? sourceApp?.bundleIdentifier
         let deliver: Inject = { text, app, replacement in
             if let snippetID = picked.snippetID {
                 onSnippetUsed?(snippetID)
@@ -288,6 +293,7 @@ enum AITransformFlow {
                 input: input,
                 kind: picked.kind,
                 sourceApp: sourceApp,
+                sourceBundleID: effectiveBundleID,
                 customInstructions: instructions,
                 forcePreview: shouldForcePreview,
                 restoreOnCancel: restoreOnCancel,
@@ -527,6 +533,7 @@ enum AITransformFlow {
                     input: resolved.text,
                     picked: picked,
                     sourceApp: targetApp,
+                    sourceBundleID: targetApp?.bundleIdentifier ?? resolved.bundleID,
                     forcePreview: picked.requiresPreview,
                     replacing: resolved.replacement,
                     modelAvailable: availability == .available,
@@ -783,6 +790,7 @@ enum AITransformFlow {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceBundleID: String? = nil,
         customInstructions: String?,
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
@@ -795,6 +803,7 @@ enum AITransformFlow {
         onCancel: (() -> Void)? = nil,
         onInject: @escaping Inject
     ) {
+        let effectiveBundleID = sourceBundleID ?? sourceApp?.bundleIdentifier
         let mode: AIOutputMode = forcePreview
             ? .preview
             : AIPreferences.outputMode(for: kind)
@@ -805,6 +814,7 @@ enum AITransformFlow {
                 input: input,
                 kind: kind,
                 sourceApp: sourceApp,
+                sourceBundleID: effectiveBundleID,
                 customInstructions: customInstructions,
                 restoreOnCancel: restoreOnCancel,
                 modelAvailable: modelAvailable,
@@ -822,8 +832,29 @@ enum AITransformFlow {
                 input: input,
                 kind: kind,
                 sourceApp: sourceApp,
+                sourceBundleID: effectiveBundleID,
                 customInstructions: customInstructions,
                 loc: loc,
+                onEgressConsentRequired: { findings in
+                    AIPreviewPanel.present(
+                        input: input,
+                        kind: kind,
+                        sourceApp: sourceApp,
+                        sourceBundleID: effectiveBundleID,
+                        customInstructions: customInstructions,
+                        restoreOnCancel: restoreOnCancel,
+                        modelAvailable: modelAvailable,
+                        initialConsentFindings: findings,
+                        loc: loc,
+                        aboveWindow: aboveWindow,
+                        deliveryContext: deliveryContext ?? .externalApp(sourceApp),
+                        onReplace: { text, app in
+                            checklistStore.markAITransformCompleted()
+                            onInject(text, app, replacing)
+                        },
+                        onCancel: onCancel
+                    )
+                },
                 onInject: { text, app in
                     checklistStore.markAITransformCompleted()
                     onInject(text, app, replacing)
@@ -836,8 +867,10 @@ enum AITransformFlow {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceBundleID: String?,
         customInstructions: String?,
         loc: LocalizationManager,
+        onEgressConsentRequired: @escaping ([CloudEgressFinding]) -> Void,
         onInject: @escaping (String, NSRunningApplication?) -> Void
     ) {
         // Held for the lifetime of the transform. The completion below is guaranteed to run
@@ -882,11 +915,15 @@ enum AITransformFlow {
             suspension: suspension,
             loc: loc,
             operationCenter: .shared,
+            onEgressConsentRequired: onEgressConsentRequired,
             startTransform: { completion in
                 AITransformRouter.shared.transform(
                     kind: kind,
                     input: input,
                     customInstructions: customInstructions,
+                    sourceBundleID: sourceBundleID,
+                    egressConsentConfirmed: false,
+                    forceLocal: false,
                     completionQueue: .main,
                     completion: completion
                 )
@@ -904,6 +941,7 @@ enum AITransformFlow {
         suspension: EventTapEngine.MatchingSuspension,
         loc: LocalizationManager = .shared,
         operationCenter: AsyncOperationCenter = .shared,
+        onEgressConsentRequired: (([CloudEgressFinding]) -> Void)? = nil,
         startTransform: (@escaping @Sendable (Result<String, AITransformError>) -> Void) -> AITransformDiscardHandle,
         onInject: @escaping (String, NSRunningApplication?) -> Void
     ) {
@@ -963,6 +1001,8 @@ enum AITransformFlow {
             case .failure(let error):
                 if case .discarded = error {
                     terminalOutcome = .cancelled
+                } else if case .egressConsentRequired = error, onEgressConsentRequired != nil {
+                    terminalOutcome = .cancelled
                 } else {
                     terminalOutcome = .failed
                 }
@@ -989,6 +1029,10 @@ enum AITransformFlow {
                 onInject(text, sourceApp)
             case .failure(let error):
                 if case .discarded = error { return }
+                if case .egressConsentRequired(let findings) = error, let onEgressConsentRequired {
+                    onEgressConsentRequired(findings)
+                    return
+                }
                 softAlert(
                     title: loc.s("ai.alert.failed.title"),
                     message: localizedError(error, loc: loc),
@@ -1007,6 +1051,8 @@ enum AITransformFlow {
         switch error {
         case .inputTooLarge(let estimated, let context):
             return loc.s(error.localizationKey, estimated, context)
+        case .egressBlocked(let reason):
+            return loc.s(reason.localizationKey)
         case .unknown(let message):
             let detail = message.isEmpty ? "—" : message
             return loc.s(error.localizationKey, detail)

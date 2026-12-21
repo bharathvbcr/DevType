@@ -187,6 +187,7 @@ enum SecretMenuFlow {
             }
             return .failure(.secretUnavailable)
         }
+        RecentSecretFingerprintLedger.shared.recordSecret(value)
         return .success(.secret(value))
     }
 

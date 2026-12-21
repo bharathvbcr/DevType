@@ -135,6 +135,7 @@ enum AIActionPanel {
     static func present(
         input: String,
         source: SelectionReader.Source,
+        sourceBundleID: String? = nil,
         loc: LocalizationManager = .shared,
         modelUnavailable: AIModelAvailability.Reason? = nil,
         savedCommands: [SnippetModel]? = nil,
@@ -161,6 +162,7 @@ enum AIActionPanel {
         open(
             input: input,
             source: source,
+            sourceBundleID: sourceBundleID,
             loc: loc,
             modelUnavailable: modelUnavailable,
             savedCommands: resolvedSavedCommands,
@@ -192,6 +194,7 @@ enum AIActionPanel {
     private static func open(
         input: String,
         source: SelectionReader.Source,
+        sourceBundleID: String?,
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
         savedCommands: [SnippetModel],
@@ -222,6 +225,7 @@ enum AIActionPanel {
         let controller = AIActionController(
             input: input,
             source: source,
+            sourceBundleID: sourceBundleID,
             loc: loc,
             modelUnavailable: modelUnavailable,
             savedCommands: savedCommands,
@@ -304,6 +308,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     private let inputPreview: String
     private let rawInput: String
     private let source: SelectionReader.Source
+    private let sourceBundleID: String?
     private let loc: LocalizationManager
     private let onPick: (AIActionSelection) -> Void
     private let onCancel: () -> Void
@@ -331,6 +336,8 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     private let searchField = DevTypeTheme.makeSearchField()
     private let customField = ThemedTextField(style: .footnote, minimumHeight: 24)
     private var saveCommandButton: NSButton?
+    private var routeBadgePill: PillBadgeView?
+    private var switchToLocalButton: NSButton?
     private let tableView = NSTableView()
     private var scrollView = NSScrollView()
     private let emptyState = NSView()
@@ -339,6 +346,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     init(
         input: String,
         source: SelectionReader.Source,
+        sourceBundleID: String?,
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
         savedCommands: [SnippetModel],
@@ -360,6 +368,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             ? String(preview.prefix(117)) + "…"
             : preview
         self.source = source
+        self.sourceBundleID = sourceBundleID
         self.loc = loc
         self.onSaveCustomPrompt = onSaveCustomPrompt
         self.onPick = onPick
@@ -446,10 +455,41 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         headerText.spacing = 1
         headerText.translatesAutoresizingMaskIntoConstraints = false
 
+        let locality = AITransformRouter.shared.activeDataLocality(forBundleID: sourceBundleID)
+        let routePill = PillBadgeView(
+            text: loc.s(locality == .cloud ? "ai.route.cloud" : "ai.route.local"),
+            tint: locality == .cloud ? DevTypeTheme.statusOrange : DevTypeTheme.statusGreen,
+            showsDot: true
+        )
+        routePill.translatesAutoresizingMaskIntoConstraints = false
+        routePill.setAccessibilityLabel(loc.s(locality == .cloud ? "ai.route.cloud" : "ai.route.local"))
+        routeBadgePill = routePill
+
+        let switchLocalBtn = DevTypeTheme.makeButton(
+            title: loc.s("ai.route.switchToLocal"),
+            target: self,
+            action: #selector(switchToLocalTapped),
+            style: .micro,
+            weight: .semibold
+        )
+        switchLocalBtn.bezelStyle = .rounded
+        switchLocalBtn.controlSize = .mini
+        switchLocalBtn.keyEquivalent = ""
+        switchLocalBtn.isHidden = locality != .cloud
+        switchLocalBtn.translatesAutoresizingMaskIntoConstraints = false
+        switchToLocalButton = switchLocalBtn
+
         let escCap = KeyCapView("esc")
+        let headerControls = NSStackView(views: [routePill, switchLocalBtn, escCap])
+        headerControls.orientation = .horizontal
+        headerControls.alignment = .centerY
+        headerControls.spacing = 6
+        headerControls.detachesHiddenViews = true
+        headerControls.translatesAutoresizingMaskIntoConstraints = false
+
         root.addSubview(badge)
         root.addSubview(headerText)
-        root.addSubview(escCap)
+        root.addSubview(headerControls)
 
         // Preview box
         let previewBox = ThemedSurfaceView(
@@ -618,9 +658,9 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             headerText.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
             headerText.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
-            headerText.trailingAnchor.constraint(lessThanOrEqualTo: escCap.leadingAnchor, constant: -10),
-            escCap.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            escCap.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+            headerText.trailingAnchor.constraint(lessThanOrEqualTo: headerControls.leadingAnchor, constant: -10),
+            headerControls.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            headerControls.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
 
             previewBox.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 10),
             previewBox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
@@ -740,6 +780,21 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     override func viewWillDisappear() {
         super.viewWillDisappear()
         accessibilityCoordinator.resetAnnouncements(clearHistory: true)
+    }
+
+    @objc private func switchToLocalTapped() {
+        if AIPreferences.providerMode.dataLocality == .cloud {
+            AIPreferences.providerMode = .automatic
+            AITransformRouter.shared.invalidateLocalAvailabilityCache(warmUp: true)
+            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        }
+        if let bundleID = sourceBundleID {
+            AppRuleStore.shared.setCloudEgressAllowed(false, for: bundleID)
+        }
+        routeBadgePill?.update(text: loc.s("ai.route.local"), tint: DevTypeTheme.statusGreen)
+        routeBadgePill?.setAccessibilityLabel(loc.s("ai.route.local"))
+        switchToLocalButton?.isHidden = true
+        accessibilityCoordinator.announceImmediate(loc.s("ai.route.switchedToLocal"), deduplicate: false)
     }
 
     func focusSearch() {

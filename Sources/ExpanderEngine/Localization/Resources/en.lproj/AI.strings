@@ -177,3 +177,24 @@
 "ai.panel.customPromptLabel" = "Custom AI instruction";
 "ai.undo.restored" = "Restored original text";
 "ai.undo.empty" = "Nothing to undo";
+
+/* Cloud Egress Guard & Route Indicator */
+"ai.error.egressBlocked" = "Blocked from leaving this Mac by DevType's cloud egress guard.";
+"ai.error.egressBlocked.touchIDSecret" = "Blocked: this selection contains a secret recently unlocked with Touch ID. Cloud transmission is never allowed for Touch ID secrets.";
+"ai.error.egressBlocked.privateKey" = "Blocked: this selection contains a private key block. Cloud transmission is never allowed for private keys.";
+"ai.error.egressBlocked.blockedApp" = "Blocked: cloud AI is disabled for this app or site by your App Rules policy.";
+"ai.error.egressConsentRequired" = "Sensitive text detected. Review before sending to a cloud provider.";
+"ai.route.local" = "Local";
+"ai.route.cloud" = "Cloud";
+"ai.route.switchToLocal" = "Switch to Local";
+"ai.route.switchedToLocal" = "Switched to on-device Local AI";
+"ai.egress.consent.title" = "Review before sending to Cloud AI";
+"ai.egress.consent.detail" = "Detected %d sensitive item(s): %@. Run on-device or mask before sending.";
+"ai.egress.consent.runLocal" = "Run On-Device";
+"ai.egress.consent.maskAndSend" = "Mask & Send";
+"ai.egress.category.email" = "Email";
+"ai.egress.category.phoneNumber" = "Phone Number";
+"ai.egress.category.creditCard" = "Payment Card";
+"ai.egress.category.ssn" = "SSN";
+"ai.egress.category.apiKeyOrToken" = "API Key / Token";
+"ai.egress.category.credentialAssignment" = "Credential";

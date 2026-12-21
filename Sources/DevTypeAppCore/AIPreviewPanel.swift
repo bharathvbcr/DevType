@@ -25,6 +25,7 @@ enum AIPreviewPresentationState: Equatable {
     case ready
     case partialFailure(String)
     case emptyFailure(String)
+    case egressConsent([CloudEgressFinding])
 }
 
 /// Streaming preview for an AI transform result.
@@ -73,9 +74,11 @@ enum AIPreviewPanel {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceBundleID: String? = nil,
         customInstructions: String? = nil,
         restoreOnCancel: String? = nil,
         modelAvailable: Bool? = nil,
+        initialConsentFindings: [CloudEgressFinding]? = nil,
         loc: LocalizationManager = .shared,
         aboveWindow: NSWindow? = nil,
         deliveryContext: AIDeliveryContext? = nil,
@@ -94,9 +97,11 @@ enum AIPreviewPanel {
             input: input,
             kind: kind,
             deliveryContext: deliveryContext ?? .externalApp(sourceApp),
+            sourceBundleID: sourceBundleID ?? sourceApp?.bundleIdentifier,
             customInstructions: customInstructions,
             restoreOnCancel: restoreOnCancel,
             modelAvailable: modelAvailable,
+            initialConsentFindings: initialConsentFindings,
             loc: loc,
             aboveWindow: aboveWindow,
             clipboardWriter: clipboardWriter,
@@ -144,9 +149,11 @@ enum AIPreviewPanel {
         input: String,
         kind: AITransformKind,
         deliveryContext: AIDeliveryContext,
+        sourceBundleID: String?,
         customInstructions: String?,
         restoreOnCancel: String?,
         modelAvailable: Bool?,
+        initialConsentFindings: [CloudEgressFinding]?,
         loc: LocalizationManager,
         aboveWindow: NSWindow?,
         clipboardWriter: @escaping (String) -> Bool,
@@ -182,9 +189,11 @@ enum AIPreviewPanel {
             input: input,
             kind: kind,
             sourceApp: sourceApp,
+            sourceBundleID: sourceBundleID,
             customInstructions: customInstructions,
             superseding: inherited,
             modelAvailable: modelAvailable,
+            initialConsentFindings: initialConsentFindings,
             loc: loc,
             isCurrent: { token == Self.generationToken && Self.panel != nil },
             clipboardWriter: clipboardWriter,
@@ -815,6 +824,8 @@ typealias AIPreviewGenerationRunner = (
 
 private final class AIPreviewController: NSViewController {
     private let input: String
+    /// Payload forwarded to the active transform backend; equals `input` unless masked via consent.
+    private var activeInput: String
     /// `input` never changes, so its measures are taken once rather than per streamed partial.
     private lazy var inputWordCount = AIPreviewDelta.words(in: input)
     private lazy var inputCharCount = input.count
@@ -829,6 +840,10 @@ private final class AIPreviewController: NSViewController {
     private var refusalGeneration: UInt64?
     private var kind: AITransformKind
     private let sourceApp: NSRunningApplication?
+    private let sourceBundleID: String?
+    private var pendingConsentFindings: [CloudEgressFinding]?
+    private var egressConsentConfirmed = false
+    private var forceLocal = false
     /// The user's own instruction, fixed for the life of the panel.
     private let authoredInstructions: String?
     private var modelAvailable: Bool
@@ -881,7 +896,7 @@ private final class AIPreviewController: NSViewController {
         switch presentationState {
         case .ready, .partialFailure:
             return AIPreviewWordDiff.offersDiff(kind: kind, input: input, result: resultText)
-        case .loading, .streaming, .emptyFailure:
+        case .loading, .streaming, .emptyFailure, .egressConsent:
             return false
         }
     }
@@ -930,6 +945,8 @@ private final class AIPreviewController: NSViewController {
         switch presentationState {
         case .emptyFailure:
             return retryButton
+        case .egressConsent:
+            return consentRunLocalButton
         case .loading, .streaming, .ready, .partialFailure:
             guard showingDiff else { return textView }
             return diffMode == .split ? splitDiffView.tableView : diffListView.tableView
@@ -940,6 +957,35 @@ private final class AIPreviewController: NSViewController {
     private let failureView = AIPreviewFailureView()
     private let wordsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     private let charsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.textTertiary)
+    private let routeBadgePill = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, showsDot: true)
+    private var switchToLocalButton: NSButton!
+
+    private let consentBanner = ThemedSurfaceView(
+        background: { DevTypeTheme.statusOrange.withAlphaComponent(0.12) },
+        border: { DevTypeTheme.statusOrange.withAlphaComponent(0.4) },
+        borderWidth: 1,
+        cornerRadius: 8
+    )
+    private let consentTitleLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .footnote,
+        weight: .semibold,
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
+    private let consentDetailLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .caption2,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    private var consentRunLocalButton: CapsuleButton!
+    private var consentMaskAndSendButton: CapsuleButton!
+    private var consentActionsStack: NSStackView!
+    private var secondaryActionsStack: NSStackView!
+    private var primaryActionsStack: NSStackView!
+    private var scrollTopToBadgeConstraint: NSLayoutConstraint?
+    private var scrollTopToConsentBannerConstraint: NSLayoutConstraint?
 
     private var cancelButton: CapsuleButton!
     private var replaceButton: CapsuleButton!
@@ -960,9 +1006,11 @@ private final class AIPreviewController: NSViewController {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceBundleID: String?,
         customInstructions: String?,
         superseding: AITransformDiscardHandle?,
         modelAvailable: Bool? = nil,
+        initialConsentFindings: [CloudEgressFinding]? = nil,
         loc: LocalizationManager,
         isCurrent: @escaping () -> Bool,
         clipboardWriter: @escaping (String) -> Bool,
@@ -974,8 +1022,11 @@ private final class AIPreviewController: NSViewController {
         speechController: VoiceSpeechController = .shared
     ) {
         self.input = input
+        self.activeInput = input
         self.kind = kind
         self.sourceApp = sourceApp
+        self.sourceBundleID = sourceBundleID ?? sourceApp?.bundleIdentifier
+        self.pendingConsentFindings = initialConsentFindings
         self.authoredInstructions = customInstructions
         let resolvedModelAvailable = modelAvailable
             ?? (generationRunner != nil || AITextTransformSupport.availability == .available)
@@ -1050,11 +1101,26 @@ private final class AIPreviewController: NSViewController {
         wordsDeltaPill.isHidden = true
         charsDeltaPill.translatesAutoresizingMaskIntoConstraints = false
         charsDeltaPill.isHidden = true
+        routeBadgePill.translatesAutoresizingMaskIntoConstraints = false
 
-        let titleRow = NSStackView(views: [titleLabel, wordsDeltaPill, charsDeltaPill])
+        switchToLocalButton = DevTypeTheme.makeButton(
+            title: loc.s("ai.route.switchToLocal"),
+            target: self,
+            action: #selector(switchToLocalTapped),
+            style: .micro,
+            weight: .semibold
+        )
+        switchToLocalButton.bezelStyle = .rounded
+        switchToLocalButton.controlSize = .mini
+        switchToLocalButton.keyEquivalent = ""
+        switchToLocalButton.translatesAutoresizingMaskIntoConstraints = false
+        updateRouteIndicator()
+
+        let titleRow = NSStackView(views: [titleLabel, routeBadgePill, switchToLocalButton, wordsDeltaPill, charsDeltaPill])
         titleRow.orientation = .horizontal
         titleRow.alignment = .centerY
         titleRow.spacing = 6
+        titleRow.detachesHiddenViews = true
         titleRow.translatesAutoresizingMaskIntoConstraints = false
 
         let subtitleLabel = DevTypeTheme.makeLabel(
@@ -1193,6 +1259,39 @@ private final class AIPreviewController: NSViewController {
         ])
         root.addSubview(diffToolbar)
 
+        consentBanner.translatesAutoresizingMaskIntoConstraints = false
+        consentBanner.isHidden = true
+        let consentIcon = NSImageView()
+        consentIcon.translatesAutoresizingMaskIntoConstraints = false
+        consentIcon.image = DevTypeTheme.symbol(
+            "exclamationmark.shield.fill",
+            size: 16,
+            weight: .semibold,
+            color: DevTypeTheme.statusOrange
+        )
+        consentIcon.dtSetAccessibilityElement(false)
+        consentTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        consentTitleLabel.stringValue = loc.s("ai.egress.consent.title")
+        consentDetailLabel.translatesAutoresizingMaskIntoConstraints = false
+        let consentTextStack = NSStackView(views: [consentTitleLabel, consentDetailLabel])
+        consentTextStack.orientation = .vertical
+        consentTextStack.alignment = .leading
+        consentTextStack.spacing = 2
+        consentTextStack.translatesAutoresizingMaskIntoConstraints = false
+        let consentRow = NSStackView(views: [consentIcon, consentTextStack])
+        consentRow.orientation = .horizontal
+        consentRow.alignment = .top
+        consentRow.spacing = 8
+        consentRow.translatesAutoresizingMaskIntoConstraints = false
+        consentBanner.addSubview(consentRow)
+        NSLayoutConstraint.activate([
+            consentRow.topAnchor.constraint(equalTo: consentBanner.topAnchor, constant: 8),
+            consentRow.bottomAnchor.constraint(equalTo: consentBanner.bottomAnchor, constant: -8),
+            consentRow.leadingAnchor.constraint(equalTo: consentBanner.leadingAnchor, constant: 10),
+            consentRow.trailingAnchor.constraint(equalTo: consentBanner.trailingAnchor, constant: -10)
+        ])
+        root.addSubview(consentBanner)
+
         scrollView = NSScrollView()
         configureScrollView(scrollView, documentView: textView)
         scrollView.isHidden = true
@@ -1310,12 +1409,36 @@ private final class AIPreviewController: NSViewController {
         secondaryActions.alignment = .centerY
         secondaryActions.spacing = 8
         secondaryActions.translatesAutoresizingMaskIntoConstraints = false
+        secondaryActionsStack = secondaryActions
 
         let primaryActions = NSStackView(views: [replaceAndCopyButton, replaceButton])
         primaryActions.orientation = .horizontal
         primaryActions.alignment = .centerY
         primaryActions.spacing = 8
         primaryActions.translatesAutoresizingMaskIntoConstraints = false
+        primaryActionsStack = primaryActions
+
+        consentRunLocalButton = CapsuleButton(
+            title: loc.s("ai.egress.consent.runLocal"),
+            symbol: "desktopcomputer",
+            style: .primary,
+            target: self,
+            action: #selector(consentRunOnDeviceTapped)
+        )
+        consentMaskAndSendButton = CapsuleButton(
+            title: loc.s("ai.egress.consent.maskAndSend"),
+            symbol: "eye.slash",
+            style: .secondary,
+            target: self,
+            action: #selector(consentMaskAndSendTapped)
+        )
+        let consentActions = NSStackView(views: [consentMaskAndSendButton, consentRunLocalButton])
+        consentActions.orientation = .horizontal
+        consentActions.alignment = .centerY
+        consentActions.spacing = 8
+        consentActions.translatesAutoresizingMaskIntoConstraints = false
+        consentActions.isHidden = true
+        consentActionsStack = consentActions
 
         streamingSpinner.style = .spinning
         streamingSpinner.controlSize = .small
@@ -1342,6 +1465,7 @@ private final class AIPreviewController: NSViewController {
         root.addSubview(streamingStack)
         root.addSubview(secondaryActions)
         root.addSubview(primaryActions)
+        root.addSubview(consentActions)
 
         speechControlBar.isHidden = true
         speechSession.attachTextView(textView)
@@ -1358,6 +1482,11 @@ private final class AIPreviewController: NSViewController {
         let diffBottomToBar = diffListView.bottomAnchor.constraint(equalTo: speechControlBar.topAnchor, constant: -8)
         let splitBottomToBar = splitDiffView.bottomAnchor.constraint(equalTo: speechControlBar.topAnchor, constant: -8)
         resultBottomToSpeechBarConstraints = [scrollBottomToBar, diffBottomToBar, splitBottomToBar]
+
+        let scrollTopToBadge = scrollView.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14)
+        let scrollTopToBanner = scrollView.topAnchor.constraint(equalTo: consentBanner.bottomAnchor, constant: 8)
+        scrollTopToBadgeConstraint = scrollTopToBadge
+        scrollTopToConsentBannerConstraint = scrollTopToBanner
 
         NSLayoutConstraint.activate([
             badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
@@ -1377,7 +1506,11 @@ private final class AIPreviewController: NSViewController {
             diffToolbar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             diffToolbar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
 
-            scrollView.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14),
+            consentBanner.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 10),
+            consentBanner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
+            consentBanner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+
+            scrollTopToBadge,
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
             scrollBottomToError,
@@ -1417,6 +1550,10 @@ private final class AIPreviewController: NSViewController {
             primaryActions.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
             cancel.centerYAnchor.constraint(equalTo: primaryActions.centerYAnchor),
 
+            consentActions.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
+            consentActions.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+            consentActions.leadingAnchor.constraint(greaterThanOrEqualTo: cancel.trailingAnchor, constant: 12),
+
             secondaryActions.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
             secondaryActions.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 18),
             secondaryActions.bottomAnchor.constraint(equalTo: primaryActions.topAnchor, constant: -8),
@@ -1445,7 +1582,7 @@ private final class AIPreviewController: NSViewController {
             [textView, diffListView.tableView, splitDiffView.tableView],
             speechControlBar.keyLoopControls,
             [diffButton, retryButton, copyButton],
-            [cancelButton, replaceAndCopyButton, replaceButton]
+            [cancelButton, consentMaskAndSendButton, consentRunLocalButton, replaceAndCopyButton, replaceButton]
         ]
     }
 
@@ -1485,7 +1622,7 @@ private final class AIPreviewController: NSViewController {
         switch presentationState {
         case .ready, .partialFailure:
             allowsPlayback = !resultText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .loading, .streaming, .emptyFailure:
+        case .loading, .streaming, .emptyFailure, .egressConsent:
             allowsPlayback = false
         }
         speechSession.setContentEligibility(isVisible: allowsPlayback, isPlayable: allowsPlayback)
@@ -1504,6 +1641,12 @@ private final class AIPreviewController: NSViewController {
 
     func startGeneration() {
         refreshModelAvailabilityIfNeeded()
+        if let initialFindings = pendingConsentFindings, !initialFindings.isEmpty {
+            pendingConsentFindings = nil
+            applyPresentationState(.egressConsent(initialFindings))
+            postAnnouncement(loc.s("ai.egress.consent.title"), priority: .high)
+            return
+        }
         beginTransform()
     }
 
@@ -1582,7 +1725,7 @@ private final class AIPreviewController: NSViewController {
         applyPresentationState(.loading)
         postAnnouncement(loc.s("ai.preview.announce.started", panelTitle))
 
-        if let local = AILocalTransform.run(kind: kind, input: input) {
+        if let local = AILocalTransform.run(kind: kind, input: activeInput) {
             applyCompletion(local, generation: generation)
             return
         }
@@ -1603,7 +1746,7 @@ private final class AIPreviewController: NSViewController {
         if let generationRunner {
             discardHandle = generationRunner(
                 kind,
-                input,
+                activeInput,
                 customInstructions,
                 superseded,
                 publishPartial,
@@ -1614,8 +1757,11 @@ private final class AIPreviewController: NSViewController {
         }
         discardHandle = AITransformRouter.shared.transformStreaming(
             kind: kind,
-            input: input,
+            input: activeInput,
             customInstructions: customInstructions,
+            sourceBundleID: sourceBundleID,
+            egressConsentConfirmed: egressConsentConfirmed,
+            forceLocal: forceLocal,
             after: superseded,
             onPartial: publishPartial,
             completionQueue: .main,
@@ -1697,6 +1843,14 @@ private final class AIPreviewController: NSViewController {
             applyPresentationState(.ready)
             postAnnouncement(loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)))
         case .failure(let error):
+            if case .egressConsentRequired(let findings) = error {
+                speechSession.stop()
+                resultText = ""
+                showingDiff = false
+                applyPresentationState(.egressConsent(findings))
+                postAnnouncement(loc.s("ai.egress.consent.title"), priority: .high)
+                return
+            }
             if error == .refusal {
                 speechSession.stop()
                 refusalGeneration = generation
@@ -1725,6 +1879,19 @@ private final class AIPreviewController: NSViewController {
         resetDiffScroll: Bool = false
     ) {
         presentationState = state
+
+        let isConsentState: Bool
+        if case .egressConsent = state {
+            isConsentState = true
+        } else {
+            isConsentState = false
+        }
+        consentBanner.isHidden = !isConsentState
+        consentActionsStack.isHidden = !isConsentState
+        secondaryActionsStack.isHidden = isConsentState
+        primaryActionsStack.isHidden = isConsentState
+        scrollTopToBadgeConstraint?.isActive = !isConsentState
+        scrollTopToConsentBannerConstraint?.isActive = isConsentState
 
         switch state {
         case .loading:
@@ -1846,6 +2013,32 @@ private final class AIPreviewController: NSViewController {
             diffButton.isEnabled = false
             retryButton.isEnabled = true
             diffButton.title = loc.s("ai.preview.diff")
+
+        case .egressConsent(let findings):
+            showingDiff = false
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            waitingLabel.isHidden = true
+            streamingSpinner.stopAnimation(nil)
+            streamingSpinner.isHidden = true
+            streamingStack.isHidden = true
+            scrollView.isHidden = false
+            diffToolbar.isHidden = true
+            diffListView.isHidden = true
+            splitDiffView.isHidden = true
+            errorLabel.isHidden = true
+            errorLabel.stringValue = ""
+            failureView.isHidden = true
+            failureView.clear()
+            wordsDeltaPill.isHidden = true
+            charsDeltaPill.isHidden = true
+            replaceButton.isEnabled = false
+            replaceAndCopyButton.isEnabled = false
+            copyButton.isEnabled = false
+            diffButton.isEnabled = false
+            retryButton.isEnabled = false
+            consentDetailLabel.stringValue = consentDetailSummary(for: findings)
+            renderConsentHighlightedInput(findings: findings)
         }
 
         updateSpeechBarVisibility()
@@ -1929,6 +2122,10 @@ private final class AIPreviewController: NSViewController {
     }
 
     func handleKeyboardSubmit(event: NSEvent) -> Bool {
+        if case .egressConsent = presentationState {
+            consentRunOnDeviceTapped()
+            return true
+        }
         guard replaceButton.isEnabled else { return false }
         let flags = ModalSheetKeyboardPolicy.normalizedModifiers(event.modifierFlags)
         TextInjectionPipeline.shared.noteAcceptChord(
@@ -2090,6 +2287,85 @@ private final class AIPreviewController: NSViewController {
             priority: priority,
             deduplicate: false
         )
+    }
+
+    @objc private func switchToLocalTapped() {
+        forceLocal = true
+        egressConsentConfirmed = false
+        pendingConsentFindings = nil
+        activeInput = input
+        updateRouteIndicator()
+        postAnnouncement(loc.s("ai.route.switchedToLocal"))
+        beginTransform()
+    }
+
+    @objc private func consentRunOnDeviceTapped() {
+        forceLocal = true
+        egressConsentConfirmed = false
+        pendingConsentFindings = nil
+        activeInput = input
+        updateRouteIndicator()
+        postAnnouncement(loc.s("ai.route.switchedToLocal"))
+        beginTransform()
+    }
+
+    @objc private func consentMaskAndSendTapped() {
+        guard case .egressConsent(let findings) = presentationState else { return }
+        activeInput = CloudEgressInspector.mask(input, findings: findings)
+        egressConsentConfirmed = true
+        forceLocal = false
+        pendingConsentFindings = nil
+        beginTransform()
+    }
+
+    private func updateRouteIndicator() {
+        let locality: AIDataLocality = forceLocal
+            ? .onDevice
+            : AITransformRouter.shared.activeDataLocality(forBundleID: sourceBundleID)
+        let isCloud = locality == .cloud
+        routeBadgePill.update(
+            text: loc.s(isCloud ? "ai.route.cloud" : "ai.route.local"),
+            tint: isCloud ? DevTypeTheme.statusOrange : DevTypeTheme.statusGreen
+        )
+        routeBadgePill.setAccessibilityLabel(loc.s(isCloud ? "ai.route.cloud" : "ai.route.local"))
+        switchToLocalButton?.isHidden = !isCloud
+    }
+
+    private func consentDetailSummary(for findings: [CloudEgressFinding]) -> String {
+        let categoryNames = Array(Set(findings.map(\.category)))
+            .sorted { $0.rawValue < $1.rawValue }
+            .map { loc.s($0.localizationKey) }
+            .joined(separator: ", ")
+        return loc.s("ai.egress.consent.detail", findings.count, categoryNames)
+    }
+
+    private func renderConsentHighlightedInput(findings: [CloudEgressFinding]) {
+        let attributed = NSMutableAttributedString(
+            string: input,
+            attributes: AIPreviewWordDiff.baseAttributes()
+        )
+        let nsLength = (input as NSString).length
+        let highlightBackground = DevTypeTheme.statusOrange.withAlphaComponent(0.24)
+        let highlightForeground = DevTypeTheme.statusOrange
+        let differentiate = DevTypeAccessibility.differentiateWithoutColor
+        for finding in findings {
+            let range = finding.nsRange
+            guard range.location >= 0, range.length > 0, NSMaxRange(range) <= nsLength else {
+                continue
+            }
+            var attrs: [NSAttributedString.Key: Any] = [
+                .backgroundColor: highlightBackground,
+                .foregroundColor: highlightForeground,
+                .font: DevTypeTheme.font(.body, .semibold)
+            ]
+            if differentiate {
+                attrs[.underlineStyle] = NSUnderlineStyle.thick.rawValue
+                attrs[.underlineColor] = highlightForeground
+            }
+            attributed.addAttributes(attrs, range: range)
+        }
+        textView.textStorage?.setAttributedString(attributed)
+        textView.scrollToBeginningOfDocument(nil)
     }
 
     @objc private func cancelTapped() {

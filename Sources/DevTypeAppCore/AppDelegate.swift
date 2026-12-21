@@ -547,6 +547,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         cancelBiometricLockMenuObservers?()
         cancelBiometricLockMenuObservers = nil
+        RecentSecretFingerprintLedger.shared.purgeAll()
         secretVaultAccessibilityCoordinator.reset()
         secretClipboard.clearIfStillOurs()
         // Likewise an expansion's payload still on the board: AppKit would materialise it at exit

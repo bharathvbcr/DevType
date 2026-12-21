@@ -20,6 +20,14 @@ public enum AIProviderMode: String, Sendable, Equatable, CaseIterable {
         case .localLLM: return "prefs.ai.provider.localLLM"
         }
     }
+
+    /// Data locality of this configured provider mode.
+    public var dataLocality: AIDataLocality {
+        switch self {
+        case .automatic, .appleIntelligence, .embeddedLocalLLM, .localLLM:
+            return .onDevice
+        }
+    }
 }
 
 /// Persistence for the Preferences AI tab and runtime gates (`devtype.ai.*`).
@@ -392,6 +400,10 @@ public extension AITransformError {
             return "ai.error.localEndpointInvalid"
         case .localResponseTooLarge:
             return "ai.error.localResponseTooLarge"
+        case .egressBlocked(let reason):
+            return reason.localizationKey
+        case .egressConsentRequired:
+            return "ai.error.egressConsentRequired"
         case .unknown:
             return "ai.error.unknown"
         }

@@ -247,6 +247,10 @@ public final class SecretClipboard {
             DispatchQueue.main.asyncAfter(deadline: .now() + clearAfter, execute: work)
         }
 
+        // Record an ephemeral HMAC-SHA256 fingerprint in memory so recently copied Touch ID
+        // secrets are hard-blocked from leaving the Mac over any cloud AI backend.
+        RecentSecretFingerprintLedger.shared.recordSecret(secret)
+
         // Length only. The value never reaches a log line, here or anywhere.
         DevTypeLog.inject.info(
             """

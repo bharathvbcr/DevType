@@ -9,8 +9,18 @@ public enum AppFilterMode: String, Codable, CaseIterable, Equatable, Sendable {
     case onlyListed
 }
 
+/// Global cloud AI egress policy controlling whether cloud routing runs everywhere except
+/// blocked/sensitive apps (`.allExceptBlocked`) or only in explicitly allowlisted apps
+/// (`.onlyListed`).
+public enum CloudEgressMode: String, Codable, CaseIterable, Equatable, Sendable {
+    /// Allow cloud AI except in default-blocked sensitive apps or apps explicitly marked local-only.
+    case allExceptBlocked
+    /// Allow cloud AI strictly in listed apps whose rule sets `cloudEgressAllowed == true`.
+    case onlyListed
+}
+
 /// Consolidated per-application rule combining enablement, optional trigger/delimiter override,
-/// and optional text-injection delivery override.
+/// optional text-injection delivery override, and optional cloud AI egress override.
 public struct AppRule: Codable, Equatable, Sendable {
     /// Whether expansion is enabled in this application.
     /// In `.allExcept` mode, `false` mutes/blocks the app.
@@ -21,22 +31,29 @@ public struct AppRule: Codable, Equatable, Sendable {
     public var expansionPolicy: ExpansionPolicy?
     /// Optional per-app delivery override. `nil` inherits the global `AppInjectionPolicy`.
     public var injectionPolicy: AppInjectionPolicy?
+    /// Optional per-app cloud AI egress override.
+    /// `nil` inherits `AppRuleSnapshot.cloudEgressMode` and the built-in sensitive app blocklist.
+    /// `true` explicitly allows cloud egress; `false` forces local-only AI.
+    public var cloudEgressAllowed: Bool?
 
     public init(
         enabled: Bool = true,
         expansionPolicy: ExpansionPolicy? = nil,
-        injectionPolicy: AppInjectionPolicy? = nil
+        injectionPolicy: AppInjectionPolicy? = nil,
+        cloudEgressAllowed: Bool? = nil
     ) {
         self.enabled = enabled
         self.expansionPolicy = expansionPolicy
         self.injectionPolicy = injectionPolicy?.sanitized()
+        self.cloudEgressAllowed = cloudEgressAllowed
     }
 
     func sanitized() -> AppRule {
         AppRule(
             enabled: enabled,
             expansionPolicy: expansionPolicy,
-            injectionPolicy: injectionPolicy?.sanitized()
+            injectionPolicy: injectionPolicy?.sanitized(),
+            cloudEgressAllowed: cloudEgressAllowed
         )
     }
 }
@@ -46,17 +63,20 @@ public struct AppRule: Codable, Equatable, Sendable {
 public struct AppRuleSnapshot: Codable, Equatable, Sendable {
     public var version: Int
     public var filterMode: AppFilterMode
+    public var cloudEgressMode: CloudEgressMode
     public var globalInjectionPolicy: AppInjectionPolicy
     public var rules: [String: AppRule]
 
     public init(
         version: Int = AppRuleStore.persistenceSchemaVersion,
         filterMode: AppFilterMode = .allExcept,
+        cloudEgressMode: CloudEgressMode = .allExceptBlocked,
         globalInjectionPolicy: AppInjectionPolicy = .default,
         rules: [String: AppRule] = [:]
     ) {
         self.version = version
         self.filterMode = filterMode
+        self.cloudEgressMode = cloudEgressMode
         self.globalInjectionPolicy = globalInjectionPolicy.sanitized()
         self.rules = rules
     }
@@ -64,6 +84,7 @@ public struct AppRuleSnapshot: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version
         case filterMode
+        case cloudEgressMode
         case globalInjectionPolicy
         case rules
     }
@@ -73,6 +94,8 @@ public struct AppRuleSnapshot: Codable, Equatable, Sendable {
         version = try container.decodeIfPresent(Int.self, forKey: .version)
             ?? AppRuleStore.persistenceSchemaVersion
         filterMode = try container.decodeIfPresent(AppFilterMode.self, forKey: .filterMode) ?? .allExcept
+        cloudEgressMode = try container.decodeIfPresent(CloudEgressMode.self, forKey: .cloudEgressMode)
+            ?? .allExceptBlocked
         globalInjectionPolicy = (
             try container.decodeIfPresent(AppInjectionPolicy.self, forKey: .globalInjectionPolicy)
                 ?? .default
@@ -88,6 +111,47 @@ public final class AppRuleStore {
     public static let shared = AppRuleStore()
     public static let persistenceFileName = LibraryPackage.appRulesFileName
     public static let persistenceSchemaVersion = 1
+
+    /// Built-in default cloud-egress blocklist covering password managers and terminals.
+    /// Always enforced in `.allExceptBlocked` mode unless overridden, and always local-only
+    /// in `.onlyListed` mode unless explicitly allowlisted.
+    public static let defaultCloudBlockedBundleIDs: Set<String> = [
+        // Password managers & keychains
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
+        "com.dashlane.dashlanephonefinal",
+        "com.lastpass.lastpassmacdesktop",
+        "com.apple.passwords",
+        "com.apple.keychainaccess",
+        // Terminals
+        "com.apple.terminal",
+        "com.googlecode.iterm2",
+        "com.mitchellh.ghostty",
+        "dev.warp.warp-stable",
+        "net.kovidgoyal.kitty",
+        "org.alacritty",
+        "com.github.wez.wezterm"
+    ]
+
+    /// Sensitive browser domains (banking, auth, password vaults) blocked from cloud egress by default.
+    public static let defaultCloudBlockedBrowserDomains: Set<String> = [
+        "1password.com",
+        "vault.bitwarden.com",
+        "dashlane.com",
+        "lastpass.com",
+        "chase.com",
+        "bankofamerica.com",
+        "wellsfargo.com",
+        "citi.com",
+        "capitalone.com",
+        "fidelity.com",
+        "schwab.com",
+        "vanguard.com",
+        "americanexpress.com",
+        "paypal.com"
+    ]
 
     private let explicitFileURL: URL?
     /// Where `app-rules.json` lives whenever the library is not a `.devtype` package.
@@ -333,6 +397,58 @@ public final class AppRuleStore {
         return document.filterMode
     }
 
+    public func cloudEgressMode() -> CloudEgressMode {
+        lock.lock()
+        defer { lock.unlock() }
+        return document.cloudEgressMode
+    }
+
+    /// True when cloud AI egress is permitted for `bundleID` (and optional `pageHost`) under the
+    /// active `CloudEgressMode`, per-app `cloudEgressAllowed` override, and built-in sensitive
+    /// app/domain blocklist.
+    public func isCloudEgressAllowed(
+        forBundleID bundleID: String?,
+        pageHost: String? = nil
+    ) -> Bool {
+        if let pageHost, Self.isDefaultCloudBlockedHost(pageHost) {
+            return false
+        }
+
+        let canonical = bundleID.flatMap(Self.normalizeBundleID)
+        lock.lock()
+        let mode = document.cloudEgressMode
+        let matched = canonical.flatMap { lockedRule(forCanonical: $0) }
+        lock.unlock()
+
+        let isDefaultBlocked = canonical.map { Self.isDefaultCloudBlockedBundleID($0) } ?? false
+
+        switch mode {
+        case .onlyListed:
+            if isDefaultBlocked {
+                return false
+            }
+            return matched?.cloudEgressAllowed == true
+        case .allExceptBlocked:
+            if let explicit = matched?.cloudEgressAllowed {
+                return explicit
+            }
+            return !isDefaultBlocked
+        }
+    }
+
+    public static func isDefaultCloudBlockedBundleID(_ bundleID: String) -> Bool {
+        guard let canonical = normalizeBundleID(bundleID) else { return false }
+        return defaultCloudBlockedBundleIDs.contains(canonical.lowercased())
+    }
+
+    public static func isDefaultCloudBlockedHost(_ host: String) -> Bool {
+        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return false }
+        return defaultCloudBlockedBrowserDomains.contains { domain in
+            normalized == domain || normalized.hasSuffix(".\(domain)")
+        }
+    }
+
     public func globalInjectionPolicy() -> AppInjectionPolicy {
         lock.lock()
         defer { lock.unlock() }
@@ -498,6 +614,36 @@ public final class AppRuleStore {
         }
     }
 
+    public func setCloudEgressMode(_ mode: CloudEgressMode) {
+        persistSynchronized { doc in
+            doc.cloudEgressMode = mode
+        }
+    }
+
+    public func setCloudEgressAllowed(_ allowed: Bool?, for bundleID: String) {
+        guard let canonical = Self.normalizeBundleID(bundleID),
+              !isSelfBundleIdentifier(canonical) else {
+            return
+        }
+        persistSynchronized { doc in
+            let existing = Self.popMatching(canonical, in: &doc.rules)
+            let updated = AppRule(
+                enabled: existing?.enabled ?? true,
+                expansionPolicy: existing?.expansionPolicy,
+                injectionPolicy: existing?.injectionPolicy,
+                cloudEgressAllowed: allowed
+            )
+            let isRedundantDefault = doc.filterMode == .allExcept
+                && updated.enabled
+                && updated.expansionPolicy == nil
+                && updated.injectionPolicy == nil
+                && updated.cloudEgressAllowed == nil
+            if !isRedundantDefault {
+                doc.rules[canonical] = updated
+            }
+        }
+    }
+
     public func setGlobalInjectionPolicy(_ policy: AppInjectionPolicy) {
         let clean = policy.sanitized()
         persistSynchronized { doc in
@@ -537,7 +683,8 @@ public final class AppRuleStore {
             let updated = AppRule(
                 enabled: enabled,
                 expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: existing?.injectionPolicy
+                injectionPolicy: existing?.injectionPolicy,
+                cloudEgressAllowed: existing?.cloudEgressAllowed
             )
             let isRedundantDefault: Bool
             switch doc.filterMode {
@@ -545,10 +692,12 @@ public final class AppRuleStore {
                 isRedundantDefault = updated.enabled
                     && updated.expansionPolicy == nil
                     && updated.injectionPolicy == nil
+                    && updated.cloudEgressAllowed == nil
             case .onlyListed:
                 isRedundantDefault = !updated.enabled
                     && updated.expansionPolicy == nil
                     && updated.injectionPolicy == nil
+                    && updated.cloudEgressAllowed == nil
             }
             if !isRedundantDefault {
                 doc.rules[canonical] = updated
@@ -575,7 +724,8 @@ public final class AppRuleStore {
             doc.rules[canonical] = AppRule(
                 enabled: existing?.enabled ?? true,
                 expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: clean
+                injectionPolicy: clean,
+                cloudEgressAllowed: existing?.cloudEgressAllowed
             )
         }
     }
@@ -588,6 +738,7 @@ public final class AppRuleStore {
             let isRedundantDefault = doc.filterMode == .allExcept
                 && existing.enabled
                 && existing.expansionPolicy == nil
+                && existing.cloudEgressAllowed == nil
             if !isRedundantDefault {
                 doc.rules[canonical] = existing
             }
@@ -613,7 +764,8 @@ public final class AppRuleStore {
                     rule.enabled = true
                     if doc.filterMode == .allExcept,
                        rule.expansionPolicy == nil,
-                       rule.injectionPolicy == nil {
+                       rule.injectionPolicy == nil,
+                       rule.cloudEgressAllowed == nil {
                         doc.rules.removeValue(forKey: key)
                     } else {
                         doc.rules[key] = rule
@@ -625,7 +777,8 @@ public final class AppRuleStore {
                 doc.rules[canonical] = AppRule(
                     enabled: false,
                     expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: existing?.injectionPolicy
+                    injectionPolicy: existing?.injectionPolicy,
+                    cloudEgressAllowed: existing?.cloudEgressAllowed
                 )
             }
         }
@@ -652,7 +805,8 @@ public final class AppRuleStore {
                 doc.rules[canonical] = AppRule(
                     enabled: false,
                     expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: existing?.injectionPolicy
+                    injectionPolicy: existing?.injectionPolicy,
+                    cloudEgressAllowed: existing?.cloudEgressAllowed
                 )
             }
         }
@@ -668,7 +822,8 @@ public final class AppRuleStore {
                 rule.injectionPolicy = nil
                 if doc.filterMode == .allExcept,
                    rule.enabled,
-                   rule.expansionPolicy == nil {
+                   rule.expansionPolicy == nil,
+                   rule.cloudEgressAllowed == nil {
                     doc.rules.removeValue(forKey: key)
                 } else {
                     doc.rules[key] = rule
@@ -684,7 +839,8 @@ public final class AppRuleStore {
                 doc.rules[canonical] = AppRule(
                     enabled: existing?.enabled ?? true,
                     expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: rawPolicy.sanitized()
+                    injectionPolicy: rawPolicy.sanitized(),
+                    cloudEgressAllowed: existing?.cloudEgressAllowed
                 )
             }
         }

@@ -177,3 +177,24 @@
 "ai.panel.customPromptLabel" = "カスタムAI指示";
 "ai.undo.restored" = "元のテキストを復元しました";
 "ai.undo.empty" = "元に戻す項目はありません";
+
+/* Cloud Egress Guard & Route Indicator */
+"ai.error.egressBlocked" = "DevType のクラウド送信ガードにより、この Mac からの送信がブロックされました。";
+"ai.error.egressBlocked.touchIDSecret" = "ブロックされました: この選択範囲には Touch ID で最近ロック解除されたシークレットが含まれています。Touch ID シークレットのクラウド送信は許可されません。";
+"ai.error.egressBlocked.privateKey" = "ブロックされました: この選択範囲には秘密鍵ブロックが含まれています。秘密鍵のクラウド送信は許可されません。";
+"ai.error.egressBlocked.blockedApp" = "ブロックされました: アプリルールによりこのアプリまたはサイトでのクラウド AI は無効になっています。";
+"ai.error.egressConsentRequired" = "機密情報が検出されました。クラウドに送信する前に確認してください。";
+"ai.route.local" = "ローカル";
+"ai.route.cloud" = "クラウド";
+"ai.route.switchToLocal" = "ローカルに切替";
+"ai.route.switchedToLocal" = "オンデバイスのローカル AI に切り替えました";
+"ai.egress.consent.title" = "クラウド AI に送信する前に確認";
+"ai.egress.consent.detail" = "%d 件の機密項目を検出しました: %@。オンデバイスで実行するか、マスクして送信してください。";
+"ai.egress.consent.runLocal" = "オンデバイスで実行";
+"ai.egress.consent.maskAndSend" = "マスクして送信";
+"ai.egress.category.email" = "メールアドレス";
+"ai.egress.category.phoneNumber" = "電話番号";
+"ai.egress.category.creditCard" = "決済カード";
+"ai.egress.category.ssn" = "社会保障番号";
+"ai.egress.category.apiKeyOrToken" = "API キー / トークン";
+"ai.egress.category.credentialAssignment" = "認証情報";

@@ -208,6 +208,8 @@ public final class AIDiagnosticsStore {
         "concurrentRequests",
         "decodingFailure",
         "deferredBySystem",
+        "egressBlocked",
+        "egressConsentRequired",
         "emptyOutput",
         "exceededContextWindowSize",
         "guardrailViolation",

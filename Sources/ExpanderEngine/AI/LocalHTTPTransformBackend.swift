@@ -930,6 +930,8 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         case .localServerUnreachable: return "localServerUnreachable"
         case .localEndpointInvalid: return "localEndpointInvalid"
         case .localResponseTooLarge: return "localResponseTooLarge"
+        case .egressBlocked(let reason): return "egressBlocked:\(reason.rawValue)"
+        case .egressConsentRequired: return "egressConsentRequired"
         case .unknown: return "unknown"
         }
     }
