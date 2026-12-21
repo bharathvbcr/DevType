@@ -2467,7 +2467,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         all_suites = {entry["suite"] for entry in baseline["metrics"].values()}
         full_only = all_suites - set(checker.PR_TIER_SUITES)
         self.assertEqual(set(router.EXTENDED_SUITES), full_only)
-        self.assertEqual(len(router.EXTENDED_SUITES), 8)
+        self.assertEqual(len(router.EXTENDED_SUITES), 9)
 
         # Unrelated docs / UI panel changes skip extended shards.
         unrelated = router.route_paths(
@@ -2482,7 +2482,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         self.assertTrue(voice["should_run"])
         self.assertEqual(
             voice["suites"],
-            ["VoiceDictationFinishBenchmarkTests", "VoiceStreamingBenchmarkTests"],
+            ["VoiceDictationFinishBenchmarkTests", "VoiceStreamingBenchmarkTests", "VoiceSynthesisBenchmarkTests"],
         )
 
         # AI change routes both AI Markdown stripper and LocalAI suites.
@@ -2502,7 +2502,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         ):
             shared = router.route_paths([shared_path])
             self.assertTrue(shared["should_run"], shared_path)
-            self.assertEqual(shared["suite_count"], 8, shared_path)
+            self.assertEqual(shared["suite_count"], 9, shared_path)
             self.assertEqual(shared["reason"], "shared-core-change", shared_path)
 
         # CLI --github-output contract.

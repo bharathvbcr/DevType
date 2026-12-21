@@ -315,7 +315,7 @@ jobs:
     name: Release benchmarks (macOS 26, full gate)
     runs-on: macos-26
     timeout-minutes: 30
-    # Full 18-suite release benchmark gate on main pushes, release workflow_call, manual
+    # Full 23-suite release benchmark gate on main pushes, release workflow_call, manual
     # dispatch, and pull requests carrying the run-benchmarks label. Advisory until
     # calibrate-benchmarks.yml has landed recorded hosted measurements;
     # release.yml calls this workflow, so failing here would also hold releases. The blocking

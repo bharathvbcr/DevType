@@ -26,6 +26,7 @@ EXTENDED_SUITES: tuple[str, ...] = (
     "SnippetStoreAsyncMutationTests",
     "VoiceDictationFinishBenchmarkTests",
     "VoiceStreamingBenchmarkTests",
+    "VoiceSynthesisBenchmarkTests",
 )
 
 # Shared core modules, build/CI configuration, and benchmark harness files
@@ -123,6 +124,11 @@ SUITE_PATH_PATTERNS: dict[str, tuple[str, ...]] = {
         "Sources/DevTypeAppCore/Voice*",
         "Sources/DevTypeAppCore/Dictation*",
         "Tests/DevTypeBenchmarkTests/VoiceStreamingBenchmarkTests.swift",
+    ),
+    "VoiceSynthesisBenchmarkTests": (
+        "Sources/ExpanderEngine/Voice/*",
+        "Sources/DevTypeAppCore/Voice*",
+        "Tests/DevTypeBenchmarkTests/VoiceSynthesisBenchmarkTests.swift",
     ),
 }
 
