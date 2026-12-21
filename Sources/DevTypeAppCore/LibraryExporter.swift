@@ -475,6 +475,7 @@ enum LibraryExporter {
                 from: groups,
                 to: url,
                 mutedApps: AppMuteStore.shared.allMuted(),
+                mutedAppsFilterMode: AppMuteStore.shared.mode,
                 preferences: SyncedPreferencesStore.shared.currentSnapshot(),
                 injectionPolicies: AppInjectionPolicyStore.shared.currentSnapshot(),
                 appRules: AppRuleStore.shared.currentSnapshot(),
@@ -486,6 +487,7 @@ enum LibraryExporter {
             try SnippetExporter.devTypePackageZipData(
                 from: groups,
                 mutedApps: AppMuteStore.shared.allMuted(),
+                mutedAppsFilterMode: AppMuteStore.shared.mode,
                 preferences: SyncedPreferencesStore.shared.currentSnapshot(),
                 injectionPolicies: AppInjectionPolicyStore.shared.currentSnapshot(),
                 appRules: AppRuleStore.shared.currentSnapshot(),

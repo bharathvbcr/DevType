@@ -45,9 +45,14 @@
 "menu.mute.front.named" = "%@ をミュート";
 "menu.unmute.front" = "最前面のアプリのミュートを解除";
 "menu.unmute.front.named" = "%@ のミュートを解除";
+"menu.allowlist.front" = "最前面のアプリを許可";
+"menu.allowlist.allow.named" = "%@ を許可";
+"menu.allowlist.remove.named" = "%@ を許可リストから削除";
 "menu.mute.apps" = "ミュート中のアプリ…";
 "toast.appMuted" = "%@ でミュートしました";
 "toast.appUnmuted" = "%@ のミュートを解除しました";
+"toast.appAllowlisted" = "%@ で展開を許可しました";
+"toast.appRemovedFromAllowlist" = "%@ を許可リストから削除しました";
 "toast.muteFrontmost.unavailable" = "ミュート対象の外部アプリがありません";
 "menu.quit" = "DevType を終了";
 "menu.checkForUpdates" = "アップデートを確認…";

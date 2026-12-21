@@ -370,11 +370,11 @@ public struct ParameterizedTriggerMatcher {
         guard !isEmpty, n >= 4 else { return nil }
 
         let trailingChar = chars[n - 1]
-        let compiledOverrideDelimiterSet = scopeContext.expansionPolicyOverride.map {
-            CompiledDelimiterSet($0.delimiterSet)
-        }
+        let overridePolicy = scopeContext.expansionPolicyOverride
+        let compiledOverrideDelimiterSet = scopeContext.compiledDelimiterSetOverride
+            ?? overridePolicy.map { CompiledDelimiterSet($0.delimiterSet) }
         let overrideHasCustomDelimiters: Bool
-        if case .custom? = scopeContext.expansionPolicyOverride?.delimiterSet {
+        if case .custom? = overridePolicy?.delimiterSet {
             overrideHasCustomDelimiters = true
         } else {
             overrideHasCustomDelimiters = false
@@ -415,6 +415,7 @@ public struct ParameterizedTriggerMatcher {
                         if let captured = Self.evaluate(compiled, in: chars, start: start, end: abbrevEnd) {
                             let matchedText = String(chars[start..<abbrevEnd])
                             let terminator = String(trailingChar)
+                            let effectiveMode = overridePolicy?.delimiterMode ?? compiled.snippet.resolvedDelimiterMode
                             return AbbreviationMatch(
                                 snippet: compiled.snippet,
                                 backspaces: matchedText.count + terminator.count,
@@ -422,7 +423,8 @@ public struct ParameterizedTriggerMatcher {
                                 triggerLength: matchedText.count,
                                 matchedText: matchedText,
                                 captures: captured,
-                                needsURLVerification: compiled.snippet.requiresDeferredURLVerification(for: scopeContext)
+                                needsURLVerification: compiled.snippet.requiresDeferredURLVerification(for: scopeContext),
+                                effectiveDelimiterMode: effectiveMode
                             )
                         }
                     }

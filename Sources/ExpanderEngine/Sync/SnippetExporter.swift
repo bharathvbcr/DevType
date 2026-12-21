@@ -206,6 +206,7 @@ public enum SnippetExporter {
     public static func devTypePackageZipData(
         from groups: [SnippetGroup],
         mutedApps: [String]? = nil,
+        mutedAppsFilterMode: AppMuteFilterMode = .denylist,
         preferences: SyncedPreferencesSnapshot? = nil,
         injectionPolicies: AppInjectionPolicySnapshot? = nil,
         appRules: AppRuleSnapshot? = nil,
@@ -216,6 +217,7 @@ public enum SnippetExporter {
         let prepared = try preparePackagePayload(
             from: groups,
             mutedApps: mutedApps,
+            mutedAppsFilterMode: mutedAppsFilterMode,
             preferences: preferences,
             injectionPolicies: injectionPolicies,
             appRules: appRules,
@@ -295,6 +297,7 @@ public enum SnippetExporter {
         from groups: [SnippetGroup],
         to packageURL: URL,
         mutedApps: [String]? = nil,
+        mutedAppsFilterMode: AppMuteFilterMode = .denylist,
         preferences: SyncedPreferencesSnapshot? = nil,
         injectionPolicies: AppInjectionPolicySnapshot? = nil,
         appRules: AppRuleSnapshot? = nil,
@@ -305,6 +308,7 @@ public enum SnippetExporter {
         let prepared = try preparePackagePayload(
             from: groups,
             mutedApps: mutedApps,
+            mutedAppsFilterMode: mutedAppsFilterMode,
             preferences: preferences,
             injectionPolicies: injectionPolicies,
             appRules: appRules,
@@ -412,6 +416,7 @@ public enum SnippetExporter {
     private static func preparePackagePayload(
         from groups: [SnippetGroup],
         mutedApps: [String]?,
+        mutedAppsFilterMode: AppMuteFilterMode = .denylist,
         preferences: SyncedPreferencesSnapshot?,
         injectionPolicies: AppInjectionPolicySnapshot?,
         appRules: AppRuleSnapshot?,
@@ -465,8 +470,8 @@ public enum SnippetExporter {
 
         let mutedAppsData: Data?
         if let mutedApps {
-            let normalized = Array(Set(mutedApps.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
-            mutedAppsData = try encoder.encode(normalized)
+            let snapshot = AppMuteSnapshot(mode: mutedAppsFilterMode, bundleIDs: mutedApps)
+            mutedAppsData = try AppMuteStore.encodeSnapshot(snapshot)
         } else {
             mutedAppsData = nil
         }

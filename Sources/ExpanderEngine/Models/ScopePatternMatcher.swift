@@ -15,6 +15,8 @@ public struct ScopeMatchContext: Equatable, Hashable, Sendable {
     public var allowPendingURLVerification: Bool
     /// Optional per-app trigger/delimiter policy override cached from `AppRuleStore`.
     public var expansionPolicyOverride: ExpansionPolicy?
+    /// Precompiled delimiter set for `expansionPolicyOverride`, cached off the `CGEventTap` thread.
+    public var compiledDelimiterSetOverride: CompiledDelimiterSet?
 
     public init(
         bundleID: String? = nil,
@@ -22,7 +24,8 @@ public struct ScopeMatchContext: Equatable, Hashable, Sendable {
         browserURL: String? = nil,
         executablePath: String? = nil,
         allowPendingURLVerification: Bool = false,
-        expansionPolicyOverride: ExpansionPolicy? = nil
+        expansionPolicyOverride: ExpansionPolicy? = nil,
+        compiledDelimiterSetOverride: CompiledDelimiterSet? = nil
     ) {
         self.bundleID = bundleID
         self.windowTitle = windowTitle
@@ -30,6 +33,8 @@ public struct ScopeMatchContext: Equatable, Hashable, Sendable {
         self.executablePath = executablePath
         self.allowPendingURLVerification = allowPendingURLVerification
         self.expansionPolicyOverride = expansionPolicyOverride
+        self.compiledDelimiterSetOverride = compiledDelimiterSetOverride
+            ?? expansionPolicyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
     }
 }
 

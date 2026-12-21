@@ -369,6 +369,7 @@ extension EventTapEngine {
         contextLock.unlock()
         let muted = bundleID.map { ruleStore.isBlocked($0) } ?? false
         let policyOverride = ruleStore.expansionPolicy(for: bundleID)
+        let compiledDelimiterSet = policyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
         var changed = false
         contextLock.lock()
         // An app switch may have landed between the two sections — only apply if still current.
@@ -376,6 +377,7 @@ extension EventTapEngine {
             let previousMuted = _frontmostContext.isMuted
             _frontmostContext.isMuted = muted
             _frontmostContext.expansionPolicyOverride = policyOverride
+            _frontmostContext.compiledDelimiterSet = compiledDelimiterSet
             changed = muted != previousMuted
         }
         contextLock.unlock()

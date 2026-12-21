@@ -1031,17 +1031,26 @@ extension AppDelegate {
         guard let muteItem = muteFrontmostMenuItem else { return }
         muteItem.keyEquivalent = hotkeyManager.toggleMuteFrontmostAppShortcut?.menuKeyEquivalent ?? ""
         muteItem.keyEquivalentModifierMask = hotkeyManager.toggleMuteFrontmostAppShortcut?.menuModifierFlags ?? []
+        let isAllowlist = appMuteStore.mode == .allowlist
 
         guard let target = resolveMuteTargetApp() else {
             muteItem.isEnabled = false
-            muteItem.title = loc.s("menu.mute.front")
-            muteItem.image = DevTypeTheme.menuIcon("speaker.slash")
+            muteItem.title = loc.s(isAllowlist ? "menu.allowlist.front" : "menu.mute.front")
+            muteItem.image = DevTypeTheme.menuIcon(isAllowlist ? "checkmark.circle" : "speaker.slash")
             return
         }
 
         muteItem.isEnabled = true
         let isMuted = appMuteStore.isMuted(target.bundleID)
-        if isMuted {
+        if isAllowlist {
+            if isMuted {
+                muteItem.title = loc.s("menu.allowlist.allow.named", target.displayName)
+                muteItem.image = DevTypeTheme.menuIcon("checkmark.circle")
+            } else {
+                muteItem.title = loc.s("menu.allowlist.remove.named", target.displayName)
+                muteItem.image = DevTypeTheme.menuIcon("xmark.circle")
+            }
+        } else if isMuted {
             muteItem.title = loc.s("menu.unmute.front.named", target.displayName)
             muteItem.image = DevTypeTheme.menuIcon("speaker.wave.2")
         } else {
@@ -1056,14 +1065,21 @@ extension AppDelegate {
             refreshMuteFrontmostMenuItem()
             return
         }
+        let isAllowlist = appMuteStore.mode == .allowlist
         if appMuteStore.isMuted(target.bundleID) {
             appMuteStore.unmute(target.bundleID)
             isFrontmostAppMuted = false
-            muteToastPresenter(loc.s("toast.appUnmuted", target.displayName), "speaker.wave.2.fill")
+            muteToastPresenter(
+                loc.s(isAllowlist ? "toast.appAllowlisted" : "toast.appUnmuted", target.displayName),
+                isAllowlist ? "checkmark.circle.fill" : "speaker.wave.2.fill"
+            )
         } else {
             appMuteStore.mute(target.bundleID)
             isFrontmostAppMuted = true
-            muteToastPresenter(loc.s("toast.appMuted", target.displayName), "speaker.slash.fill")
+            muteToastPresenter(
+                loc.s(isAllowlist ? "toast.appRemovedFromAllowlist" : "toast.appMuted", target.displayName),
+                isAllowlist ? "xmark.circle.fill" : "speaker.slash.fill"
+            )
         }
         EventTapEngine.shared.refreshAppRuleContext()
         refreshMuteFrontmostMenuItem()

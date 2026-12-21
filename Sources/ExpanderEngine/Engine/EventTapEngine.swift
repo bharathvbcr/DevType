@@ -215,6 +215,8 @@ public final class EventTapEngine {
         public var expansionPolicyOverride: ExpansionPolicy?
         /// Dedicated terminal app — a pure bundle-ID set lookup, no AX and no NSWorkspace.
         public var isTerminal: Bool
+        /// Precompiled delimiter set matching `expansionPolicyOverride`, cached off the tap thread.
+        public var compiledDelimiterSet: CompiledDelimiterSet?
 
         /// Cache key pairing `(processID, windowTitle)` for in-memory browser URL lookup.
         public var urlCacheKey: URLCacheKey? {
@@ -231,7 +233,8 @@ public final class EventTapEngine {
             browserURL: String? = nil,
             isMuted: Bool = false,
             isTerminal: Bool = false,
-            expansionPolicyOverride: ExpansionPolicy? = nil
+            expansionPolicyOverride: ExpansionPolicy? = nil,
+            compiledDelimiterSet: CompiledDelimiterSet? = nil
         ) {
             self.bundleID = bundleID
             self.canonicalBundleID = canonicalBundleID
@@ -243,6 +246,8 @@ public final class EventTapEngine {
             self.isMuted = isMuted
             self.isTerminal = isTerminal
             self.expansionPolicyOverride = expansionPolicyOverride
+            self.compiledDelimiterSet = compiledDelimiterSet
+                ?? expansionPolicyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
         }
     }
 

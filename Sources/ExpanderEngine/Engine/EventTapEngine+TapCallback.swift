@@ -445,7 +445,8 @@ extension EventTapEngine {
             browserURL: context.browserURL,
             executablePath: context.executablePath,
             allowPendingURLVerification: canVerifyPendingURL,
-            expansionPolicyOverride: context.expansionPolicyOverride
+            expansionPolicyOverride: context.expansionPolicyOverride,
+            compiledDelimiterSetOverride: context.compiledDelimiterSet
         )
         let matchResult = findMatch(
             characters: bufferCharacters,

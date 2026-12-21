@@ -20,6 +20,9 @@ public struct AbbreviationMatch: Equatable {
     /// True when the snippet carries URL rules and matched on a cold cache miss (`browserURL == nil`),
     /// so `processingQueue` must verify the active tab URL before erasing.
     public let needsURLVerification: Bool
+    /// Effective delimiter mode that produced this match (incorporating any per-app `ExpansionPolicy`
+    /// override active at match time).
+    public let effectiveDelimiterMode: ExpansionDelimiterMode
 
     public init(
         snippet: SnippetModel,
@@ -28,7 +31,8 @@ public struct AbbreviationMatch: Equatable {
         triggerLength: Int,
         matchedText: String = "",
         captures: [String: String] = [:],
-        needsURLVerification: Bool = false
+        needsURLVerification: Bool = false,
+        effectiveDelimiterMode: ExpansionDelimiterMode? = nil
     ) {
         self.snippet = snippet
         self.backspaces = backspaces
@@ -37,6 +41,7 @@ public struct AbbreviationMatch: Equatable {
         self.matchedText = matchedText.isEmpty ? snippet.triggerKeyword : matchedText
         self.captures = captures
         self.needsURLVerification = needsURLVerification
+        self.effectiveDelimiterMode = effectiveDelimiterMode ?? snippet.resolvedDelimiterMode
     }
 }
 
@@ -349,6 +354,7 @@ public struct AbbreviationMatcher {
     }
 
     /// Evaluates whether `character` is a valid trailing delimiter for `snippet` without allocating.
+    /// An active per-app `ExpansionPolicy` override takes precedence over snippet and group defaults.
     private func isDelimiter(
         _ character: Character,
         for snippet: SnippetModel,
@@ -478,7 +484,8 @@ public struct AbbreviationMatcher {
         else { return nil }
         let n = chars.count
         let policyOverride = scopeContext.expansionPolicyOverride
-        let compiledOverrideDelimiterSet = policyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
+        let compiledOverrideDelimiterSet = scopeContext.compiledDelimiterSetOverride
+            ?? policyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
         let overrideHasCustomDelimiters: Bool
         if case .custom? = policyOverride?.delimiterSet {
             overrideHasCustomDelimiters = true
@@ -546,16 +553,20 @@ public struct AbbreviationMatcher {
                 // (1) Immediate mode (bare-word or punctuation-started) — fire as soon as trigger ends.
                 if trySuffix {
                     let suffixKey = String(chars[start..<n])
-                    if let snippet = lookup(suffixKey, scopeContext: scopeContext),
-                       (policyOverride?.delimiterMode ?? snippet.resolvedDelimiterMode(forTrigger: suffixKey)) == .immediate {
-                        return AbbreviationMatch(
-                            snippet: snippet,
-                            backspaces: len,
-                            terminator: "",
-                            triggerLength: len,
-                            matchedText: suffixKey,
-                            needsURLVerification: snippet.requiresDeferredURLVerification(for: scopeContext)
-                        )
+                    if let snippet = lookup(suffixKey, scopeContext: scopeContext) {
+                        let effectiveMode = policyOverride?.delimiterMode
+                            ?? snippet.resolvedDelimiterMode(forTrigger: suffixKey)
+                        if effectiveMode == .immediate {
+                            return AbbreviationMatch(
+                                snippet: snippet,
+                                backspaces: len,
+                                terminator: "",
+                                triggerLength: len,
+                                matchedText: suffixKey,
+                                needsURLVerification: snippet.requiresDeferredURLVerification(for: scopeContext),
+                                effectiveDelimiterMode: effectiveMode
+                            )
+                        }
                     }
                 }
 
@@ -574,18 +585,22 @@ public struct AbbreviationMatcher {
                     if leftBoundaryOK,
                        hasCustomDelimiterSets || overrideHasCustomDelimiters || !Self.isWordCharacter(trailingChar) {
                         let innerKey = String(chars[abbrevStart..<abbrevEnd])
-                        if let snippet = lookup(innerKey, scopeContext: scopeContext),
-                           (policyOverride?.delimiterMode ?? snippet.resolvedDelimiterMode(forTrigger: innerKey)).requiresDelimiter,
-                           isDelimiter(trailingChar, for: snippet, override: compiledOverrideDelimiterSet) {
-                            let terminator = String(trailingChar)
-                            return AbbreviationMatch(
-                                snippet: snippet,
-                                backspaces: len + terminator.count,
-                                terminator: terminator,
-                                triggerLength: len,
-                                matchedText: innerKey,
-                                needsURLVerification: snippet.requiresDeferredURLVerification(for: scopeContext)
-                            )
+                        if let snippet = lookup(innerKey, scopeContext: scopeContext) {
+                            let effectiveMode = policyOverride?.delimiterMode
+                                ?? snippet.resolvedDelimiterMode(forTrigger: innerKey)
+                            if effectiveMode.requiresDelimiter,
+                               isDelimiter(trailingChar, for: snippet, override: compiledOverrideDelimiterSet) {
+                                let terminator = String(trailingChar)
+                                return AbbreviationMatch(
+                                    snippet: snippet,
+                                    backspaces: len + terminator.count,
+                                    terminator: terminator,
+                                    triggerLength: len,
+                                    matchedText: innerKey,
+                                    needsURLVerification: snippet.requiresDeferredURLVerification(for: scopeContext),
+                                    effectiveDelimiterMode: effectiveMode
+                                )
+                            }
                         }
                     }
                 }
@@ -631,7 +646,8 @@ public struct AbbreviationMatcher {
                         triggerLength: len,
                         matchedText: hit.matchedText,
                         captures: hit.captures,
-                        needsURLVerification: needsURLVerification
+                        needsURLVerification: needsURLVerification,
+                        effectiveDelimiterMode: effectiveMode
                     )
                 }
             } else {
@@ -656,7 +672,8 @@ public struct AbbreviationMatcher {
                         triggerLength: len,
                         matchedText: hit.matchedText,
                         captures: hit.captures,
-                        needsURLVerification: needsURLVerification
+                        needsURLVerification: needsURLVerification,
+                        effectiveDelimiterMode: effectiveMode
                     )
                 }
             }

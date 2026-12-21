@@ -115,7 +115,8 @@ public struct KeystrokePacingPreset: Equatable, Sendable {
 
 /// Global or per-app injection policy specifying backend mode, optional custom paste chord,
 /// optional post-paste action mode for AX-unreadable pastes, optional plain-text override,
-/// and optional keystroke/backspace pacing delays.
+/// optional trigger delimiter expansion policy override, and optional keystroke/backspace
+/// pacing delays.
 public struct AppInjectionPolicy: Codable, Equatable, Sendable {
     public var backend: InjectionBackendMode
     public var pasteShortcut: PasteShortcut?
@@ -125,6 +126,9 @@ public struct AppInjectionPolicy: Codable, Equatable, Sendable {
     /// `nil` inherits the global policy on per-app rules, and resolves to `false` on the global
     /// policy: Markdown-formatted snippets emit rich representations unless forced to plain text.
     public var forcePlainText: Bool?
+    /// `nil` inherits snippet/group delimiter defaults (or the global override when set).
+    /// Non-nil overrides snippet and group `ExpansionPolicy` for this application.
+    public var expansionPolicy: ExpansionPolicy?
     /// Optional inter-keystroke pacing delay in milliseconds (`0...50`) for synthetic Unicode
     /// typing. `nil` falls back to any built-in remote preset (or global default / `0`). An
     /// explicit `0` overrides a built-in remote preset for unpaced input.
@@ -139,6 +143,7 @@ public struct AppInjectionPolicy: Codable, Equatable, Sendable {
         pasteShortcut: PasteShortcut? = nil,
         postPasteActions: PostPasteActionMode? = nil,
         forcePlainText: Bool? = nil,
+        expansionPolicy: ExpansionPolicy? = nil,
         keystrokeDelayMs: Int? = nil,
         backspaceDelayMs: Int? = nil
     ) {
@@ -146,6 +151,7 @@ public struct AppInjectionPolicy: Codable, Equatable, Sendable {
         self.pasteShortcut = pasteShortcut?.isValid == true ? pasteShortcut : nil
         self.postPasteActions = postPasteActions
         self.forcePlainText = forcePlainText
+        self.expansionPolicy = expansionPolicy
         self.keystrokeDelayMs = InjectTiming.clampedOptionalKeystrokeDelayMs(keystrokeDelayMs)
         self.backspaceDelayMs = InjectTiming.clampedOptionalBackspaceDelayMs(backspaceDelayMs)
     }
@@ -155,6 +161,7 @@ public struct AppInjectionPolicy: Codable, Equatable, Sendable {
         pasteShortcut: nil,
         postPasteActions: nil,
         forcePlainText: nil,
+        expansionPolicy: nil,
         keystrokeDelayMs: nil,
         backspaceDelayMs: nil
     )
@@ -164,6 +171,7 @@ public struct AppInjectionPolicy: Codable, Equatable, Sendable {
             && pasteShortcut == nil
             && postPasteActions == nil
             && forcePlainText == nil
+            && expansionPolicy == nil
             && keystrokeDelayMs == nil
             && backspaceDelayMs == nil
     }
@@ -174,6 +182,7 @@ public struct AppInjectionPolicy: Codable, Equatable, Sendable {
             pasteShortcut: pasteShortcut?.isValid == true ? pasteShortcut : nil,
             postPasteActions: postPasteActions,
             forcePlainText: forcePlainText,
+            expansionPolicy: expansionPolicy,
             keystrokeDelayMs: InjectTiming.clampedOptionalKeystrokeDelayMs(keystrokeDelayMs),
             backspaceDelayMs: InjectTiming.clampedOptionalBackspaceDelayMs(backspaceDelayMs)
         )
@@ -190,6 +199,8 @@ public struct ResolvedInjectionPolicy: Equatable, Sendable {
     public let postPasteActions: PostPasteActionMode
     /// Effective plain-text override for Markdown-formatted snippets (defaults to `false`).
     public let forcePlainText: Bool
+    /// Effective per-app or global trigger delimiter policy override (`nil` inherits snippet/group defaults).
+    public let expansionPolicy: ExpansionPolicy?
     /// Effective inter-keystroke pacing delay in milliseconds (`0...50`, defaults to `0`).
     public let keystrokeDelayMs: Int
     /// Effective inter-backspace pacing delay in milliseconds (`0...50`, defaults to `0`).
@@ -200,6 +211,7 @@ public struct ResolvedInjectionPolicy: Equatable, Sendable {
         pasteShortcut: PasteShortcut?,
         postPasteActions: PostPasteActionMode = .disabled,
         forcePlainText: Bool = false,
+        expansionPolicy: ExpansionPolicy? = nil,
         keystrokeDelayMs: Int = 0,
         backspaceDelayMs: Int = 0
     ) {
@@ -207,6 +219,7 @@ public struct ResolvedInjectionPolicy: Equatable, Sendable {
         self.pasteShortcut = pasteShortcut?.isValid == true ? pasteShortcut : nil
         self.postPasteActions = postPasteActions
         self.forcePlainText = forcePlainText
+        self.expansionPolicy = expansionPolicy
         self.keystrokeDelayMs = InjectTiming.clampedKeystrokeDelayMs(keystrokeDelayMs)
         self.backspaceDelayMs = InjectTiming.clampedBackspaceDelayMs(backspaceDelayMs)
     }
@@ -235,10 +248,10 @@ public struct AppInjectionPolicySnapshot: Codable, Equatable, Sendable {
 public final class AppInjectionPolicyStore {
     public static let shared = AppInjectionPolicyStore(ruleStore: .shared)
     public static let persistenceFileName = LibraryPackage.injectionPoliciesFileName
-    /// Stays 1: `postPasteActions`, `forcePlainText`, `keystrokeDelayMs`, and `backspaceDelayMs`
-    /// are optional, additive fields that v1 decoding already tolerates. A bump would make every
-    /// v1 reader (an older install, or a Mac receiving rules through a synced `.devtype` package)
-    /// reject the file and fall back to empty rules.
+    /// Stays 1: `postPasteActions`, `forcePlainText`, `expansionPolicy`, `keystrokeDelayMs`, and
+    /// `backspaceDelayMs` are optional, additive fields that v1 decoding already tolerates. A bump
+    /// would make every v1 reader (an older install, or a Mac receiving rules through a synced
+    /// `.devtype` package) reject the file and fall back to empty rules.
     public static let persistenceSchemaVersion = 1
 
     private let backingRuleStore: AppRuleStore?
@@ -643,6 +656,7 @@ public final class AppInjectionPolicyStore {
                 pasteShortcut: appPolicy.pasteShortcut ?? global.pasteShortcut,
                 postPasteActions: appPolicy.postPasteActions ?? globalPostPaste,
                 forcePlainText: appPolicy.forcePlainText ?? globalForcePlainText,
+                expansionPolicy: appPolicy.expansionPolicy ?? global.expansionPolicy,
                 keystrokeDelayMs: resolvedKeystrokeDelayMs,
                 backspaceDelayMs: resolvedBackspaceDelayMs
             )
@@ -652,6 +666,7 @@ public final class AppInjectionPolicyStore {
             pasteShortcut: global.pasteShortcut,
             postPasteActions: globalPostPaste,
             forcePlainText: globalForcePlainText,
+            expansionPolicy: global.expansionPolicy,
             keystrokeDelayMs: resolvedKeystrokeDelayMs,
             backspaceDelayMs: resolvedBackspaceDelayMs
         )
