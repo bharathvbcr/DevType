@@ -382,8 +382,18 @@ final class MountedLibraryTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: copiedImage.path))
 
         // Original group removed from primary, but still visible in merged view via the mount.
-        XCTAssertEqual(primary.loadPrimaryGroups().map(\.name), ["Keep"])
-        XCTAssertEqual(Set(primary.loadGroups().map(\.name)), ["Keep", "Engineering"])
+        // The omitted secret is not destroyed: it stays local in the reserved secrets projection.
+        let userGroups: ([SnippetGroup]) -> [String] = { groups in
+            groups.filter { $0.id != SnippetDocument.secretGroupID }.map(\.name)
+        }
+        XCTAssertEqual(userGroups(primary.loadPrimaryGroups()), ["Keep"])
+        XCTAssertEqual(Set(userGroups(primary.loadGroups())), ["Keep", "Engineering"])
+        let retainedSecrets = primary.loadPrimaryGroups()
+            .filter { $0.id == SnippetDocument.secretGroupID }
+            .flatMap(\.snippets)
+        let originalSecretID = try XCTUnwrap(publishGroup.snippets.last).id
+        XCTAssertEqual(retainedSecrets.map(\.id), [originalSecretID])
+        XCTAssertEqual(primary.loadGroups().flatMap(\.snippets).filter(\.isSecret).count, 1)
     }
 
     func testPerMountAttachmentResolution() throws {

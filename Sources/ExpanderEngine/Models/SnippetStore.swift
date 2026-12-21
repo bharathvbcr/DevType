@@ -129,7 +129,7 @@ public final class SnippetStore {
     let muteStore: AppMuteStore
     let preferencesStore: SyncedPreferencesStore
     let injectionPolicyStore: AppInjectionPolicyStore
-    let appRuleStore: AppRuleStore
+    let appRuleStore: AppRuleStore?
     /// See `purgeOrphanSecrets`: off for partial / scratch stores, on for `shared`.
     let secretPurgeEnabled: Bool
     /// True for stores owned by `LibraryMountCoordinator`. Secondary mounts never overwrite
@@ -1166,14 +1166,19 @@ public final class SnippetStore {
         muteStore: AppMuteStore = .shared,
         preferencesStore: SyncedPreferencesStore = .shared,
         injectionPolicyStore: AppInjectionPolicyStore = .shared,
-        appRuleStore: AppRuleStore = .shared,
+        appRuleStore: AppRuleStore? = nil,
         isSecondaryMount: Bool = false
     ) {
         self.secretStore = secretStore
         self.muteStore = muteStore
         self.preferencesStore = preferencesStore
         self.injectionPolicyStore = injectionPolicyStore
+        // The process-wide rule store backs the process-wide mute and delivery stores, so it
+        // follows only a library that uses one of those. A store given its own sidecar stores
+        // must not move the rules everything else reads.
         self.appRuleStore = appRuleStore
+            ?? (muteStore === AppMuteStore.shared || injectionPolicyStore === AppInjectionPolicyStore.shared
+                ? .shared : nil)
         self.isSecondaryMount = isSecondaryMount
         self.secretPurgeEnabled = isSecondaryMount ? false : secretPurgeEnabled
         // Every store that owns the user's library keeps the record, whether or not it purges:

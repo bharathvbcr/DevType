@@ -148,6 +148,11 @@ extension SnippetStore {
             do {
                 try fm.createDirectory(at: actualURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try data.write(to: actualURL, options: .atomic)
+                // An atomic write carries the replaced file's mode over. A library that could not
+                // be read would stay unreadable, so publish the replacement owner-readable.
+                if exists, onDisk == nil, !fm.isReadableFile(atPath: actualURL.path) {
+                    try FilePermissions.setPOSIX(actualURL, 0o600)
+                }
                 if revealAfterCommit, let backupURL {
                     self.backups.reveal(backupURL)
                 }

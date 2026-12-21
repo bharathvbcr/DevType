@@ -50,7 +50,10 @@ final class AppRuleStoreTests: XCTestCase {
         )
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
-        XCTAssertEqual(store.allRules().map(\.bundleID), ["com.microsoft.vscode"])
+        // Trimmed, with the typed case kept; the same ID in another case replaces the rule.
+        XCTAssertEqual(store.allRules().map(\.bundleID), ["COM.MICROSOFT.VSCODE"])
+        store.setRule(try XCTUnwrap(store.rule(for: "com.microsoft.VSCode")), for: "com.microsoft.VSCode")
+        XCTAssertEqual(store.allRules().map(\.bundleID), ["com.microsoft.VSCode"])
 
         let reloaded = AppRuleStore(fileURL: fileURL)
         XCTAssertEqual(reloaded.filterMode(), .onlyListed)
