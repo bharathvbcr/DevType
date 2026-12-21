@@ -378,15 +378,17 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
                 $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
             }
         )
-        let copyBtn = try XCTUnwrap(
-            sheetViews.compactMap { $0 as? NSButton }.first {
-                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.copy")
+        let moreActionsBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSPopUpButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.moreActions")
             }
         )
-        let resetBtn = try XCTUnwrap(
-            sheetViews.compactMap { $0 as? NSButton }.first {
-                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset")
-            }
+        let moreMenu = try XCTUnwrap(moreActionsBtn.menu)
+        let copyItem = try XCTUnwrap(
+            moreMenu.items.first { $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.copy") }
+        )
+        let resetItem = try XCTUnwrap(
+            moreMenu.items.first { $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset") }
         )
         let doneBtn = try XCTUnwrap(
             sheetViews.compactMap { $0 as? NSButton }.first {
@@ -398,13 +400,13 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         sheet.editorTextView.string = "   \n\t  "
         sheet.updateActionStates()
         XCTAssertFalse(transformBtn.isEnabled)
-        XCTAssertFalse(copyBtn.isEnabled)
+        XCTAssertFalse(copyItem.isEnabled)
 
         // Reset Sample restores home.try.aiSample and re-enables actions.
-        resetBtn.performClick(nil)
+        moreMenu.performActionForItem(at: moreMenu.index(of: resetItem))
         XCTAssertEqual(sheet.editorTextView.string, LocalizationManager.shared.s("home.try.aiSample"))
         XCTAssertTrue(transformBtn.isEnabled)
-        XCTAssertTrue(copyBtn.isEnabled)
+        XCTAssertTrue(copyItem.isEnabled)
 
         // Canceling a transform keeps the sheet open and does not mark the milestone complete.
         transformBtn.performClick(nil)
@@ -423,7 +425,7 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(checklistStore.isAITransformCompleted)
         XCTAssertTrue(sheet.editorTextView.string.hasPrefix("Edited: "))
 
-        copyBtn.performClick(nil)
+        moreMenu.performActionForItem(at: moreMenu.index(of: copyItem))
         XCTAssertEqual(copiedValues, [sheet.editorTextView.string])
 
         // Done dismisses the sheet.
@@ -476,10 +478,14 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
                     $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
                 }
             )
-            let resetBtn = try XCTUnwrap(
-                sheetViews.compactMap { $0 as? NSButton }.first {
-                    $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset")
+            let moreActionsBtn = try XCTUnwrap(
+                sheetViews.compactMap { $0 as? NSPopUpButton }.first {
+                    $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.moreActions")
                 }
+            )
+            let moreMenu = try XCTUnwrap(moreActionsBtn.menu)
+            let resetItem = try XCTUnwrap(
+                moreMenu.items.first { $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset") }
             )
 
             // Cancelling clears active transform session and restores focus to editorTextView.
@@ -496,15 +502,126 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
                 "\(language.rawValue): expected transform completion announcement, got \(announcements)"
             )
 
+            // Undoing a transform announces the localized undo status.
+            announcements.removeAll()
+            sheet.undoLastTransformFromMenu()
+            XCTAssertTrue(
+                announcements.contains(loc.s("ai.undo.restored")),
+                "\(language.rawValue): expected undo announcement, got \(announcements)"
+            )
+
             // Resetting the sample announces the localized reset status.
             announcements.removeAll()
-            resetBtn.performClick(nil)
+            moreMenu.performActionForItem(at: moreMenu.index(of: resetItem))
             XCTAssertTrue(
                 announcements.contains(loc.s("home.aiSandbox.status.reset")),
                 "\(language.rawValue): expected sample reset announcement, got \(announcements)"
             )
 
             AISandboxSheet.dismiss()
+        }
+    }
+
+    func testAISandboxSheetFooterHoldsThreeControlsAt15xAndReportsLiveRegionStatus() throws {
+        _ = NSApplication.shared
+        let savedTextScale = DevTypeAccessibility.textScaleOverride
+        var announcements: [String] = []
+        var postedNotifications: [(Any, NSAccessibility.Notification)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, _ in
+            announcements.append(message)
+        }
+        DevTypeAccessibility.accessibilityNotificationObserverForTesting = { element, notification in
+            postedNotifications.append((element, notification))
+        }
+        defer {
+            DevTypeAccessibility.announcementObserverForTesting = nil
+            DevTypeAccessibility.accessibilityNotificationObserverForTesting = nil
+            AISandboxSheet.dismiss()
+            DevTypeAccessibility.textScaleOverride = savedTextScale
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: savedTextScale ?? 1.0))
+        }
+
+        DevTypeAccessibility.textScaleOverride = 1.5
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+
+        let loc = LocalizationManager.shared
+        AISandboxSheet.present(
+            from: nil,
+            initialText: "Initial sandbox text",
+            readinessText: "Ready",
+            loc: loc,
+            clipboardWriter: { _ in true },
+            launchTransform: { input, _, onComplete, _ in
+                onComplete("Transformed: \(input)")
+            }
+        )
+
+        let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        sheet.view.layoutSubtreeIfNeeded()
+        let sheetViews = descendants(of: sheet.view)
+
+        let actionBar = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSStackView }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.actionBar")
+            }
+        )
+        let footerControls = descendants(of: actionBar).compactMap { $0 as? NSControl }
+        XCTAssertEqual(footerControls.count, 3, "AISandboxSheet footer must hold at most three controls")
+
+        let moreActionsBtn = try XCTUnwrap(
+            footerControls.compactMap { $0 as? NSPopUpButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.moreActions")
+            }
+        )
+        let doneBtn = try XCTUnwrap(
+            footerControls.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.done")
+            }
+        )
+        let transformBtn = try XCTUnwrap(
+            footerControls.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
+            }
+        )
+        let rootBounds = sheet.view.bounds
+        for control in [moreActionsBtn, doneBtn, transformBtn] as [NSControl] {
+            let rectInRoot = control.convert(control.bounds, to: sheet.view)
+            XCTAssertTrue(
+                rootBounds.insetBy(dx: -1, dy: -1).contains(rectInRoot),
+                "Footer control \(control.identifier?.rawValue ?? "") must not clip at 1.5x text scale"
+            )
+        }
+
+        let statusLabel = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSTextField }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.status")
+            }
+        )
+        let moreMenu = try XCTUnwrap(moreActionsBtn.menu)
+        let copyItem = try XCTUnwrap(
+            moreMenu.items.first { $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.copy") }
+        )
+        let resetItem = try XCTUnwrap(
+            moreMenu.items.first { $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset") }
+        )
+
+        // Transform, undo, copy, and reset all update the unified status banner and emit live-region AX updates.
+        let transitions: [(String, () -> Void)] = [
+            (loc.s("home.aiSandbox.status.transformed"), { transformBtn.performClick(nil) }),
+            (loc.s("ai.undo.restored"), { sheet.undoLastTransformFromMenu() }),
+            (loc.s("home.aiSandbox.status.copied"), { moreMenu.performActionForItem(at: moreMenu.index(of: copyItem)) }),
+            (loc.s("home.aiSandbox.status.reset"), { moreMenu.performActionForItem(at: moreMenu.index(of: resetItem)) })
+        ]
+        for (expectedStatus, trigger) in transitions {
+            announcements.removeAll()
+            postedNotifications.removeAll()
+            trigger()
+            XCTAssertEqual(statusLabel.stringValue, expectedStatus)
+            XCTAssertTrue(announcements.contains(expectedStatus))
+            XCTAssertTrue(
+                postedNotifications.contains { $0.1 == DevTypeAccessibility.liveRegionChangedNotification },
+                "Expected AXLiveRegionChanged notification for status '\(expectedStatus)'"
+            )
         }
     }
 
@@ -631,15 +748,17 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
                 $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
             }
         )
-        let copyBtn = try XCTUnwrap(
-            sheetViews.compactMap { $0 as? NSButton }.first {
-                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.copy")
+        let moreActionsBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSPopUpButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.moreActions")
             }
         )
-        let resetBtn = try XCTUnwrap(
-            sheetViews.compactMap { $0 as? NSButton }.first {
-                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset")
-            }
+        let moreMenu = try XCTUnwrap(moreActionsBtn.menu)
+        let copyItem = try XCTUnwrap(
+            moreMenu.items.first { $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.copy") }
+        )
+        let resetItem = try XCTUnwrap(
+            moreMenu.items.first { $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset") }
         )
         let doneBtn = try XCTUnwrap(
             sheetViews.compactMap { $0 as? NSButton }.first {
@@ -654,14 +773,15 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
 
         XCTAssertFalse(transformBtn.isEnabled)
         XCTAssertTrue(sheet.editorTextView.isEditable)
-        XCTAssertTrue(copyBtn.isEnabled)
-        XCTAssertTrue(resetBtn.isEnabled)
+        XCTAssertTrue(moreActionsBtn.isEnabled)
+        XCTAssertTrue(copyItem.isEnabled)
+        XCTAssertTrue(resetItem.isEnabled)
         XCTAssertTrue(doneBtn.isEnabled)
         XCTAssertFalse(openPrefsBtn.isHidden)
         XCTAssertTrue(openPrefsBtn.isEnabled)
         XCTAssertNotNil(openPrefsBtn.nextKeyView)
 
-        resetBtn.performClick(nil)
+        moreMenu.performActionForItem(at: moreMenu.index(of: resetItem))
         XCTAssertFalse(transformBtn.isEnabled)
 
         sheet.tryTransformTapped()

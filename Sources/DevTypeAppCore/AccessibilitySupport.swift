@@ -62,6 +62,36 @@ enum DevTypeAccessibility {
     @MainActor
     static var announcementObserverForTesting: ((String, NSAccessibilityPriorityLevel) -> Void)?
 
+    /// Internal test observer invoked on the main actor before posting native `NSAccessibility`
+    /// element notifications (such as `.selectedRowsChanged`, `.focusedUIElementChanged`,
+    /// `.valueChanged`, and `liveRegionChangedNotification`).
+    @MainActor
+    static var accessibilityNotificationObserverForTesting: ((Any, NSAccessibility.Notification) -> Void)?
+
+    /// AppKit AX notification name for live-region status updates (`kAXLiveRegionChangedNotification`).
+    static let liveRegionChangedNotification = NSAccessibility.Notification(rawValue: "AXLiveRegionChanged")
+
+    /// Posts a native AppKit accessibility notification for `element` on the main actor,
+    /// notifying `accessibilityNotificationObserverForTesting` first for headless verification.
+    static func postNotification(
+        _ notification: NSAccessibility.Notification,
+        for element: Any
+    ) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                accessibilityNotificationObserverForTesting?(element, notification)
+                NSAccessibility.post(element: element, notification: notification)
+            }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    accessibilityNotificationObserverForTesting?(element, notification)
+                    NSAccessibility.post(element: element, notification: notification)
+                }
+            }
+        }
+    }
+
     /// Tracks active speech synthesis playback sources so non-urgent background
     /// announcements do not interrupt spoken text-to-speech playback.
     @MainActor

@@ -157,11 +157,16 @@ final class InteractiveOverlayCoordinator {
         keyboardPolicy: ModalSheetKeyboardPolicy,
         title: String,
         accessibilityLabel: String? = nil,
-        aboveWindow: NSWindow? = nil
+        aboveWindow: NSWindow? = nil,
+        isResizable: Bool = false
     ) -> FormKeyablePanel {
+        var styleMask: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
+        if isResizable {
+            styleMask.insert(.resizable)
+        }
         let panel = FormKeyablePanel(
             contentRect: contentRect,
-            styleMask: [.borderless, .nonactivatingPanel],
+            styleMask: styleMask,
             backing: .buffered,
             defer: false
         )
