@@ -541,6 +541,8 @@
 "prefs.hotkeys.cancelActiveTask.hint" = "키보드 감지가 일시 중지된 상태에서도 다른 앱에서 플로팅 HUD의 최상위 작업을 취소합니다(기본값: ⌃⌥⌘X). Escape 키는 DevType이나 포커스된 활동 HUD가 최상위일 때만 작동합니다. 메뉴 막대나 활동 HUD 포커스를 사용하려면 이 단축키를 지우세요.";
 "prefs.hotkeys.focusActivityHUD" = "활동 HUD에 포커스";
 "prefs.hotkeys.focusActivityHUD.hint" = "앱을 전환하지 않고 플로팅 활동 HUD로 키보드 포커스를 이동하여 Tab 키로 취소 버튼을 이동하거나 Escape 키를 누를 수 있습니다. 메뉴 막대를 사용하려면 설정하지 않고 두세요.";
+"ax.hotkeys.reset" = "%@ 단축키를 기본값으로 재설정";
+"ax.hotkeys.clear" = "%@ 단축키 지우기";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "받아쓰기 기록 및 저장 공간";
