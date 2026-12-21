@@ -276,14 +276,12 @@ final class GuardedClipboardAndDeferredMacroTests: XCTestCase {
         engine.expansionEnvironment = env
 
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
-        engine.contextLock.lock()
-        engine._frontmostContext = EventTapEngine.FrontmostContext(
+        engine.setFrontmostContextForTesting(EventTapEngine.FrontmostContext(
             bundleID: harness.frontmostBundleID,
             processID: harness.frontmostPID,
             isMuted: false,
             isTerminal: false
-        )
-        engine.contextLock.unlock()
+        ))
 
         return (harness, engine)
     }
