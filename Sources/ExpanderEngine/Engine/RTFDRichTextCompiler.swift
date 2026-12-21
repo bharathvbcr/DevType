@@ -54,19 +54,15 @@ public enum RTFDRichTextCompiler {
     }
 
     /// Extracts all fill-in fields across text segments of `attributedString` with
-    /// globally unique sequential IDs matching `compile(attributedString:...)`.
+    /// canonical deduplicated IDs matching `MacroParser.fillFieldPlan` and `compile(attributedString:...)`.
     public static func fillFields(in attributedString: NSAttributedString) -> [FillField] {
-        var fields: [FillField] = []
-        var offset = 0
+        var registry = CanonicalFillFieldRegistry()
         for segment in splitSegments(attributedString) {
             guard case .text(let chunk) = segment else { continue }
             let parsed = MacroParser.fillFields(in: MacroParser.parse(chunk.string))
-            for field in parsed {
-                fields.append(renumber(field, by: offset))
-            }
-            offset += parsed.count
+            _ = registry.register(parsed)
         }
-        return fields
+        return registry.fields
     }
 
     /// Expands macros and fill-ins in place across `attributedString`, preserving surrounding
@@ -130,8 +126,7 @@ public enum RTFDRichTextCompiler {
 
         let output = NSMutableAttributedString()
         var plainUTF16Offset = 0
-        var fieldOffset = 0
-        var collectedFields: [FillField] = []
+        var fieldRegistry = CanonicalFillFieldRegistry()
         var needsFillIn = false
         var cursorOffset: Int?
         var trailingKeys: [String] = []
@@ -226,12 +221,13 @@ public enum RTFDRichTextCompiler {
                             caseShape: caseShape,
                             captures: resolvedCaptures
                         )
-                        let localFieldCount = probe.fillFields.count
                         var shiftedValues: [Int: String] = [:]
-                        if localFieldCount > 0 {
-                            for localID in 0..<localFieldCount {
-                                if let value = fillValues[fieldOffset + localID] {
-                                    shiftedValues[localID] = value
+                        if !probe.fillFields.isEmpty {
+                            let localToCanonicalID = fieldRegistry.register(probe.fillFields)
+                            for localField in probe.fillFields {
+                                if let canonicalID = localToCanonicalID[localField.id],
+                                   let value = fillValues[canonicalID] {
+                                    shiftedValues[localField.id] = value
                                 }
                             }
                         }
@@ -254,12 +250,6 @@ public enum RTFDRichTextCompiler {
                             )
                         }
 
-                        if localFieldCount > 0 {
-                            for field in probe.fillFields {
-                                collectedFields.append(renumber(field, by: fieldOffset))
-                            }
-                            fieldOffset += localFieldCount
-                        }
                         if expanded.needsFillIn {
                             needsFillIn = true
                         }
@@ -315,7 +305,7 @@ public enum RTFDRichTextCompiler {
             cursorOffset: cursorOffset,
             trailingKeys: trailingKeys,
             hasInlineKey: hasInlineKey,
-            fillFields: collectedFields,
+            fillFields: fieldRegistry.fields,
             needsFillIn: needsFillIn,
             failure: firstFailure
         )
@@ -679,26 +669,99 @@ public enum RTFDRichTextCompiler {
         return result
     }
 
-    private static func renumber(_ field: FillField, by offset: Int) -> FillField {
-        guard offset > 0 else { return field }
-        let shiftedPaths = field.visibilityPaths.map { path in
-            path.map { condition -> FillFieldCondition in
-                switch condition {
-                case .partEnabled(let fieldID):
-                    return .partEnabled(fieldID: fieldID + offset)
-                case .branchSelected(let fieldID, let branch):
-                    return .branchSelected(fieldID: fieldID + offset, branch: branch)
+    private struct CanonicalFillFieldRegistry {
+        private(set) var fields: [FillField] = []
+        private var canonicalIDByKey: [MacroParser.FillFieldKey: Int] = [:]
+
+        mutating func register(_ parsedFields: [FillField]) -> [Int: Int] {
+            var localToCanonicalID: [Int: Int] = [:]
+            for localField in parsedFields {
+                let trimmedName = localField.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let canonicalID: Int
+                let isExisting: Bool
+                if !trimmedName.isEmpty {
+                    let key = MacroParser.FillFieldKey(
+                        kind: MacroParser.FillFieldKindClass(localField.kind),
+                        name: trimmedName
+                    )
+                    if let existingID = canonicalIDByKey[key] {
+                        canonicalID = existingID
+                        isExisting = true
+                    } else {
+                        canonicalID = fields.count
+                        canonicalIDByKey[key] = canonicalID
+                        isExisting = false
+                    }
+                } else {
+                    canonicalID = fields.count
+                    isExisting = false
+                }
+
+                localToCanonicalID[localField.id] = canonicalID
+                let remappedPaths = Self.remapVisibilityPaths(
+                    localField.visibilityPaths,
+                    using: localToCanonicalID
+                )
+
+                if isExisting {
+                    let existing = fields[canonicalID]
+                    let mergedPaths = Self.mergeVisibilityPaths(
+                        existing.visibilityPaths,
+                        with: remappedPaths
+                    )
+                    if mergedPaths != existing.visibilityPaths {
+                        fields[canonicalID] = FillField(
+                            id: existing.id,
+                            name: existing.name,
+                            kind: existing.kind,
+                            defaultValue: existing.defaultValue,
+                            rawDefaultValue: existing.rawDefaultValue,
+                            visibilityPaths: mergedPaths
+                        )
+                    }
+                } else {
+                    fields.append(FillField(
+                        id: canonicalID,
+                        name: localField.name,
+                        kind: localField.kind,
+                        defaultValue: localField.defaultValue,
+                        rawDefaultValue: localField.rawDefaultValue,
+                        visibilityPaths: remappedPaths
+                    ))
+                }
+            }
+            return localToCanonicalID
+        }
+
+        private static func remapVisibilityPaths(
+            _ paths: [[FillFieldCondition]],
+            using localToCanonicalID: [Int: Int]
+        ) -> [[FillFieldCondition]] {
+            paths.map { path in
+                path.map { condition -> FillFieldCondition in
+                    switch condition {
+                    case .partEnabled(let fieldID):
+                        return .partEnabled(fieldID: localToCanonicalID[fieldID] ?? fieldID)
+                    case .branchSelected(let fieldID, let branch):
+                        return .branchSelected(fieldID: localToCanonicalID[fieldID] ?? fieldID, branch: branch)
+                    }
                 }
             }
         }
-        return FillField(
-            id: field.id + offset,
-            name: field.name,
-            kind: field.kind,
-            defaultValue: field.defaultValue,
-            rawDefaultValue: field.rawDefaultValue,
-            visibilityPaths: shiftedPaths
-        )
+
+        private static func mergeVisibilityPaths(
+            _ existingPaths: [[FillFieldCondition]],
+            with incomingPaths: [[FillFieldCondition]]
+        ) -> [[FillFieldCondition]] {
+            if existingPaths.isEmpty || incomingPaths.isEmpty {
+                return []
+            }
+            var merged = existingPaths
+            for path in incomingPaths where !merged.contains(path) {
+                merged.append(path)
+            }
+            return merged
+        }
     }
 
     // MARK: - Self-Contained HTML Generation
