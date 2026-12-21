@@ -181,7 +181,8 @@ public actor VoiceSessionCoordinator {
         startStatePreparation: (@Sendable (SessionGeneration) async -> Void)? = nil,
         captureCleanupPreparation: (@Sendable () async -> Void)? = nil,
         speechOutputCoordinator: SpeechOutputCoordinator? = nil,
-        speechOutputPreemptionHandler: (@Sendable () async -> Void)? = nil
+        speechOutputPreemptionHandler: (@Sendable () async -> Void)? = nil,
+        cancelActiveSynthesisHandler: (@Sendable () async -> Void)? = nil
     ) {
         self.capture = capture
         self.audioArbitrator = audioArbitrator ?? VoiceAudioArbitrator.makeTestingInstance()
@@ -196,6 +197,8 @@ public actor VoiceSessionCoordinator {
         self.captureCleanupPreparation = captureCleanupPreparation
         if let speechOutputPreemptionHandler {
             self.speechOutputPreemptionHandler = speechOutputPreemptionHandler
+        } else if let cancelActiveSynthesisHandler {
+            self.speechOutputPreemptionHandler = cancelActiveSynthesisHandler
         } else if let speechOutputCoordinator {
             self.speechOutputPreemptionHandler = {
                 await speechOutputCoordinator.preemptForDictation()

@@ -72,22 +72,28 @@ final class SynthesisRegistryAndSafetyTests: XCTestCase {
         )
         let registry = SynthesisProviderRegistry(providers: [loopbackProvider])
         let player = StubSynthesisPlayer()
-        let coordinator = VoiceSynthesisCoordinator(
+        let backend = LocalNeuralTTSSynthesisBackend(
             registry: registry,
             player: player,
-            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false })
+            voiceProvider: { "af_heart" },
+            modelProvider: { "kokoro" }
+        )
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
+            isEnabledProvider: { true }
         )
 
         // 1. SecretModel refusal
         let secret = SecretModel(title: "Production API Key")
         do {
-            try await coordinator.speak(secret: secret)
+            _ = try await coordinator.speak(secret: secret)
             XCTFail("SecretModel must always be refused")
-        } catch let failure as VoiceFailure {
-            XCTAssertEqual(failure.stage, .synthesis)
-            XCTAssertEqual(failure.code, .secureInputActive)
+        } catch let failure as SpeechSynthesisFailure {
+            XCTAssertEqual(failure, .secretRefused)
         } catch {
-            XCTFail("Expected VoiceFailure, got \(error)")
+            XCTFail("Expected SpeechSynthesisFailure, got \(error)")
         }
 
         // 2. SnippetModel with isSecret == true refusal
@@ -98,13 +104,12 @@ final class SynthesisRegistryAndSafetyTests: XCTestCase {
             isSecret: true
         )
         do {
-            try await coordinator.speak(snippet: secretSnippet)
+            _ = try await coordinator.speak(snippet: secretSnippet, privacyRoute: .localNetworkOnly)
             XCTFail("Secret snippet must always be refused before loopback request")
-        } catch let failure as VoiceFailure {
-            XCTAssertEqual(failure.stage, .synthesis)
-            XCTAssertEqual(failure.code, .secureInputActive)
+        } catch let failure as SpeechSynthesisFailure {
+            XCTAssertEqual(failure, .secretRefused)
         } catch {
-            XCTFail("Expected VoiceFailure, got \(error)")
+            XCTFail("Expected SpeechSynthesisFailure, got \(error)")
         }
 
         XCTAssertEqual(transportCalls.value, 0, "No loopback request may ever be built for secrets")
@@ -164,20 +169,27 @@ final class SynthesisRegistryAndSafetyTests: XCTestCase {
 
         let registry = SynthesisProviderRegistry(providers: [loopbackProvider])
         let player = StubSynthesisPlayer()
-        let coordinator = VoiceSynthesisCoordinator(
+        let backend = LocalNeuralTTSSynthesisBackend(
             registry: registry,
             player: player,
-            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false })
+            voiceProvider: { "af_heart" },
+            modelProvider: { "kokoro" }
+        )
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
+            isEnabledProvider: { true }
         )
 
-        let speakTask = Task {
-            try? await coordinator.speak(text: "Cancel me when dictation starts")
-        }
+        _ = try? await coordinator.speak(
+            "Cancel me when dictation starts",
+            privacyRoute: .localNetworkOnly
+        )
 
         await fulfillment(of: [requestStarted], timeout: 2.0)
-        await coordinator.cancelActiveSynthesis()
+        await coordinator.stop()
         await fulfillment(of: [requestCancelled], timeout: 2.0)
-        await speakTask.value
         XCTAssertGreaterThanOrEqual(player.stopCount, 1)
     }
 }
@@ -211,6 +223,9 @@ private final class StubSynthesisPlayer: SynthesisPlaybackEngine, @unchecked Sen
 
     func play(_ audio: SynthesizedAudio) async throws {}
     func stop() async {
+        stopImmediately()
+    }
+    func stopImmediately() {
         lock.lock()
         stops += 1
         lock.unlock()

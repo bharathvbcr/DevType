@@ -61,6 +61,8 @@ extension VoicePreferencesViewController {
         )
         speechHint.translatesAutoresizingMaskIntoConstraints = false
 
+        let providerRow = makeSpeechProviderRow()
+
         voiceSpeechVoicePopup.translatesAutoresizingMaskIntoConstraints = false
         voiceSpeechVoicePopup.target = self
         voiceSpeechVoicePopup.action = #selector(voiceSpeechVoicePopupChanged(_:))
@@ -152,6 +154,7 @@ extension VoicePreferencesViewController {
         speechControlsContainer.translatesAutoresizingMaskIntoConstraints = false
         for subview in [
             speechHint,
+            providerRow,
             voiceRow,
             voiceScopeRow,
             unavailableSection,
@@ -183,6 +186,30 @@ extension VoicePreferencesViewController {
 
         applySpeechEnabledPresentation(isEnabled: isSpeechSynthesisEnabledForPreview)
         return speechCard
+    }
+
+    private func makeSpeechProviderRow() -> NSView {
+        let providers = VoicePreferences.SpeechSynthesisProvider.allCases
+        voiceSpeechProviderControl.segmentCount = providers.count
+        voiceSpeechProviderControl.segmentStyle = .rounded
+        voiceSpeechProviderControl.trackingMode = .selectOne
+        voiceSpeechProviderControl.controlSize = .small
+        for (index, provider) in providers.enumerated() {
+            voiceSpeechProviderControl.setLabel(
+                loc.s(provider.localizationKey),
+                forSegment: index
+            )
+        }
+        voiceSpeechProviderControl.target = self
+        voiceSpeechProviderControl.action = #selector(voiceSpeechProviderControlChanged(_:))
+        voiceSpeechProviderControl.setAccessibilityLabel(loc.s("prefs.voice.speech.provider"))
+
+        return makeLabeledControlRow(
+            title: loc.s("prefs.voice.speech.provider"),
+            control: voiceSpeechProviderControl,
+            style: .footnote,
+            weight: .semibold
+        )
     }
 
     private func makeSpeechVoiceScopeRow() -> NSView {
@@ -368,6 +395,13 @@ extension VoicePreferencesViewController {
             stopSpeechPreview()
         }
         applySpeechEnabledPresentation(isEnabled: isEnabled)
+
+        if let providerIndex = VoicePreferences.SpeechSynthesisProvider.allCases.firstIndex(
+            of: VoicePreferences.speechSynthesisProvider
+        ) {
+            voiceSpeechProviderControl.selectedSegment = providerIndex
+        }
+        applyLocalTTSActiveProviderPresentation()
 
         let voices = VoiceResolutionPolicy.shared.admittedDescriptors(
             from: speechSynthesizer.availableVoices()
@@ -627,24 +661,28 @@ extension VoicePreferencesViewController {
         speechPreviewRestartWorkItem = nil
 
         let resolvedVoiceID: String?
-        switch VoiceResolutionPolicy.shared.resolveConfiguredVoice(
-            localOverride: VoicePreferences.localSpeechVoiceOverride,
-            syncedVoiceIdentifier: VoicePreferences.speechVoiceIdentifier,
-            candidates: voiceSpeechAvailableVoices.map(\.asSynthesisCandidate),
-            autoDetectLanguage: false
-        ) {
-        case .success(let resolution) where resolution.outcome.reason == .explicit:
-            resolvedVoiceID = resolution.outcome.voice.identifier
-        case .success:
-            resolvedVoiceID = nil
-        case .failure(let failure) where failure == .voiceNotPermitted || failure == .privacyRouteDenied:
-            if speechSynthesizer.isSpeaking {
-                speechSynthesizer.stop()
+        if VoicePreferences.speechSynthesisProvider == .localNeuralTTS {
+            resolvedVoiceID = VoicePreferences.localTTSVoice
+        } else {
+            switch VoiceResolutionPolicy.shared.resolveConfiguredVoice(
+                localOverride: VoicePreferences.localSpeechVoiceOverride,
+                syncedVoiceIdentifier: VoicePreferences.speechVoiceIdentifier,
+                candidates: voiceSpeechAvailableVoices.map(\.asSynthesisCandidate),
+                autoDetectLanguage: false
+            ) {
+            case .success(let resolution) where resolution.outcome.reason == .explicit:
+                resolvedVoiceID = resolution.outcome.voice.identifier
+            case .success:
+                resolvedVoiceID = nil
+            case .failure(let failure) where failure == .voiceNotPermitted || failure == .privacyRouteDenied:
+                if speechSynthesizer.isSpeaking {
+                    speechSynthesizer.stop()
+                }
+                handleSpeechPreviewLifecycleState(.failed(failure))
+                return
+            case .failure:
+                resolvedVoiceID = nil
             }
-            handleSpeechPreviewLifecycleState(.failed(failure))
-            return
-        case .failure:
-            resolvedVoiceID = nil
         }
 
         let configuration = SpeechOutputConfiguration(
@@ -746,6 +784,16 @@ extension VoicePreferencesViewController {
             return
         }
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc func voiceSpeechProviderControlChanged(_ sender: NSSegmentedControl) {
+        clearSpeechPreviewError()
+        let providers = VoicePreferences.SpeechSynthesisProvider.allCases
+        guard providers.indices.contains(sender.selectedSegment) else { return }
+        VoicePreferences.speechSynthesisProvider = providers[sender.selectedSegment]
+        applyLocalTTSActiveProviderPresentation()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        restartSpeechPreviewIfActive(debounced: false)
     }
 
     @objc func voiceSpeechEnabledSwitchChanged(_ sender: NSSwitch) {

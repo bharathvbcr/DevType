@@ -27,6 +27,7 @@ public enum VoicePreferences {
     public static let voiceTracingKey = "devtype.voice.tracing"
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
     public static let ttsEnabledKey = "devtype.voice.tts.enabled"
+    public static let ttsProviderKey = "devtype.voice.tts.provider"
     public static let ttsVoiceIdentifierKey = "devtype.voice.tts.voiceIdentifier"
     public static let ttsLocalVoiceOverrideKey = "devtype.voice.tts.localVoiceOverride"
     public static let ttsAutoDetectLanguageKey = "devtype.voice.tts.autoDetectLanguage"
@@ -628,6 +629,49 @@ public enum VoicePreferences {
 
     // MARK: - Speech Synthesis (TTS)
 
+    /// Active speech synthesis provider for Read Aloud and Preferences voice previews.
+    /// Defaults to `.appleSpeech` (strictly on-device). `.localNeuralTTS` is an explicit
+    /// user choice that routes speech to the configured loopback neural TTS server.
+    public enum SpeechSynthesisProvider: String, CaseIterable, Equatable, Hashable, Sendable {
+        case appleSpeech
+        case localNeuralTTS
+
+        public var localizationKey: String {
+            switch self {
+            case .appleSpeech: return "prefs.voice.speech.provider.appleSpeech"
+            case .localNeuralTTS: return "prefs.voice.speech.provider.localNeuralTTS"
+            }
+        }
+
+        public var privacyRoute: PrivacyRoute {
+            switch self {
+            case .appleSpeech: return .onDeviceOnly
+            case .localNeuralTTS: return .localNetworkOnly
+            }
+        }
+
+        public var providerID: String {
+            switch self {
+            case .appleSpeech: return SynthesisProviderRegistry.ProviderID.appleSpeechSynthesis
+            case .localNeuralTTS: return SynthesisProviderRegistry.ProviderID.localNeuralTTS
+            }
+        }
+    }
+
+    /// Selected speech synthesis provider (default: `.appleSpeech`).
+    public static var speechSynthesisProvider: SpeechSynthesisProvider {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: ttsProviderKey),
+                  let provider = SpeechSynthesisProvider(rawValue: raw) else {
+                return .appleSpeech
+            }
+            return provider
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: ttsProviderKey)
+        }
+    }
+
     public static let defaultSpeechSynthesisRate: Float = 0.5
     public static let defaultSpeechSynthesisPitch: Float = 1.0
     public static let defaultSpeechSynthesisVolume: Float = 1.0
@@ -1054,6 +1098,7 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: voiceTracingKey)
         UserDefaults.standard.removeObject(forKey: cloudAudioConsentKey)
         UserDefaults.standard.removeObject(forKey: ttsEnabledKey)
+        UserDefaults.standard.removeObject(forKey: ttsProviderKey)
         UserDefaults.standard.removeObject(forKey: ttsVoiceIdentifierKey)
         UserDefaults.standard.removeObject(forKey: ttsLocalVoiceOverrideKey)
         UserDefaults.standard.removeObject(forKey: ttsAutoDetectLanguageKey)

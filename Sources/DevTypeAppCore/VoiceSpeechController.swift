@@ -116,6 +116,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private let localization: LocalizationManager
     private let isEnabledProvider: @Sendable () -> Bool
     private let setEnabledHandler: @Sendable (Bool) -> Void
+    private let privacyRouteProvider: @Sendable () -> PrivacyRoute
     let notificationCenter: NotificationCenter
     private let hasCustomSetEnabledHandler: Bool
     private let broadcastsThroughPreferences: Bool
@@ -155,6 +156,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
         localization: LocalizationManager = .shared,
         isEnabledProvider: (@Sendable () -> Bool)? = nil,
         setEnabledHandler: (@Sendable (Bool) -> Void)? = nil,
+        privacyRouteProvider: @escaping @Sendable () -> PrivacyRoute = {
+            VoicePreferences.speechSynthesisProvider.privacyRoute
+        },
         notificationCenter: NotificationCenter = .default,
         activityPublisher: @escaping @Sendable (ActivitySignal) -> Void = { ActivityHistoryStore.publish($0) }
     ) {
@@ -163,6 +167,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         self.localization = localization
         self.isEnabledProvider = isEnabledProvider ?? { VoicePreferences.isSpeechSynthesisEnabled }
         self.setEnabledHandler = setEnabledHandler ?? { VoicePreferences.isSpeechSynthesisEnabled = $0 }
+        self.privacyRouteProvider = privacyRouteProvider
         self.notificationCenter = notificationCenter
         self.hasCustomSetEnabledHandler = setEnabledHandler != nil
         self.broadcastsThroughPreferences = setEnabledHandler == nil && notificationCenter === NotificationCenter.default
@@ -442,6 +447,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         source: SpeechSynthesisAdmissionGate.AdmissionContext.LocalSource = .utterance
     ) -> SpeechPlaybackHandle {
         let supersedesPending = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let route = privacyRouteProvider()
         return beginPlayback(
             displayText: text,
             suppressHUD: suppressHUD,
@@ -453,7 +459,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 rate: rate,
                 pitchMultiplier: pitchMultiplier,
                 volume: volume,
-                privacyRoute: .onDeviceOnly,
+                privacyRoute: route,
                 utteranceID: utteranceID,
                 source: source
             )
@@ -483,10 +489,11 @@ public final class VoiceSpeechController: @unchecked Sendable {
     /// Synchronously issues a `SpeechPlaybackHandle` for a resolved Speak Selection result.
     @discardableResult
     public func startPlayback(selection: SelectionReader.Result) -> SpeechPlaybackHandle {
-        beginPlayback(displayText: selection.text, suppressHUD: false) { coordinator, utteranceID in
+        let route = privacyRouteProvider()
+        return beginPlayback(displayText: selection.text, suppressHUD: false) { coordinator, utteranceID in
             try await coordinator.speak(
                 selection: selection,
-                privacyRoute: .onDeviceOnly,
+                privacyRoute: route,
                 utteranceID: utteranceID
             )
         }
@@ -520,6 +527,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         let supersedesPending = !snippet.isSecret
             && !snippet.isImageSnippet
             && !spokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let route = privacyRouteProvider()
         return beginPlayback(
             displayText: spokenText,
             suppressHUD: suppressHUD,
@@ -531,7 +539,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 rate: rate,
                 pitchMultiplier: pitchMultiplier,
                 volume: volume,
-                privacyRoute: .onDeviceOnly,
+                privacyRoute: route,
                 utteranceID: utteranceID,
                 source: source
             )

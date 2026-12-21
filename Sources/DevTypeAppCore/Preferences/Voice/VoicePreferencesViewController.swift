@@ -154,6 +154,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         wrapping: true
     )
     let voiceSpeechVoicePopup = DevTypeTheme.makePopUpButton()
+    let voiceSpeechProviderControl = DevTypeTheme.makeSegmentedControl()
     let voiceSpeechScopeControl = DevTypeTheme.makeSegmentedControl()
     let voiceSpeechUnavailableContainer = NSStackView()
     let voiceSpeechUnavailableLabel = DevTypeTheme.makeLabel(
@@ -213,6 +214,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let speechPreviewDebounceDelay: TimeInterval
 
     // Local Neural TTS (loopback speech synthesis)
+    let localTTSUseProviderSwitch = NSSwitch()
     let localTTSEndpointField = NSTextField()
     let localTTSModelField = NSTextField()
     let localTTSVoiceField = NSTextField()
@@ -412,6 +414,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
             localTTSVoiceField.stringValue = VoicePreferences.localTTSVoice
         }
         applyLocalTTSReadinessPresentation()
+        applyLocalTTSActiveProviderPresentation()
 
         let currentTone = VoicePreferences.tone
         if let index = DictationTone.allCases.firstIndex(of: currentTone) {

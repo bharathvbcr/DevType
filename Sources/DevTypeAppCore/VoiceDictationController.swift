@@ -307,10 +307,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         speechOutputCoordinator: SpeechOutputCoordinator? = nil,
         speechHandoff: @escaping @Sendable () async -> Void = {
             await VoiceSpeechController.shared.stopForDictationHandoff()
-        },
-        synthesisCoordinator: VoiceSynthesisCoordinator = .shared,
-        skipsHardwareDictationStartForTesting: Bool = false,
-        onSynthesisCancelled: (@Sendable () -> Void)? = nil
+        }
     ) {
         self.audioArbitrator = audioArbitrator
         if let speechOutputCoordinator {
@@ -321,9 +318,6 @@ public final class VoiceDictationController: @unchecked Sendable {
             self.speechOutputCoordinator = SpeechOutputCoordinator(audioArbitrator: audioArbitrator)
         }
         self.speechHandoff = speechHandoff
-        self.synthesisCoordinator = synthesisCoordinator
-        self.skipsHardwareDictationStartForTesting = skipsHardwareDictationStartForTesting
-        self.onSynthesisCancelled = onSynthesisCancelled
     }
 
     /// Preempts any active speech output across all synthesis engines via `SpeechOutputCoordinator`
