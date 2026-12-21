@@ -864,6 +864,7 @@ public actor SpeechSynthesisCoordinator {
                     utf16Length: length,
                     totalUTF16Length: activeTotalUTF16Length
                 )
+                notifyActiveUtteranceProgress(progress)
                 transition(to: .resuming(generation: gen, progress: progress))
             default:
                 break
@@ -1094,6 +1095,25 @@ public actor SpeechSynthesisCoordinator {
             return
         }
 
+        if case .resuming(_, let progress) = state, deferredIntent == .pause {
+            utterance.deferredRouteRecovery = route
+            activeUtterance = utterance
+
+            // Per-utterance observers already received `.paused` before `resume()` entered
+            // `.resuming`, so deferring back to `.paused` must not emit a duplicate `.paused`.
+            let deferredGen = advanceGeneration()
+            backend.resetForRouteChange()
+            transition(to: .paused(generation: deferredGen, progress: progress))
+            return
+        }
+
+        let recoveringFromResuming: Bool
+        if case .resuming = state {
+            recoveringFromResuming = true
+        } else {
+            recoveringFromResuming = false
+        }
+
         guard utterance.routeRecoveryAttempts < maximumRouteRecoveryAttempts else {
             diagnosticsRecorder.record(
                 "synthesis.routeRecoveryExhausted",
@@ -1153,6 +1173,9 @@ public actor SpeechSynthesisCoordinator {
             utf16Length: 0,
             totalUTF16Length: activeTotalUTF16Length
         )
+        if recoveringFromResuming {
+            notifyActiveUtterance(.speaking)
+        }
         notifyActiveUtteranceProgress(resumedProgress)
         transition(to: .speaking(generation: recoveryGen, progress: resumedProgress))
     }
