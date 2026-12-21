@@ -137,6 +137,7 @@
 "prefs.snippets.library.progress.materializing" = "iCloud ファイルをダウンロード中（残り %d / %d 件）…";
 "prefs.snippets.library.progress.stagingImages" = "画像添付ファイルをコピー中（%d / %d 件）…";
 "prefs.snippets.library.progress.committing" = "新しい場所にライブラリを保存しています…";
+"prefs.snippets.library.progress.spinnerAccessibility" = "ライブラリの場所を更新中";
 "prefs.snippets.library.cancelled.title" = "ライブラリの移動をキャンセルしました";
 "prefs.snippets.library.cancelled.body" = "ファイルは変更されておらず、ライブラリは元の場所のままです。";
 "prefs.snippets.library.failed.health" = "現在のライブラリを読み込めませんでした。移動や同期停止の前に読み込みエラーを解決してください。";
@@ -155,6 +156,7 @@
 "prefs.snippets.restore.item.unreadable" = "%@ — 復元できません — %@";
 "prefs.snippets.restore.confirm" = "復元";
 "prefs.snippets.restore.reveal" = "バックアップを表示";
+"prefs.snippets.restore.backupPopupAccessibility" = "復元するバックアップ";
 "prefs.snippets.restore.done.title" = "ライブラリを復元しました";
 "prefs.snippets.restore.done.body" = "%@ に作成したバックアップから復元しました。";
 "prefs.snippets.restore.done.omittedSecrets" = "値が削除されているため、%d 件のシークレットスニペットは復元されませんでした。";
@@ -174,6 +176,7 @@
 "prefs.snippets.restore.kind.corrupted" = "読み込めないライブラリファイル";
 "prefs.snippets.conflicts" = "トリガーの競合";
 "prefs.snippets.conflicts.none" = "競合するトリガーはありません。";
+"prefs.snippets.conflicts.found.other" = "%d 件のトリガーの競合が見つかりました。";
 "prefs.snippets.conflict.empty" = "トリガーが空のため、このスニペットは実行されません (%@)。";
 "prefs.snippets.conflict.duplicate" = "「%@」が複数定義されています — 最初の一致が優先されます (%@)。";
 "prefs.snippets.conflict.caseShadow" = "「%@」が大文字小文字を区別する形と区別しない形の両方にあり、一方が隠れています (%@)。";

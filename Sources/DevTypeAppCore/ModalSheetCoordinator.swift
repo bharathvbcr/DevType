@@ -595,7 +595,7 @@ struct ModalSheetKeyboardPolicy: Equatable {
             return .passthrough
         }
 
-        if code == KeyCode.escape, significant.isEmpty {
+        if Self.isCancelKeyEquivalent(event) {
             if hasMarkedText {
                 return .deferToTextInput
             }

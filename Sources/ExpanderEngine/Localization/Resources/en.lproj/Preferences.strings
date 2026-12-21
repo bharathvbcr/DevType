@@ -139,6 +139,7 @@
 "prefs.snippets.library.progress.materializing" = "Downloading iCloud files (%d of %d remaining)…";
 "prefs.snippets.library.progress.stagingImages" = "Copying image attachments (%d of %d)…";
 "prefs.snippets.library.progress.committing" = "Saving library to the new location…";
+"prefs.snippets.library.progress.spinnerAccessibility" = "Updating library location";
 "prefs.snippets.library.cancelled.title" = "Library Move Cancelled";
 "prefs.snippets.library.cancelled.body" = "No files were changed and your library remains at its previous location.";
 "prefs.snippets.library.failed.health" = "The current library could not be read. Resolve the library read error before moving or stopping sync.";
@@ -157,6 +158,7 @@
 "prefs.snippets.restore.item.unreadable" = "%@ — cannot be restored — %@";
 "prefs.snippets.restore.confirm" = "Restore";
 "prefs.snippets.restore.reveal" = "Show Backups";
+"prefs.snippets.restore.backupPopupAccessibility" = "Backup to restore";
 "prefs.snippets.restore.done.title" = "Library Restored";
 "prefs.snippets.restore.done.body" = "Restored from the backup taken %@.";
 "prefs.snippets.restore.done.omittedSecrets" = "%d secret snippet(s) were not restored because their values were deleted.";
@@ -176,6 +178,8 @@
 "prefs.snippets.restore.kind.corrupted" = "unreadable library file";
 "prefs.snippets.conflicts" = "Trigger Conflicts";
 "prefs.snippets.conflicts.none" = "No conflicting triggers.";
+"prefs.snippets.conflicts.found.one" = "Found %d trigger conflict.";
+"prefs.snippets.conflicts.found.other" = "Found %d trigger conflicts.";
 "prefs.snippets.conflict.empty" = "Empty trigger — this snippet can never fire (%@).";
 "prefs.snippets.conflict.duplicate" = "“%@” is defined more than once — the first match wins (%@).";
 "prefs.snippets.conflict.caseShadow" = "“%@” exists in both case-sensitive and case-insensitive forms — one is shadowed (%@).";
