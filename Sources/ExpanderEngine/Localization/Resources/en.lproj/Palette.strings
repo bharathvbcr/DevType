@@ -7,6 +7,8 @@
 "fillin.draft.restored" = "Draft restored";
 "fillin.hint.newline" = "New line";
 "fillin.preview" = "Live Preview";
+"fillin.dynamicDefault.tooltip" = "Dynamic default: %@";
+"fillin.resetField.tooltip" = "Reset to dynamic default (%@)";
 "fillin.builder.title" = "Insert Fill-In Field";
 "fillin.builder.editTitle" = "Edit Fill-In Field";
 "fillin.builder.subtitle" = "Configure the field below to generate a fill-in macro.";
@@ -20,6 +22,15 @@
 "fillin.builder.name.placeholder" = "e.g. Recipient Name";
 "fillin.builder.default" = "Default Value";
 "fillin.builder.default.placeholder" = "Optional default value";
+"fillin.builder.dynamic.insert" = "Dynamic";
+"fillin.builder.dynamic.tooltip" = "Insert a dynamic default macro at the cursor";
+"fillin.builder.dynamic.dateIso" = "Today’s Date (ISO)";
+"fillin.builder.dynamic.datePlus7d" = "Date (+7 days)";
+"fillin.builder.dynamic.clipboard" = "Clipboard";
+"fillin.builder.dynamic.selection" = "Selection";
+"fillin.builder.dynamic.uuid" = "UUID";
+"fillin.builder.dynamic.calc" = "Calculation";
+"fillin.builder.resolvedPreview" = "Resolves to: %@";
 "fillin.builder.options" = "Options (one per line)";
 "fillin.builder.includeByDefault" = "Include section by default";
 "fillin.builder.partContent" = "Section Content";

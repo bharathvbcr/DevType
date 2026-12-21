@@ -141,6 +141,10 @@
 "ax.announce.expansion.mutedAppResumed" = "Expansion active for this app";
 "ax.manager.density" = "Row density";
 "ax.announce.fillin.draftCleared" = "Draft cleared. Restored default values.";
+"ax.announce.fillin.fieldReset" = "Restored dynamic default for %@.";
+"ax.fillin.builder.insertDynamicDefault" = "Insert dynamic default macro";
+"ax.fillin.builder.resolvedDefaultPreview" = "Resolved default preview";
+"ax.fillin.resetField" = "Reset %@ to dynamic default";
 "ax.announce.editor.tagRejected" = "Tag not added. Enter a unique tag without commas.";
 
 /* §6.1: onboarding. */

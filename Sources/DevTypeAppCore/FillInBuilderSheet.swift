@@ -73,14 +73,30 @@ enum FillInBuilderSheet {
 // MARK: - Controller
 
 final class FillInBuilderController: AccessiblePanelController, NSTextFieldDelegate, NSTextViewDelegate, ModalSheetDirtyStateChecking {
+    struct DynamicDefaultPreset: Equatable {
+        let titleKey: String
+        let token: String
+    }
+
+    static let dynamicDefaultPresets: [DynamicDefaultPreset] = [
+        DynamicDefaultPreset(titleKey: "fillin.builder.dynamic.dateIso", token: "{{date:iso}}"),
+        DynamicDefaultPreset(titleKey: "fillin.builder.dynamic.datePlus7d", token: "{{date:iso:+7d}}"),
+        DynamicDefaultPreset(titleKey: "fillin.builder.dynamic.clipboard", token: "{{clipboard}}"),
+        DynamicDefaultPreset(titleKey: "fillin.builder.dynamic.selection", token: "{{selection}}"),
+        DynamicDefaultPreset(titleKey: "fillin.builder.dynamic.uuid", token: "{{uuid}}"),
+        DynamicDefaultPreset(titleKey: "fillin.builder.dynamic.calc", token: "{{calc:1+1}}")
+    ]
+
     private let initialSpec: FillInSpec
     private var initialSnapshot: FillInSpec?
     private let isEditing: Bool
     private let loc: LocalizationManager
+    private let defaultPreviewEvaluator: ((String) -> String)?
     private let onSave: (String) -> Void
     private let onCancel: () -> Void
 
     private var selectedKind: FillInSpec.Kind
+    private var lastTextDefaultSelection: NSRange?
 
     let kindControl = DevTypeTheme.makeSegmentedControl()
     let nameField = GlassTextField()
@@ -92,6 +108,20 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
     let partContentView = FormMultilineTextView()
     let condBranchesView = FormMultilineTextView()
     let condDefaultField = GlassTextField()
+    let textResolvedDefaultLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .caption2,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    let areaResolvedDefaultLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .caption2,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    var textDynamicDefaultButton: NSButton!
+    var areaDynamicDefaultButton: NSButton!
     let warningLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2, weight: .medium,
@@ -111,6 +141,8 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
     private var popupSection: NSView!
     private var partSection: NSView!
     private var conditionalSection: NSView!
+    private var areaBoxBottomToContainer: NSLayoutConstraint?
+    private var areaBoxBottomToPreview: NSLayoutConstraint?
     private lazy var validationFeedback = InlineValidationFeedback(
         label: warningLabel,
         coordinator: announcementCoordinator
@@ -124,8 +156,8 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
         guard cancelButton != nil, saveButton != nil else { return [] }
         return [
             [kindControl, nameField],
-            [defaultTextField],
-            [defaultAreaView],
+            [defaultTextField, textDynamicDefaultButton].compactMap { $0 },
+            [defaultAreaView, areaDynamicDefaultButton].compactMap { $0 },
             [popupOptionsView, popupDefaultField],
             [partIncludeSwitch, partContentView],
             [condBranchesView, condDefaultField],
@@ -138,12 +170,14 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
         isEditing: Bool = false,
         loc: LocalizationManager = .shared,
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
+        defaultPreviewEvaluator: ((String) -> String)? = nil,
         onSave: @escaping (String) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.initialSpec = initial
         self.isEditing = isEditing
         self.loc = loc
+        self.defaultPreviewEvaluator = defaultPreviewEvaluator
         self.onSave = onSave
         self.onCancel = onCancel
         self.selectedKind = initial.kind
@@ -434,22 +468,74 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
         return caption
     }
 
+    private func makeDynamicDefaultPickerButton(action: Selector, identifier: String) -> NSButton {
+        let button = DevTypeTheme.makeButton(
+            title: loc.s("fillin.builder.dynamic.insert"),
+            target: self,
+            action: action,
+            style: .caption2,
+            weight: .semibold
+        )
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.image = DevTypeTheme.tintedSymbol(
+            "sparkles",
+            size: 11,
+            weight: .semibold,
+            color: DevTypeTheme.accentBright
+        )
+        button.imagePosition = .imageLeading
+        button.toolTip = loc.s("fillin.builder.dynamic.tooltip")
+        button.setAccessibilityLabel(loc.s("ax.fillin.builder.insertDynamicDefault"))
+        button.identifier = NSUserInterfaceItemIdentifier(identifier)
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return button
+    }
+
+    private func configureResolvedDefaultLabel(_ label: NSTextField, identifier: String) {
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.maximumNumberOfLines = 2
+        label.lineBreakMode = .byTruncatingTail
+        label.preferredMaxLayoutWidth = FillInBuilderSheet.panelSize.width - 44
+        label.setAccessibilityLabel(loc.s("ax.fillin.builder.resolvedDefaultPreview"))
+        label.identifier = NSUserInterfaceItemIdentifier(identifier)
+        label.isHidden = true
+    }
+
     private func makeTextSection() -> NSView {
         let container = NSView()
         let caption = makeHiddenCaption(loc.s("fillin.builder.default"))
+        textDynamicDefaultButton = makeDynamicDefaultPickerButton(
+            action: #selector(showTextDynamicDefaultMenu(_:)),
+            identifier: "fillin.builder.textDynamicDefaultButton"
+        )
         defaultTextField.stringValue = initialSpec.kind == .text ? initialSpec.defaultValue : ""
         defaultTextField.placeholderString = loc.s("fillin.builder.default.placeholder")
         defaultTextField.delegate = self
         defaultTextField.setAccessibilityLabel(loc.s("fillin.builder.default"))
+        configureResolvedDefaultLabel(textResolvedDefaultLabel, identifier: "fillin.builder.textResolvedDefaultPreview")
 
         container.addSubview(caption)
+        container.addSubview(textDynamicDefaultButton)
         container.addSubview(defaultTextField)
+        container.addSubview(textResolvedDefaultLabel)
         NSLayoutConstraint.activate([
-            caption.topAnchor.constraint(equalTo: container.topAnchor),
             caption.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),
-            defaultTextField.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 4),
+            caption.centerYAnchor.constraint(equalTo: textDynamicDefaultButton.centerYAnchor),
+            caption.trailingAnchor.constraint(lessThanOrEqualTo: textDynamicDefaultButton.leadingAnchor, constant: -8),
+            textDynamicDefaultButton.topAnchor.constraint(equalTo: container.topAnchor),
+            textDynamicDefaultButton.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+
+            defaultTextField.topAnchor.constraint(equalTo: textDynamicDefaultButton.bottomAnchor, constant: 4),
             defaultTextField.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            defaultTextField.trailingAnchor.constraint(equalTo: container.trailingAnchor)
+            defaultTextField.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+
+            textResolvedDefaultLabel.topAnchor.constraint(equalTo: defaultTextField.bottomAnchor, constant: 6),
+            textResolvedDefaultLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),
+            textResolvedDefaultLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -2),
+            textResolvedDefaultLabel.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
         ])
         return container
     }
@@ -457,20 +543,42 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
     private func makeAreaSection() -> NSView {
         let container = NSView()
         let caption = makeHiddenCaption(loc.s("fillin.builder.default"))
+        areaDynamicDefaultButton = makeDynamicDefaultPickerButton(
+            action: #selector(showAreaDynamicDefaultMenu(_:)),
+            identifier: "fillin.builder.areaDynamicDefaultButton"
+        )
         let box = makeTextViewBox(
             textView: defaultAreaView,
             initialText: initialSpec.kind == .area ? initialSpec.defaultValue : "",
             accessibilityLabel: loc.s("fillin.builder.default")
         )
+        configureResolvedDefaultLabel(areaResolvedDefaultLabel, identifier: "fillin.builder.areaResolvedDefaultPreview")
+
         container.addSubview(caption)
+        container.addSubview(areaDynamicDefaultButton)
         container.addSubview(box)
+        container.addSubview(areaResolvedDefaultLabel)
+
+        let bottomToContainer = box.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        let bottomToPreview = box.bottomAnchor.constraint(equalTo: areaResolvedDefaultLabel.topAnchor, constant: -6)
+        areaBoxBottomToContainer = bottomToContainer
+        areaBoxBottomToPreview = bottomToPreview
+
         NSLayoutConstraint.activate([
-            caption.topAnchor.constraint(equalTo: container.topAnchor),
             caption.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),
-            box.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 4),
+            caption.centerYAnchor.constraint(equalTo: areaDynamicDefaultButton.centerYAnchor),
+            caption.trailingAnchor.constraint(lessThanOrEqualTo: areaDynamicDefaultButton.leadingAnchor, constant: -8),
+            areaDynamicDefaultButton.topAnchor.constraint(equalTo: container.topAnchor),
+            areaDynamicDefaultButton.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+
+            box.topAnchor.constraint(equalTo: areaDynamicDefaultButton.bottomAnchor, constant: 4),
             box.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             box.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            box.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            bottomToContainer,
+
+            areaResolvedDefaultLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),
+            areaResolvedDefaultLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -2),
+            areaResolvedDefaultLabel.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
         return container
     }
@@ -656,6 +764,7 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
 
     func refreshState() {
         let spec = currentSpec
+        refreshResolvedDefaultPreview()
         let hasReservedMarker: Bool
         switch spec.kind {
         case .part:
@@ -688,6 +797,119 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
         }
     }
 
+    private func evaluateDynamicDefaultPreview(_ raw: String) -> String {
+        if let defaultPreviewEvaluator {
+            return defaultPreviewEvaluator(raw)
+        }
+        let clipboard = NSPasteboard.general.string(forType: .string) ?? ""
+        return MacroRenderer.evaluateDefaultValue(raw, clipboardText: clipboard)
+    }
+
+    private func refreshResolvedDefaultPreview() {
+        let textDefault = defaultTextField.stringValue
+        if selectedKind == .text, MacroRenderer.containsDynamicDefault(textDefault) {
+            let resolved = evaluateDynamicDefaultPreview(textDefault)
+            textResolvedDefaultLabel.stringValue = loc.s("fillin.builder.resolvedPreview", resolved)
+            textResolvedDefaultLabel.isHidden = false
+        } else {
+            textResolvedDefaultLabel.stringValue = ""
+            textResolvedDefaultLabel.isHidden = true
+        }
+
+        let areaDefault = defaultAreaView.string
+        if selectedKind == .area, MacroRenderer.containsDynamicDefault(areaDefault) {
+            let resolved = evaluateDynamicDefaultPreview(areaDefault)
+            areaResolvedDefaultLabel.stringValue = loc.s("fillin.builder.resolvedPreview", resolved)
+            areaResolvedDefaultLabel.isHidden = false
+            areaBoxBottomToContainer?.isActive = false
+            areaBoxBottomToPreview?.isActive = true
+        } else {
+            areaResolvedDefaultLabel.stringValue = ""
+            areaResolvedDefaultLabel.isHidden = true
+            areaBoxBottomToPreview?.isActive = false
+            areaBoxBottomToContainer?.isActive = true
+        }
+    }
+
+    private func makeDynamicDefaultMenu(targetAction: Selector) -> NSMenu {
+        let menu = NSMenu()
+        for preset in Self.dynamicDefaultPresets {
+            let title = "\(loc.s(preset.titleKey)) — \(preset.token)"
+            let item = NSMenuItem(title: title, action: targetAction, keyEquivalent: "")
+            item.target = self
+            item.representedObject = preset.token
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func showTextDynamicDefaultMenu(_ sender: NSButton) {
+        if let editor = defaultTextField.currentEditor() as? NSTextView {
+            lastTextDefaultSelection = editor.selectedRange()
+        }
+        let menu = makeDynamicDefaultMenu(targetAction: #selector(insertTextDynamicDefaultFromMenu(_:)))
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+    }
+
+    @objc private func showAreaDynamicDefaultMenu(_ sender: NSButton) {
+        let menu = makeDynamicDefaultMenu(targetAction: #selector(insertAreaDynamicDefaultFromMenu(_:)))
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+    }
+
+    @objc private func insertTextDynamicDefaultFromMenu(_ sender: NSMenuItem) {
+        guard let token = sender.representedObject as? String else { return }
+        insertDynamicDefaultToken(token, for: .text)
+    }
+
+    @objc private func insertAreaDynamicDefaultFromMenu(_ sender: NSMenuItem) {
+        guard let token = sender.representedObject as? String else { return }
+        insertDynamicDefaultToken(token, for: .area)
+    }
+
+    func insertDynamicDefaultToken(_ token: String, for kind: FillInSpec.Kind) {
+        switch kind {
+        case .text:
+            let currentText = defaultTextField.stringValue as NSString
+            let requestedRange: NSRange
+            if let editor = defaultTextField.currentEditor() as? NSTextView {
+                requestedRange = editor.selectedRange()
+            } else if let saved = lastTextDefaultSelection {
+                requestedRange = saved
+            } else {
+                requestedRange = NSRange(location: currentText.length, length: 0)
+            }
+            let clampedLocation = min(max(0, requestedRange.location), currentText.length)
+            let clampedLength = min(max(0, requestedRange.length), currentText.length - clampedLocation)
+            let safeRange = NSRange(location: clampedLocation, length: clampedLength)
+            let updated = currentText.replacingCharacters(in: safeRange, with: token)
+            defaultTextField.stringValue = updated
+            let newCaret = clampedLocation + (token as NSString).length
+            lastTextDefaultSelection = NSRange(location: newCaret, length: 0)
+            if let window = view.window {
+                window.makeFirstResponder(defaultTextField)
+                if let editor = defaultTextField.currentEditor() as? NSTextView {
+                    editor.setSelectedRange(NSRange(location: newCaret, length: 0))
+                }
+            }
+            refreshState()
+        case .area:
+            let currentLength = (defaultAreaView.string as NSString).length
+            let selected = defaultAreaView.selectedRange()
+            let clampedLocation = min(max(0, selected.location), currentLength)
+            let clampedLength = min(max(0, selected.length), currentLength - clampedLocation)
+            let safeRange = NSRange(location: clampedLocation, length: clampedLength)
+            defaultAreaView.insertText(token, replacementRange: safeRange)
+            defaultAreaView.didChangeText()
+            view.window?.makeFirstResponder(defaultAreaView)
+            let updatedLength = (defaultAreaView.string as NSString).length
+            let newCaret = min(clampedLocation + (token as NSString).length, updatedLength)
+            defaultAreaView.setSelectedRange(NSRange(location: max(0, newCaret), length: 0))
+            refreshState()
+        case .popup, .part, .conditional:
+            break
+        }
+    }
+
     // MARK: - Actions & delegates
 
     @objc private func kindChanged() {
@@ -717,6 +939,11 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
     }
 
     func controlTextDidChange(_ notification: Notification) {
+        if let field = notification.object as? NSTextField,
+           field === defaultTextField,
+           let editor = field.currentEditor() as? NSTextView {
+            lastTextDefaultSelection = editor.selectedRange()
+        }
         refreshState()
     }
 

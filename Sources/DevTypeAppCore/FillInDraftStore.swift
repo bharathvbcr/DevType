@@ -40,7 +40,7 @@ final class FillInDraftStore {
             self.id = field.id
             self.name = field.name
             self.kind = KindSignature(field.kind)
-            self.defaultValue = field.defaultValue
+            self.defaultValue = field.rawDefaultValue
         }
     }
 

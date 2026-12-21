@@ -267,23 +267,52 @@ public final class DynamicTemplateEngine {
         return document
     }
 
+    /// Evaluates safe Mustache macros inside a fill-in default expression without cursor anchors,
+    /// script execution, nested snippet expansion, or counter mutations.
+    func renderDefault(
+        _ input: MacroDocument,
+        currentDate: Date,
+        clipboardText: String,
+        selectedText: String = "",
+        environment: MacroEnvironment
+    ) -> MacroDocument {
+        var safeEnvironment = environment
+        safeEnvironment.peekCounters = true
+        safeEnvironment.scriptResolver = nil
+        safeEnvironment.rendersScriptPlaceholders = true
+
+        var document = input
+        let evaluator = ExpansionEvaluator(
+            currentDate: currentDate,
+            clipboardText: clipboardText,
+            selectedText: selectedText,
+            environment: safeEnvironment,
+            allowCursor: false
+        )
+        document.evaluate(using: evaluator, resolveMustache: true)
+        return document
+    }
+
     private struct ExpansionEvaluator: MustacheTagEvaluator {
         let currentDate: Date
         let clipboardText: String
         let selectedText: String
         let environment: MacroEnvironment
         let captureNames: Set<String>
+        let allowCursor: Bool
 
         init(
             currentDate: Date,
             clipboardText: String,
             selectedText: String = "",
-            environment: MacroEnvironment
+            environment: MacroEnvironment,
+            allowCursor: Bool = true
         ) {
             self.currentDate = currentDate
             self.clipboardText = clipboardText
             self.selectedText = selectedText
             self.environment = environment
+            self.allowCursor = allowCursor
             captureNames = environment.regexCaptures.isEmpty ? [] : Set(environment.regexCaptures.keys)
         }
 
@@ -296,6 +325,7 @@ public final class DynamicTemplateEngine {
         ) -> MustacheTagEvaluation {
             switch tag {
             case .cursor:
+                guard allowCursor else { return .unchanged }
                 var anchor = MacroDocument()
                 anchor.cursor()
                 return .replace(anchor, mapsInteriorCursors: true)
