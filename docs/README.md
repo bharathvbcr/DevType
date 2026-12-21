@@ -53,7 +53,7 @@ flowchart TD
 ## Version history and engineering records
 
 - [Release notes](releases/) — version-specific changes; the [published releases](https://github.com/bharathvbcr/DevType/releases) determine availability. [CHANGELOG.md](../CHANGELOG.md) mirrors the curated notes.
-- [1.5.0 notes](releases/v1.5.0.md) — local and opt-in cloud AI, rich-text snippets, trigger aliases, context and shell macros, `.devtype` packages and three-way merge, new importers, dictation and spoken output, delivery rules, an in-app updater, and an accessibility pass. Everything since 1.2.0.
+- [1.5.0 notes](releases/v1.5.0.md) — local and opt-in cloud AI, rich-text snippets, trigger aliases, context and shell macros, `.devtype` packages and three-way merge, new importers, dictation and spoken output, delivery rules, an in-app updater, and an accessibility pass.
 - [1.2.0 notes](releases/v1.2.0.md) — structured refusals, honest recovery, voice remedies, a preview that answers, Recent Activity, Electron paste fallback, and on-device AI deferral handling.
 - [1.1.0 notes](releases/v1.1.0.md) — independent Secrets, Backspace undo, delivery, and diagnostics changes.
 - [Audits](audits/) — dated observations and remaining verification gates, not ongoing guarantees.

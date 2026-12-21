@@ -8,7 +8,7 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 
 **DevType 1.5.0 — local and opt-in cloud AI, richer snippets, voice, library packages, and reliable delivery**
 
-Full notes: `docs/releases/v1.5.0.md`. The first public release since 1.2.0. The versions 1.2.1, 1.3.0, 1.6.0 and 1.6.1 were prepared but never published; their changes are part of this release and are kept below as engineering detail.
+Full notes: `docs/releases/v1.5.0.md`.
 
 ### Library & sync
 
@@ -40,7 +40,7 @@ Full notes: `docs/releases/v1.5.0.md`. The first public release since 1.2.0. The
 
 - **At most 128 parameterized triggers fire per library.** Parameterized triggers (`:pr{num:digits}`-style) now compile into the matcher only up to `ParameterizedTriggerMatcher.maxCompiledParameterizedTriggers` (128), in library order, because each one is scanned on the event-tap thread after every literal miss. This is a behaviour change: the 129th and later enabled parameterized triggers no longer fire. They are not shown in the editor; they are named only in `silentNoExpandDiagnostics` (reason `parameterized-trigger-budget`, hashed). Invalid parameterized triggers are still skipped as invalid and do not count against the cap.
 
-### Engineering detail: work prepared as 1.6.0 and 1.6.1
+### Engineering detail: speech, import, editing and command line
 
 #### Voice and speech
 - **Speech output.** An on-device AVSpeechSynthesizer engine (#91) with pause and resume, a Speech Output card in Voice preferences for voice, rate, pitch and volume (#78), a menu-bar speaking status with one-click Stop Speaking (#79), and a Speak Selection hotkey (⌥⌘S) plus Command Palette and Snippet Editor triggers (#92).
@@ -137,7 +137,7 @@ Full notes: `docs/releases/v1.5.0.md`. The first public release since 1.2.0. The
 - **The end of every recording is kept.** The resampler's withheld tail is flushed for the recording and the Gemini upload, and clips shorter than one FLAC block are no longer uploaded as an empty file.
 - **Apple Speech no longer asks to download a model that is installed.** The locale's asset is reserved before its status is read.
 - **The live preview survives a pause**: only immediately failing recognition tasks count toward giving up.
-- **Newer diagnostics no longer erase history.** Voice terminal records and activity history skip and count an entry they cannot read instead of discarding the file. Builds up to 1.3.0 still discard on first read of a file written by this version.
+- **Newer diagnostics no longer erase history.** Voice terminal records and activity history skip and count an entry they cannot read instead of discarding the file. Older builds still discard on first read of a file written by this version.
 - The macOS 27 `installAudioTap` is used where available; `DEVTYPE_HARDWARE_MIC=1` and `DEVTYPE_HARDWARE_MIC_SWITCH=1` run the opt-in real-microphone tests (the latter briefly switches the default input and sample rate, and restores them).
 
 #### Diagnostics and tooling
@@ -145,7 +145,7 @@ Full notes: `docs/releases/v1.5.0.md`. The first public release since 1.2.0. The
 - `Scripts/safari-harness.sh` drives the installed DevType against a local test page in Safari (plain input, textarea, contenteditable, node-swapping and SPA fields, fast typing, Secure Input, held modifiers, AI proofread) and reports field contents, clipboard restore and the relevant log lines. It types on your machine: run it yourself, `--dry-run` first.
 - AX elements carried across threads go through one `AXElementHandle`, which clears the Swift 6 `Sendable` warnings.
 
-### Engineering detail: work prepared as 1.2.1 and 1.3.0
+### Engineering detail: images, backups, case matching and selection reads
 
 #### Highlights
 
@@ -189,7 +189,7 @@ Full notes: `docs/releases/v1.5.0.md`. The first public release since 1.2.0. The
 #### Fixes
 
 - **A blank reading is taken again before a replace is refused.** The field can answer empty for a moment when the host comes back to the front. The guard re-reads up to four times, 50 ms apart, and names the focused role in the refusal log. A copy-captured original is not waited on. A reading with no selected text and no range uses the selection reader's ladder; a caret range still means the selection moved (5e8c5f8).
-- **A blank window is not that field.** Safari proofread on 1.3.0 build 389 left focus on the browser window while the page restored, and the settle re-read that window until it refused. A blank application, window, sheet, drawer, or popover is resolved again, and the rest of the inject confirms on the element that appears. A blank text element, web area, or element whose role cannot be read stays put. A container that already shows the original is trusted. A window that never yields a field still refuses, on the same budget (5410662).
+- **A blank window is not that field.** Safari proofread left focus on the browser window while the page restored, and the settle re-read that window until it refused. A blank application, window, sheet, drawer, or popover is resolved again, and the rest of the inject confirms on the element that appears. A blank text element, web area, or element whose role cannot be read stays put. A container that already shows the original is trusted. A window that never yields a field still refuses, on the same budget (5410662).
 - **Accessibility trees that time out get one more probe.** A cold Chromium launch often answers `.cannotComplete` inside the 50 ms write. DevType probes once more after the cooldown with the longer retry budget, and that follow-up does not schedule another (a8e00b9).
 - **A refusal no longer sticks in the preview.** A streamed snapshot that already matches refusal prose is not published. A refusal failure clears insertable text and disables Replace, Copy, and Replace-and-Copy. Other failures keep a useful partial (6cc33d5), including the newest partial that was still queued when the failure overtook it (d7cda42). Partials and completions are applied on the main queue in call order, so a partial published just before completion still reaches the text view (f0488d8).
 - **The update alert's Close button ends the modal** even when it runs before AppKit publishes `NSApp.modalWindow` (c77485c).
@@ -214,7 +214,6 @@ Full notes: `docs/releases/v1.5.0.md`. The first public release since 1.2.0. The
 
 #### Breaking changes
 
-- A library that already opens is unchanged, and there is no settings migration. 1.2.1 adds no dependency, cloud service, permission grant, secret migration, or authentication change.
 - A corrupt typed-path allowlist now denies every app. It used to decode as an empty list, which meant every app (8951428).
 - An undecodable or newer-schema timing or capability file is moved aside and kept, rather than overwritten (8951428).
 
