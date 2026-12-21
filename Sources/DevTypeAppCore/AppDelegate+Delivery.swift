@@ -416,14 +416,14 @@ extension AppDelegate {
         if !authorizeSearchExpansionDelivery(for: snippet, sourceApp: sourceApp) {
             return
         }
-        SourceAppDelivery.perform(
-            sourceApp: sourceApp,
-            allowInitialThirdApp: allowInitialThirdApp,
-            allowInitialAuthAgent: allowInitialAuthAgent,
-            onUnavailable: { [self] cause in
+        searchExpansionDeliveryPerformer(
+            sourceApp,
+            allowInitialThirdApp,
+            allowInitialAuthAgent,
+            { [self] cause in
                 reportDeliveryTargetUnavailable(cause, path: "searchExpansionDelivery")
             },
-            operation: { [self] shouldContinue in
+            { [self] shouldContinue in
                 let snapshot = PermissionCoordinator.shared.cachedSnapshot
                 let needsCursor = InjectionPlanner.needsCursorHID(
                     cursorOffset: resolved.cursorOffset,
