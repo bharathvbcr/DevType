@@ -326,6 +326,34 @@ final class InjectionHarness {
 
     private final class Box { weak var harness: InjectionHarness? }
 
+    /// The broker's clock. Real unless `scriptLeaseReadings` is in charge of it.
+    private var brokerNow: () -> TimeInterval = InputClock.monotonicNow
+
+    /// Gate readings `scriptLeaseReadings` has not handed out yet.
+    private(set) var scriptedLeaseReadingsLeft = 0
+
+    /// Makes the unread payload on the board read as having `readings` seconds of lease left, one
+    /// value per reading, and none after the last. Waiting for a real lease to run down to a
+    /// window leaves that window to the machine's load; this leaves it to the test.
+    func scriptLeaseReadings(_ readings: [TimeInterval]) {
+        let previous = brokerNow
+        let deadline = previous() + broker.publicationGateRemaining()
+        var index = 0
+        var releasedAt: TimeInterval?
+        scriptedLeaseReadingsLeft = readings.count
+        brokerNow = { [unowned self] in
+            if index < readings.count {
+                defer { index += 1 }
+                self.scriptedLeaseReadingsLeft = readings.count - index - 1
+                return deadline - readings[index]
+            }
+            let real = InputClock.monotonicNow()
+            let since = releasedAt ?? real
+            releasedAt = since
+            return deadline + (real - since)
+        }
+    }
+
     /// - Parameters:
     ///   - selectionConfirmer: the replace confirmer; a test scripts it when the selection is the thing under test.
     init(
@@ -401,6 +429,7 @@ final class InjectionHarness {
             timing: InjectTimingStore(),
             policyStore: policyStore,
             telemetry: telemetry,
+            now: { box.harness?.brokerNow() ?? InputClock.monotonicNow() },
             environment: brokerEnvironment
         )
         eraser = EraseExecutor(
@@ -441,7 +470,7 @@ final class InjectionHarness {
             (box.harness?.shellLike ?? false) || (box.harness?.shellLikeContext(focus) ?? false)
         }
         environment.readClipboardString = {
-            box.harness.flatMap { GuardedClipboardReader.readString(from: $0.board) }
+            box.harness.flatMap { GuardedClipboardReader.readString(from: $0.broker) }
         }
         environment.expandGate = { canUseAX, _, focus in
             let allowed = canUseAX && box.harness?.trusted == true

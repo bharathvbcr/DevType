@@ -135,7 +135,10 @@ extension EventTapEngine {
     }
 
     /// Test seam for seeding cached frontmost context without live `NSWorkspace` / `AXObserver`.
+    /// Detaches both, so an app activated on the desktop mid-test cannot replace the seed.
     func setFrontmostContextForTesting(_ context: FrontmostContext) {
+        removeAppSwitchObserver()
+        removeAXWindowObserver()
         contextLock.lock()
         _frontmostContext = context
         contextLock.unlock()

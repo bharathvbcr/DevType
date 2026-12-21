@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import ExpanderEngine
 
@@ -168,6 +169,20 @@ final class BrowserURLPolicyTests: XCTestCase {
     }
 
     // MARK: - Demand-Driven Engine Refresh Across Web Apps & Browsers
+
+    func testSeededFrontmostContextIsNotReplacedByADesktopAppActivation() {
+        let engine = EventTapEngine()
+        engine.setFrontmostContextForTesting(
+            EventTapEngine.FrontmostContext(bundleID: "com.example.seeded", processID: 903)
+        )
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.didActivateApplicationNotification,
+            object: NSWorkspace.shared,
+            userInfo: [NSWorkspace.applicationUserInfoKey: NSRunningApplication.current]
+        )
+        XCTAssertEqual(engine.frontmostContext.processID, 903)
+        XCTAssertEqual(engine.frontmostContext.bundleID, "com.example.seeded")
+    }
 
     func testEngineResolvesWebAppURLsForAIWithZeroURLScopedSnippets() {
         let cases: [(bundleID: String, title: String, url: String)] = [
