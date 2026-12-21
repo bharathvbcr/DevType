@@ -571,6 +571,7 @@ final class SnippetStoreAtomicGroupMutationTests: XCTestCase {
                 fileURL: directory.appendingPathComponent("snippets.json"),
                 expectsExistingLibrary: false
             ),
+            localSupportDirectory: directory.appendingPathComponent("Support", isDirectory: true),
             watcherFactory: { _ in nil },
             secretStore: secrets,
             secretPurgeEnabled: true
@@ -619,6 +620,7 @@ final class SnippetStoreAtomicGroupMutationTests: XCTestCase {
                 fileURL: directory.appendingPathComponent("snippets.json"),
                 expectsExistingLibrary: false
             ),
+            localSupportDirectory: directory.appendingPathComponent("Support", isDirectory: true),
             watcherFactory: { _ in nil },
             secretStore: secrets,
             secretPurgeEnabled: true
@@ -809,6 +811,7 @@ final class SnippetStoreAtomicGroupMutationTests: XCTestCase {
                 fileURL: directory.appendingPathComponent("snippets.json"),
                 expectsExistingLibrary: false
             ),
+            localSupportDirectory: directory.appendingPathComponent("Support", isDirectory: true),
             watcherFactory: { _ in nil },
             secretStore: SecretStore(backing: InMemorySecretBackingStore()),
             secretPurgeEnabled: true
