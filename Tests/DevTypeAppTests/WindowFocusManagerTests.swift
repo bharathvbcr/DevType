@@ -381,6 +381,11 @@ final class WindowFocusManagerTests: XCTestCase {
     }
 
     func testPreferencesFocusManagerUpdatesReactivelyOnAppListSelectionChange() {
+        // `AppRuleStore.shared` lives under a process-local scratch root while tests run.
+        let bundleID = "com.example.focus-manager-rule"
+        AppRuleStore.shared.setRule(AppRule(enabled: false), for: bundleID)
+        defer { AppRuleStore.shared.removeRule(for: bundleID) }
+
         let controller = PreferencesViewController(hotkeyManager: nil)
         let window = makeWindow(contentView: controller.view)
         defer { window.close() }
@@ -389,31 +394,32 @@ final class WindowFocusManagerTests: XCTestCase {
         XCTAssertTrue(controller.focusManager.isAttached)
         XCTAssertFalse(window.autorecalculatesKeyViewLoop)
 
-        // Find the AppListEditorView in the General pane and verify KVO tracks removeButton.isEnabled.
-        func findAppListEditor(in view: NSView) -> AppListEditorView? {
-            if let editor = view as? AppListEditorView { return editor }
+        // Muted apps live in the General pane's app-rules editor (1f23c7a49); verify KVO tracks
+        // removeRuleButton.isEnabled as the table selection changes.
+        func findAppRulesEditor(in view: NSView) -> AppRulesEditorView? {
+            if let editor = view as? AppRulesEditorView { return editor }
             for subview in view.subviews {
-                if let match = findAppListEditor(in: subview) { return match }
+                if let match = findAppRulesEditor(in: subview) { return match }
             }
             return nil
         }
 
-        guard let editor = findAppListEditor(in: controller.view) else {
-            return XCTFail("Expected General pane to contain an AppListEditorView")
+        guard let editor = findAppRulesEditor(in: controller.view) else {
+            return XCTFail("Expected General pane to contain an AppRulesEditorView")
         }
 
-        editor.setItems(["com.apple.Safari"])
-        editor.tableView.deselectAll(nil)
+        editor.reload()
+        editor.rulesTableView.deselectAll(nil)
         flushMainQueue()
-        XCTAssertFalse(editor.removeButton.isEnabled)
-        XCTAssertFalse(controller.focusManager.activeViews.contains(where: { $0 === editor.removeButton }))
+        XCTAssertFalse(editor.removeRuleButton.isEnabled)
+        XCTAssertFalse(controller.focusManager.activeViews.contains(where: { $0 === editor.removeRuleButton }))
 
-        editor.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        editor.rulesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         flushMainQueue()
-        XCTAssertTrue(editor.removeButton.isEnabled)
+        XCTAssertTrue(editor.removeRuleButton.isEnabled)
         XCTAssertTrue(
-            controller.focusManager.activeViews.contains(where: { $0 === editor.removeButton }),
-            "Enabling removeButton via table selection should reactively add it to the Preferences key-view loop"
+            controller.focusManager.activeViews.contains(where: { $0 === editor.removeRuleButton }),
+            "Enabling removeRuleButton via table selection should reactively add it to the Preferences key-view loop"
         )
 
         window.close()

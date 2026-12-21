@@ -149,7 +149,7 @@ final class AppRulesPreferencesTests: XCTestCase {
         XCTAssertEqual(saved.injectionPolicy?.postPasteActions, .cursorOnly)
         XCTAssertEqual(saved.injectionPolicy?.forcePlainText, true)
         XCTAssertEqual(
-            timingStore.persistedPostPasteSettleProfile(forBundleID: "com.microsoft.vscode") ?? 0,
+            timingStore.persistedPostPasteSettleProfile(forBundleID: "com.microsoft.VSCode") ?? 0,
             0.18,
             accuracy: 1e-9
         )
@@ -157,7 +157,7 @@ final class AppRulesPreferencesTests: XCTestCase {
         // Selecting the saved row repopulates all controls.
         editor.rulesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         editor.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification))
-        XCTAssertEqual(editor.bundleIDField.stringValue, "com.microsoft.vscode")
+        XCTAssertEqual(editor.bundleIDField.stringValue, "com.microsoft.VSCode", "The typed bundle ID keeps its case")
         XCTAssertEqual(editor.appStatusPopup.selectedItem?.representedObject as? Bool, false)
         XCTAssertEqual(
             editor.appTriggerModePopup.selectedItem?.representedObject as? String,
@@ -170,7 +170,7 @@ final class AppRulesPreferencesTests: XCTestCase {
         // Removing the selected row clears both ruleStore and timingStore.
         editor.removeSelectedRuleTapped()
         XCTAssertTrue(ruleStore.allRules().isEmpty)
-        XCTAssertNil(timingStore.persistedPostPasteSettleProfile(forBundleID: "com.microsoft.vscode"))
+        XCTAssertNil(timingStore.persistedPostPasteSettleProfile(forBundleID: "com.microsoft.VSCode"))
     }
 
     func testGeneralPreferencesUsesUnifiedAppRulesEditor() throws {
