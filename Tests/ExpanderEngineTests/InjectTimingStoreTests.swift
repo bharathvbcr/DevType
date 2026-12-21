@@ -368,4 +368,47 @@ final class InjectTimingStoreTests: XCTestCase {
             accuracy: 1e-9
         )
     }
+
+    func testPacingDelayClampingAndCompletionTimeoutScaling() {
+        XCTAssertEqual(InjectTiming.clampedKeystrokeDelayMs(-10), 0)
+        XCTAssertEqual(InjectTiming.clampedKeystrokeDelayMs(0), 0)
+        XCTAssertEqual(InjectTiming.clampedKeystrokeDelayMs(25), 25)
+        XCTAssertEqual(InjectTiming.clampedKeystrokeDelayMs(120), 50)
+        XCTAssertNil(InjectTiming.clampedOptionalKeystrokeDelayMs(nil))
+        XCTAssertEqual(InjectTiming.clampedOptionalKeystrokeDelayMs(75), 50)
+
+        XCTAssertEqual(InjectTiming.clampedBackspaceDelayMs(-3), 0)
+        XCTAssertEqual(InjectTiming.clampedBackspaceDelayMs(12), 12)
+        XCTAssertEqual(InjectTiming.clampedBackspaceDelayMs(80), 50)
+        XCTAssertNil(InjectTiming.clampedOptionalBackspaceDelayMs(nil))
+        XCTAssertEqual(InjectTiming.clampedOptionalBackspaceDelayMs(-1), 0)
+
+        // Zero or invalid paced duration preserves the baseline 10s watchdog timeout.
+        XCTAssertEqual(
+            InjectTiming.injectCompletionTimeout(expectedPacedDuration: 0),
+            InjectTiming.injectCompletionTimeout,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            InjectTiming.injectCompletionTimeout(expectedPacedDuration: -5),
+            InjectTiming.injectCompletionTimeout,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            InjectTiming.injectCompletionTimeout(expectedPacedDuration: .nan),
+            InjectTiming.injectCompletionTimeout,
+            accuracy: 1e-9
+        )
+        // Valid paced expansions extend the timeout and clamp at maxPacedCompletionTimeout.
+        XCTAssertEqual(
+            InjectTiming.injectCompletionTimeout(expectedPacedDuration: 12.0),
+            InjectTiming.injectCompletionTimeout + 12.0,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            InjectTiming.injectCompletionTimeout(expectedPacedDuration: 500.0),
+            InjectTiming.maxPacedCompletionTimeout,
+            accuracy: 1e-9
+        )
+    }
 }

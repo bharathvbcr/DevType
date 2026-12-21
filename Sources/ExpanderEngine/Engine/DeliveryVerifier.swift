@@ -199,6 +199,12 @@ public final class DeliveryVerifier {
         /// The baseline element (or its vouched replacement) is focused but its value, caret or
         /// range could not prove the insertion.
         case fieldUnreadable
+        /// The baseline element itself is focused, readable, and still reads as it did before the
+        /// paste, where a landed paste would have changed it: nothing has landed. While a paste
+        /// hold is still running this is a host that has not dequeued ⌘V yet; a hold that ends on
+        /// it is a readable host that ignored the paste (`PasteboardBroker.UnverifiedPasteReason
+        /// .axReadableMiss`). It never authorizes a second paste.
+        case fieldUnchanged
     }
 
     public struct FocusedDeliveryReading {
@@ -282,8 +288,12 @@ public final class DeliveryVerifier {
         // read is re-pinned to the baseline target, because `verifyTextDelivery` demands the same
         // element and the vouch above is what licenses reading the replacement as it.
         let verdict: TextDeliveryVerification
+        let readsAsBefore: Bool
         if let windowed = verifyDeliveryByWindow(expectedText: expectedText, baseline: baseline, target: current) {
             verdict = windowed
+            // The window read answers `.unavailable` only for "still the baseline's length while
+            // the expected final length differs".
+            readsAsBefore = windowed == .unavailable
         } else {
             let observed = focusedTextObservation(for: current)
             verdict = Self.verifyTextDelivery(
@@ -293,12 +303,37 @@ public final class DeliveryVerifier {
                     selectedRange: observed.selectedRange, target: target
                 )
             )
+            readsAsBefore = verdict == .unavailable
+                && Self.readsAsBeforePaste(expectedText: expectedText, baseline: baseline, observedValue: observed.value)
+        }
+        let reason: UnavailableReason?
+        if verdict == .unavailable {
+            // Only the baseline's own element: a vouched replacement reading the old text is a
+            // node the host rebuilt, not a field that refused the paste.
+            reason = readsAsBefore && !isReplacement ? .fieldUnchanged : .fieldUnreadable
+        } else {
+            reason = nil
         }
         return FocusedDeliveryReading(
             verification: verdict,
-            unavailableReason: verdict == .unavailable ? .fieldUnreadable : nil,
+            unavailableReason: reason,
             replacementElement: isReplacement && verdict == .delivered ? current : nil
         )
+    }
+
+    /// Whether a whole-field read shows nothing landed: the value equals the baseline's, and the
+    /// paste would have changed it. A selection that already holds exactly the payload reads the
+    /// same either way, so it is never evidence of a miss.
+    private static func readsAsBeforePaste(
+        expectedText: String,
+        baseline: FocusedTextObservation,
+        observedValue: String?
+    ) -> Bool {
+        guard let observedValue, let beforeValue = baseline.value, let insertion = baseline.selectedRange,
+              observedValue == beforeValue else { return false }
+        let before = beforeValue as NSString
+        guard validRange(insertion, length: before.length) else { return false }
+        return before.replacingCharacters(in: insertion, with: expectedText) != beforeValue
     }
 
     /// What the field says about a selection replace, after the ⌘V was posted.

@@ -1,6 +1,8 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 /// `XCTMemoryMetric` and `XCTCPUMetric` benchmarks for core `ExpanderEngine` paths.
 ///
@@ -203,6 +205,39 @@ final class ResourceMetricBenchmarks: XCTestCase {
                 totalChars += result.text.count
             }
             XCTAssertGreaterThan(totalChars, 0)
+        }
+    }
+
+    func testPasteboardBrokerSnapshotRestoreResourceMetrics() throws {
+        try requireXCTMetricMode()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.clearContents() }
+
+        let nearCapItems = InjectionHarness.nearCapClipboardFixture()
+        XCTAssertTrue(InjectionHarness.writeClipboardItems(nearCapItems, to: board))
+
+        var env = PasteboardBroker.Environment()
+        env.pasteboard = { board }
+        let broker = PasteboardBroker(
+            hid: HIDKeyPoster.shared,
+            timing: InjectTimingStore(),
+            telemetry: InjectTelemetryLog(),
+            environment: env
+        )
+        let expansionPayload: [(NSPasteboard.PasteboardType, Data)] = [
+            (.string, Data("DevType resource metric expansion payload".utf8))
+        ]
+
+        measure(metrics: [XCTMemoryMetric(), XCTCPUMetric()], options: metricOptions()) {
+            for _ in 0..<8 {
+                guard let ticket = broker.publishPayload(on: board, representations: expansionPayload) else {
+                    XCTFail("publishPayload failed during PasteboardBroker resource metric cycle")
+                    return
+                }
+                XCTAssertEqual(ticket.oldItems?.count, nearCapItems.count)
+                broker.restore(ticket)
+                XCTAssertEqual(board.pasteboardItems?.count, nearCapItems.count)
+            }
         }
     }
 }

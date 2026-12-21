@@ -170,10 +170,11 @@ public struct BackendAIStreamingBenchmarkExecutor: AIStreamingBenchmarkExecutor 
                         firstPartialTracker.recordIfNeeded()
                     }
                 },
-                completionQueue: .global(qos: .userInitiated)
-            ) { result in
-                continuation.resume(returning: result)
-            }
+                completionQueue: .global(qos: .userInitiated),
+                completion: { result in
+                    continuation.resume(returning: result)
+                }
+            )
         }
         let finishedNs = DispatchTime.now().uptimeNanoseconds
 
@@ -261,10 +262,11 @@ public struct LiveAIStreamingBenchmarkExecutor: AIStreamingBenchmarkExecutor {
                 kind: kind,
                 input: input,
                 onPartial: { _ in },
-                completionQueue: .global(qos: .userInitiated)
-            ) { result in
-                continuation.resume(returning: result)
-            }
+                completionQueue: .global(qos: .userInitiated),
+                completion: { result in
+                    continuation.resume(returning: result)
+                }
+            )
         }
 
         switch result {

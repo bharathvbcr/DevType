@@ -32,9 +32,8 @@ extension SnippetStore {
 
             let packageURL = self.libraryLocation.packageURL
             if packageURL != nil {
-                AppMuteStore.shared.reloadFromDisk()
+                AppRuleStore.shared.reloadFromDisk()
                 SyncedPreferencesStore.shared.reloadFromDisk()
-                AppInjectionPolicyStore.shared.reloadFromDisk()
             }
 
             let onDisk = Self.currentDigest(at: self.fileURL)
@@ -195,6 +194,9 @@ extension SnippetStore {
         let snippetListeners = listeners
         let groupListenersCopy = groupListeners
         lock.unlock()
+        if loaded.blocked == nil {
+            baseSnapshots.save(groups: loaded.groups, for: fileURL)
+        }
         invokeConcurrencyProbe(\.externalReloadDidAdopt)
 
         if libraryLocation.packageURL != nil {

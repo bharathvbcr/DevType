@@ -408,7 +408,7 @@ final class DevTypeArchiveTests: XCTestCase {
 
         let tightLimits = SnippetImporter.ResourceLimits(
             maxFileCount: 10,
-            maxAggregateBytes: 1024 * 1024,
+            maxAggregateBytes: 1_024 * 1_024,
             maxSnippetCount: 2
         )
         XCTAssertThrowsError(try SnippetImporter.prepareImport(from: archiveURL, limits: tightLimits)) { error in
@@ -449,5 +449,349 @@ final class DevTypeArchiveTests: XCTestCase {
         XCTAssertFalse(roundTripped.isPlainText)
         XCTAssertTrue(roundTripped.propagateCase)
         XCTAssertEqual(roundTripped.replacementText, "**hello** there")
+    }
+
+    // MARK: - RTFD Rich Text in .devtypelib Archives
+
+    private func makeStyledDocumentWithAttachment(
+        prefix: String,
+        suffix: String,
+        pngData: Data
+    ) -> NSAttributedString {
+        let doc = NSMutableAttributedString()
+        let boldFont = NSFont.boldSystemFont(ofSize: 15)
+        doc.append(NSAttributedString(
+            string: prefix,
+            attributes: [.font: boldFont, .foregroundColor: NSColor.systemRed]
+        ))
+        let wrapper = FileWrapper(regularFileWithContents: pngData)
+        wrapper.preferredFilename = "badge.png"
+        doc.append(NSAttributedString(attachment: NSTextAttachment(fileWrapper: wrapper)))
+        doc.append(NSAttributedString(string: suffix))
+        return doc
+    }
+
+    private func countAttachments(in attributed: NSAttributedString) -> Int {
+        var count = 0
+        let range = NSRange(location: 0, length: attributed.length)
+        attributed.enumerateAttribute(.attachment, in: range, options: []) { value, _, _ in
+            if value is NSTextAttachment { count += 1 }
+        }
+        return count
+    }
+
+    func testDevTypeArchiveRoundTripsRTFDWithInlineImageAndStagesBeforeCommit() throws {
+        let dir = try makeTempDir("rtfd-roundtrip")
+        defer { removeTempDir(dir) }
+
+        let exportRichTextStore = RichTextDocumentStore(
+            directory: dir.appendingPathComponent("ExportRichText", isDirectory: true)
+        )
+        let pngData = try makePNGData(seed: 31)
+        let styled = makeStyledDocumentWithAttachment(prefix: "Hello ", suffix: " team", pngData: pngData)
+        let exportedRTFDPath = try exportRichTextStore.save(attributedString: styled)
+
+        let richSnippet = SnippetModel(
+            title: "Rich Greeting",
+            triggerKeyword: ";rich",
+            replacementText: "Hello  team",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: exportedRTFDPath
+        )
+        let group = SnippetGroup(name: "Rich", snippets: [richSnippet])
+
+        let archiveData = try SnippetExporter.devTypeArchiveData(
+            from: [group],
+            options: SnippetExporter.Options(imageStore: nil, richTextStore: exportRichTextStore)
+        )
+        let archiveURL = dir.appendingPathComponent("rich.devtypelib")
+        try archiveData.write(to: archiveURL, options: .atomic)
+
+        // Verify ZIP entries include RichText/<name>.rtfd/TXT.rtf and the inline attachment.
+        let zipEntries = try InMemoryZipReader.readEntries(
+            from: archiveData,
+            sourcePath: archiveURL.path,
+            budget: SnippetImporter.ResourceBudget(limits: .production)
+        )
+        let richPrefix = "\(LibraryPackage.richTextDirectoryName)/\(exportedRTFDPath)/"
+        let richMemberNames = zipEntries.map(\.name).filter { $0.hasPrefix(richPrefix) }
+        XCTAssertTrue(richMemberNames.contains("\(richPrefix)\(RichTextDocumentStore.rtfBodyFileName)"))
+        XCTAssertGreaterThanOrEqual(richMemberNames.count, 2)
+
+        // Preparing an import plan must not write any RTFD bundle to disk (preview cancellation safety).
+        let importRichTextStore = RichTextDocumentStore(
+            directory: dir.appendingPathComponent("ImportRichText", isDirectory: true)
+        )
+        let plan = try SnippetImporter.prepareImport(
+            from: archiveURL,
+            richTextStore: importRichTextStore
+        )
+        XCTAssertEqual(plan.kind, .devTypeArchive)
+        XCTAssertEqual(plan.snippetCount, 1)
+        XCTAssertFalse(plan.diagnostics.contains { $0.reason == .richTextDowngraded })
+        let filesBeforeCommit = (try? FileManager.default.contentsOfDirectory(
+            atPath: importRichTextStore.richTextDirectory.path
+        )) ?? []
+        XCTAssertTrue(filesBeforeCommit.isEmpty, "Preview must not write RTFD bundles before commit")
+
+        // Committing materializes the bundle and restores full rich-text content.
+        let destinationStore = SnippetStore(fileURL: dir.appendingPathComponent("dest-store.json"))
+        XCTAssertEqual(destinationStore.saveGroups([]), .saved)
+        let (_, summary) = destinationStore.commitImport(plan, mode: .merge)
+        XCTAssertEqual(summary.outcome, .saved)
+        XCTAssertEqual(summary.snippetsAdded, 1)
+
+        let restored = try XCTUnwrap(destinationStore.loadSnippetGroups().first?.snippets.first)
+        XCTAssertTrue(restored.isRTFDFormatted)
+        XCTAssertEqual(restored.contentFormat, .rtfd)
+        XCTAssertFalse(restored.rtfdPath.isEmpty)
+        XCTAssertTrue(importRichTextStore.packageExists(path: restored.rtfdPath))
+
+        let loaded = try XCTUnwrap(importRichTextStore.loadAttributedString(path: restored.rtfdPath))
+        XCTAssertEqual(countAttachments(in: loaded), 1)
+        let compiled = RTFDRichTextCompiler.compile(attributedString: loaded)
+        XCTAssertEqual(compiled.plainText, "Hello  team")
+        XCTAssertFalse(compiled.rtfd.isEmpty)
+    }
+
+    func testDevTypeArchiveDeduplicatesSharedRTFDReferencesOnExportAndImport() throws {
+        let dir = try makeTempDir("rtfd-dedupe")
+        defer { removeTempDir(dir) }
+
+        let exportRichTextStore = RichTextDocumentStore(
+            directory: dir.appendingPathComponent("ExportRichText", isDirectory: true)
+        )
+        let pngData = try makePNGData(seed: 13)
+        let styled = makeStyledDocumentWithAttachment(prefix: "Shared ", suffix: "Doc", pngData: pngData)
+        let sharedPath = try exportRichTextStore.save(attributedString: styled)
+
+        let first = SnippetModel(
+            title: "First",
+            triggerKeyword: ";first",
+            replacementText: "Shared Doc",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: sharedPath
+        )
+        let second = SnippetModel(
+            title: "Second",
+            triggerKeyword: ";second",
+            replacementText: "Shared Doc",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: sharedPath
+        )
+
+        let archiveData = try SnippetExporter.devTypeArchiveData(
+            from: [SnippetGroup(name: "Dupes", snippets: [first, second])],
+            options: SnippetExporter.Options(imageStore: nil, richTextStore: exportRichTextStore)
+        )
+        let archiveURL = dir.appendingPathComponent("dupes.devtypelib")
+        try archiveData.write(to: archiveURL, options: .atomic)
+
+        let zipEntries = try InMemoryZipReader.readEntries(
+            from: archiveData,
+            sourcePath: archiveURL.path,
+            budget: SnippetImporter.ResourceBudget(limits: .production)
+        )
+        let rtfBodyEntries = zipEntries.filter {
+            $0.name == "\(LibraryPackage.richTextDirectoryName)/\(sharedPath)/\(RichTextDocumentStore.rtfBodyFileName)"
+        }
+        XCTAssertEqual(rtfBodyEntries.count, 1, "Shared RTFD package should be written once")
+
+        let importRichTextStore = RichTextDocumentStore(
+            directory: dir.appendingPathComponent("ImportRichText", isDirectory: true)
+        )
+        let plan = try SnippetImporter.prepareImport(from: archiveURL, richTextStore: importRichTextStore)
+        let destinationStore = SnippetStore(fileURL: dir.appendingPathComponent("dest.json"))
+        XCTAssertEqual(destinationStore.saveGroups([]), .saved)
+        let (_, summary) = destinationStore.commitImport(plan, mode: .merge)
+        XCTAssertEqual(summary.outcome, .saved)
+
+        let restoredSnippets = destinationStore.loadSnippetGroups().flatMap(\.snippets)
+        XCTAssertEqual(restoredSnippets.count, 2)
+        XCTAssertEqual(restoredSnippets[0].rtfdPath, restoredSnippets[1].rtfdPath)
+        let materializedBundles = try FileManager.default.contentsOfDirectory(
+            atPath: importRichTextStore.richTextDirectory.path
+        )
+        XCTAssertEqual(materializedBundles.count, 1, "Shared RTFD package should materialize once on import")
+    }
+
+    func testDevTypeArchiveExportFailsClosedForMissingUnsafeOrSecretRTFD() throws {
+        let dir = try makeTempDir("rtfd-fail-closed")
+        defer { removeTempDir(dir) }
+
+        let richTextStore = RichTextDocumentStore(
+            directory: dir.appendingPathComponent("RichText", isDirectory: true)
+        )
+
+        // Missing RTFD bundle fails closed with richTextUnavailable.
+        let missingSnippet = SnippetModel(
+            title: "Missing Rich",
+            triggerKeyword: ";missingrich",
+            replacementText: "fallback",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "\(UUID().uuidString).rtfd"
+        )
+        XCTAssertThrowsError(
+            try SnippetExporter.devTypeArchiveData(
+                from: [SnippetGroup(name: "Broken", snippets: [missingSnippet])],
+                options: SnippetExporter.Options(imageStore: nil, richTextStore: richTextStore)
+            )
+        ) { error in
+            guard case SnippetExporter.ExportError.richTextUnavailable(";missingrich") = error else {
+                XCTFail("Expected richTextUnavailable, got \(error)")
+                return
+            }
+        }
+
+        // Unsafe traversal rtfdPath fails closed with richTextUnavailable.
+        let unsafeSnippet = SnippetModel(
+            title: "Unsafe Rich",
+            triggerKeyword: ";unsaferich",
+            replacementText: "fallback",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "../escape.rtfd"
+        )
+        XCTAssertThrowsError(
+            try SnippetExporter.devTypeArchiveData(
+                from: [SnippetGroup(name: "Escape", snippets: [unsafeSnippet])],
+                options: SnippetExporter.Options(imageStore: nil, richTextStore: richTextStore)
+            )
+        ) { error in
+            guard case SnippetExporter.ExportError.richTextUnavailable(";unsaferich") = error else {
+                XCTFail("Expected richTextUnavailable, got \(error)")
+                return
+            }
+        }
+
+        // Secret snippet with RTFD metadata must still be excluded without failing export.
+        let secretRTFD = SnippetModel(
+            title: "Secret Rich",
+            triggerKeyword: ";secrich",
+            replacementText: "secret",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "missing-secret.rtfd",
+            isSecret: true
+        )
+        let plain = SnippetModel(title: "Public", triggerKeyword: ";pub", replacementText: "Hello")
+        let archiveData = try SnippetExporter.devTypeArchiveData(
+            from: [SnippetGroup(name: "Mixed", snippets: [secretRTFD, plain])],
+            options: SnippetExporter.Options(imageStore: nil, richTextStore: richTextStore)
+        )
+        let archiveURL = dir.appendingPathComponent("secret-rtfd.devtypelib")
+        try archiveData.write(to: archiveURL, options: .atomic)
+        let plan = try SnippetImporter.prepareImport(from: archiveURL, richTextStore: richTextStore)
+        XCTAssertEqual(plan.snippetCount, 1)
+        XCTAssertEqual(plan.groups.first?.snippets.map(\.triggerKeyword), [";pub"])
+    }
+
+    func testDevTypeArchiveImportDowngradesLegacyArchiveWithMissingOrNestedRTFD() throws {
+        let dir = try makeTempDir("rtfd-downgrade")
+        defer { removeTempDir(dir) }
+
+        let danglingSnippet = SnippetModel(
+            title: "Legacy Rich",
+            triggerKeyword: ";legacyrich",
+            replacementText: "Plain fallback text",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "missing-bundle.rtfd"
+        )
+        let nestedSnippet = SnippetModel(
+            title: "Nested Rich",
+            triggerKeyword: ";nestedrich",
+            replacementText: "Nested fallback text",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "nested-bundle.rtfd"
+        )
+        let libraryJSON = try SnippetStore.exportLibraryData(
+            groups: [SnippetGroup(name: "Legacy", snippets: [danglingSnippet, nestedSnippet])]
+        )
+        let archiveData = try InMemoryZipWriter.writeArchive(entries: [
+            InMemoryZipWriter.Entry(
+                name: SnippetExporter.devTypeArchiveLibraryFileName,
+                data: libraryJSON,
+                compress: true
+            ),
+            InMemoryZipWriter.Entry(
+                name: "\(LibraryPackage.richTextDirectoryName)/nested-bundle.rtfd/sub/evil.png",
+                data: try makePNGData(seed: 7),
+                compress: false
+            )
+        ])
+        let archiveURL = dir.appendingPathComponent("legacy.devtypelib")
+        try archiveData.write(to: archiveURL, options: .atomic)
+
+        let importRichTextStore = RichTextDocumentStore(
+            directory: dir.appendingPathComponent("ImportRichText", isDirectory: true)
+        )
+        let plan = try SnippetImporter.prepareImport(from: archiveURL, richTextStore: importRichTextStore)
+        XCTAssertEqual(plan.snippetCount, 2)
+        let downgradedDiags = plan.diagnostics.filter {
+            $0.severity == .downgraded && $0.reason == .richTextDowngraded
+        }
+        XCTAssertEqual(downgradedDiags.count, 2)
+        XCTAssertTrue(plan.notes.contains(.richTextDowngraded(2)))
+
+        let snippets = plan.groups.flatMap(\.snippets)
+        for snippet in snippets {
+            XCTAssertEqual(snippet.rtfdPath, "")
+            XCTAssertNil(snippet.contentFormat)
+            XCTAssertFalse(snippet.isRTFDFormatted)
+        }
+        XCTAssertEqual(snippets.first { $0.triggerKeyword == ";legacyrich" }?.replacementText, "Plain fallback text")
+        XCTAssertEqual(snippets.first { $0.triggerKeyword == ";nestedrich" }?.replacementText, "Nested fallback text")
+    }
+
+    func testDevTypeArchiveCommitFailureRollsBackStagedRTFDBundles() throws {
+        let dir = try makeTempDir("rtfd-rollback")
+        defer { removeTempDir(dir) }
+
+        let exportRichTextStore = RichTextDocumentStore(
+            directory: dir.appendingPathComponent("ExportRichText", isDirectory: true)
+        )
+        let pngData = try makePNGData(seed: 19)
+        let styled = makeStyledDocumentWithAttachment(prefix: "Roll ", suffix: "back", pngData: pngData)
+        let path = try exportRichTextStore.save(attributedString: styled)
+
+        let archiveURL = dir.appendingPathComponent("rtfd-rollback.devtypelib")
+        let group = SnippetGroup(name: "Rich", snippets: [
+            SnippetModel(
+                title: "Rich",
+                triggerKeyword: ";roll",
+                replacementText: "Roll back",
+                isPlainText: false,
+                contentFormat: .rtfd,
+                rtfdPath: path
+            )
+        ])
+        try SnippetExporter.devTypeArchiveData(
+            from: [group],
+            options: SnippetExporter.Options(imageStore: nil, richTextStore: exportRichTextStore)
+        ).write(to: archiveURL, options: .atomic)
+
+        let importRichTextStore = RichTextDocumentStore(
+            directory: dir.appendingPathComponent("ImportRichText", isDirectory: true)
+        )
+        let plan = try SnippetImporter.prepareImport(from: archiveURL, richTextStore: importRichTextStore)
+
+        let brokenStoreURL = dir.appendingPathComponent("unwritable-rtfd-store-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: brokenStoreURL, withIntermediateDirectories: true)
+        try Data("not a library".utf8).write(to: brokenStoreURL.appendingPathComponent("unrelated.txt"))
+        let failingStore = SnippetStore(fileURL: brokenStoreURL)
+
+        let (_, summary) = failingStore.commitImport(plan, mode: .merge)
+        XCTAssertFalse(summary.outcome.didSave)
+
+        let remaining = (try? FileManager.default.contentsOfDirectory(
+            atPath: importRichTextStore.richTextDirectory.path
+        )) ?? []
+        XCTAssertTrue(remaining.isEmpty, "Failed commit left orphaned RTFD bundles: \(remaining)")
     }
 }

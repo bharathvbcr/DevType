@@ -27,6 +27,7 @@ final class SwallowedPasteDeliveryTests: XCTestCase {
             "com.exafunction.windsurf",
             "com.exafunction.windsurf.next",
             "com.vscodium",
+            "com.vscodium.VSCodium",
             "com.vscodium.VSCodiumInsiders",
             "com.google.antigravity",
             "com.google.antigravity.canary"

@@ -81,7 +81,7 @@ final class AIHunkDiffAndAccessibilityTests: XCTestCase {
 
     // MARK: - FloatingPanelAccessibilityCoordinator
 
-    func testCoordinatorAssignsTitleAndHandsFocusWhenAsyncContentAppearsWithoutOverridingManualNavigation() throws {
+    func testCoordinatorAssignsTitleAndHandsFocusWhenAsyncContentAppearsWithoutOverridingManualNavigation() {
         let panel = FormKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 240),
             styleMask: [.titled],
@@ -444,13 +444,24 @@ final class AIHunkDiffAndAccessibilityTests: XCTestCase {
             "Empty undo stack must emit localized spoken feedback"
         )
 
-        // Stashed undo entry announces ai.undo.restored.
+        // Failed external undo (missing source app) preserves AIUndoStore and must not announce restored.
         announcements.removeAll()
-        AIUndoStore.stash("Original sentence before AI rewrite")
+        AIUndoStore.stash("Original sentence before AI rewrite", transformedText: "Rewritten sentence")
+        appDelegate.performUndoLastAI(sourceApp: nil)
+        XCTAssertFalse(
+            announcements.contains(loc.s("ai.undo.restored")),
+            "Failed external undo delivery must not emit restored confirmation"
+        )
+        XCTAssertTrue(AIUndoStore.hasUndo, "Failed external undo must preserve AIUndoStore")
+
+        // Confirmed undo (in-app editor) consumes AIUndoStore and announces ai.undo.restored.
+        announcements.removeAll()
+        AIUndoStore.stashInAppEditor("Original sentence before AI rewrite") {}
         appDelegate.performUndoLastAI(sourceApp: nil)
         XCTAssertTrue(
             announcements.contains(loc.s("ai.undo.restored")),
             "Restoring from AI undo stack must emit localized spoken feedback"
         )
+        XCTAssertFalse(AIUndoStore.hasUndo)
     }
 }

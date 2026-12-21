@@ -292,27 +292,44 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         XCTAssertLessThan(elapsed, 0.3, "Strict timeout must prevent stalled browser from blocking")
     }
 
-    func testBrowserURLBridgeDegradesCleanlyOnPermissionDenialAndFirefox() {
-        var queryCount = 0
+    func testBrowserURLBridgeDegradesCleanlyOnPermissionDenialAndUnsupportedApp() {
+        var appleEventCount = 0
+        var axFallbackCount = 0
         let bridge = BrowserURLBridge(
             queryExecutor: { _ in
-                queryCount += 1
+                appleEventCount += 1
                 return .permissionDenied
             },
-            permissionProbe: { _ in .denied }
+            permissionProbe: { _ in .denied },
+            axURLResolver: { pid, _ in
+                axFallbackCount += 1
+                return .url("https://mozilla.org/tab/\(pid)")
+            }
         )
 
-        // Firefox is unsupported: never queries Apple Events.
-        XCTAssertFalse(bridge.canResolveURL(for: "org.mozilla.firefox"))
+        // Non-browser app is unsupported: never queries Apple Events or AX fallback.
+        XCTAssertFalse(bridge.canResolveURL(for: "com.apple.TextEdit"))
+        let unsupportedResult = bridge.resolveBlocking(
+            key: BrowserURLCacheKey(processID: 299, windowTitle: "Notes"),
+            bundleID: "com.apple.TextEdit",
+            timeout: 0.1
+        )
+        XCTAssertEqual(unsupportedResult, .unsupported)
+        XCTAssertEqual(appleEventCount, 0)
+        XCTAssertEqual(axFallbackCount, 0)
+
+        // Firefox uses bounded AX fallback without running Apple Events.
+        XCTAssertTrue(bridge.canResolveURL(for: "org.mozilla.firefox"))
         let firefoxResult = bridge.resolveBlocking(
             key: BrowserURLCacheKey(processID: 300, windowTitle: "Mozilla"),
             bundleID: "org.mozilla.firefox",
             timeout: 0.1
         )
-        XCTAssertEqual(firefoxResult, .unsupported)
-        XCTAssertEqual(queryCount, 0)
+        XCTAssertEqual(firefoxResult, .url("https://mozilla.org/tab/300"))
+        XCTAssertEqual(appleEventCount, 0)
+        XCTAssertEqual(axFallbackCount, 1)
 
-        // Denied browser stops querying after first denial.
+        // Denied Apple Events browser stops querying after first denial.
         XCTAssertTrue(bridge.canResolveURL(for: "com.apple.Safari"))
         let first = bridge.resolveBlocking(
             key: BrowserURLCacheKey(processID: 301, windowTitle: "Docs"),
@@ -328,7 +345,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
             timeout: 0.1
         )
         XCTAssertEqual(second, .permissionDenied)
-        XCTAssertEqual(queryCount, 1, "Subsequent queries after denial must short-circuit")
+        XCTAssertEqual(appleEventCount, 1, "Subsequent queries after denial must short-circuit")
     }
 
     // MARK: - EventTapEngine Conditional Refresh & Deferred Cold-Miss Verification
@@ -618,47 +635,57 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         XCTAssertEqual(engine.axObservedPID, getpid(), "main-only observer state is not written off main")
     }
 
-    func testSupportedBrowsersIncludeVivaldiOperaOrionAndExcludeInstalledPWAs() {
+    func testSupportedBrowsersIncludeVivaldiOperaOrionAndRoutePWAsToAXFallback() {
         XCTAssertEqual(BrowserURLBridge.SupportedBrowser(bundleID: "com.vivaldi.Vivaldi"), .vivaldi)
         XCTAssertEqual(BrowserURLBridge.SupportedBrowser(bundleID: "com.operasoftware.Opera"), .opera)
         XCTAssertEqual(BrowserURLBridge.SupportedBrowser(bundleID: "com.kagi.orion"), .orion)
         XCTAssertEqual(BrowserURLBridge.SupportedBrowser.vivaldi.displayName, "Vivaldi")
         XCTAssertEqual(BrowserURLBridge.SupportedBrowser.opera.displayName, "Opera")
         XCTAssertEqual(BrowserURLBridge.SupportedBrowser.orion.displayName, "Orion")
-        XCTAssertTrue(BrowserURLBridge.SupportedBrowser.orion.appleScriptSource.contains("current tab of front window"))
-        XCTAssertTrue(BrowserURLBridge.SupportedBrowser.vivaldi.appleScriptSource.contains("active tab of front window"))
-        XCTAssertTrue(BrowserURLBridge.SupportedBrowser.opera.appleScriptSource.contains("active tab of front window"))
+        XCTAssertTrue(BrowserURLBridge.SupportedBrowser.orion.appleScriptSource?.contains("current tab of front window") == true)
+        XCTAssertTrue(BrowserURLBridge.SupportedBrowser.vivaldi.appleScriptSource?.contains("active tab of front window") == true)
+        XCTAssertTrue(BrowserURLBridge.SupportedBrowser.opera.appleScriptSource?.contains("active tab of front window") == true)
 
-        // Installed Chromium PWAs and Safari WebApps must never query the parent browser window.
+        // Installed Chromium PWAs and Safari WebApps must use Tier 2 AX fallback and never query
+        // the parent browser window via AppleScript.
         let pwaBundles = [
             "com.google.Chrome.app.abcdefghijklmnopabcdefghijklmnop",
             "com.vivaldi.Vivaldi.app.abcdefghijklmnopabcdefghijklmnop",
             "com.operasoftware.Opera.app.abcdefghijklmnopabcdefghijklmnop",
             "com.apple.Safari.WebApp.12345678-1234-1234-1234-1234567890ab"
         ]
-        var queryCount = 0
+        var appleScriptQueryCount = 0
+        var axFallbackQueryCount = 0
         let bridge = BrowserURLBridge(
             queryExecutor: { _ in
-                queryCount += 1
+                appleScriptQueryCount += 1
                 return .url("https://wrong-parent-window.example.com")
             },
-            permissionProbe: { _ in .authorized }
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { _, _ in
+                axFallbackQueryCount += 1
+                return .url("https://pwa.example.com/app")
+            }
         )
-        for pwa in pwaBundles {
-            XCTAssertNil(BrowserURLBridge.SupportedBrowser(bundleID: pwa), pwa)
-            XCTAssertFalse(bridge.canResolveURL(for: pwa), pwa)
+        for (idx, pwa) in pwaBundles.enumerated() {
+            guard case .accessibilityFallback = BrowserURLBridge.resolutionStrategy(for: pwa) else {
+                XCTFail("Expected .accessibilityFallback for PWA \(pwa)")
+                continue
+            }
+            XCTAssertTrue(bridge.canResolveURL(for: pwa), pwa)
             let result = bridge.resolveBlocking(
-                key: BrowserURLCacheKey(processID: 400, windowTitle: "PWA"),
+                key: BrowserURLCacheKey(processID: pid_t(400 + idx), windowTitle: "PWA"),
                 bundleID: pwa,
                 timeout: 0.1
             )
-            XCTAssertEqual(result, .unsupported, pwa)
+            XCTAssertEqual(result, .url("https://pwa.example.com/app"), pwa)
         }
-        XCTAssertEqual(queryCount, 0, "PWA bundle IDs must never trigger parent-browser AppleScript")
+        XCTAssertEqual(appleScriptQueryCount, 0, "PWA bundle IDs must never trigger parent-browser AppleScript")
+        XCTAssertEqual(axFallbackQueryCount, pwaBundles.count, "PWA bundle IDs must resolve via AX fallback")
     }
 
     func testBrowserURLBridgeExpiresCachedSPAEntriesAfterTTL() {
-        var now: TimeInterval = 1_000.0
+        var now = Date(timeIntervalSinceReferenceDate: 1_000.0)
         var queryCount = 0
         let bridge = BrowserURLBridge(
             queryExecutor: { _ in
@@ -676,13 +703,13 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         XCTAssertEqual(queryCount, 1)
 
         // Within TTL: cached URL is returned without re-querying.
-        now += 1.0
+        now = now.addingTimeInterval(1.0)
         let second = bridge.resolveBlocking(key: key, bundleID: "com.vivaldi.Vivaldi", timeout: 0.2)
         XCTAssertEqual(second, .url("https://app.example.com/route/1"))
         XCTAssertEqual(queryCount, 1)
 
         // Past TTL: stale entry expires and re-queries for the fresh SPA route.
-        now += 1.5
+        now = now.addingTimeInterval(1.5)
         XCTAssertNil(bridge.cachedURL(for: key))
         let third = bridge.resolveBlocking(key: key, bundleID: "com.vivaldi.Vivaldi", timeout: 0.2)
         XCTAssertEqual(third, .url("https://app.example.com/route/2"))

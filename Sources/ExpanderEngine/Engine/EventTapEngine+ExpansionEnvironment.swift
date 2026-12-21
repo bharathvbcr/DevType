@@ -30,7 +30,7 @@ extension EventTapEngine {
         }
 
         var secureInputActive: () -> Bool = { AXContextChecker.isSecureEventInputEnabledLive() }
-        var clipboardString: () -> String? = { NSPasteboard.general.string(forType: .string) }
+        var clipboardString: () -> String? = { GuardedClipboardReader.readString() }
         var isSelectionCachingEnabled: () -> Bool = { SelectionMonitor.shared.isFeatureEnabled }
         var consumeCachedSelection: (_ focusedElement: AXUIElement?) -> String? = { focusedElement in
             SelectionMonitor.shared.consumeSelection(focusedElement: focusedElement)?.text

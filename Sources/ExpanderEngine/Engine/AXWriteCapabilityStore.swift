@@ -127,24 +127,7 @@ public final class AXWriteCapabilityStore {
     /// Every read and write below canonicalizes first, so one verdict covers the browser and
     /// every web app it installs — past and future — with no per-app relearning.
     public static func canonicalBundleID(_ bundleID: String) -> String {
-        // Safari web apps ("Add to Dock", macOS 14+): `com.apple.Safari.WebApp.<UUID>`. Same
-        // WebKit view as Safari itself, same seeded verdict — and the UUID requirement keeps
-        // any unrelated `…Safari.WebApp.something` from collapsing.
-        let safariWebAppPrefix = "com.apple.Safari.WebApp."
-        if bundleID.hasPrefix(safariWebAppPrefix),
-           UUID(uuidString: String(bundleID.dropFirst(safariWebAppPrefix.count))) != nil {
-            return "com.apple.Safari"
-        }
-
-        guard let marker = bundleID.range(of: ".app.", options: .backwards),
-              marker.lowerBound != bundleID.startIndex else {
-            return bundleID
-        }
-        let suffix = bundleID[marker.upperBound...]
-        guard suffix.count == 32, suffix.allSatisfy({ $0 >= "a" && $0 <= "p" }) else {
-            return bundleID
-        }
-        return String(bundleID[..<marker.lowerBound])
+        HostCompatibilityRegistry.canonicalBundleID(bundleID)
     }
 
     /// AX roles whose focused node is not a stable text field. Combo boxes, menus and lists
@@ -171,14 +154,7 @@ public final class AXWriteCapabilityStore {
     /// lands as an empty field. Cursor's bundle is exact — other ToDesktop apps are not this
     /// editor. VS Code, Insiders, OSS Code, Windsurf, VSCodium, and Antigravity share the binding.
     public static func swallowsSyntheticPaste(bundleID rawBundleID: String) -> Bool {
-        let lower = canonicalBundleID(rawBundleID).lowercased()
-        if lower == "com.todesktop.230313mzl4w4u92" { return true }
-        if lower.hasPrefix("com.microsoft.vscode") { return true }
-        if lower.hasPrefix("com.visualstudio.code") { return true }
-        if lower.hasPrefix("com.exafunction.windsurf") { return true }
-        if lower == "com.vscodium" || lower.hasPrefix("com.vscodium.") { return true }
-        if lower == "com.google.antigravity" || lower.hasPrefix("com.google.antigravity.") { return true }
-        return false
+        HostCompatibilityRegistry.swallowsSyntheticPaste(bundleID: rawBundleID)
     }
 
     /// Roles whose `AXValue` *is* the editable text buffer the user types into, so a disagreement

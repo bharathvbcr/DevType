@@ -239,16 +239,12 @@ final class VoiceOverlayAccessibilityCoordinator {
     static func speakingHighlightAttributes(
         snapshot: ThemeSnapshot = ThemeEngine.currentSnapshot
     ) -> [NSAttributedString.Key: Any] {
-        var attributes: [NSAttributedString.Key: Any] = [
-            .font: snapshot.font(for: .subheadline, weight: .semibold),
-            .foregroundColor: DevTypeTheme.accent
-        ]
-        let differentiateWithoutColor = DevTypeAccessibility.differentiateWithoutColorOverride
-            ?? snapshot.differentiateWithoutColor
-        if differentiateWithoutColor {
-            attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-            attributes[.underlineColor] = DevTypeTheme.accent
-        }
-        return attributes
+        SpokenWordHighlightStyle.attributes(
+            snapshot: snapshot,
+            foregroundColor: DevTypeTheme.accent,
+            includeBackground: false,
+            font: snapshot.font(for: .subheadline, weight: .semibold),
+            underlineColor: DevTypeTheme.accent
+        )
     }
 }

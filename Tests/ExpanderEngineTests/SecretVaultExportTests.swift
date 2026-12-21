@@ -75,8 +75,8 @@ final class SecretVaultExportTests: XCTestCase {
             diagnostics: SecretAccessDiagnostics()
         )
         XCTAssertNil(
-            reopened.masterKey(createIfNeeded: true),
-            "masterKey(createIfNeeded: true) must refuse to mint when secrets.enc has sealed entries"
+            reopened.vaultKey(createIfNeeded: true),
+            "vaultKey(createIfNeeded: true) must refuse to mint when secrets.enc has sealed entries"
         )
         XCTAssertFalse(
             tier.contains(account: ConsolidatedSecretBackingStore.masterKeyAccount),
@@ -411,7 +411,7 @@ final class SecretVaultExportTests: XCTestCase {
     }
 
     /// One health model: #243's `VaultHealthSnapshot` carries #248's key-epoch state.
-    func testVaultHealthSnapshotCarriesTheKeyEpochState() throws {
+    func testVaultHealthSnapshotCarriesTheKeyEpochState() {
         let tier = InMemorySecretBackingStore()
         let (store, _, archiveURL) = makeConsolidatedStore(subpath: "epoch-snapshot", tier: tier)
         XCTAssertEqual(store.set("sealed-value", account: UUID().uuidString), errSecSuccess)

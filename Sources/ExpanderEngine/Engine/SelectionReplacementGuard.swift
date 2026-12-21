@@ -13,6 +13,29 @@ import Foundation
 /// An insert at the caret (a typed trigger whose selection the typing already replaced, a
 /// palette insert) carries no `SelectionReplacement`; nothing below applies to it.
 public struct SelectionReplacement: Equatable, Sendable {
+    /// Where `SelectionReader` actually found the selection when it was captured.
+    ///
+    /// Widened reads come from an `AXParent` ancestor or `AXUIElementCreateApplication(pid)`
+    /// because the focused leaf node in Chromium, Electron, or Safari returned blank.
+    /// Carrying this provenance lets `SelectionReplacementGuard.Confirmer` run the same
+    /// bounded widening ladder at replace time and recognize a focused child of the
+    /// captured container during `restoreFocus`.
+    public enum ReadProvenance: Equatable, Sendable {
+        /// Read directly from the focused element (or not widened).
+        case focused
+        /// Read from an `AXParent` ancestor `hops` levels above the focused element.
+        case ancestor(Int)
+        /// Read from `AXUIElementCreateApplication(pid)`.
+        case applicationElement
+
+        public var isWidened: Bool {
+            switch self {
+            case .focused: return false
+            case .ancestor, .applicationElement: return true
+            }
+        }
+    }
+
     /// The exact text that was selected when the command read it.
     public let original: String
     /// False only when the original never came through AX (the ⌘C fallback for an app whose
@@ -21,6 +44,8 @@ public struct SelectionReplacement: Equatable, Sendable {
     /// unreadable selection is a refusal: the app answered AX when the text was read, and a
     /// paste into a selection nobody can see is how the duplicate happened.
     public let requiresEvidence: Bool
+    /// Where the selection was read from so confirmation uses the matching widening ladder.
+    public let provenance: ReadProvenance
     /// The AX element the original was read from, when it was read live. Focus at replace time is
     /// resolved again from scratch, and a host that is still restoring a page answers with its
     /// window; this is the one element known to have held the selection. It is evidence to *read*
@@ -29,10 +54,16 @@ public struct SelectionReplacement: Equatable, Sendable {
     public var capturedElement: AXUIElement? { captured?.element }
     private let captured: AXElementHandle?
 
-    public init?(original: String, requiresEvidence: Bool = true, capturedElement: AXUIElement? = nil) {
+    public init?(
+        original: String,
+        requiresEvidence: Bool = true,
+        capturedElement: AXUIElement? = nil,
+        provenance: ReadProvenance = .focused
+    ) {
         guard !original.isEmpty else { return nil }
         self.original = original
         self.requiresEvidence = requiresEvidence
+        self.provenance = provenance
         self.captured = capturedElement.map(AXElementHandle.init)
     }
 }
@@ -329,6 +360,12 @@ public enum SelectionReplacementGuard {
             /// Acceptance is not evidence: the caller resolves focus again and compares. The
             /// default declines, so an `Access` that cannot move focus never claims to have.
             public var focus: (AXUIElement) -> Bool
+            /// Bounded `AXParent` ancestors of an element (matching `SelectionReader.ancestors`).
+            public var ancestors: (AXUIElement) -> [AXUIElement]
+            /// The owning application element (`AXUIElementCreateApplication(pid)`) for widening.
+            public var applicationElement: (AXUIElement) -> AXUIElement?
+            /// The process identifier owning an element, used to match application-element captures.
+            public var pid: (AXUIElement) -> pid_t?
 
             public init(
                 observe: @escaping (AXUIElement) -> DeliveryVerifier.FocusedTextObservation,
@@ -336,7 +373,10 @@ public enum SelectionReplacementGuard {
                 schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void,
                 refocus: @escaping () -> AXUIElement? = { nil },
                 role: @escaping (AXUIElement) -> String? = { _ in nil },
-                focus: @escaping (AXUIElement) -> Bool = { _ in false }
+                focus: @escaping (AXUIElement) -> Bool = { _ in false },
+                ancestors: @escaping (AXUIElement) -> [AXUIElement] = { _ in [] },
+                applicationElement: @escaping (AXUIElement) -> AXUIElement? = { _ in nil },
+                pid: @escaping (AXUIElement) -> pid_t? = { _ in nil }
             ) {
                 self.observe = observe
                 self.select = select
@@ -344,6 +384,9 @@ public enum SelectionReplacementGuard {
                 self.refocus = refocus
                 self.role = role
                 self.focus = focus
+                self.ancestors = ancestors
+                self.applicationElement = applicationElement
+                self.pid = pid
             }
 
             public static let live = Access(
@@ -360,6 +403,23 @@ public enum SelectionReplacementGuard {
                 role: { AXContextChecker.shared.focusedElementRole(element: $0) },
                 focus: {
                     AXUIElementSetAttributeValue($0, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+                },
+                ancestors: { SelectionReader.ancestors(of: $0) },
+                applicationElement: { element in
+                    var processID: pid_t = 0
+                    guard AXUIElementGetPid(element, &processID) == .success, processID > 0 else {
+                        return nil
+                    }
+                    let appElement = AXUIElementCreateApplication(processID)
+                    AXContextChecker.applyMessagingTimeout(to: appElement)
+                    return appElement
+                },
+                pid: { element in
+                    var processID: pid_t = 0
+                    guard AXUIElementGetPid(element, &processID) == .success, processID > 0 else {
+                        return nil
+                    }
+                    return processID
                 }
             )
         }
@@ -443,6 +503,54 @@ public enum SelectionReplacementGuard {
             return .refused(refusal, trail: finished)
         }
 
+        private func observeForConfirmation(
+            _ replacement: SelectionReplacement,
+            element: AXUIElement
+        ) -> (observation: DeliveryVerifier.FocusedTextObservation, decision: Decision, targetElement: AXUIElement) {
+            let directObservation = access.observe(element)
+            let directDecision = SelectionReplacementGuard.decide(
+                original: replacement.original,
+                observation: directObservation
+            )
+            // Only widened captures climb the ancestor / application-element ladder, and never
+            // when the focused node already matched, reported a different non-empty selection,
+            // or is a window-level container awaiting focus settle.
+            guard replacement.provenance.isWidened,
+                  directDecision != .proceed,
+                  SelectionReplacementGuard.liveSelectionText(of: directObservation) == nil,
+                  !Self.blankReadingAbandonsElement(role: access.role(element)) else {
+                return (directObservation, directDecision, element)
+            }
+
+            var candidates: [AXUIElement] = []
+            for ancestor in access.ancestors(element).prefix(SelectionReader.maxAncestorHops) {
+                if !CFEqual(ancestor, element), !candidates.contains(where: { CFEqual($0, ancestor) }) {
+                    candidates.append(ancestor)
+                }
+            }
+            if let appElement = access.applicationElement(element),
+               !CFEqual(appElement, element),
+               !candidates.contains(where: { CFEqual($0, appElement) }) {
+                candidates.append(appElement)
+            }
+
+            var widenedFallback: (DeliveryVerifier.FocusedTextObservation, Decision, AXUIElement)?
+            for candidate in candidates {
+                let candidateObservation = access.observe(candidate)
+                let candidateDecision = SelectionReplacementGuard.decide(
+                    original: replacement.original,
+                    observation: candidateObservation
+                )
+                if candidateDecision == .proceed {
+                    return (candidateObservation, .proceed, candidate)
+                }
+                if candidateDecision != .unverifiable, widenedFallback == nil {
+                    widenedFallback = (candidateObservation, candidateDecision, candidate)
+                }
+            }
+            return widenedFallback ?? (directObservation, directDecision, element)
+        }
+
         private func judge(
             _ replacement: SelectionReplacement,
             element: AXUIElement?,
@@ -453,10 +561,10 @@ public enum SelectionReplacementGuard {
             isCurrent: @escaping () -> Bool,
             completion: @escaping (Verdict) -> Void
         ) {
-            let observation = element.map { access.observe($0) }
-            var decision = observation.map {
-                SelectionReplacementGuard.decide(original: replacement.original, observation: $0)
-            } ?? .unverifiable
+            let confirmedRead = element.map { observeForConfirmation(replacement, element: $0) }
+            let observation = confirmedRead?.observation
+            var decision = confirmedRead?.decision ?? .unverifiable
+            let targetElement = confirmedRead?.targetElement ?? element
             // A caret beside a field nobody can read is a mismatch `decide` can name but cannot
             // repair. It is also what a host reports while it restores a selection, one turn
             // before the selection itself. So when nothing readable says otherwise it is waited on
@@ -508,7 +616,7 @@ public enum SelectionReplacementGuard {
                     // asked to go back there — and only trusted once resolving it again says so.
                     if abandon, replacement.requiresEvidence, let captured = replacement.capturedElement,
                        next.map({ Self.blankReadingAbandonsElement(role: access.role($0)) }) ?? true,
-                       let restored = restoreFocus(to: captured, trail: &tick) {
+                       let restored = restoreFocus(to: captured, provenance: replacement.provenance, trail: &tick) {
                         next = restored
                     }
                     let gained: Bool
@@ -526,29 +634,61 @@ public enum SelectionReplacementGuard {
             case .refuse(let reason):
                 completion(refusal(reason, element: element, trail: trail))
             case .reselect(let range):
-                guard let element, access.select(range, element) else {
+                guard let targetElement, access.select(range, targetElement) else {
                     completion(refusal(.reselectFailed, element: element, trail: trail))
                     return
                 }
                 readBack(
-                    replacement, element: element, refocusedOn: refocusedOn, trail: trail,
+                    replacement, element: targetElement, refocusedOn: refocusedOn, trail: trail,
                     remaining: Self.readBackAttempts, completion: completion
                 )
             }
         }
 
         /// Puts focus back on the element the selection was read from, and returns it only when
-        /// the host's own answer to "what is focused" now names it. A paste goes to the first
-        /// responder, not to an element this guard happens to hold: confirming against an element
-        /// that is not focused and pasting anyway would land the text in a window, or in whatever
-        /// else had focus, and report the delivery as made. The write being accepted proves
-        /// nothing — hosts accept an `AXFocused` they then ignore — so the comparison decides.
-        private func restoreFocus(to captured: AXUIElement, trail: inout Trail) -> AXUIElement? {
+        /// the host's own answer to "what is focused" now names it (or, for widened captures,
+        /// a non-window descendant of the captured ancestor or a non-window element in the
+        /// same PID as the captured application element). A paste goes to the first responder,
+        /// not to an element this guard happens to hold: confirming against an element that is
+        /// not focused and pasting anyway would land the text in a window, or in whatever else
+        /// had focus, and report the delivery as made. The write being accepted proves nothing
+        /// — hosts accept an `AXFocused` they then ignore — so the comparison decides.
+        private func restoreFocus(
+            to captured: AXUIElement,
+            provenance: SelectionReplacement.ReadProvenance,
+            trail: inout Trail
+        ) -> AXUIElement? {
             trail.capturedFocusAttempts += 1
             guard access.focus(captured) else { return nil }
             trail.refocuses += 1
-            guard let live = access.refocus(), CFEqual(live, captured) else { return nil }
+            guard let live = access.refocus(),
+                  focusMatchesCaptured(live: live, captured: captured, provenance: provenance) else {
+                return nil
+            }
             return live
+        }
+
+        private func focusMatchesCaptured(
+            live: AXUIElement,
+            captured: AXUIElement,
+            provenance: SelectionReplacement.ReadProvenance
+        ) -> Bool {
+            if CFEqual(live, captured) { return true }
+            switch provenance {
+            case .focused:
+                return false
+            case .ancestor:
+                guard !Self.blankReadingAbandonsElement(role: access.role(live)) else { return false }
+                return access.ancestors(live)
+                    .prefix(SelectionReader.maxAncestorHops)
+                    .contains { CFEqual($0, captured) }
+            case .applicationElement:
+                guard !Self.blankReadingAbandonsElement(role: access.role(live)) else { return false }
+                guard let livePID = access.pid(live), let capturedPID = access.pid(captured) else {
+                    return false
+                }
+                return livePID == capturedPID
+            }
         }
 
         private func readBack(

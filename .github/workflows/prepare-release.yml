@@ -1,0 +1,153 @@
+name: Prepare Release Benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Target SemVer release tag (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
+      open_pr:
+        description: Open a reviewable pull request with refreshed claims and benchmark report (never auto-merged)
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: prepare-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare-release:
+    name: Prepare release benchmarks (${{ inputs.release_tag }})
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Validate release tag input
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::release_tag '${RELEASE_TAG}' is not strict SemVer vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Toolchain and build cache
+        uses: ./.github/actions/swift-build-cache
+        with:
+          runner: macos-26
+
+      - name: Run full release benchmark gate
+        run: >-
+          python3 ./Scripts/run-benchmark-gate.py
+          --tier full
+          --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --output docs/benchmarks/benchmark-report.json
+          --strict-new
+          --max-retries 1
+          --markdown-summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Emit devtype-claims.json from fresh benchmark report
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          python3 ./Scripts/emit-devtype-claims.py \
+            --tag "${RELEASE_TAG}" \
+            --report docs/benchmarks/benchmark-report.json \
+            --output docs/benchmarks/devtype-claims.json \
+            --require-report
+
+      - name: Verify zero claims drift and release freshness
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          python3 ./Scripts/verify-doc-claims.py --release-tag "${RELEASE_TAG}"
+
+      - name: Upload release-prep benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-prep-benchmarks-${{ inputs.release_tag }}
+          path: |
+            docs/benchmarks/devtype-claims.json
+            docs/benchmarks/benchmark-report.json
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Open reviewable release-prep pull request
+        # Never push directly to main and never auto-merge: every release-prep benchmark
+        # refresh must pass human review before the release tag is created.
+        # GITHUB_TOKEN opens this PR, so (1) the repository must allow GitHub Actions to create
+        # pull requests (Settings -> Actions -> General -> Workflow permissions), and (2) GitHub
+        # does not trigger pull_request workflows for it: close and reopen the PR, or push a
+        # commit to its branch, to run CI before merging.
+        if: ${{ inputs.open_pr }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$(git status --porcelain -- docs/benchmarks/devtype-claims.json docs/benchmarks/benchmark-report.json)" ]]; then
+            echo "No release-prep benchmark changes to open a PR for."
+            exit 0
+          fi
+
+          PR_BRANCH="chore/prepare-release-${RELEASE_TAG}"
+          COMMIT_MSG="chore(release): refresh benchmark claims and report for ${RELEASE_TAG}"
+
+          if ! gh api "repos/${GH_REPO}/git/ref/heads/${PR_BRANCH}" > /dev/null 2>&1; then
+            gh api --method POST "repos/${GH_REPO}/git/refs" \
+              -f ref="refs/heads/${PR_BRANCH}" \
+              -f sha="${GITHUB_SHA}" > /dev/null
+          fi
+
+          update_file() {
+            local file_path="$1"
+            local encoded
+            encoded="$(base64 < "${file_path}" | tr -d '\n')"
+            local branch_sha=""
+            local branch_json=""
+            if branch_json="$(gh api "repos/${GH_REPO}/contents/${file_path}?ref=${PR_BRANCH}" 2>/dev/null)"; then
+              branch_sha="$(jq -r '.sha // empty' <<<"${branch_json}")"
+            fi
+            local put_args=(
+              -f message="${COMMIT_MSG}"
+              -f content="${encoded}"
+              -f branch="${PR_BRANCH}"
+            )
+            if [[ -n "${branch_sha}" ]]; then
+              put_args+=(-f sha="${branch_sha}")
+            fi
+            gh api --method PUT "repos/${GH_REPO}/contents/${file_path}" "${put_args[@]}" > /dev/null
+          }
+
+          update_file "docs/benchmarks/benchmark-report.json"
+          update_file "docs/benchmarks/devtype-claims.json"
+
+          EXISTING_PR="$(gh pr list --repo "${GH_REPO}" --head "${PR_BRANCH}" --base main --state open --json url --jq '.[0].url // empty')"
+          if [[ -n "${EXISTING_PR}" ]]; then
+            echo "Updated existing release-prep pull request: ${EXISTING_PR}"
+          else
+            gh pr create \
+              --repo "${GH_REPO}" \
+              --base main \
+              --head "${PR_BRANCH}" \
+              --title "${COMMIT_MSG}" \
+              --body "Automated \`macos-26\` release-prep benchmark refresh for \`${RELEASE_TAG}\` from commit \`${GITHUB_SHA}\` ([workflow run](${RUN_URL})). Updates \`docs/benchmarks/devtype-claims.json\` and \`docs/benchmarks/benchmark-report.json\` without modifying hosted baseline thresholds. Review and merge before tagging \`${RELEASE_TAG}\` — release-prep PRs are never auto-merged. CI does not start for pull requests opened by GITHUB_TOKEN: close and reopen this PR (or push to its branch) to run checks."
+          fi

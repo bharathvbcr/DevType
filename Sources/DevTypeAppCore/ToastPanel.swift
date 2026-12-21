@@ -125,10 +125,6 @@ enum ToastPanel {
         let announce: Bool
     }
 
-    /// Toasts waiting for the current one to have been visible long enough.
-    ///
-    /// `show` used to dismiss any live toast and replace it immediately, so an operation
-    /// reporting several outcomes displayed only the last one.
     // MARK: - Announcement hook
 
     /// Weak registry of coordinators that speak their own VoiceOver announcements and must stay
@@ -183,6 +179,10 @@ enum ToastPanel {
         return announcementObservers.compactMap(\.value)
     }
 
+    /// Toasts waiting for the current one to have been visible long enough.
+    ///
+    /// `show` used to dismiss any live toast and replace it immediately, so an operation
+    /// reporting several outcomes displayed only the last one.
     private static var queue: [Pending] = []
     private static var shownAt: Date?
     private static var drainWorkItem: DispatchWorkItem?

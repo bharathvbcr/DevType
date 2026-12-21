@@ -1076,7 +1076,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
         XCTAssertTrue(try button(action: "retryTapped", in: panel).isEnabled)
     }
 
-    func testAISandboxSheetSupportsCommandZAndMenuBarUndoAndClearsOnClose() throws {
+    func testAISandboxSheetSupportsCommandZAndMenuBarUndoAndClearsOnClose() {
         AIUndoStore.clear()
         AISandboxSheet.dismiss()
         defer {

@@ -6,7 +6,7 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
 
     // MARK: - SnippetModel storage & Codable
 
-    func testSnippetModelCompilesMarkdownOnlyWhenTheFormatSaysMarkdown() throws {
+    func testSnippetModelCompilesMarkdownOnlyWhenTheFormatSaysMarkdown() {
         // isPlainText == false predates Markdown support and expanded as plain text; without an
         // explicit contentFormat it must keep doing so.
         let legacy = SnippetModel(
@@ -225,7 +225,7 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
 
         let start = CFAbsoluteTimeGetCurrent()
         let output = MarkdownRichTextCompiler.compile(typical)
-        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1_000.0
 
         XCTAssertFalse(output.html.isEmpty)
         XCTAssertFalse(output.rtf.isEmpty)
@@ -355,19 +355,19 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         for _ in 0..<iterations {
             _ = MarkdownRichTextCompiler.compile(multiParagraph)
         }
-        let fullElapsedMs = (CFAbsoluteTimeGetCurrent() - fullStart) * 1000.0
+        let fullElapsedMs = (CFAbsoluteTimeGetCurrent() - fullStart) * 1_000.0
 
         let previewStart = CFAbsoluteTimeGetCurrent()
         for _ in 0..<iterations {
             _ = MarkdownRichTextCompiler.compilePreview(multiParagraph)
         }
-        let previewElapsedMs = (CFAbsoluteTimeGetCurrent() - previewStart) * 1000.0
+        let previewElapsedMs = (CFAbsoluteTimeGetCurrent() - previewStart) * 1_000.0
 
         let plainStart = CFAbsoluteTimeGetCurrent()
         for _ in 0..<iterations {
             _ = MarkdownRichTextCompiler.compilePlainText(multiParagraph)
         }
-        let plainElapsedMs = (CFAbsoluteTimeGetCurrent() - plainStart) * 1000.0
+        let plainElapsedMs = (CFAbsoluteTimeGetCurrent() - plainStart) * 1_000.0
 
         XCTAssertLessThan(
             previewElapsedMs,
@@ -887,8 +887,8 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         XCTAssertTrue(compiled.plainText.contains("let answer = 42"))
         XCTAssertTrue(compiled.plainText.contains("graph TD"))
         XCTAssertTrue(compiled.plainText.contains("A[Start] --> B[End]"))
-        XCTAssertTrue(html.contains("<pre><code class=\"language-swift\">let answer = 42</code></pre>"), html)
-        XCTAssertTrue(html.contains("<pre><code class=\"language-mermaid\">graph TD\n    A[Start] --&gt; B[End]</code></pre>"), html)
+        XCTAssertTrue(html.contains("<pre><code class=\"language-swift\">let answer = 42\n</code></pre>"), html)
+        XCTAssertTrue(html.contains("<pre><code class=\"language-mermaid\">graph TD\n    A[Start] --&gt; B[End]\n</code></pre>"), html)
         // Pasteboard HTML must never embed rasterized PNG data URIs for Mermaid diagrams.
         XCTAssertFalse(html.contains("data:image/png"), html)
         XCTAssertFalse(html.contains("<img"), html)
@@ -938,8 +938,8 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
 
         XCTAssertTrue(html.contains("<ul>"), html)
         XCTAssertTrue(html.contains("<ol start=\"3\">"), html)
-        XCTAssertTrue(html.contains("type=\"checkbox\" disabled checked"), html)
-        XCTAssertTrue(html.contains("type=\"checkbox\" disabled>"), html)
+        XCTAssertTrue(html.contains("<li><input checked=\"\" disabled=\"\" type=\"checkbox\"> Done task</li>"), html)
+        XCTAssertTrue(html.contains("<li><input disabled=\"\" type=\"checkbox\"> Open task</li>"), html)
     }
 
     func testThematicBreaksAndReferenceLinksCompileWithAllowlist() throws {
@@ -958,7 +958,7 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
 
         XCTAssertTrue(compiled.plainText.contains("Intro with Safe Ref and Blocked Ref."))
         XCTAssertTrue(compiled.plainText.contains("After break."))
-        XCTAssertTrue(html.contains("<hr>"), html)
+        XCTAssertTrue(html.contains("<hr />"), html)
         XCTAssertTrue(html.contains("<a href=\"https://example.com/docs\">Safe Ref</a>"), html)
         XCTAssertFalse(html.contains("javascript:"), html)
         XCTAssertTrue(html.contains("Blocked Ref"), html)
@@ -993,7 +993,38 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
 
         XCTAssertEqual(preview.plainText, plain)
         XCTAssertTrue(preview.html.contains("<h2>Diagram</h2>"))
-        XCTAssertTrue(preview.html.contains("<pre><code class=\"language-mermaid\">flowchart LR\n    A --&gt; B</code></pre>"))
+        XCTAssertTrue(preview.html.contains("<pre><code class=\"language-mermaid\">flowchart LR\n    A --&gt; B\n</code></pre>"))
+    }
+
+    func testSoftLineBreaksStayVisibleInPasteboardHTML() throws {
+        // A rich-text target collapses a bare newline inside <p> to a space, so a multi-line
+        // snippet would paste as one line while its plain-text flavor kept the line breaks.
+        let compiled = MarkdownRichTextCompiler.compile("Dear team,\nthe build is green.\nThanks")
+        let html = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+        XCTAssertEqual(html, "<p>Dear team,<br />\nthe build is green.<br />\nThanks</p>")
+        XCTAssertEqual(compiled.plainText, "Dear team,\nthe build is green.\nThanks")
+        XCTAssertEqual(compiled.attributedString.string, compiled.plainText)
+    }
+
+    func testCommonMarkHTMLFixesForInfoStringsLinkTitlesSoftAndHardBreaks() throws {
+        let infoSource = "```swift startline=3 extra\nlet x = 1\n```"
+        let infoHTML = try XCTUnwrap(String(data: MarkdownRichTextCompiler.compile(infoSource).html, encoding: .utf8))
+        XCTAssertTrue(infoHTML.contains("<pre><code class=\"language-swift\">let x = 1\n</code></pre>"), infoHTML)
+
+        let linkSource = "[DevType](https://devtype.app \"Docs & Guide\")"
+        let linkHTML = try XCTUnwrap(String(data: MarkdownRichTextCompiler.compile(linkSource).html, encoding: .utf8))
+        XCTAssertTrue(
+            linkHTML.contains("<a href=\"https://devtype.app\" title=\"Docs &amp; Guide\">DevType</a>"),
+            linkHTML
+        )
+
+        // Soft breaks deliberately diverge from CommonMark's bare newline: see
+        // testSoftLineBreaksStayVisibleInPasteboardHTML.
+        let softBreakHTML = try XCTUnwrap(String(data: MarkdownRichTextCompiler.compile("foo\nbaz").html, encoding: .utf8))
+        XCTAssertEqual(softBreakHTML, "<p>foo<br />\nbaz</p>")
+
+        let hardBreakHTML = try XCTUnwrap(String(data: MarkdownRichTextCompiler.compile("foo  \nbaz").html, encoding: .utf8))
+        XCTAssertEqual(hardBreakHTML, "<p>foo<br />\nbaz</p>")
     }
 
     func testOffsetMapProjectsCursorAcrossFencedCodeTablesTaskListsAndReferenceLinks() throws {

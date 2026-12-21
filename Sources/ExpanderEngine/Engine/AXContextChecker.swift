@@ -68,45 +68,6 @@ public final class AXContextChecker {
         }
     }
 
-    private let terminalBundleIDs: Set<String> = [
-        "com.apple.Terminal",
-        "com.googlecode.iterm2",
-        "com.mitchellh.ghostty",
-        "net.kovidgoyal.kitty",
-        "io.alacritty",
-        "org.alacritty",
-        "com.github.wez.wezterm",
-        "dev.warp.Warp-Stable",
-        "dev.warp.Warp",
-        "co.zeit.hyper",
-        "org.tabby",
-        "com.raphaelamorim.rio",
-        "org.contourterminal.Contour",
-        "com.cmuxterm.app"
-    ]
-
-    /// Editors that host integrated terminals (treat as shell-like when AX role looks terminal-ish).
-    private let ideBundleIDPrefixes: [String] = [
-        "com.todesktop.",           // Cursor
-        "com.microsoft.VSCode",
-        "com.microsoft.VSCodeInsiders",
-        "com.visualstudio.code",
-        "com.apple.dt.Xcode",
-        "com.jetbrains.",
-        "com.google.android.studio",
-        "dev.zed.Zed",
-        "com.sublimetext.",
-        "com.panic.Nova",
-        "org.rstudio.",
-        "com.rstudio.",
-        // Waylode (formerly GitPulse): agent terminals are xterm.js in a WKWebView, whose input
-        // textarea is labelled "Terminal input", next to ordinary text fields (task editor, prompt
-        // composer). The prefix also covers the Labs build, `dev.vbcr.waylode.labs`.
-        "dev.vbcr.waylode",
-        "dev.vbcr.gitpulse",
-        "com.gitpulse.desktop"
-    ]
-
     /// §8.3: the settle-and-retry policy, shared with `EraseExecutor`.
     private let settle: AXSettleRetry
     /// One focus-query attempt at a given AX messaging budget. Injected in tests so the retry
@@ -968,50 +929,9 @@ public final class AXContextChecker {
         !axTrusted || !focusedElementAvailable
     }
 
-    /// True when expand must be refused for password/secure context (fail-closed).
-    public func isFocusedElementSecure(element: AXUIElement? = nil) -> Bool {
-        let axElement: AXUIElement
-        if let element {
-            axElement = element
-        } else {
-            guard isProcessTrusted(), let fetched = focusedElement() else { return true }
-            axElement = fetched
-        }
-
-        var roleRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(axElement, kAXRoleAttribute as CFString, &roleRef) == .success,
-           let role = roleRef as? String,
-           Self.secureFieldRoles.contains(role) {
-            return true
-        }
-
-        var subroleRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(axElement, kAXSubroleAttribute as CFString, &subroleRef) == .success,
-           let subrole = subroleRef as? String,
-           Self.secureFieldRoles.contains(subrole) {
-            return true
-        }
-
-        return false
-    }
-
-    /// Accessibility roles and subroles that identify a focused password or secure text field.
-    public static let secureFieldRoles: Set<String> = [
-        "AXSecureTextField",
-        "AXSecureTextArea"
-    ]
-
-    /// Pure fail-closed policy for speech admission. Returns `true` (refuse) when Accessibility is
-    /// untrusted or no focused element is available — the same fail-closed baseline as
-    /// `isFocusedElementSecure(element:)` — or when the focused element's role or subrole is in
-    /// `secureFieldRoles`. OS Secure Event Input is checked separately, first.
-    public static func isFocusedElementSecureForSpeechPolicy(
-        axTrusted: Bool,
-        focusedElementAvailable: Bool,
-        role: String?,
-        subrole: String?
-    ) -> Bool {
-        guard axTrusted, focusedElementAvailable else { return true }
+    /// Pure check for whether a focused element's role or subrole identifies a password or secure
+    /// text entry field (`AXSecureTextField` or `AXSecureTextArea`).
+    public static func isSecureFieldRole(role: String?, subrole: String?) -> Bool {
         if let role, secureFieldRoles.contains(role) {
             return true
         }
@@ -1021,27 +941,13 @@ public final class AXContextChecker {
         return false
     }
 
-    /// Speech admission's focused-element check. Fail-closed like `isFocusedElementSecure(element:)`
-    /// (untrusted Accessibility or no focused element refuses), and it also recognises
-    /// `AXSecureTextArea` by role or subrole.
-    ///
-    /// Safe to call off the main thread: it reads Accessibility trust, issues one focus query
-    /// without the settle retry, and reads the role and subrole through the thread-safe AX C API.
-    /// It never touches the manual-accessibility memo, which is main-confined.
-    public func isFocusedElementSecureForSpeech(element: AXUIElement? = nil) -> Bool {
+    /// True when expand must be refused for password/secure context (fail-closed).
+    public func isFocusedElementSecure(element: AXUIElement? = nil) -> Bool {
         let axElement: AXUIElement
         if let element {
             axElement = element
         } else {
-            guard isProcessTrusted(),
-                  let fetched = queryFocusedElement(allowTimeoutRetry: false).element else {
-                return Self.isFocusedElementSecureForSpeechPolicy(
-                    axTrusted: isProcessTrusted(),
-                    focusedElementAvailable: false,
-                    role: nil,
-                    subrole: nil
-                )
-            }
+            guard isProcessTrusted(), let fetched = focusedElement() else { return true }
             axElement = fetched
         }
 
@@ -1059,13 +965,114 @@ public final class AXContextChecker {
         if AXUIElementCopyAttributeValue(axElement, kAXSubroleAttribute as CFString, &subroleRef) == .success {
             subrole = subroleRef as? String
         }
+        return Self.isSecureFieldRole(role: role, subrole: subrole)
+    }
 
-        return Self.isFocusedElementSecureForSpeechPolicy(
+    /// Accessibility roles and subroles that identify a focused password or secure text field.
+    public static let secureFieldRoles: Set<String> = [
+        "AXSecureTextField",
+        "AXSecureTextArea"
+    ]
+
+    /// Structured result of checking focused-element speech safety over Accessibility.
+    public enum SpeechFocusSecurityStatus: Equatable, Sendable {
+        case allowed
+        case accessibilityUntrusted
+        case focusedElementUnavailable
+        case secureField
+    }
+
+    /// Pure fail-closed policy for external live AX speech admission.
+    ///
+    /// Distinguishes untrusted Accessibility (`.accessibilityUntrusted`) from missing focus
+    /// (`.focusedElementUnavailable`) and focused secure fields (`.secureField`) so callers can
+    /// report permission revocation distinctly from active Secure Event Input.
+    public static func evaluateFocusedElementForSpeechPolicy(
+        axTrusted: Bool,
+        focusedElementAvailable: Bool,
+        role: String?,
+        subrole: String?
+    ) -> SpeechFocusSecurityStatus {
+        guard axTrusted else { return .accessibilityUntrusted }
+        guard focusedElementAvailable else { return .focusedElementUnavailable }
+        if let role, secureFieldRoles.contains(role) {
+            return .secureField
+        }
+        if let subrole, secureFieldRoles.contains(subrole) {
+            return .secureField
+        }
+        return .allowed
+    }
+
+    /// Pure fail-closed policy for speech admission. Returns `true` (refuse) when Accessibility is
+    /// untrusted or no focused element is available — the same fail-closed baseline as
+    /// `isFocusedElementSecure(element:)` — or when the focused element's role or subrole is in
+    /// `secureFieldRoles`. OS Secure Event Input is checked separately, first.
+    public static func isFocusedElementSecureForSpeechPolicy(
+        axTrusted: Bool,
+        focusedElementAvailable: Bool,
+        role: String?,
+        subrole: String?
+    ) -> Bool {
+        evaluateFocusedElementForSpeechPolicy(
+            axTrusted: axTrusted,
+            focusedElementAvailable: focusedElementAvailable,
+            role: role,
+            subrole: subrole
+        ) != .allowed
+    }
+
+    /// Structured focused-element security check for external live AX speech captures.
+    ///
+    /// Safe to call off the main thread: reads Accessibility trust, issues at most one focus query
+    /// without the settle retry when `element` is nil, and reads role/subrole through the
+    /// thread-safe AX C API. Never touches the manual-accessibility memo, which is main-confined.
+    public func evaluateFocusedElementForSpeech(element: AXUIElement? = nil) -> SpeechFocusSecurityStatus {
+        guard isProcessTrusted() else {
+            return .accessibilityUntrusted
+        }
+        let axElement: AXUIElement
+        if let element {
+            axElement = element
+        } else {
+            guard let fetched = queryFocusedElement(allowTimeoutRetry: false).element else {
+                return .focusedElementUnavailable
+            }
+            axElement = fetched
+        }
+
+        var roleRef: CFTypeRef?
+        var role: String?
+        if AXUIElementCopyAttributeValue(axElement, kAXRoleAttribute as CFString, &roleRef) == .success {
+            role = roleRef as? String
+        }
+        if let role, Self.secureFieldRoles.contains(role) {
+            return .secureField
+        }
+
+        var subroleRef: CFTypeRef?
+        var subrole: String?
+        if AXUIElementCopyAttributeValue(axElement, kAXSubroleAttribute as CFString, &subroleRef) == .success {
+            subrole = subroleRef as? String
+        }
+
+        return Self.evaluateFocusedElementForSpeechPolicy(
             axTrusted: true,
             focusedElementAvailable: true,
             role: role,
             subrole: subrole
         )
+    }
+
+    /// Speech admission's focused-element check. Fail-closed like `isFocusedElementSecure(element:)`
+    /// (untrusted Accessibility or no focused element refuses), and it also recognises
+    /// `AXSecureTextArea` by role or subrole.
+    ///
+    /// Safe to call off the main thread: it reads Accessibility trust, issues one focus query
+    /// without the settle retry, and reads the role and subrole through the thread-safe AX C API.
+    /// It never touches the manual-accessibility memo, which is main-confined.
+    public func isFocusedElementSecureForSpeech(element: AXUIElement? = nil) -> Bool {
+        evaluateFocusedElementForSpeech(element: element) != .allowed
     }
 
     /// Active CJK / IME marked text — fail-closed when AX/focus unavailable.
@@ -1280,7 +1287,7 @@ public final class AXContextChecker {
     }
 
     public func isTerminalBundleID(_ bundleID: String) -> Bool {
-        terminalBundleIDs.contains(bundleID)
+        HostCompatibilityRegistry.isTerminalBundleID(bundleID)
     }
 
     /// True for dedicated terminal apps.
@@ -1302,13 +1309,7 @@ public final class AXContextChecker {
     }
 
     public func isIDEBundleID(_ bundleID: String) -> Bool {
-        if terminalBundleIDs.contains(bundleID) { return false }
-        for prefix in ideBundleIDPrefixes {
-            if bundleID == prefix || bundleID.hasPrefix(prefix) {
-                return true
-            }
-        }
-        return false
+        HostCompatibilityRegistry.isIDEBundleID(bundleID)
     }
 
     /// §3.10: AX roles an integrated terminal can plausibly expose for its focused element.

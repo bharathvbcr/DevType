@@ -108,18 +108,32 @@ final class ThemeEngineTests: XCTestCase {
         // The notification can arrive while the main queue is busy running a block that spins
         // a nested run loop. The coalesced refresh must still land, and must not leave the
         // engine stuck so that the next change is dropped too.
+        // Each nested spin runs until the refresh it waits for has landed, bounded by a deadline,
+        // never for a fixed slice: a zero-delay run-loop timer is not guaranteed to fire within
+        // any particular number of milliseconds (late in a full run they fired 2–81 ms after
+        // being scheduled), and a fixed 50 ms spin then ended before the first refresh, which
+        // landed in the second spin, after the override had been flipped back. Every spin still
+        // happens inside the main-queue block, so a refresh that can only run once that block
+        // returns (the `DispatchQueue.main.async` this replaced) still never lands here.
+        func spinNestedRunLoop(until condition: () -> Bool) {
+            let deadline = Date(timeIntervalSinceNow: 2)
+            while !condition(), Date() < deadline {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+            }
+        }
+
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 DevTypeAccessibility.increaseContrastOverride = true
                 ThemeEngine.shared.scheduleCoalescedRefresh()
                 ThemeEngine.shared.scheduleCoalescedRefresh()
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+                spinNestedRunLoop { !spy.received.isEmpty }
                 XCTAssertEqual(spy.received.count, 1, "the refresh must run inside a nested run loop")
                 XCTAssertEqual(spy.received.last?.increaseContrast, true)
 
                 DevTypeAccessibility.increaseContrastOverride = false
                 ThemeEngine.shared.scheduleCoalescedRefresh()
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+                spinNestedRunLoop { spy.received.count >= 2 }
                 XCTAssertEqual(spy.received.count, 2, "a later change must not be dropped")
                 XCTAssertEqual(spy.received.last?.increaseContrast, false)
                 finished.fulfill()

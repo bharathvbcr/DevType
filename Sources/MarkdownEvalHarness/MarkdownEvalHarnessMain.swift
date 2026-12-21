@@ -1,6 +1,7 @@
 import Foundation
 import MarkdownEvalCore
 
+@MainActor
 @main
 struct MarkdownEvalHarnessMain {
     static func main() {
@@ -41,11 +42,21 @@ struct MarkdownEvalHarnessMain {
                 baseline = try MarkdownEvalBaseline.load(from: URL(fileURLWithPath: baselinePath))
                 try baseline.validate()
             } else {
-                baseline = MarkdownEvalBaseline(categories: [:])
+                baseline = MarkdownEvalBaseline(
+                    policyExclusions: MarkdownEvalBaseline.defaultPolicyExclusions,
+                    categories: [:]
+                )
             }
         } catch {
             writeStdErr("error: failed to load markdown evaluation configuration: \(error.localizedDescription)\n")
             return 2
+        }
+
+        let mermaidWebViewSummary: MarkdownMermaidWebViewSummary?
+        if options.verifyMermaidWebView {
+            mermaidWebViewSummary = MermaidWebViewEvaluator.evaluate(cases: mermaidFixtures.cases)
+        } else {
+            mermaidWebViewSummary = nil
         }
 
         let scorecard = MarkdownEvalRunner.run(
@@ -54,7 +65,8 @@ struct MarkdownEvalHarnessMain {
             mermaidCases: mermaidFixtures.cases,
             docsFiles: docsFiles,
             baseline: baseline,
-            categoryFilter: options.categoryFilter
+            categoryFilter: options.categoryFilter,
+            mermaidWebView: mermaidWebViewSummary
         )
 
         let markdown = MarkdownEvalScorecardMarkdown.render(scorecard)

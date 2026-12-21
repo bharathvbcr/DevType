@@ -5,7 +5,7 @@ import Foundation
 /// Never spawns external processes, never touches the filesystem, validates every entry
 /// against path traversal and symlinks, and enforces `SnippetImporter.ResourceBudget`
 /// on both entry count and streaming decompressed bytes.
-internal enum InMemoryZipReader {
+enum InMemoryZipReader {
 
     struct Entry: Equatable {
         let name: String
@@ -22,9 +22,9 @@ internal enum InMemoryZipReader {
         let isDirectory: Bool
     }
 
-    private static let eocdSignature: UInt32 = 0x0605_4b50
-    private static let centralDirectorySignature: UInt32 = 0x0201_4b50
-    private static let localFileHeaderSignature: UInt32 = 0x0403_4b50
+    private static let eocdSignature: UInt32 = 0x06054B50
+    private static let centralDirectorySignature: UInt32 = 0x02014B50
+    private static let localFileHeaderSignature: UInt32 = 0x04034B50
     private static let eocdMinSize = 22
     private static let maxCommentSize = 65_535
     private static let centralHeaderFixedSize = 46
@@ -135,7 +135,7 @@ internal enum InMemoryZipReader {
 
     // MARK: - Path and symlink validation
 
-    internal static func isSafeArchivePath(_ path: String) -> Bool {
+    static func isSafeArchivePath(_ path: String) -> Bool {
         guard !path.isEmpty else { return false }
         if path.contains("\0") || path.contains("\\") { return false }
         if path.hasPrefix("/") { return false }
@@ -322,22 +322,20 @@ internal enum InMemoryZipReader {
 
     // MARK: - IEEE CRC-32
 
-    private static let crc32Table: [UInt32] = {
-        (0..<256).map { i -> UInt32 in
-            var c = UInt32(i)
-            for _ in 0..<8 {
-                c = (c & 1) != 0 ? (0xEDB8_8320 ^ (c >> 1)) : (c >> 1)
-            }
-            return c
+    private static let crc32Table: [UInt32] = (0..<256).map { i -> UInt32 in
+        var c = UInt32(i)
+        for _ in 0..<8 {
+            c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1)
         }
-    }()
+        return c
+    }
 
-    internal static func crc32(of data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
+    static func crc32(of data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFFFFFF
         for byte in data {
             let index = Int((crc ^ UInt32(byte)) & 0xFF)
             crc = crc32Table[index] ^ (crc >> 8)
         }
-        return crc ^ 0xFFFF_FFFF
+        return crc ^ 0xFFFFFFFF
     }
 }

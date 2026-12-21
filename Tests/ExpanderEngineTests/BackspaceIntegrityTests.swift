@@ -15,6 +15,7 @@ final class BackspaceIntegrityTests: XCTestCase {
     /// were revoked mid-session" without touching real HID.
     private final class FakeBackspacePoster: BackspacePosting {
         var requestedCounts: [Int] = []
+        var requestedDelaysMs: [Int] = []
         var postedToReport = 0
 
         func sendBackspaces(count: Int) -> Int {
@@ -26,6 +27,16 @@ final class BackspaceIntegrityTests: XCTestCase {
             requestedCounts.append(count)
             let erased = count == 0 || postedToReport >= count
             DispatchQueue.main.async { completion(erased) }
+        }
+
+        func sendBackspacesAsync(
+            count: Int,
+            backspaceDelayMs: Int,
+            shouldContinue: @escaping () -> Bool,
+            completion: @escaping (Bool) -> Void
+        ) {
+            requestedDelaysMs.append(backspaceDelayMs)
+            sendBackspacesAsync(count: count, shouldContinue: shouldContinue, completion: completion)
         }
     }
 
@@ -202,6 +213,26 @@ final class BackspaceIntegrityTests: XCTestCase {
         proceed = false
         wait(for: [done], timeout: 2)
         XCTAssertEqual(poster.requestedCounts, [3])
+    }
+
+    func testFinishGuardedEraseForwardsBackspaceDelayMsToPoster() {
+        let poster = FakeBackspacePoster()
+        poster.postedToReport = 3
+        let executor = EraseExecutor(hid: poster)
+        let done = expectation(description: "backspace delay forwarded")
+        executor.finishGuardedErase(
+            plan: makePlan("abc"),
+            afterPossibleWrite: false,
+            result: .ok,
+            backspaceDelayMs: 14,
+            onUnverifiableAfterWrite: nil
+        ) { erased in
+            XCTAssertTrue(erased)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 2)
+        XCTAssertEqual(poster.requestedCounts, [3])
+        XCTAssertEqual(poster.requestedDelaysMs, [14])
     }
 }
 

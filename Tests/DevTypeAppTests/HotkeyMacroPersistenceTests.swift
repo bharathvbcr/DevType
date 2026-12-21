@@ -73,7 +73,7 @@ final class HotkeyMacroPersistenceTests: XCTestCase {
         XCTAssertTrue(kept)
     }
 
-    func testAITransformMacroPersistsAlongsideLegacyInsertTextAndOpenURLMacros() throws {
+    func testAITransformMacroPersistsAlongsideLegacyInsertTextAndOpenURLMacros() {
         let snippetID = UUID()
         let saved: [HotkeyMacroAction] = [
             HotkeyMacroAction(id: 0, keyCode: 1, modifiers: 256, kind: .insertText, argument: "hello"),
@@ -101,7 +101,7 @@ final class HotkeyMacroPersistenceTests: XCTestCase {
         XCTAssertEqual(loaded[3].argument, "snippet:\(snippetID.uuidString)")
     }
 
-    func testLegacyMacroJSONWithoutAITransformStillDecodesCleanly() throws {
+    func testLegacyMacroJSONWithoutAITransformStillDecodesCleanly() {
         let legacyJSON = """
         [
             {"id": 10, "keyCode": 12, "modifiers": 256, "kind": "insertText", "argument": "sig"},
@@ -142,4 +142,3 @@ final class HotkeyMacroPersistenceTests: XCTestCase {
         XCTAssertEqual(byBuiltIn.actions, [.proofread])
     }
 }
-

@@ -43,20 +43,10 @@ final class TapRecoveryAndHostHardeningTests: XCTestCase {
         var attempts = 0
         var shouldSucceed = false
         var permissionsBlocked = false
-        engine.permissionsBlockTapForTesting = { permissionsBlocked }
-        engine.tapStartAttemptForTesting = {
+        engine.blocksDefaultEventTapProbe = { permissionsBlocked }
+        engine.reinstallTapStarter = {
             attempts += 1
-            if shouldSucceed {
-                engine.lock.lock()
-                engine._isTapRunning = true
-                engine._wantsTapRunning = true
-                engine.lock.unlock()
-                return true
-            }
-            engine.lock.lock()
-            engine._isTapRunning = false
-            engine.lock.unlock()
-            return false
+            return shouldSucceed
         }
 
         // Simulate desired tap running after a transient start() failure: `_wantsTapRunning` stays
@@ -79,25 +69,25 @@ final class TapRecoveryAndHostHardeningTests: XCTestCase {
         XCTAssertNil(engine.pipeline.lastExpansion, "checkTapHealth must clear stale undo state")
 
         // Immediate follow-up tick inside initial backoff does not hammer start().
-        clock += 1.0
+        clock = clock.addingTimeInterval(1.0)
         engine.checkTapHealth()
         XCTAssertEqual(attempts, 1, "backoff must throttle immediate retries")
         XCTAssertTrue(engine.wantsTapRunning)
 
         // Once initial backoff elapses, health monitor retries again.
-        clock += EventTapEngine.tapReinstallInitialBackoff
+        clock = clock.addingTimeInterval(EventTapEngine.healthReinstallInitialBackoff)
         engine.checkTapHealth()
         XCTAssertEqual(attempts, 2)
         XCTAssertTrue(engine.wantsTapRunning)
 
         // Backoff doubles after second failure.
-        clock += EventTapEngine.tapReinstallInitialBackoff
+        clock = clock.addingTimeInterval(EventTapEngine.healthReinstallInitialBackoff)
         engine.checkTapHealth()
         XCTAssertEqual(attempts, 2, "second failure must double backoff")
 
         // After doubled backoff, retry succeeds and recovers live state.
         shouldSucceed = true
-        clock += EventTapEngine.tapReinstallInitialBackoff
+        clock = clock.addingTimeInterval(EventTapEngine.healthReinstallInitialBackoff)
         engine.checkTapHealth()
         XCTAssertEqual(attempts, 3)
         XCTAssertTrue(engine.wantsTapRunning)
@@ -124,7 +114,7 @@ final class TapRecoveryAndHostHardeningTests: XCTestCase {
     func testPasteboardBrokerArmsStallExtensionViaAppProbeWhenBaselineIsNil() {
         var probedPIDs: [pid_t] = []
         var responsiveEnv = PasteboardBroker.Environment()
-        responsiveEnv.appRespondedAtPaste = { pid in
+        responsiveEnv.appRespondsToAX = { pid in
             probedPIDs.append(pid)
             return true
         }
@@ -159,7 +149,7 @@ final class TapRecoveryAndHostHardeningTests: XCTestCase {
 
         // Unresponsive app stays disarmed.
         var silentEnv = PasteboardBroker.Environment()
-        silentEnv.appRespondedAtPaste = { _ in false }
+        silentEnv.appRespondsToAX = { _ in false }
         let silentBroker = PasteboardBroker(
             hid: HIDKeyPoster.shared,
             verifier: DeliveryVerifier.shared,

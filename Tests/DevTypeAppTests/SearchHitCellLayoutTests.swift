@@ -155,6 +155,101 @@ final class SearchHitCellLayoutTests: XCTestCase {
         XCTAssertLessThan(cell.previewLabel.frame.maxX, cell.groupLabel.frame.minX)
     }
 
+    func testAliasedSnippetShowsAliasBadgeTooltipsVoiceOverAndTruncatesBeforeJumpCap() {
+        _ = NSApplication.shared
+        let (container, cell) = makeCellContainer()
+        let snippet = SnippetModel(
+            title: longTitle,
+            triggerKeyword: ":sig",
+            triggerAliases: [":sign", ":s"],
+            replacementText: longPreview
+        )
+        let aliasedHit = SearchHit(
+            snippet: snippet,
+            groupID: UUID(),
+            groupName: "Work Snippets",
+            score: 100,
+            highlights: [],
+            effectiveTrigger: ":sig",
+            effectiveTriggers: [":sig", ":sign", ":s", ":sig"]
+        )
+
+        cell.configureSnippet(with: aliasedHit, jumpNumber: 4)
+        layout(container, cell: cell)
+
+        XCTAssertFalse(cell.aliasBadge.isHidden)
+        XCTAssertEqual(cell.aliasBadge.accessibilityValue() as? String, "+2")
+        XCTAssertEqual(cell.triggerPill.toolTip, ":sig, :sign, :s")
+        XCTAssertEqual(cell.aliasBadge.toolTip, ":sig, :sign, :s")
+        let axLabel = cell.accessibilityLabel() ?? ""
+        XCTAssertTrue(axLabel.contains(":sig"))
+        XCTAssertTrue(axLabel.contains(":sign"))
+        XCTAssertTrue(axLabel.contains(":s"))
+
+        XCTAssertGreaterThan(cell.aliasBadge.frame.minX, cell.triggerPill.frame.maxX)
+        XCTAssertGreaterThan(cell.titleLabel.frame.minX, cell.aliasBadge.frame.maxX)
+        XCTAssertLessThanOrEqual(cell.titleLabel.frame.maxX, cell.jumpCap.frame.minX - 8 + 0.5)
+        XCTAssertLessThanOrEqual(cell.previewLabel.frame.maxX, cell.jumpCap.frame.minX - 8 + 0.5)
+
+        let titleMinWithAlias = cell.titleLabel.frame.minX
+
+        // Reusing for an alias-free snippet hides aliasBadge and pulls titleLabel back toward triggerPill
+        let plainHit = makeSnippetHit(title: longTitle, replacement: longPreview)
+        cell.configureSnippet(with: plainHit, jumpNumber: 4)
+        layout(container, cell: cell)
+
+        XCTAssertTrue(cell.aliasBadge.isHidden)
+        XCTAssertNil(cell.aliasBadge.toolTip)
+        XCTAssertLessThan(cell.titleLabel.frame.minX, titleMinWithAlias)
+
+        // Reusing for a command also keeps aliasBadge hidden
+        let command = PaletteCommand(
+            id: "test.alias.reuse.command",
+            section: .commands,
+            trigger: "cmd",
+            titleKey: "Command",
+            subtitleKey: "",
+            aliases: [],
+            action: .insert
+        )
+        cell.configureCommand(
+            PaletteCommandHit(command: command, score: 100, insertText: "ok", preview: "ok"),
+            jumpNumber: 1,
+            loc: LocalizationManager.shared
+        )
+        layout(container, cell: cell)
+        XCTAssertTrue(cell.aliasBadge.isHidden)
+    }
+
+    func testAliasedSnippetMatchedByAliasKeepsMatchedTriggerInPillAndListsAllTriggers() {
+        _ = NSApplication.shared
+        let (container, cell) = makeCellContainer()
+        let snippet = SnippetModel(
+            title: "Work Signature",
+            triggerKeyword: ":sig",
+            triggerAliases: [":sign", ":s"],
+            replacementText: "Best regards"
+        )
+        let matchedAliasHit = SearchHit(
+            snippet: snippet,
+            groupID: UUID(),
+            groupName: "Work",
+            score: 100,
+            highlights: [SearchHighlight(field: .trigger, ranges: [1..<5])],
+            effectiveTrigger: ":sign",
+            effectiveTriggers: [":sig", ":sign", ":s"]
+        )
+
+        cell.configureSnippet(with: matchedAliasHit, jumpNumber: nil)
+        layout(container, cell: cell)
+
+        XCTAssertEqual(cell.triggerPill.accessibilityValue() as? String, ":sign")
+        XCTAssertFalse(cell.aliasBadge.isHidden)
+        XCTAssertEqual(cell.aliasBadge.accessibilityValue() as? String, "+2")
+        XCTAssertEqual(cell.triggerPill.toolTip, ":sig, :sign, :s")
+        XCTAssertEqual(cell.aliasBadge.toolTip, ":sig, :sign, :s")
+    }
+
     // MARK: - Helpers
 
     private func makeCellContainer() -> (NSView, SearchHitCellView) {

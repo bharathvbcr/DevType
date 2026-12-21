@@ -56,8 +56,8 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
     private let onSubmit: (String, VaultPassphraseSheetController) -> Void
     private let onCancel: () -> Void
 
-    private let passphraseField = NSSecureTextField()
-    private let confirmPassphraseField = NSSecureTextField()
+    private let passphraseField = ThemedSecureTextField()
+    private let confirmPassphraseField = ThemedSecureTextField()
     private let validationLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2,
