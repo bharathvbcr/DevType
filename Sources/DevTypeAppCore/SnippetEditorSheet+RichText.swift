@@ -666,7 +666,7 @@ extension SnippetEditorController {
     @objc func showRichTextColorPanel(_ sender: Any?) {
         guard isRichTextMode, !isRTFDBodyLocked else { return }
         view.window?.makeFirstResponder(replacementView)
-        NSColorPanel.shared.orderFront(sender)
+        WindowOrdering.orderNonActivatingFront(NSColorPanel.shared, context: "RichTextColorPanel")
     }
 
     @objc func insertRichTextInlineImage(_ sender: Any?) {
