@@ -204,6 +204,18 @@ enum ConflictInlineRenameValidator {
         case .primary:
             candidate.triggerKeyword = trimmed
         case .alias(let raw):
+            // The model drops an alias that repeats the primary or a sibling, so the duplicate
+            // never reaches the detector and saving would silently delete the alias.
+            let siblings = snippet.triggerAliases.filter { $0 != raw }
+            if detectionEnabled, trimmed == snippet.triggerKeyword || siblings.contains(trimmed) {
+                let groupName = groups.first { $0.id == groupID }?.name ?? SnippetDocument.defaultGroupName
+                return .conflict(SnippetStore.TriggerConflict(
+                    kind: .duplicateTrigger,
+                    trigger: trimmed,
+                    snippetIDs: [snippet.id, snippet.id],
+                    groupNames: [groupName, groupName]
+                ))
+            }
             if let aliasIndex = candidate.triggerAliases.firstIndex(of: raw) {
                 candidate.triggerAliases[aliasIndex] = trimmed
             } else {

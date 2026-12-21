@@ -366,6 +366,12 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         )
         postPasteHint.translatesAutoresizingMaskIntoConstraints = false
 
+        // A wrapping label otherwise asks for its single-line width, which stretches the whole
+        // pane and leaves the rows below with no reason to wrap.
+        for label in [filterModeHintLabel, unicodeHint, postPasteHint, feedbackLabel] {
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+
         let perAppSectionLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.general.appRules.perAppSection"),
             style: .footnote,
@@ -1250,12 +1256,12 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         )
         let deliveryPolicy: AppInjectionPolicy? = candidateDelivery == .default ? nil : candidateDelivery
 
-        let rule = AppRule(
-            enabled: selectedAppEnabled(),
-            expansionPolicy: expansionPolicy,
-            injectionPolicy: deliveryPolicy,
-            aiEgressPolicy: selectedAppAIEgressPolicy()
-        )
+        // Start from the stored rule: it carries AI and writing-style settings this form never shows.
+        var rule = ruleStore.rule(for: canonical) ?? AppRule()
+        rule.enabled = selectedAppEnabled()
+        rule.expansionPolicy = expansionPolicy
+        rule.injectionPolicy = deliveryPolicy
+        rule.aiEgressPolicy = selectedAppAIEgressPolicy()
         ruleStore.setRule(rule, for: canonical)
         if let legacyPolicyStore {
             if let deliveryPolicy {

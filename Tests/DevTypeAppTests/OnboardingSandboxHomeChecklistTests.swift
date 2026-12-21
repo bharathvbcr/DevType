@@ -2506,6 +2506,9 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
 
     func testHomeConflictBannerStrengthensBorderAndAlphaUnderIncreaseContrast() throws {
         _ = NSApplication.shared
+        // `refreshFromSystem` republishes a simulated snapshot left by another test, which would
+        // ignore the override this test sets.
+        ThemeEngine.shared.resetSimulation()
         let previousIncreaseContrast = DevTypeAccessibility.increaseContrastOverride
         defer {
             DevTypeAccessibility.increaseContrastOverride = previousIncreaseContrast

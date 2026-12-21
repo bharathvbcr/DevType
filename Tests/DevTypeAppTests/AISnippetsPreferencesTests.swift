@@ -72,7 +72,11 @@ final class AISnippetsPreferencesTests: XCTestCase {
 
     // MARK: - AI pane cards and Lappi gating
 
-    func testDefaultAIPaneShowsFiveFocusedCardsAndZeroLappiOrRepetitionControls() {
+    func testDefaultAIPaneShowsFiveFocusedCardsAndZeroLappiOrRepetitionControls() throws {
+        let savedConsent = AIPreferences.hasCloudTextConsent
+        defer { AIPreferences.hasCloudTextConsent = savedConsent }
+        AIPreferences.hasCloudTextConsent = false
+        AIPreferences.providerMode = .automatic
         let pane = AIPreferencesViewController(featureAvailable: true, showExperimentalLappi: false)
         _ = pane.view
         pane.reload()
@@ -97,6 +101,7 @@ final class AISnippetsPreferencesTests: XCTestCase {
             switchLabels,
             [
                 loc.s("prefs.ai.enable"),
+                loc.s("prefs.ai.cloud.consent"),
                 loc.s("prefs.ai.typedTriggers"),
                 loc.s("prefs.ai.removeMarkdown"),
                 loc.s("prefs.ai.semanticRouting"),
@@ -104,6 +109,11 @@ final class AISnippetsPreferencesTests: XCTestCase {
                 loc.s("prefs.ai.writingMemory.enable")
             ]
         )
+        // Cloud upload consent (PR #566) sits in the cloud section: off, and out of sight until the
+        // user picks the cloud provider.
+        let consentSwitch = try XCTUnwrap(switches.first { $0.accessibilityLabel() == loc.s("prefs.ai.cloud.consent") })
+        XCTAssertEqual(consentSwitch.state, .off)
+        XCTAssertTrue(isHiddenInHierarchy(consentSwitch))
         XCTAssertFalse(switchLabels.contains(loc.s("prefs.ai.lappiAsk")))
         XCTAssertFalse(switchLabels.contains(loc.s("prefs.ai.lappiRecord")))
         XCTAssertFalse(switchLabels.contains(loc.s("prefs.repetition")))
@@ -333,7 +343,7 @@ final class AISnippetsPreferencesTests: XCTestCase {
         pane.reload()
 
         let cards = allSubviews(of: pane.view).compactMap { $0 as? GlassCardView }
-        XCTAssertEqual(cards.count, 5, "Default AI pane should unlock all 5 cards across macOS 14+")
+        XCTAssertEqual(cards.count, 6, "Default AI pane should unlock all 6 cards across macOS 14+")
 
         let popups = allSubviews(of: pane.view).compactMap { $0 as? NSPopUpButton }
         let providerPopup = try XCTUnwrap(popups.first { $0.accessibilityLabel() == loc.s("prefs.ai.provider") })

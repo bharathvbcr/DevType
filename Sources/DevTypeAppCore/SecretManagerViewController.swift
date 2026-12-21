@@ -1286,15 +1286,12 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             vaultRunning = false
         }
         let showSpinner = vaultRunning || isCopyingSecret
-        if vaultRunning {
-            vaultOperationSpinner.setAccessibilityLabel(
-                state.accessibilityStatus.spinnerLabel(loc: loc)
-            )
-        } else if isCopyingSecret {
+        if isCopyingSecret, !vaultRunning {
             vaultOperationSpinner.setAccessibilityLabel(loc.s("secrets.value.authenticating"))
         } else {
+            // Also names an authorizing operation, which keeps the spinner hidden.
             vaultOperationSpinner.setAccessibilityLabel(
-                SecretVaultOperationCoordinator.State.idle.accessibilityStatus.spinnerLabel(loc: loc)
+                state.accessibilityStatus.spinnerLabel(loc: loc)
             )
         }
         vaultOperationSpinner.isHidden = !showSpinner
@@ -1710,6 +1707,13 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     private func refreshActions() {
+        // Disabling a focused button makes AppKit jump to the next key view (the search field
+        // when keyboard navigation is off), so hand focus to the list first.
+        if selection == nil, let window = view.window,
+           let focused = KeyViewLoopCoordinator.resolvedFocusedView(in: window),
+           selectionButtons.contains(where: { $0 === focused }) {
+            window.makeFirstResponder(table)
+        }
         for button in selectionButtons { button.isEnabled = selection != nil }
         copyButton?.isEnabled = !isCopyingSecret && !secretAccessCoordinator.isResolving && selection?.enabled == true
         // No explicit rebuild: `focusManager` observes these buttons' `isEnabled` and coalesces

@@ -728,7 +728,9 @@ final class SnippetEditTransactionTests: XCTestCase {
             excludingID: UUID?,
             groups: [SnippetGroup]
         ) -> SnippetStore.TriggerConflict? {
-            guard candidate.enabled, candidate.isTypedTriggerExpandable else { return nil }
+            // The library scan decides what takes part: it reports a blank typed-mode trigger as
+            // `.emptyTrigger` (PR #516) and ignores secrets and search-only snippets.
+            guard candidate.enabled else { return nil }
             var probe = groups.map { group -> SnippetGroup in
                 var copy = group
                 copy.snippets.removeAll { item in

@@ -259,7 +259,10 @@ enum SnippetInspectorValidator {
         let triggerValidation: SnippetEditorTriggerValidation
         var bodyIssue: SnippetInspectorValidationResult.InlineBodyIssue?
 
-        if case .tooLong = evaluation.validation {
+        if evaluation.validation == .empty, baseline.invocationMode != .searchOnly {
+            // Same rule as the editor sheet (PR #516): only a search-only snippet may be blank.
+            triggerValidation = .emptySubmitted
+        } else if case .tooLong = evaluation.validation {
             triggerValidation = evaluation.validation
         } else if ParameterizedTriggerParser.containsPlaceholderSyntax(evaluation.effectiveTrigger) {
             triggerValidation = .valid

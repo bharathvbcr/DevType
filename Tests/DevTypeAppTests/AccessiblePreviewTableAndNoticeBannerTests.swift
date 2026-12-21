@@ -147,9 +147,10 @@ final class AccessiblePreviewTableAndNoticeBannerTests: XCTestCase {
         XCTAssertEqual(errorLabel.maximumNumberOfLines, 0)
         XCTAssertEqual(warningLabel.maximumNumberOfLines, 0)
 
+        // The sheet locks to 540pt scaled by 1.5, so three repeats still fit on two lines.
         let longError = String(
             repeating: "Invalid regular expression syntax near unmatched capture group. ",
-            count: 3
+            count: 4
         )
         let longWarning = String(
             repeating: "Rich text replacements cannot be undone with Command-Z after applying. ",

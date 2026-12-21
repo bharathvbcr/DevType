@@ -242,6 +242,8 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             wrapping: true
         )
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        // Wrap to the sheet's width instead of widening the window to one line.
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         toolbarBar.translatesAutoresizingMaskIntoConstraints = false
         buildFilterChips()
