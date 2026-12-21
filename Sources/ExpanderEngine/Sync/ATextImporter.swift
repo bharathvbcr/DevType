@@ -1443,6 +1443,27 @@ public enum ATextImporter {
             }
         }
 
+        if !result.includeApps.isEmpty {
+            result.proposals.append(SnippetImporter.AppRuleProposal(
+                configName: groupName,
+                disablesExpansion: false,
+                resolvedBundleIDs: result.includeApps,
+                affectedGroupNames: [groupName],
+                status: .resolved,
+                applyGlobalMute: false
+            ))
+        }
+        if !result.excludeApps.isEmpty {
+            result.proposals.append(SnippetImporter.AppRuleProposal(
+                configName: groupName,
+                disablesExpansion: true,
+                resolvedBundleIDs: result.excludeApps,
+                affectedGroupNames: [groupName],
+                status: .resolved,
+                applyGlobalMute: false
+            ))
+        }
+
         return result
     }
 

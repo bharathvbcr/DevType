@@ -224,13 +224,10 @@ public enum RTFDRichTextCompiler {
                         var shiftedValues: [Int: String] = [:]
                         if !probe.fillFields.isEmpty {
                             let localToCanonicalID = fieldRegistry.register(probe.fillFields)
-                            // Once the document has any submitted value it is past the panel:
-                            // a field this span's submission lacks takes its default, as in the
-                            // whole-document render, instead of leaving the span unrendered.
-                            for localField in probe.fillFields where !fillValues.isEmpty {
-                                if let canonicalID = localToCanonicalID[localField.id] {
-                                    shiftedValues[localField.id] = fillValues[canonicalID]
-                                        ?? MacroParser.canonicalDefaultValue(for: localField)
+                            for localField in probe.fillFields {
+                                if let canonicalID = localToCanonicalID[localField.id],
+                                   let value = fillValues[canonicalID] {
+                                    shiftedValues[localField.id] = value
                                 }
                             }
                         }
@@ -253,9 +250,10 @@ public enum RTFDRichTextCompiler {
                             )
                         }
 
-                        // `MacroRenderer` reports whether the template has fill-ins; this output
-                        // reports whether they are still unanswered, which is what refuses delivery.
-                        if expanded.needsFillIn, fillValues.isEmpty {
+                        // `MacroRenderer` reports that the template has fill-ins. This output refuses
+                        // delivery only while one of them has no submitted value.
+                        if expanded.needsFillIn,
+                           shiftedValues.count < probe.fillFields.count {
                             needsFillIn = true
                         }
                         if let failure = expanded.failure, firstFailure == nil {

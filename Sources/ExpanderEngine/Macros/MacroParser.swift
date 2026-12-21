@@ -481,12 +481,16 @@ public enum MacroParser {
         sectionMarkersAfterBody.contains { text.hasPrefix($0) }
     }
 
-    /// `…default=%%selection%` and `…default=%%clipboard%` write the bare macro as the field's
-    /// dynamic default. The closing `%` is what tells this apart from an empty default that is
-    /// simply followed by the bare token.
+    /// Bare value macros that may be written, `%%`-escaped, as a field's dynamic default.
+    private static let escapedDefaultMacros = [
+        "selection%", "clipboard%", "url%", "url:host%", "url:path%",
+        "app%", "app_id%", "window%", "user%", "username%"
+    ]
+
+    /// `…default=%%selection%` writes the bare macro as the field's dynamic default. The closing
+    /// `%` is what tells this apart from an empty default that is simply followed by the token.
     private static func escapedMacroOpensDefault(body: String, following: Substring) -> Bool {
-        body.hasSuffix(":default=")
-            && (following.hasPrefix("selection%") || following.hasPrefix("clipboard%"))
+        body.hasSuffix(":default=") && escapedDefaultMacros.contains { following.hasPrefix($0) }
     }
 
     private static func scanBody(
@@ -1138,7 +1142,7 @@ public enum MacroParser {
         )
     }
 
-    static func canonicalDefaultValue(for field: FillField) -> String {
+    private static func canonicalDefaultValue(for field: FillField) -> String {
         switch field.kind {
         case .text, .area, .part:
             return field.defaultValue

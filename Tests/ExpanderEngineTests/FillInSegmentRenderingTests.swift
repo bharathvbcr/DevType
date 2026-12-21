@@ -115,13 +115,15 @@ final class FillInSegmentRenderingTests: XCTestCase {
             runs += 1
             return .success("RAN")
         }
-        let context = MacroRenderContext(clipboardText: "", environment: environment)
-        let result = MacroRenderer.expand(
+        let doc = MacroRenderer.renderFillInDocument(
             content: "{{shell:echo hi}} %shell:echo hi% %filltext:name=Client%",
-            context: context
+            environment: environment
         )
-        XCTAssertTrue(result.needsFillIn)
-        XCTAssertNotNil(result.fillInDocument)
         XCTAssertEqual(runs, 0)
+        XCTAssertEqual(doc.fields.map(\.name), ["Client"])
+        XCTAssertFalse(doc.segments.contains { segment in
+            if case .text(let text) = segment { return text.contains("RAN") }
+            return false
+        })
     }
 }
