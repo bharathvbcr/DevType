@@ -168,9 +168,12 @@ final class CasePropagationTests: XCTestCase {
 
     func testTheEditorOffersTheToggleOnlyForCaseInsensitiveSnippets() throws {
         let editor = try source("Sources/DevTypeAppCore/SnippetEditorSheet.swift")
-        XCTAssertEqual(editor.components(separatedBy: "propagateCaseChip.isHidden = caseChip.isOn").count - 1, 2,
-                       "Hidden at build time and whenever Case Sensitive is toggled")
-        XCTAssertTrue(editor.contains("snippet.propagateCase = !caseSensitive && propagateCaseChip.isOn"))
+        XCTAssertTrue(editor.contains("configureCaseModePopup(selectedOverride: seed?.caseModeOverride)"),
+                      "Editor configures the inherit-or-override case mode popup")
+        XCTAssertTrue(editor.contains("snippet.caseModeOverride = selectedCaseModeOverride"))
+        XCTAssertTrue(editor.contains("snippet.propagateCase = effectiveCaseMode.propagateCase"))
+        XCTAssertFalse(CaseMatchingMode.caseSensitive.propagateCase,
+                       "Case-sensitive mode cannot propagate trigger case")
     }
 
     // MARK: - Persistence

@@ -1154,6 +1154,7 @@ public struct LibraryDiff: Equatable {
             replacementText: remote.replacementText,
             isCaseSensitive: remote.isCaseSensitive,
             propagateCase: remote.propagateCase,
+            caseModeOverride: remote.caseModeOverride,
             requireWordBoundary: remote.requireWordBoundary,
             delimiterModeOverride: remote.delimiterModeOverride,
             isPlainText: remote.isPlainText,

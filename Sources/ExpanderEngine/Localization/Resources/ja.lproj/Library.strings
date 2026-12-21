@@ -277,6 +277,10 @@
 "groupeditor.delimiterSet.help.allNonWord" = "空白・記号・Return・Tab の後に展開します。";
 "groupeditor.delimiterSet.help.whitespaceOnly" = "ドットやスラッシュを無視するため、メソッドチェーン等で誤展開されません。";
 "groupeditor.delimiterSet.help.custom" = "上に指定した文字のいずれかが続いたときのみ展開します。";
+"groupeditor.caseMode" = "デフォルトの大文字小文字設定";
+"groupeditor.caseMode.caseSensitive" = "大文字小文字を区別";
+"groupeditor.caseMode.ignoreCase" = "大文字小文字を無視";
+"groupeditor.caseMode.adaptToCase" = "トリガーに合わせる";
 "groupeditor.save" = "グループを保存";
 "groupeditor.error.emptyName" = "グループ名を入力してください。";
 "groupeditor.error.duplicate" = "「%@」というグループは既に存在します。";
@@ -290,6 +294,9 @@
 "editor.delimiterMode" = "区切りモード";
 "editor.delimiterMode.inherit" = "グループのデフォルト (%@)";
 "editor.delimiterMode.inherited" = "継承";
+"editor.caseMode" = "大文字小文字の一致";
+"editor.caseMode.inherit" = "グループのデフォルト (%@)";
+"editor.caseMode.inherited" = "継承";
 "editor.trigger.inherits" = "%2$@ から %1$@ を継承";
 "editor.trigger.inheritsWithSet" = "%3$@ から %1$@ (%2$@) を継承";
 "editor.stage.delimiter.space" = "Space";

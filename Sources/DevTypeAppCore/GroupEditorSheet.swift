@@ -18,6 +18,8 @@ struct GroupDraft: Equatable {
     var scope: SnippetAppScope = .unscoped
     /// Group-level default expansion policy inherited by snippets without an explicit override.
     var expansionPolicy: ExpansionPolicy?
+    /// Group-level default case-matching mode inherited by snippets without an explicit override.
+    var caseMode: CaseMatchingMode?
     /// Dynamic trigger prefix inherited by snippets in this group and its descendant subgroups.
     var triggerPrefix: String = ""
     /// Dynamic trigger suffix inherited by snippets in this group and its descendant subgroups.
@@ -495,6 +497,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
+    private let caseModeControl = DevTypeTheme.makeSegmentedControl()
     private var iconButtons: [IconChoiceButton] = []
     private var swatchButtons: [ColorSwatchButton] = []
     private var cancelButton: CapsuleButton?
@@ -503,6 +506,9 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
     /// The policy the controls were seeded with. A group with no stored policy is shown
     /// `.default`, but that must not be written back unless the user changes the controls.
     private var shownExpansionPolicy: ExpansionPolicy = .default
+    /// The case mode the control was seeded with. A group with no stored `caseMode` is shown
+    /// `.caseSensitive`, but that must not be written back unless the user changes the control.
+    private var shownCaseMode: CaseMatchingMode = .caseSensitive
     private var initialDraft: GroupDraft?
 
     init(
@@ -813,6 +819,28 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         }
         refreshExpansionPolicyControls()
 
+        let caseModeCaption = caption(loc.s("groupeditor.caseMode"))
+        body.addSubview(caseModeCaption)
+
+        caseModeControl.segmentCount = 3
+        caseModeControl.trackingMode = .selectOne
+        caseModeControl.segmentDistribution = .fillEqually
+        caseModeControl.controlSize = .small
+        caseModeControl.setLabel(loc.s("groupeditor.caseMode.caseSensitive"), forSegment: 0)
+        caseModeControl.setLabel(loc.s("groupeditor.caseMode.ignoreCase"), forSegment: 1)
+        caseModeControl.setLabel(loc.s("groupeditor.caseMode.adaptToCase"), forSegment: 2)
+        caseModeControl.translatesAutoresizingMaskIntoConstraints = false
+        caseModeControl.setAccessibilityLabel(loc.s("ax.groupeditor.caseMode"))
+        body.addSubview(caseModeControl)
+
+        let initialCaseMode = existing?.caseMode ?? .caseSensitive
+        shownCaseMode = initialCaseMode
+        switch initialCaseMode {
+        case .caseSensitive: caseModeControl.selectedSegment = 0
+        case .ignoreCase: caseModeControl.selectedSegment = 1
+        case .adaptToCase: caseModeControl.selectedSegment = 2
+        }
+
         // Trigger affixes section
         let affixesHairline = DevTypeTheme.makeHairline()
         body.addSubview(affixesHairline)
@@ -966,7 +994,13 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             delimiterDetailsStack.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
             customDelimitersField.widthAnchor.constraint(equalTo: delimiterDetailsStack.widthAnchor),
 
-            affixesHairline.topAnchor.constraint(equalTo: delimiterDetailsStack.bottomAnchor, constant: 12),
+            caseModeCaption.topAnchor.constraint(equalTo: delimiterDetailsStack.bottomAnchor, constant: 10),
+            caseModeCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
+            caseModeControl.topAnchor.constraint(equalTo: caseModeCaption.bottomAnchor, constant: 5),
+            caseModeControl.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
+            caseModeControl.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
+
+            affixesHairline.topAnchor.constraint(equalTo: caseModeControl.bottomAnchor, constant: 12),
             affixesHairline.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
             affixesHairline.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
 
@@ -1009,7 +1043,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         let iconSection: [NSView] = iconButtons + [symbolField]
         let colorSection: [NSView] = swatchButtons + [colorWell]
         let toggleSection: [NSView] = [enabledSwitch, scopeButton, quickSearchSwitch].compactMap { $0 }
-        let policySection: [NSView] = [expansionModeControl, delimiterSetControl, customDelimitersField]
+        let policySection: [NSView] = [expansionModeControl, delimiterSetControl, customDelimitersField, caseModeControl]
         let affixSection: [NSView] = [prefixField, suffixField]
         let footerSection: [NSView] = [cancelButton, saveButton]
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
@@ -1138,6 +1172,14 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         }
     }
 
+    private func selectedCaseMode() -> CaseMatchingMode {
+        switch caseModeControl.selectedSegment {
+        case 1: return .ignoreCase
+        case 2: return .adaptToCase
+        default: return .caseSensitive
+        }
+    }
+
     private func refreshExpansionPolicyControls() {
         let isImmediate = selectedDelimiterMode() == .immediate
         delimiterSetControl.isEnabled = !isImmediate
@@ -1203,6 +1245,11 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             shown: shownExpansionPolicy,
             existing: existing?.expansionPolicy
         )
+        let caseMode = Self.caseModeToSave(
+            selected: selectedCaseMode(),
+            shown: shownCaseMode,
+            existing: existing?.caseMode
+        )
         return GroupDraft(
             name: nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
             symbol: selectedSymbol,
@@ -1211,6 +1258,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             includeInQuickSearch: quickSearchSwitch.state == .on,
             scope: groupScope,
             expansionPolicy: policy,
+            caseMode: caseMode,
             triggerPrefix: prefixField.stringValue,
             triggerSuffix: suffixField.stringValue,
             parentID: selectedParentID
@@ -1259,6 +1307,11 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             shown: shownExpansionPolicy,
             existing: existing?.expansionPolicy
         )
+        let caseMode = Self.caseModeToSave(
+            selected: selectedCaseMode(),
+            shown: shownCaseMode,
+            existing: existing?.caseMode
+        )
         let draft = GroupDraft(
             name: name,
             symbol: selectedSymbol,
@@ -1267,6 +1320,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             includeInQuickSearch: quickSearchSwitch.state == .on,
             scope: groupScope,
             expansionPolicy: policy,
+            caseMode: caseMode,
             triggerPrefix: prefixField.stringValue,
             triggerSuffix: suffixField.stringValue,
             parentID: selectedParentID
@@ -1287,6 +1341,17 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         shown: ExpansionPolicy,
         existing: ExpansionPolicy?
     ) -> ExpansionPolicy? {
+        selected == shown ? existing : selected
+    }
+
+    /// A stored group `caseMode` overrides every inheriting snippet's legacy `isCaseSensitive` and
+    /// `propagateCase` flags. So the editor only writes a case mode when the user changed the
+    /// control; otherwise the group keeps what it had, including `nil`.
+    static func caseModeToSave(
+        selected: CaseMatchingMode,
+        shown: CaseMatchingMode,
+        existing: CaseMatchingMode?
+    ) -> CaseMatchingMode? {
         selected == shown ? existing : selected
     }
 

@@ -99,4 +99,61 @@ final class GroupEditorExpansionPolicyTests: XCTestCase {
         let draft = try XCTUnwrap(saved)
         XCTAssertEqual(draft.expansionPolicy?.delimiterMode, .immediate)
     }
+
+    func testEditingAGroupWithoutCaseModeKeepsItNil() throws {
+        let group = SnippetGroup(name: "Legacy Case")
+        XCTAssertNil(group.caseMode)
+        let draft = try saveUntouched(group)
+        XCTAssertNil(draft.caseMode, "an untouched editor must not write the displayed case mode default")
+    }
+
+    func testCreatingAGroupWithoutTouchingCaseModeStoresNil() throws {
+        let draft = try saveUntouched(nil, name: "Fresh Case")
+        XCTAssertNil(draft.caseMode)
+    }
+
+    func testEditingAGroupKeepsItsStoredCaseMode() throws {
+        let group = SnippetGroup(name: "Prose", caseMode: .adaptToCase)
+        let draft = try saveUntouched(group)
+        XCTAssertEqual(draft.caseMode, .adaptToCase)
+    }
+
+    func testChangingCaseModeStoresTheChosenDefault() throws {
+        var saved: GroupDraft?
+        let editor = try present(existing: SnippetGroup(name: "Prose")) { saved = $0 }
+        let control = try XCTUnwrap(
+            editor.segmentedControl(labelled: LocalizationManager.shared.s("ax.groupeditor.caseMode"))
+        )
+        control.selectedSegment = 2
+        _ = control.sendAction(control.action, to: control.target)
+        try XCTUnwrap(editor.saveButton).performClick(nil)
+        let draft = try XCTUnwrap(saved)
+        XCTAssertEqual(draft.caseMode, .adaptToCase)
+    }
+
+    func testNewSnippetInGroupWithCaseModeInheritsGroupDefaultAndUpdatesOnGroupChange() {
+        let adaptGroup = SnippetGroup(name: "Prose", caseMode: .adaptToCase)
+        let ignoreGroup = SnippetGroup(name: "Casual", caseMode: .ignoreCase)
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [adaptGroup, ignoreGroup],
+            currentGroupID: adaptGroup.id,
+            loc: .shared,
+            persist: { _, _ in .refused(.failed("test host")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        XCTAssertNil(controller.selectedCaseModeOverride)
+        XCTAssertEqual(controller.effectiveCaseModeForDraft(), .adaptToCase)
+        XCTAssertFalse(controller.caseModeInheritedBadge.isHidden)
+
+        // Switching groups updates the inherited case mode live.
+        controller.groupPopup.selectItem(at: 1)
+        _ = controller.groupPopup.sendAction(controller.groupPopup.action, to: controller.groupPopup.target)
+        XCTAssertNil(controller.selectedCaseModeOverride)
+        XCTAssertEqual(controller.effectiveCaseModeForDraft(), .ignoreCase)
+        XCTAssertFalse(controller.caseModeInheritedBadge.isHidden)
+    }
 }

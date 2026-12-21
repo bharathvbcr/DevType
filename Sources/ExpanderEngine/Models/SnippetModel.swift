@@ -170,6 +170,31 @@ public struct ExpansionPolicy: Codable, Hashable, Sendable {
     }
 }
 
+/// How a snippet or group matches trigger casing and adapts expansion output case.
+public enum CaseMatchingMode: String, Codable, Hashable, CaseIterable, Sendable {
+    /// Trigger must match the exact stored casing; output case is never adapted.
+    case caseSensitive
+    /// Trigger matches regardless of case; output keeps its stored casing.
+    case ignoreCase
+    /// Trigger matches regardless of case and shapes output to match the typed trigger's case
+    /// (`sig` / `Sig` / `SIG`).
+    case adaptToCase
+
+    public var isCaseSensitive: Bool { self == .caseSensitive }
+
+    public var propagateCase: Bool { self == .adaptToCase }
+
+    public init(isCaseSensitive: Bool, propagateCase: Bool) {
+        if isCaseSensitive {
+            self = .caseSensitive
+        } else if propagateCase {
+            self = .adaptToCase
+        } else {
+            self = .ignoreCase
+        }
+    }
+}
+
 public struct SnippetModel: Codable, Identifiable, Hashable {
     public let id: UUID
     public var title: String
@@ -240,6 +265,12 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// `SIG`). Only honoured while `isCaseSensitive` is false — see `TriggerCaseShape`. Applies to
     /// the template text alone, never to fill-in values, clipboard contents or generated values.
     public var propagateCase: Bool
+    /// Per-snippet case-matching mode override. `nil` inherits the parent group's `caseMode`
+    /// (or preserves legacy per-snippet `isCaseSensitive` / `propagateCase` when the group has none).
+    public var caseModeOverride: CaseMatchingMode?
+    /// Transient group case mode folded by `SnippetStore.expandableSnippets(in:)`. Never persisted
+    /// and excluded from `Equatable`/`Hashable` so stored-model equality is unaffected by folding.
+    public var foldedGroupCaseMode: CaseMatchingMode?
     /// Storage format for `replacementText` when `isPlainText` is `false`.
     /// `replacementText` always stays a plain UTF-8 string with zero binary/base64 payloads;
     /// `.rtfd` snippets store their styled text and inline attachments in a managed package
@@ -496,6 +527,37 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         foldedExpansionPolicy?.delimiterSet ?? .allNonWord
     }
 
+    /// Legacy fallback derived from `isCaseSensitive` and `propagateCase` when neither
+    /// `caseModeOverride` nor a group `caseMode` is present.
+    public var legacyCaseMode: CaseMatchingMode {
+        CaseMatchingMode(isCaseSensitive: isCaseSensitive, propagateCase: propagateCase)
+    }
+
+    /// Effective case-matching mode used at runtime.
+    /// Precedence: per-snippet override > folded group case mode > legacy per-snippet flags.
+    public var resolvedCaseMode: CaseMatchingMode {
+        if let override = caseModeOverride { return override }
+        if let folded = foldedGroupCaseMode { return folded }
+        return legacyCaseMode
+    }
+
+    /// Effective case-matching mode when evaluated inside a specific `SnippetGroup` (before folding).
+    public func resolvedCaseMode(in group: SnippetGroup?) -> CaseMatchingMode {
+        if let override = caseModeOverride { return override }
+        if let groupMode = group?.caseMode { return groupMode }
+        return legacyCaseMode
+    }
+
+    /// Effective case-sensitivity flag (`resolvedCaseMode.isCaseSensitive`).
+    public var effectiveIsCaseSensitive: Bool {
+        resolvedCaseMode.isCaseSensitive
+    }
+
+    /// Effective case-propagation flag (`resolvedCaseMode.propagateCase`).
+    public var effectivePropagateCase: Bool {
+        resolvedCaseMode.propagateCase
+    }
+
     public init(
         id: UUID = UUID(),
         title: String,
@@ -505,6 +567,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         replacementText: String,
         isCaseSensitive: Bool = false,
         propagateCase: Bool = false,
+        caseModeOverride: CaseMatchingMode? = nil,
         requireWordBoundary: Bool = true,
         delimiterModeOverride: ExpansionDelimiterMode? = nil,
         isPlainText: Bool = true,
@@ -547,8 +610,10 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             ? []
             : Self.normalizedTriggerAliases(triggerAliases, primary: triggerKeyword)
         self.replacementText = replacementText
-        self.isCaseSensitive = isCaseSensitive
-        self.propagateCase = propagateCase
+        self.caseModeOverride = caseModeOverride
+        self.isCaseSensitive = caseModeOverride?.isCaseSensitive ?? isCaseSensitive
+        self.propagateCase = caseModeOverride?.propagateCase ?? propagateCase
+        self.foldedGroupCaseMode = nil
         self.delimiterModeOverride = delimiterModeOverride
         self.requireWordBoundary = delimiterModeOverride?.requiresDelimiter ?? requireWordBoundary
         self.foldedExpansionPolicy = nil
@@ -611,6 +676,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             && lhs.replacementText == rhs.replacementText
             && lhs.isCaseSensitive == rhs.isCaseSensitive
             && lhs.propagateCase == rhs.propagateCase
+            && lhs.caseModeOverride == rhs.caseModeOverride
             && lhs.requireWordBoundary == rhs.requireWordBoundary
             && lhs.delimiterModeOverride == rhs.delimiterModeOverride
             && lhs.isPlainText == rhs.isPlainText
@@ -650,6 +716,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         hasher.combine(replacementText)
         hasher.combine(isCaseSensitive)
         hasher.combine(propagateCase)
+        hasher.combine(caseModeOverride)
         hasher.combine(requireWordBoundary)
         hasher.combine(delimiterModeOverride)
         hasher.combine(isPlainText)
@@ -690,6 +757,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         case isCaseSensitive, requireWordBoundary, delimiterModeOverride, isPlainText, contentFormat, enabled
         // Enhancement plan 1.4 — absent in every library written before it.
         case propagateCase
+        // Group case-matching default — absent in every library written before it.
+        case caseModeOverride
         case imagePath, rtfdPath, createdAt, updatedAt, usageCount
         // §4.4: added in schema v2.1 — always decoded with `decodeIfPresent`.
         case tags, includeApps, excludeApps
@@ -733,8 +802,10 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             try c.encode(unfolded.triggerAliases, forKey: .triggerAliases)
         }
         try c.encode(isSecret ? "" : replacementText, forKey: .replacementText)
-        try c.encode(isCaseSensitive, forKey: .isCaseSensitive)
-        try c.encode(propagateCase, forKey: .propagateCase)
+        let encodedCaseMode = resolvedCaseMode
+        try c.encode(encodedCaseMode.isCaseSensitive, forKey: .isCaseSensitive)
+        try c.encode(encodedCaseMode.propagateCase, forKey: .propagateCase)
+        try c.encodeIfPresent(caseModeOverride, forKey: .caseModeOverride)
         // Always write legacy `requireWordBoundary` for downgrade compatibility.
         try c.encode(delimiterModeOverride?.requiresDelimiter ?? requireWordBoundary, forKey: .requireWordBoundary)
         try c.encodeIfPresent(delimiterModeOverride, forKey: .delimiterModeOverride)
@@ -802,8 +873,13 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         triggerKeyword = try c.decode(String.self, forKey: .triggerKeyword)
         replacementText = try c.decode(String.self, forKey: .replacementText)
-        isCaseSensitive = try c.decodeIfPresent(Bool.self, forKey: .isCaseSensitive) ?? false
-        propagateCase = try c.decodeIfPresent(Bool.self, forKey: .propagateCase) ?? false
+        let decodedCaseOverride = try c.decodeIfPresent(CaseMatchingMode.self, forKey: .caseModeOverride)
+        let decodedCaseSensitive = try c.decodeIfPresent(Bool.self, forKey: .isCaseSensitive) ?? false
+        let decodedPropagateCase = try c.decodeIfPresent(Bool.self, forKey: .propagateCase) ?? false
+        caseModeOverride = decodedCaseOverride
+        isCaseSensitive = decodedCaseOverride?.isCaseSensitive ?? decodedCaseSensitive
+        propagateCase = decodedCaseOverride?.propagateCase ?? decodedPropagateCase
+        foldedGroupCaseMode = nil
         let decodedOverride = try c.decodeIfPresent(ExpansionDelimiterMode.self, forKey: .delimiterModeOverride)
         let decodedBoundary = try c.decodeIfPresent(Bool.self, forKey: .requireWordBoundary) ?? true
         delimiterModeOverride = decodedOverride
@@ -964,6 +1040,10 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
     /// `nil` preserves legacy per-snippet `requireWordBoundary` / punctuation-instant rules until
     /// configured on the group.
     public var expansionPolicy: ExpansionPolicy?
+    /// Group-level default case-matching mode inherited by snippets without a `caseModeOverride`.
+    /// `nil` preserves legacy per-snippet `isCaseSensitive` and `propagateCase` flags until
+    /// configured on the group.
+    public var caseMode: CaseMatchingMode?
     public var snippets: [SnippetModel]
     /// Optional parent group ID for hierarchical sidebar nesting while keeping `SnippetDocument.groups` flat.
     /// Backward-compatible via `decodeIfPresent` (defaults to `nil`, meaning a root group).
@@ -1001,6 +1081,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         includeExecPatterns: [String] = [],
         excludeExecPatterns: [String] = [],
         expansionPolicy: ExpansionPolicy? = nil,
+        caseMode: CaseMatchingMode? = nil,
         snippets: [SnippetModel] = [],
         parentID: UUID? = nil,
         includeInQuickSearch: Bool = true,
@@ -1023,6 +1104,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         self.includeExecPatterns = includeExecPatterns
         self.excludeExecPatterns = excludeExecPatterns
         self.expansionPolicy = expansionPolicy
+        self.caseMode = caseMode
         self.snippets = snippets
         self.parentID = parentID
         self.includeInQuickSearch = includeInQuickSearch
@@ -1035,7 +1117,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         case includeWindowTitles, excludeWindowTitles, includeURLs, excludeURLs
         case includeWindowTitleRegexes, excludeWindowTitleRegexes
         case includeExecPatterns, excludeExecPatterns
-        case expansionPolicy, snippets, parentID, includeInQuickSearch, triggerPrefix, triggerSuffix
+        case expansionPolicy, caseMode, snippets, parentID, includeInQuickSearch, triggerPrefix, triggerSuffix
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1072,6 +1154,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
             try c.encode(excludeExecPatterns, forKey: .excludeExecPatterns)
         }
         try c.encodeIfPresent(expansionPolicy, forKey: .expansionPolicy)
+        try c.encodeIfPresent(caseMode, forKey: .caseMode)
         try c.encode(snippets, forKey: .snippets)
         try c.encodeIfPresent(parentID, forKey: .parentID)
         try c.encode(includeInQuickSearch, forKey: .includeInQuickSearch)
@@ -1101,6 +1184,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         includeExecPatterns = try c.decodeIfPresent([String].self, forKey: .includeExecPatterns) ?? []
         excludeExecPatterns = try c.decodeIfPresent([String].self, forKey: .excludeExecPatterns) ?? []
         expansionPolicy = try c.decodeIfPresent(ExpansionPolicy.self, forKey: .expansionPolicy)
+        caseMode = try c.decodeIfPresent(CaseMatchingMode.self, forKey: .caseMode)
         snippets = try c.decodeIfPresent([SnippetModel].self, forKey: .snippets) ?? []
         parentID = try c.decodeIfPresent(UUID.self, forKey: .parentID)
         includeInQuickSearch = try c.decodeIfPresent(Bool.self, forKey: .includeInQuickSearch) ?? true
