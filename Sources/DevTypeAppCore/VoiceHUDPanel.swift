@@ -687,7 +687,12 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         ), let terminalDismissDelay {
             scheduleAutoDismiss(after: terminalDismissDelay)
         }
-        postAnnouncement(pinTitle, priority: .medium, allowDuringVoiceCapture: true)
+        postAnnouncement(
+            pinTitle,
+            priority: .medium,
+            allowDuringVoiceCapture: true,
+            allowDuringSpeechPlayback: true
+        )
     }
 
     @objc private func toggleCompact() {
@@ -705,7 +710,12 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         )
         compactBtn.toolTip = actionTitle
         accessibilityCoordinator.configureHeaderToggle(compactBtn, labelKey: "voice.hud.compact", isOn: isCompactMode)
-        postAnnouncement(actionTitle, priority: .medium, allowDuringVoiceCapture: true)
+        postAnnouncement(
+            actionTitle,
+            priority: .medium,
+            allowDuringVoiceCapture: true,
+            allowDuringSpeechPlayback: true
+        )
         let activeText = isSpeakingMode ? canonicalTranscript : transcriptLabel.stringValue
         scheduleSize(forText: isCompactMode ? "" : activeText)
     }
@@ -758,7 +768,12 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         let announcement = loc.s(
             wasSpeaking ? "voice.hud.announced.speechStopped" : "voice.hud.announced.dictationCancelled"
         )
-        postAnnouncement(announcement, priority: .medium, allowDuringVoiceCapture: true)
+        postAnnouncement(
+            announcement,
+            priority: .medium,
+            allowDuringVoiceCapture: true,
+            allowDuringSpeechPlayback: true
+        )
     }
 
     @objc private func openRecoveryPopover() {
