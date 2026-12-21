@@ -27,8 +27,12 @@ import tempfile
 # DevTypeBenchmarkTests for targeted single-metric/suite retries.
 SUITE_TO_TEST_FILTER: dict[str, str] = {
     "AIMarkdownStripperTests": "AIMarkdownStripperBenchmarkTests",
+    "AppRulePacingBenchmarkTests": "AppRulePacingBenchmarkTests",
     "AuditBenchmarkTests": "AuditBenchmarkTests",
+    "BrowserAXURLBenchmarkTests": "BrowserAXURLBenchmarkTests",
+    "DeadKeyTapBenchmarkTests": "DeadKeyTapBenchmarkTests",
     "ExpansionHotPathBenchmarkTests": "ExpansionHotPathBenchmarkTests",
+    "FillInMacroBenchmarkTests": "FillInMacroBenchmarkTests",
     "FollowThroughBenchmarkTests": "FollowThroughBenchmarkTests",
     "LibraryDirectoryBenchmarkTests": "LibraryDirectoryBenchmarkTests",
     "LocalAITransformBenchmarkTests": "LocalAITransformBenchmarkTests",

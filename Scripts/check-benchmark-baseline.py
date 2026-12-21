@@ -21,8 +21,12 @@ from dataclasses import dataclass
 
 PR_TIER_SUITES: frozenset[str] = frozenset(
     {
+        "AppRulePacingBenchmarkTests",
         "AuditBenchmarkTests",
+        "BrowserAXURLBenchmarkTests",
+        "DeadKeyTapBenchmarkTests",
         "ExpansionHotPathBenchmarkTests",
+        "FillInMacroBenchmarkTests",
         "LibraryDirectoryBenchmarkTests",
         "MarkdownCompilerBenchmarkTests",
         "MultiSegmentExpansionBenchmarkTests",

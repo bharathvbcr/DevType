@@ -85,11 +85,24 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
 
     def test_provisional_rows_regress_as_advisory_but_still_fail_their_ceiling(self) -> None:
         provisional_ids = (
+            "app_rule_pacing.hid_backspace_zero_vs_paced_200",
+            "app_rule_pacing.hid_unicode_zero_vs_paced_200",
+            "app_rule_pacing.pipeline_policy_resolve_5k",
+            "app_rule_pacing.rule_store_hit_miss_10k",
             "audit.repeated_phrase_lookup_2000",
             "audit.repetition_detector_eviction_500",
             "audit.tap_callback_repetition_1000",
             "audit.tap_callback_scoped_1000",
+            "browser_ax_url.bfs_synthetic_80_nodes_100",
+            "browser_ax_url.host_profile_lookup_10k",
+            "browser_ax_url.normalize_candidate_10k",
+            "browser_ax_url.resolve_blocking_tier2_100",
+            "dead_key_tap.chained_and_delete_cancel_1000",
+            "dead_key_tap.composed_sequence_1000",
+            "dead_key_tap.timeout_reset_virtual_clock_1000",
             "expansion.s6_image_attachment",
+            "fill_in_macro.contains_dynamic_default_10k",
+            "fill_in_macro.render_nested_sections_mustache_500",
             "library_dir.read_full_2000",
             "library_dir.write_diff_1_of_20",
             "library_dir.write_full_2000",
@@ -243,8 +256,12 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
     def test_pr_tier_baseline_check_filters_to_pr_suites(self) -> None:
         baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
         pr_suites = {
+            "AppRulePacingBenchmarkTests",
             "AuditBenchmarkTests",
+            "BrowserAXURLBenchmarkTests",
+            "DeadKeyTapBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
+            "FillInMacroBenchmarkTests",
             "LibraryDirectoryBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
             "MultiSegmentExpansionBenchmarkTests",
@@ -475,6 +492,35 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             for metric_id in expected:
                 self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
                 self.assertEqual(metrics[metric_id]["suite"], "VoiceDictationFinishBenchmarkTests")
+                self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
+                self.assertGreaterEqual(
+                    metrics[metric_id]["ceiling_ms"],
+                    metrics[metric_id]["baseline_ms"],
+                )
+
+    def test_hot_path_ax_dead_key_pacing_and_fill_in_metrics_are_baselined(self) -> None:
+        expected = {
+            "app_rule_pacing.hid_backspace_zero_vs_paced_200": "AppRulePacingBenchmarkTests",
+            "app_rule_pacing.hid_unicode_zero_vs_paced_200": "AppRulePacingBenchmarkTests",
+            "app_rule_pacing.pipeline_policy_resolve_5k": "AppRulePacingBenchmarkTests",
+            "app_rule_pacing.rule_store_hit_miss_10k": "AppRulePacingBenchmarkTests",
+            "browser_ax_url.bfs_synthetic_80_nodes_100": "BrowserAXURLBenchmarkTests",
+            "browser_ax_url.host_profile_lookup_10k": "BrowserAXURLBenchmarkTests",
+            "browser_ax_url.normalize_candidate_10k": "BrowserAXURLBenchmarkTests",
+            "browser_ax_url.resolve_blocking_tier2_100": "BrowserAXURLBenchmarkTests",
+            "dead_key_tap.chained_and_delete_cancel_1000": "DeadKeyTapBenchmarkTests",
+            "dead_key_tap.composed_sequence_1000": "DeadKeyTapBenchmarkTests",
+            "dead_key_tap.timeout_reset_virtual_clock_1000": "DeadKeyTapBenchmarkTests",
+            "fill_in_macro.contains_dynamic_default_10k": "FillInMacroBenchmarkTests",
+            "fill_in_macro.render_nested_sections_mustache_500": "FillInMacroBenchmarkTests",
+        }
+        for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            metrics = baseline["metrics"]
+            for metric_id, suite in expected.items():
+                self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
+                self.assertEqual(metrics[metric_id]["suite"], suite)
+                self.assertIs(metrics[metric_id].get("provisional"), True, metric_id)
                 self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
                 self.assertGreaterEqual(
                     metrics[metric_id]["ceiling_ms"],
@@ -796,8 +842,12 @@ class BenchmarkTargetIsolationTests(unittest.TestCase):
 
 class BenchmarkRunnerTests(unittest.TestCase):
     REQUIRED_SUITES: tuple[str, ...] = (
+        "AppRulePacingBenchmarkTests",
         "AuditBenchmarkTests",
+        "BrowserAXURLBenchmarkTests",
+        "DeadKeyTapBenchmarkTests",
         "ExpansionHotPathBenchmarkTests",
+        "FillInMacroBenchmarkTests",
         "FollowThroughBenchmarkTests",
         "LibraryDirectoryBenchmarkTests",
         "LocalAITransformBenchmarkTests",
@@ -908,8 +958,12 @@ class BenchmarkRunnerTests(unittest.TestCase):
 
     def test_pr_tier_enforces_nine_hot_path_suites_without_ddebug(self) -> None:
         pr_suites = (
+            "AppRulePacingBenchmarkTests",
             "AuditBenchmarkTests",
+            "BrowserAXURLBenchmarkTests",
+            "DeadKeyTapBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
+            "FillInMacroBenchmarkTests",
             "LibraryDirectoryBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
             "MultiSegmentExpansionBenchmarkTests",
@@ -1297,8 +1351,12 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
     def _pr_report(self, overrides: dict[str, float] | None = None) -> dict:
         baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
         pr_suites = {
+            "AppRulePacingBenchmarkTests",
             "AuditBenchmarkTests",
+            "BrowserAXURLBenchmarkTests",
+            "DeadKeyTapBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
+            "FillInMacroBenchmarkTests",
             "LibraryDirectoryBenchmarkTests",
             "MarkdownCompilerBenchmarkTests",
             "MultiSegmentExpansionBenchmarkTests",
@@ -1425,9 +1483,9 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
 
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
             baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(baseline["metrics"]), 84, baseline_path.name)
+            self.assertEqual(len(baseline["metrics"]), 97, baseline_path.name)
             emitted_suites = sorted({entry["suite"] for entry in baseline["metrics"].values()})
-            self.assertEqual(len(emitted_suites), 18, baseline_path.name)
+            self.assertEqual(len(emitted_suites), 22, baseline_path.name)
             for suite in emitted_suites:
                 self.assertIn(
                     suite,
@@ -1562,9 +1620,10 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
             # 48 rows from #367's calibration, 3 provisional rows from #364, 3 Markdown
             # preview/Mermaid rows, #427's 7 provisional hot-path rows, #434's 11
-            # feature benchmark rows, #488's 4 voice_finish.* provisional rows, and #504's
-            # 3 typed-repetition provisional rows, and #505's 5 pasteboard.* provisional rows.
-            self.assertEqual(len(baseline["metrics"]), 84)
+            # feature benchmark rows, #488's 4 voice_finish.* provisional rows, #504's
+            # 3 typed-repetition provisional rows, #505's 5 pasteboard.* provisional rows,
+            # and 13 hot-path AX/dead-key/pacing/fill-in provisional rows.
+            self.assertEqual(len(baseline["metrics"]), 97)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)
@@ -1698,8 +1757,9 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         mapping: dict[str, str] = gate_module.SUITE_TO_TEST_FILTER
         # 12 suites before #434, plus its LibraryDirectory, MultiSegmentExpansion,
         # RTFDCompiler and TriggerAliasScaling benchmark suites, plus #488's
-        # VoiceDictationFinish suite, plus #505's PasteboardSnapshot suite.
-        self.assertEqual(len(mapping), 18)
+        # VoiceDictationFinish suite, plus #505's PasteboardSnapshot suite, plus
+        # 4 dedicated hot-path suites (AppRulePacing, BrowserAXURL, DeadKeyTap, FillInMacro).
+        self.assertEqual(len(mapping), 22)
         self.assertEqual(
             mapping["PostPasteActionCoordinatorTests"],
             "PostPasteActionCoordinatorBenchmarkTests",
