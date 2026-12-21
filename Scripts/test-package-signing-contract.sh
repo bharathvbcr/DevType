@@ -484,6 +484,13 @@ if plutil -extract com.apple.security.app-sandbox xml1 -o /dev/null "${LOCAL_ENT
   echo "error: DevType must remain unsandboxed in both entitlement profiles" >&2
   exit 1
 fi
+# The Hardened Runtime refuses the microphone without this key, which breaks dictation.
+for profile in "${LOCAL_ENTITLEMENTS_FILE}" "${RELEASE_ENTITLEMENTS_FILE}"; do
+  if [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "${profile}" 2>/dev/null)" != "true" ]]; then
+    echo "error: ${profile} must declare com.apple.security.device.audio-input" >&2
+    exit 1
+  fi
+done
 [[ "$(devtype_select_entitlements local "${ROOT}" "")" == "${LOCAL_ENTITLEMENTS_FILE}" ]]
 [[ "$(devtype_select_entitlements ad-hoc "${ROOT}" "")" == "${LOCAL_ENTITLEMENTS_FILE}" ]]
 [[ "$(devtype_select_entitlements local "${ROOT}" "${FAKE_PROFILE}")" == "${LOCAL_ENTITLEMENTS_FILE}" ]]

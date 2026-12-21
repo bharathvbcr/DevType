@@ -16,9 +16,12 @@
       another application through Apple Events.
 
       Input Monitoring and Accessibility are TCC services, not entitlements. They
-      are granted by the user at runtime and must NOT be declared here. Do not add
-      com.apple.security.device.* keys; those are sandbox only and will cause
-      notarization or launch to fail.
+      are granted by the user at runtime and must NOT be declared here.
+
+      com.apple.security.device.audio-input is a Hardened Runtime resource-access
+      entitlement, not a sandbox one. Without it macOS refuses the microphone to a
+      hardened build and dictation cannot record. The user still has to allow
+      Microphone access.
 
       Deliberately absent from this local / self-signed / ad-hoc profile:
         com.apple.security.app-sandbox (incompatible, see above)
@@ -32,5 +35,7 @@
       Add the latter two only if a future dependency genuinely requires them. Each
       one materially weakens the runtime and invites notarization scrutiny.
     -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
 </dict>
 </plist>
