@@ -288,14 +288,15 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         )
 
         let emptyTrigger = SnippetInspectorDraft(title: "Alpha", triggerKeyword: "   ", replacementText: "Updated")
-        XCTAssertTrue(
-            SnippetInspectorValidator.validate(
-                draft: emptyTrigger,
-                baseline: baseline,
-                groupID: group.id,
-                groups: [group]
-            ).isValid
+        // A typed snippet may not be saved blank (PR #516); search-only blanks are covered below.
+        let blankTyped = SnippetInspectorValidator.validate(
+            draft: emptyTrigger,
+            baseline: baseline,
+            groupID: group.id,
+            groups: [group]
         )
+        XCTAssertFalse(blankTyped.isValid)
+        XCTAssertEqual(blankTyped.triggerValidation, .emptySubmitted)
         var withAliases = baseline
         withAliases.triggerAliases = [":a1"]
         let appliedEmpty = emptyTrigger.applying(to: withAliases)
