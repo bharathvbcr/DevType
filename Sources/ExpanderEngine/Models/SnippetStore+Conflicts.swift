@@ -153,7 +153,7 @@ extension SnippetStore {
                 let observers = self.lock.withLock { (self.listeners, self.groupListeners) }
                 let flat = Self.expandableSnippets(in: groups)
                 for listener in observers.0.values { listener(flat) }
-                for listener in observers.1.values { listener(groups) }
+                self.notifyGroupListeners(observers.1, groups: groups, origin: .conflictResolution)
             }
         }
         return result

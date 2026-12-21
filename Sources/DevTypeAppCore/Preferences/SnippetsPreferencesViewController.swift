@@ -14,6 +14,8 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private let defaults: UserDefaults
     private let notificationCenter: NotificationCenter
     private var operationObserverToken: UUID?
+    private let secretSyncCoordinator: SecretSyncCoordinator
+    private var secretSyncObserverToken: UUID?
     private var vaultStateObserverToken: UUID?
     let restoreProgressRow: AsyncProgressRowView
 
@@ -47,7 +49,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     var ioButtonsBarForTesting: AdaptiveButtonBar? { ioButtonsBar }
     var locationButtonsBarForTesting: AdaptiveButtonBar? { locationButtonsBar }
     private(set) var secretSyncVaultUnlockButton: CapsuleButton?
-    private let secretSyncVaultNoteLabel = DevTypeTheme.makeLabel(
+    let secretSyncVaultNoteLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro,
         color: DevTypeTheme.textTertiary,
@@ -75,6 +77,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     init(
         operationCenter: AsyncOperationCenter = .shared,
+        secretSyncCoordinator: SecretSyncCoordinator = .shared,
         store: SnippetStore = .shared,
         vaultCoordinator: SecretVaultOperationCoordinator? = nil,
         biometricGate: BiometricGate = .shared,
@@ -82,6 +85,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         notificationCenter: NotificationCenter = .default
     ) {
         self.operationCenter = operationCenter
+        self.secretSyncCoordinator = secretSyncCoordinator
         self.biometricGate = biometricGate
         self.defaults = defaults
         self.notificationCenter = notificationCenter
@@ -98,6 +102,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         super.init(store: store)
         operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
             self?.refreshRestoreButtonState()
+        }
+        secretSyncObserverToken = secretSyncCoordinator.addStateObserver { [weak self] _ in
+            guard let self, self.isViewLoaded else { return }
+            self.refreshSecretSyncControls()
         }
         // The coordinator is shared with the status menu and the Secrets window: while any of
         // them has a vault operation or authentication prompt in flight, Preferences disables
@@ -117,6 +125,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
         if let operationObserverToken {
             operationCenter.removeObserver(operationObserverToken)
+        }
+        if let secretSyncObserverToken {
+            secretSyncCoordinator.removeStateObserver(secretSyncObserverToken)
         }
     }
 
@@ -403,8 +414,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         let availability = biometricGate.availability()
         requireBiometrySwitch.isEnabled = availability.canGate && !busy
         let hasPackage = store.activePackageURL != nil
-        secretSyncVaultSwitch.isEnabled = hasPackage && availability.canGate && !busy
-        secretSyncVaultUnlockButton?.isEnabled = !busy
+        let isSyncing = secretSyncCoordinator.state == .syncing
+        secretSyncVaultSwitch.isEnabled = hasPackage && availability.canGate && !busy && !isSyncing
+        secretSyncVaultUnlockButton?.isEnabled = !busy && !isSyncing
     }
 
     private func refreshSecretSyncControls() {
@@ -415,25 +427,56 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             secretSyncVaultSwitch.isEnabled = false
             secretSyncVaultUnlockButton?.isHidden = true
             secretSyncVaultUnlockButton?.isEnabled = false
+            secretSyncVaultNoteLabel.textColor = DevTypeTheme.textTertiary
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.requiresPackage")
             return
         }
         let hasVault = SecretSyncVault.hasSyncVault(in: packageURL)
         let isUnlocked = SecretSyncVault.isUnlocked(for: packageURL)
+        let syncState = secretSyncCoordinator.state
+        let isSyncing = syncState == .syncing
         secretSyncVaultSwitch.state = hasVault ? .on : .off
-        secretSyncVaultSwitch.isEnabled = availability.canGate && !busy
-        secretSyncVaultUnlockButton?.isHidden = !hasVault
-        secretSyncVaultUnlockButton?.isEnabled = !busy
+        secretSyncVaultSwitch.isEnabled = availability.canGate && !busy && !isSyncing
+
         if !hasVault {
+            secretSyncVaultUnlockButton?.isHidden = true
+            secretSyncVaultUnlockButton?.isEnabled = false
+            secretSyncVaultNoteLabel.textColor = DevTypeTheme.textTertiary
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.off")
-        } else if isUnlocked {
+            return
+        }
+
+        if isUnlocked {
+            secretSyncVaultUnlockButton?.isHidden = false
             secretSyncVaultUnlockButton?.title = loc.s("secrets.syncVault.syncNowButton")
             secretSyncVaultUnlockButton?.setSymbol("arrow.triangle.2.circlepath")
-            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.unlocked")
+            secretSyncVaultUnlockButton?.isEnabled = !busy && !isSyncing
         } else {
+            secretSyncVaultUnlockButton?.isHidden = false
             secretSyncVaultUnlockButton?.title = loc.s("secrets.syncVault.unlockButton")
             secretSyncVaultUnlockButton?.setSymbol("lock.open")
-            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.locked")
+            secretSyncVaultUnlockButton?.isEnabled = availability.canGate && !busy && !isSyncing
+        }
+
+        switch syncState {
+        case .syncing:
+            secretSyncVaultNoteLabel.textColor = DevTypeTheme.textTertiary
+            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.syncing")
+        case .pendingWhileLocked:
+            secretSyncVaultNoteLabel.textColor = DevTypeTheme.statusOrange
+            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.pendingWhileLocked")
+        case .error(let syncError):
+            secretSyncVaultNoteLabel.textColor = DevTypeTheme.statusOrange
+            let detail = SecretSyncVaultFlow.errorMessage(
+                for: syncError ?? SecretSyncVault.SyncError.ioFailed,
+                loc: loc
+            )
+            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.error", detail)
+        case .idle:
+            secretSyncVaultNoteLabel.textColor = DevTypeTheme.textTertiary
+            secretSyncVaultNoteLabel.stringValue = isUnlocked
+                ? loc.s("secrets.syncVault.note.unlocked")
+                : loc.s("secrets.syncVault.note.locked")
         }
     }
 

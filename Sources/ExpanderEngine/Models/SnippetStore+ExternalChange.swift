@@ -208,10 +208,10 @@ extension SnippetStore {
         // `self` is only needed to prove the store is still alive — all listener tables were
         // already copied out above, so nothing here reads through it.
         DispatchQueue.main.async { [weak self] in
-            guard self != nil else { return }
+            guard let self else { return }
             failureNotify?()
             for listener in snippetListeners.values { listener(flat) }
-            for listener in groupListenersCopy.values { listener(loaded.groups) }
+            self.notifyGroupListeners(groupListenersCopy, groups: loaded.groups, origin: .externalReload)
         }
         return .reloaded(groups: loaded.groups)
     }

@@ -1615,6 +1615,11 @@ extension SnippetStore {
         let previousFile = fileURL
         let previousPackageURL = libraryLocation.packageURL
         libraryLocation = location.libraryLocation
+        let newPackageURL = libraryLocation.packageURL
+        if let previousPackageURL,
+           previousPackageURL.standardizedFileURL != newPackageURL?.standardizedFileURL {
+            SecretSyncVault.lock(packageURL: previousPackageURL)
+        }
         expectsExistingLibrary = location.expectsExistingLibrary
         // Invalidate any stale base snapshots for both the previous and target paths before
         // loading the relocated library. A clean load below records a fresh base snapshot.
@@ -1707,9 +1712,13 @@ extension SnippetStore {
         startWatching()
 
         let flat = groups.flatMap(\.snippets)
-        let notify: () -> Void = {
+        let notify: () -> Void = { [weak self] in
             for listener in snippetListeners.values { listener(flat) }
-            for listener in groupListenersCopy.values { listener(groups) }
+            if let self {
+                self.notifyGroupListeners(groupListenersCopy, groups: groups, origin: .relocation)
+            } else {
+                for listener in groupListenersCopy.values { listener(groups) }
+            }
         }
         let result = RelocationResult(
             success: true,

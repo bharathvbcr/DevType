@@ -18,11 +18,12 @@ enum SecretSyncVaultFlow {
         from window: NSWindow?,
         store: SnippetStore = .shared,
         secretStore: SecretStore? = nil,
+        coordinator: SecretSyncCoordinator? = nil,
         gate: BiometricGate = .shared,
         iterations: Int = SecretSyncVault.defaultIterations,
         loc: LocalizationManager = .shared,
         onStateChange: ((SecretVaultOperationCoordinator.State) -> Void)? = nil,
-        perform: @escaping SyncPerform = defaultSyncPerform,
+        perform: SyncPerform? = nil,
         onCompleted: @escaping () -> Void
     ) {
         let resolvedSecretStore = secretStore ?? store.secretStore
@@ -62,6 +63,7 @@ enum SecretSyncVaultFlow {
                             window: window,
                             store: store,
                             secretStore: resolvedSecretStore,
+                            coordinator: coordinator,
                             iterations: iterations,
                             loc: loc,
                             onStateChange: onStateChange,
@@ -82,14 +84,14 @@ enum SecretSyncVaultFlow {
     }
 
     /// Reconciles and pushes local secret changes for an already-unlocked `secrets.syncvault`
-    /// off the main thread. When the vault is no longer unlocked or present, completes without
-    /// prompting.
+    /// through `SecretSyncCoordinator` off the main thread.
     static func beginSyncNow(
         in packageURL: URL,
         from window: NSWindow?,
         store: SnippetStore = .shared,
         secretStore: SecretStore? = nil,
-        iterations: Int = SecretSyncVault.defaultIterations,
+        coordinator: SecretSyncCoordinator? = nil,
+        iterations: Int? = nil,
         loc: LocalizationManager = .shared,
         presentToast: @escaping (String, String) -> Void = { ToastPanel.show($0, symbol: $1) },
         presentWarning: @escaping (String, String, NSWindow?) -> Void = { title, message, window in
@@ -98,24 +100,25 @@ enum SecretSyncVaultFlow {
         onCompleted: @escaping () -> Void
     ) {
         let resolvedSecretStore = secretStore ?? store.secretStore
-        DispatchQueue.global(qos: .userInitiated).async {
-            let outcome = Result<Bool, Error> {
-                try SecretSyncVault.pushLocalChangesIfUnlocked(
-                    in: packageURL,
-                    snippetStore: store,
-                    secretStore: resolvedSecretStore,
-                    iterations: iterations
-                )
-            }
-            DispatchQueue.main.async {
+        let coordinator = coordinator
+            ?? (store === SnippetStore.shared
+                ? .shared
+                : SecretSyncCoordinator(
+                    store: store,
+                    iterations: iterations ?? SecretSyncVault.defaultIterations
+                ))
+        coordinator.syncNow(
+            in: packageURL,
+            secretStore: resolvedSecretStore,
+            iterations: iterations
+        ) { outcome in
+            withExtendedLifetime(coordinator) {
                 switch outcome {
-                case .success(let didSync):
-                    if didSync {
-                        presentToast(
-                            loc.s("secrets.syncVault.syncNow.toast"),
-                            "arrow.triangle.2.circlepath"
-                        )
-                    }
+                case .success:
+                    presentToast(
+                        loc.s("secrets.syncVault.syncNow.toast"),
+                        "arrow.triangle.2.circlepath"
+                    )
                 case .failure(let error):
                     presentWarning(
                         loc.s("secrets.syncVault.title"),
@@ -134,6 +137,7 @@ enum SecretSyncVaultFlow {
         in packageURL: URL,
         from window: NSWindow?,
         secretStore: SecretStore,
+        coordinator: SecretSyncCoordinator = .shared,
         loc: LocalizationManager = .shared,
         onCompleted: @escaping () -> Void
     ) {
@@ -148,26 +152,21 @@ enum SecretSyncVaultFlow {
                 onCompleted()
             },
             onConfirm: {
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let outcome = Result<Void, Error> {
-                        try SecretSyncVault.disableSync(in: packageURL, secretStore: secretStore)
+                coordinator.disableSync(in: packageURL, secretStore: secretStore) { outcome in
+                    switch outcome {
+                    case .success:
+                        ToastPanel.show(
+                            loc.s("secrets.syncVault.disable.success"),
+                            symbol: "lock.slash"
+                        )
+                    case .failure(let error):
+                        DevTypeAlert.warn(
+                            title: loc.s("secrets.syncVault.title"),
+                            message: errorMessage(for: error, loc: loc),
+                            window: window
+                        )
                     }
-                    DispatchQueue.main.async {
-                        switch outcome {
-                        case .success:
-                            ToastPanel.show(
-                                loc.s("secrets.syncVault.disable.success"),
-                                symbol: "lock.slash"
-                            )
-                        case .failure(let error):
-                            DevTypeAlert.warn(
-                                title: loc.s("secrets.syncVault.title"),
-                                message: errorMessage(for: error, loc: loc),
-                                window: window
-                            )
-                        }
-                        onCompleted()
-                    }
+                    onCompleted()
                 }
             }
         )
@@ -261,14 +260,15 @@ enum SecretSyncVaultFlow {
         isExistingVault: Bool,
         sheet: VaultPassphraseSheetController,
         window: NSWindow?,
-        store: SnippetStore,
+        store: SnippetStore = .shared,
         secretStore: SecretStore,
+        coordinator: SecretSyncCoordinator? = nil,
         iterations: Int = SecretSyncVault.defaultIterations,
         loc: LocalizationManager = .shared,
         onStateChange: ((SecretVaultOperationCoordinator.State) -> Void)? = nil,
         onCompleted: @escaping () -> Void,
         onWorkerFinished: (() -> Void)? = nil,
-        perform: @escaping SyncPerform = defaultSyncPerform
+        perform: SyncPerform? = nil
     ) {
         let operation: SecretVaultOperationCoordinator.Operation = isExistingVault
             ? .unlockSyncVault
@@ -279,48 +279,83 @@ enum SecretSyncVaultFlow {
             : "secrets.vault.busy.enablingSync"
         sheet.setBusy(true, statusMessage: loc.s(busyStatusKey))
 
-        DispatchQueue.global(qos: .userInitiated).async {
-            let outcome = Result<SecretSyncVault.ReconciliationResult, Error> {
-                try perform(packageURL, passphrase, isExistingVault, store, secretStore, iterations)
-            }
-            DispatchQueue.main.async {
-                // Reported before the guard so a caller that held completion back while the
-                // sheet was closed mid-KDF can now finish (`beginEnableOrUnlock`).
-                onWorkerFinished?()
-                // If the user closed this sheet while KDF work was in flight, its close path owns
-                // completion. Guarding here avoids dismissing a newer sheet or firing completion
-                // twice.
-                guard VaultPassphraseSheet.isPresenting(sheet) else { return }
-                switch outcome {
-                case .failure(SecretSyncVault.SyncError.authenticationFailed):
-                    sheet.showInlineError(
-                        errorMessage(for: SecretSyncVault.SyncError.authenticationFailed, loc: loc)
+        let handleOutcome: (Result<SecretSyncVault.ReconciliationResult, Error>) -> Void = { outcome in
+            // Reported before the guard so a caller that held completion back while the
+            // sheet was closed mid-KDF can now finish (`beginEnableOrUnlock`).
+            onWorkerFinished?()
+            // If the user closed this sheet while KDF work was in flight, its close path owns
+            // completion. Guarding here avoids dismissing a newer sheet or firing completion
+            // twice.
+            guard VaultPassphraseSheet.isPresenting(sheet) else { return }
+            switch outcome {
+            case .failure(SecretSyncVault.SyncError.authenticationFailed):
+                sheet.showInlineError(
+                    errorMessage(for: SecretSyncVault.SyncError.authenticationFailed, loc: loc)
+                )
+            case .failure(let error):
+                sheet.setBusy(false)
+                VaultPassphraseSheet.dismiss {
+                    onCompleted()
+                    DevTypeAlert.warn(
+                        title: loc.s("secrets.syncVault.title"),
+                        message: errorMessage(for: error, loc: loc),
+                        window: window
                     )
-                case .failure(let error):
-                    sheet.setBusy(false)
-                    VaultPassphraseSheet.dismiss {
-                        onCompleted()
-                        DevTypeAlert.warn(
-                            title: loc.s("secrets.syncVault.title"),
-                            message: errorMessage(for: error, loc: loc),
-                            window: window
-                        )
-                    }
-                case .success(let result):
-                    sheet.setBusy(false)
-                    VaultPassphraseSheet.dismiss {
-                        onCompleted()
-                        let message = isExistingVault
-                            ? loc.s("secrets.syncVault.unlocked.toast", "\(result.totalRecords)")
-                            : loc.s("secrets.syncVault.enabled.toast", "\(result.totalRecords)")
-                        ToastPanel.show(message, symbol: "lock.shield.fill")
-                    }
+                }
+            case .success(let result):
+                sheet.setBusy(false)
+                VaultPassphraseSheet.dismiss {
+                    onCompleted()
+                    let message = isExistingVault
+                        ? loc.s("secrets.syncVault.unlocked.toast", "\(result.totalRecords)")
+                        : loc.s("secrets.syncVault.enabled.toast", "\(result.totalRecords)")
+                    ToastPanel.show(message, symbol: "lock.shield.fill")
+                }
+            }
+        }
+
+        if let perform {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let outcome = Result<SecretSyncVault.ReconciliationResult, Error> {
+                    try perform(packageURL, passphrase, isExistingVault, store, secretStore, iterations)
+                }
+                DispatchQueue.main.async {
+                    handleOutcome(outcome)
+                }
+            }
+            return
+        }
+
+        let coordinator = coordinator
+            ?? (store === SnippetStore.shared
+                ? .shared
+                : SecretSyncCoordinator(store: store, iterations: iterations))
+        if isExistingVault {
+            coordinator.unlockAndReconcile(
+                in: packageURL,
+                passphrase: passphrase,
+                secretStore: secretStore,
+                iterations: iterations
+            ) { outcome in
+                withExtendedLifetime(coordinator) {
+                    handleOutcome(outcome)
+                }
+            }
+        } else {
+            coordinator.enableSync(
+                in: packageURL,
+                passphrase: passphrase,
+                secretStore: secretStore,
+                iterations: iterations
+            ) { outcome in
+                withExtendedLifetime(coordinator) {
+                    handleOutcome(outcome)
                 }
             }
         }
     }
 
-    private static func errorMessage(for error: Error, loc: LocalizationManager) -> String {
+    static func errorMessage(for error: Error, loc: LocalizationManager) -> String {
         guard let syncError = error as? SecretSyncVault.SyncError else {
             return loc.s("secrets.vault.error.generic")
         }

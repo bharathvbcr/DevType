@@ -743,6 +743,47 @@ public final class SnippetStore {
     /// Lock ordering rule: `lock` may be held while acquiring `saveBlockLock`,
     /// but never the reverse.
     let saveBlockLock = NSLock()
+    /// Origin of a `groupListeners` notification so observers such as `SecretSyncCoordinator` can
+    /// distinguish verified local user mutations from package relocations, external reloads,
+    /// iCloud conflict adoptions, and remote secret-sync reconciliation writes.
+    public enum GroupChangeOrigin: Equatable {
+        case initial
+        case localMutation
+        case externalReload
+        case conflictResolution
+        case relocation
+        case remoteSyncApply
+    }
+
+    private let groupNotificationOriginLock = NSLock()
+    private var _currentGroupNotificationOrigin: GroupChangeOrigin = .initial
+
+    /// Origin of the `groupListeners` delivery currently executing, or `.initial` outside delivery.
+    public var currentGroupNotificationOrigin: GroupChangeOrigin {
+        groupNotificationOriginLock.lock()
+        defer { groupNotificationOriginLock.unlock() }
+        return _currentGroupNotificationOrigin
+    }
+
+    func notifyGroupListeners(
+        _ listeners: [UUID: ([SnippetGroup]) -> Void],
+        groups: [SnippetGroup],
+        origin: GroupChangeOrigin
+    ) {
+        groupNotificationOriginLock.lock()
+        let previous = _currentGroupNotificationOrigin
+        _currentGroupNotificationOrigin = origin
+        groupNotificationOriginLock.unlock()
+        defer {
+            groupNotificationOriginLock.lock()
+            _currentGroupNotificationOrigin = previous
+            groupNotificationOriginLock.unlock()
+        }
+        for listener in listeners.values {
+            listener(groups)
+        }
+    }
+
     var listeners: [UUID: ([SnippetModel]) -> Void] = [:]
     var groupListeners: [UUID: ([SnippetGroup]) -> Void] = [:]
     /// §1.4: lets the UI surface a save that never landed.

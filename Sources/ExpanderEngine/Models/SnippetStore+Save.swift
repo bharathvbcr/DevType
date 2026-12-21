@@ -142,6 +142,7 @@ extension SnippetStore {
     @discardableResult
     func mutateGroups(
         safetyKind: LibraryBackupStore.Kind?,
+        origin: GroupChangeOrigin = .localMutation,
         _ mutation: (inout [SnippetGroup]) -> Bool
     ) -> GroupMutationResult {
         withRMWLock {
@@ -155,7 +156,12 @@ extension SnippetStore {
             guard after != before else { return (.unchanged(current: before), nil) }
 
             let sanitized = Self.sanitizeGroups(after)
-            let commit = commitGroupsSerialized(sanitized, safetyKind: safetyKind, bypassLatch: false)
+            let commit = commitGroupsSerialized(
+                sanitized,
+                safetyKind: safetyKind,
+                bypassLatch: false,
+                origin: origin
+            )
             guard commit.write.outcome.didSave else {
                 return (.refused(commit.write.outcome), commit.notify)
             }
@@ -241,7 +247,8 @@ extension SnippetStore {
     func commitGroupsSerialized(
         _ groups: [SnippetGroup],
         safetyKind: LibraryBackupStore.Kind?,
-        bypassLatch: Bool
+        bypassLatch: Bool,
+        origin: GroupChangeOrigin = .localMutation
     ) -> SerializedCommit {
         let sanitized = Self.sanitizeGroups(groups)
         let liveSecretIDs = Set(
@@ -359,11 +366,15 @@ extension SnippetStore {
         if secretPurgeEnabled {
             requestOrphanSecretCleanupRetry()
         }
-        let notify: () -> Void = {
+        let notify: () -> Void = { [weak self] in
             failureNotify?()
             backupWarningNotify?()
             for listener in snippetListeners.values { listener(flat) }
-            for listener in groupListenersCopy.values { listener(sanitized) }
+            if let self {
+                self.notifyGroupListeners(groupListenersCopy, groups: sanitized, origin: origin)
+            } else {
+                for listener in groupListenersCopy.values { listener(sanitized) }
+            }
         }
         return SerializedCommit(write: write, notify: notify)
     }

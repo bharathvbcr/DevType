@@ -18,6 +18,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var secretClipboardObserverToken: UUID?
     var cancelBiometricLockMenuObservers: (() -> Void)?
     var secretAccessCoordinator: SecretAccessCoordinator = .shared
+    var secretSyncCoordinator: SecretSyncCoordinator = .shared
     var secretVaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared
     var secretVaultOperationCoordinator: SecretVaultOperationCoordinator = .shared
     var onboardingReadinessCoordinator: OnboardingReadinessCoordinator = .shared
@@ -317,6 +318,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         bindSnippetStore()
+        secretSyncCoordinator.start()
         bindSecretClipboard()
         bindSpeechController()
         let preferencesCoordinator = SyncedPreferencesRuntimeCoordinator()
@@ -536,6 +538,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // Likewise an expansion's payload still on the board: AppKit would materialise it at exit
         // and leave the snippet there in place of the user's clipboard.
         PasteboardBroker.shared.restorePendingClipboardForTermination()
+        secretSyncCoordinator.flushAndShutdownForTermination()
         SnippetStore.shared.flushUsageStats()
         LastExternalAppTracker.shared.stop()
         EventTapEngine.shared.shutdownTapThread()
