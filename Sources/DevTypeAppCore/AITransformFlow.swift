@@ -1010,8 +1010,6 @@ enum AITransformFlow {
                         sourceApp: sourceApp,
                         sourceAppBundleID: resolvedBundleID,
                         customInstructions: customInstructions,
-                        writingContext: writingContext,
-                        intentContext: resolvedContext,
                         restoreOnCancel: restoreOnCancel,
                         modelAvailable: modelAvailable,
                         preferredElement: replacing?.capturedElement,

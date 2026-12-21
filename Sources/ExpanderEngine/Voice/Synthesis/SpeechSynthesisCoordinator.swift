@@ -77,6 +77,9 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
     private var routeRecoveryToken: UInt64 = 0
     private var pendingRouteChange: AudioDeviceRoute?
     private var idleRouteResetTask: Task<Void, Never>?
+    /// Generation of the output session this engine last claimed. `generation` also advances
+    /// on route recovery without a new claim, so it cannot name the session to release.
+    private var claimedSessionGeneration: SessionGeneration?
     private var idleRouteResetToken: UInt64 = 0
     private var pendingIdleRouteChange: AudioDeviceRoute?
     private var needsBackendResetBeforeNextSpeak = false
@@ -482,6 +485,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
             completeUtterance(previousID, with: .preempted)
         }
         activeUtteranceID = utteranceID
+        claimedSessionGeneration = activeGen
         generation = activeGen
         lastProcessedSequence = 0
         let totalUTF16Length = text.utf16.count
@@ -806,7 +810,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
     ///   `speak` can claim its output session while this stop is suspended, and releasing the
     ///   engine's session unconditionally would cancel that newer utterance.
     private func stop(sparingNewerSessions: Bool) async {
-        let stoppedSession = generation
+        let stoppedSession = claimedSessionGeneration
         cancelTransitionWatchdog()
         pendingControlIntent = nil
 

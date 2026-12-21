@@ -20,6 +20,13 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
         super.tearDown()
     }
 
+    private func waitUntil(_ delivered: () -> Bool) {
+        let deadline = Date().addingTimeInterval(3)
+        while !delivered(), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+    }
+
     // MARK: - GhostTextHUDPanel & PassiveCaretOverlayCoordinator
 
     func testGhostTextHUDPanelIsNonActivatingAndIgnoresMouseEvents() {
@@ -207,7 +214,7 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
             installDismissWatchers: false
         )
 
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        waitUntil { InlineRewriteBarPanel.activeResultTextForTesting == "The quick brown fox v1" }
         XCTAssertTrue(InlineRewriteBarPanel.isOpen)
         XCTAssertTrue(InlineRewriteBarPanel.didAnchorToCaretForTesting)
         XCTAssertEqual(InlineRewriteBarPanel.activeResultTextForTesting, "The quick brown fox v1")
@@ -221,7 +228,7 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
 
         // Retry action
         InlineRewriteBarPanel.triggerRetryForTesting()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        waitUntil { InlineRewriteBarPanel.activeResultTextForTesting == "The quick brown fox v2" }
         XCTAssertEqual(runCount, 2)
         XCTAssertEqual(InlineRewriteBarPanel.activeResultTextForTesting, "The quick brown fox v2")
 
@@ -246,7 +253,7 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
             generationRunner: runner,
             installDismissWatchers: false
         )
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        waitUntil { InlineRewriteBarPanel.activeResultTextForTesting == "The quick brown fox v3" }
         XCTAssertFalse(InlineRewriteBarPanel.didAnchorToCaretForTesting)
         InlineRewriteBarPanel.triggerReplaceForTesting()
         XCTAssertEqual(replacedTexts, ["The quick brown fox v3"])

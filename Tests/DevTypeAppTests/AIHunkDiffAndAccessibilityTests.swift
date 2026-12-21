@@ -34,6 +34,15 @@ final class AIHunkDiffAndAccessibilityTests: XCTestCase {
         [view] + view.subviews.flatMap { descendants(of: $0) }
     }
 
+    /// Runs the main loop until an async delivery lands, then one more turn for its focus work.
+    private func spin(until delivered: () -> Bool) {
+        let deadline = Date().addingTimeInterval(3)
+        while !delivered(), Date() < deadline {
+            spin(0.01)
+        }
+        spin(0.05)
+    }
+
     private func spin(_ seconds: TimeInterval) {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
@@ -169,12 +178,37 @@ final class AIHunkDiffAndAccessibilityTests: XCTestCase {
         XCTAssertTrue(panel.firstResponder is NSPopUpButton, "During async loading, focus starts on tonePopup")
 
         try XCTUnwrap(deliverCompletion)(.success("Updated output text"))
-        spin(0.05)
+        spin(until: { AIPreviewPanel.activeResultTextForTesting == "Updated output text" })
 
         XCTAssertTrue(
             panel.firstResponder is NSTextView,
             "When async generation completes without manual navigation, focus must hand off to the result view"
         )
+    }
+
+    func testCompactPreviewKeepsFocusOnAVisibleControlAndHandsItToTheResult() throws {
+        var deliverCompletion: (@Sendable (Result<String, AITransformError>) -> Void)?
+
+        AIPreviewPanel.present(
+            input: "Original input text",
+            kind: .rewrite,
+            sourceApp: nil,
+            onReplace: { _, _ in },
+            generationRunner: { _, _, _, _, _, _, completion in
+                deliverCompletion = completion
+                return AITransformDiscardHandle.unattached()
+            }
+        )
+
+        let panel = try openFormKeyablePanel()
+        XCTAssertEqual(AIPreviewPanel.activeLayoutModeForTesting, .compact)
+        let loadingFocus = try XCTUnwrap(panel.firstResponder as? NSView)
+        XCTAssertFalse(loadingFocus.isHiddenOrHasHiddenAncestor, "Focus must not sit on a hidden control")
+
+        try XCTUnwrap(deliverCompletion)(.success("Updated output text"))
+        spin(until: { AIPreviewPanel.activeResultTextForTesting == "Updated output text" })
+
+        XCTAssertTrue(panel.firstResponder is NSTextView, "Focus must hand off to the result view")
     }
 
     func testPreviewPanelAsyncCompletionPreservesManualNavigationToCancelButton() throws {

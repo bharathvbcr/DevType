@@ -40,6 +40,15 @@ final class AIPanelInteractionContractTests: XCTestCase {
         [view] + view.subviews.flatMap { descendants(of: $0) }
     }
 
+    /// Runs the main loop until an async delivery lands, then one more turn for its focus work.
+    private func spin(until delivered: () -> Bool) {
+        let deadline = Date().addingTimeInterval(3)
+        while !delivered(), Date() < deadline {
+            spin(0.01)
+        }
+        spin(0.05)
+    }
+
     private func spin(_ seconds: TimeInterval) {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
@@ -1136,7 +1145,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
 
         // Transition .loading -> .emptyFailure must show centered failureView and focus retryButton.
         try XCTUnwrap(deliverCompletion)(.failure(.rateLimited))
-        spin(0.05)
+        spin(until: { !failureView.isHidden })
 
         XCTAssertFalse(failureView.isHidden)
         XCTAssertTrue(retryButton.isEnabled)
@@ -1170,7 +1179,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
         XCTAssertTrue(refusalFailureView.isHidden)
 
         try XCTUnwrap(deliverCompletion)(.failure(.refusal))
-        spin(0.05)
+        spin(until: { !refusalFailureView.isHidden })
         XCTAssertFalse(refusalFailureView.isHidden)
         XCTAssertTrue(
             refusalPanel.firstResponder === refusalRetry,

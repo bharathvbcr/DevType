@@ -65,8 +65,6 @@ enum InlineRewriteBarPanel {
         sourceApp: NSRunningApplication?,
         sourceAppBundleID: String? = nil,
         customInstructions: String? = nil,
-        writingContext: AIWritingContext? = nil,
-        intentContext: AppIntentContext? = nil,
         restoreOnCancel: String? = nil,
         modelAvailable: Bool? = nil,
         preferredElement: AXUIElement? = nil,
@@ -123,8 +121,6 @@ enum InlineRewriteBarPanel {
             sourceApp: resolvedSourceApp,
             sourceAppBundleID: resolvedBundleID,
             customInstructions: customInstructions,
-            writingContext: writingContext,
-            intentContext: intentContext,
             router: router,
             superseding: inherited,
             loc: loc,
@@ -165,8 +161,6 @@ enum InlineRewriteBarPanel {
                     sourceApp: resolvedSourceApp,
                     sourceAppBundleID: resolvedBundleID,
                     customInstructions: customInstructions,
-                    writingContext: writingContext,
-                    intentContext: intentContext,
                     restoreOnCancel: savedRestore,
                     modelAvailable: modelAvailable,
                     loc: loc,
@@ -293,8 +287,6 @@ private final class InlineRewriteBarController: NSViewController {
     private let sourceApp: NSRunningApplication?
     private let customInstructions: String?
     private let sourceAppBundleID: String?
-    private let writingContext: AIWritingContext?
-    private let intentContext: AppIntentContext?
     private let router: AITransformRouter
     private let loc: LocalizationManager
     private let isCurrent: () -> Bool
@@ -339,8 +331,6 @@ private final class InlineRewriteBarController: NSViewController {
         sourceApp: NSRunningApplication?,
         sourceAppBundleID: String?,
         customInstructions: String?,
-        writingContext: AIWritingContext?,
-        intentContext: AppIntentContext?,
         router: AITransformRouter,
         superseding: AITransformDiscardHandle?,
         loc: LocalizationManager,
@@ -356,8 +346,6 @@ private final class InlineRewriteBarController: NSViewController {
         self.sourceApp = sourceApp
         self.sourceAppBundleID = sourceAppBundleID
         self.customInstructions = customInstructions
-        self.writingContext = writingContext
-        self.intentContext = intentContext
         self.router = router
         self.supersededHandle = superseding
         self.loc = loc
@@ -605,8 +593,6 @@ private final class InlineRewriteBarController: NSViewController {
             kind: kind,
             input: input,
             customInstructions: customInstructions,
-            writingContext: writingContext,
-            intentContext: intentContext,
             bundleID: sourceAppBundleID,
             sourceAppBundleID: sourceAppBundleID,
             after: superseded,

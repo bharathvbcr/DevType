@@ -631,15 +631,16 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         triggerRuleLabel.setAccessibilityLabel(loc.s("ax.editor.triggerStatus"))
         root.addSubview(triggerCaption)
         root.addSubview(triggerStatusLabel)
-        let switchButton = NSButton(
+        let switchButton = DevTypeTheme.makeButton(
             title: loc.s("editor.searchOnly.switchAction"),
             target: self,
-            action: #selector(switchToSearchOnlyTapped)
+            action: #selector(switchToSearchOnlyTapped),
+            style: .tiny,
+            weight: .semibold
         )
         switchButton.translatesAutoresizingMaskIntoConstraints = false
         switchButton.isBordered = false
         switchButton.bezelStyle = .inline
-        switchButton.dtBindFont(style: .tiny, weight: .semibold)
         switchButton.contentTintColor = DevTypeTheme.accentBright
         switchButton.isHidden = true
         switchButton.setAccessibilityLabel(loc.s("editor.searchOnly.switchAction"))
