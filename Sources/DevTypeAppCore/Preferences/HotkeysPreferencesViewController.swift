@@ -74,6 +74,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(resetInlineShortcut)
         )
+        resetButton.setAccessibilityLabel(loc.s("ax.hotkeys.reset", loc.s("prefs.hotkeys.inlineSearch")))
         let recorderRow = NSStackView(views: [recorder, resetButton])
         recorderRow.orientation = .horizontal
         recorderRow.spacing = 10
@@ -107,6 +108,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(resetSpeakSelectionShortcut)
         )
+        resetSpeakButton.setAccessibilityLabel(loc.s("ax.hotkeys.reset", loc.s("prefs.hotkeys.speakSelection")))
         let speakRecorderRow = NSStackView(views: [speakRecorder, resetSpeakButton])
         speakRecorderRow.orientation = .horizontal
         speakRecorderRow.spacing = 10
@@ -139,6 +141,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(resetPauseResumeSpeechShortcut)
         )
+        clearPauseButton.setAccessibilityLabel(loc.s("ax.hotkeys.clear", loc.s("prefs.hotkeys.pauseResumeSpeech")))
         clearPauseButton.isEnabled = HotkeyPreferences.pauseResumeSpeechShortcut != nil
         clearPauseResumeSpeechButton = clearPauseButton
 
@@ -177,6 +180,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(resetToggleExpansionShortcut)
         )
+        clearExpansionButton.setAccessibilityLabel(loc.s("ax.hotkeys.clear", loc.s("prefs.hotkeys.toggleExpansion")))
         clearExpansionButton.isEnabled = HotkeyPreferences.toggleExpansionShortcut != nil
         clearToggleExpansionButton = clearExpansionButton
 
@@ -215,6 +219,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(resetToggleMuteFrontmostAppShortcut)
         )
+        clearMuteButton.setAccessibilityLabel(loc.s("ax.hotkeys.clear", loc.s("prefs.hotkeys.toggleMuteFrontmostApp")))
         clearMuteButton.isEnabled = HotkeyPreferences.toggleMuteFrontmostAppShortcut != nil
         clearToggleMuteFrontmostButton = clearMuteButton
 
@@ -253,6 +258,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(resetNewSnippetFromSelectionShortcut)
         )
+        clearSelectionButton.setAccessibilityLabel(loc.s("ax.hotkeys.clear", loc.s("prefs.hotkeys.newSnippetFromSelection")))
         clearSelectionButton.isEnabled = HotkeyPreferences.newSnippetFromSelectionShortcut != nil
         clearNewSnippetFromSelectionButton = clearSelectionButton
 
@@ -291,6 +297,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(resetNewSnippetFromClipboardShortcut)
         )
+        clearClipboardButton.setAccessibilityLabel(loc.s("ax.hotkeys.clear", loc.s("prefs.hotkeys.newSnippetFromClipboard")))
         clearClipboardButton.isEnabled = HotkeyPreferences.newSnippetFromClipboardShortcut != nil
         clearNewSnippetFromClipboardButton = clearClipboardButton
 
@@ -329,6 +336,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(resetEditLastExpandedSnippetShortcut)
         )
+        clearEditLastButton.setAccessibilityLabel(loc.s("ax.hotkeys.clear", loc.s("prefs.hotkeys.editLastExpandedSnippet")))
         clearEditLastButton.isEnabled = HotkeyPreferences.editLastExpandedSnippetShortcut != nil
         clearEditLastExpandedSnippetButton = clearEditLastButton
 
@@ -367,6 +375,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(resetCancelActiveTaskShortcut)
         )
+        clearCancelButton.setAccessibilityLabel(loc.s("ax.hotkeys.clear", loc.s("prefs.hotkeys.cancelActiveTask")))
         clearCancelButton.isEnabled = HotkeyPreferences.cancelActiveTaskShortcut != nil
         clearCancelActiveTaskButton = clearCancelButton
 
@@ -405,6 +414,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(resetFocusActivityHUDShortcut)
         )
+        clearFocusHUDButton.setAccessibilityLabel(loc.s("ax.hotkeys.clear", loc.s("prefs.hotkeys.focusActivityHUD")))
         clearFocusHUDButton.isEnabled = HotkeyPreferences.focusActivityHUDShortcut != nil
         clearFocusActivityHUDButton = clearFocusHUDButton
 

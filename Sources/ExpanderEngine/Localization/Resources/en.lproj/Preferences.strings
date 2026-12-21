@@ -545,6 +545,8 @@
 "prefs.hotkeys.cancelActiveTask.hint" = "Cancel the topmost active task in the floating activity HUD from any app, even when keyboard listening is paused (default: ⌃⌥⌘X). Escape only cancels when DevType or the focused Activity HUD is frontmost. Clear this shortcut if you prefer the menu bar or Focus Activity HUD.";
 "prefs.hotkeys.focusActivityHUD" = "Focus Activity HUD";
 "prefs.hotkeys.focusActivityHUD.hint" = "Move keyboard focus into the floating Activity HUD without switching apps so you can Tab across Cancel buttons or press Escape. Leave unset if you prefer the menu bar.";
+"ax.hotkeys.reset" = "Reset %@ shortcut to default";
+"ax.hotkeys.clear" = "Clear %@ shortcut";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "Dictation History & Storage";

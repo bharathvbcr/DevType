@@ -541,6 +541,8 @@
 "prefs.hotkeys.cancelActiveTask.hint" = "キーボード監視が一時停止中でも、どのアプリからでもフローティング HUD の最上位タスクをキャンセルします（デフォルト: ⌃⌥⌘X）。Escape キーは DevType またはフォーカスされたアクティビティ HUD が最前面のときのみ機能します。メニューバーやアクティビティ HUD へのフォーカスを使う場合はこのショートカットをクリアしてください。";
 "prefs.hotkeys.focusActivityHUD" = "アクティビティ HUD にフォーカス";
 "prefs.hotkeys.focusActivityHUD.hint" = "アプリを切り替えずにフローティングアクティビティ HUD にキーボードフォーカスを移動し、Tab キーでキャンセルボタンを移動したり Escape キーを押したりできます。メニューバーを使う場合は未設定のままにしてください。";
+"ax.hotkeys.reset" = "%@のショートカットをデフォルトに戻す";
+"ax.hotkeys.clear" = "%@のショートカットをクリア";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "ディクテーション履歴とストレージ";
