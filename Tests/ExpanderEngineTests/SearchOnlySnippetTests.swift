@@ -265,13 +265,15 @@ final class SearchOnlySnippetTests: XCTestCase {
 
         // Merge idempotency: re-importing the same triggerless groups does not duplicate entries.
         let store = SnippetStore(fileURL: dir.appendingPathComponent("snippets.json"))
+        // A new store seeds starter snippets; count only what the import adds.
+        let seededCount = store.loadSnippets().count
         let firstMerge = store.importGroups(raycastPlan.groups, mode: .merge)
         XCTAssertEqual(firstMerge.snippetsAdded, 2)
-        XCTAssertEqual(store.loadSnippets().count, 2)
+        XCTAssertEqual(store.loadSnippets().count, seededCount + 2)
 
         let secondMerge = store.importGroups(raycastPlan.groups, mode: .merge)
         XCTAssertEqual(secondMerge.snippetsAdded, 0)
         XCTAssertEqual(secondMerge.snippetsUnchanged, 2)
-        XCTAssertEqual(store.loadSnippets().count, 2)
+        XCTAssertEqual(store.loadSnippets().count, seededCount + 2)
     }
 }

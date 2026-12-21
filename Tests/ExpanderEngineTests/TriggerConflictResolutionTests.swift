@@ -386,6 +386,20 @@ final class TriggerConflictResolutionTests: XCTestCase {
         XCTAssertEqual(affixedDuplicate.triggerSlots, [.primary, .alias(raw: "ship")])
     }
 
+    private func assertOnlySiblingShadow(
+        _ conflicts: [SnippetStore.TriggerConflict],
+        of id: UUID,
+        trigger: String,
+        blocked: [String],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(conflicts.map(\.kind), [.prefixShadow], file: file, line: line)
+        XCTAssertEqual(conflicts.first?.trigger, trigger, file: file, line: line)
+        XCTAssertEqual(conflicts.first?.blockedTriggers, blocked, file: file, line: line)
+        XCTAssertEqual(conflicts.first?.snippetIDs, [id, id], file: file, line: line)
+    }
+
     func testRenameAliasAndRemoveAliasPersistExactSlotAndResolveConflict() throws {
         let (store, directory) = temporaryStore()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -415,7 +429,9 @@ final class TriggerConflictResolutionTests: XCTestCase {
         let afterRename = try XCTUnwrap(store.loadGroups().flatMap(\.snippets).first { $0.id == aliased.id })
         XCTAssertEqual(afterRename.triggerKeyword, ":ty")
         XCTAssertEqual(afterRename.triggerAliases, [":cheers", ":tyvm", ":thx"])
-        XCTAssertTrue(store.triggerConflicts().isEmpty)
+        // The cross-snippet duplicate is gone. What remains is real: `:ty` fires before its own
+        // alias `:tyvm` can be finished (PR #392 reports sibling shadows).
+        assertOnlySiblingShadow(store.triggerConflicts(), of: aliased.id, trigger: ":ty", blocked: [":tyvm"])
 
         // Remove an alias via .removeAlias while preserving the primary trigger and sibling aliases.
         let removeTarget = SnippetStore.TriggerConflictTarget(
@@ -430,6 +446,7 @@ final class TriggerConflictResolutionTests: XCTestCase {
         let afterRemove = try XCTUnwrap(store.loadGroups().flatMap(\.snippets).first { $0.id == aliased.id })
         XCTAssertEqual(afterRemove.triggerKeyword, ":ty")
         XCTAssertEqual(afterRemove.triggerAliases, [":cheers", ":thx"])
+        XCTAssertTrue(store.triggerConflicts().isEmpty)
     }
 
     func testResolveTriggerConflictValidatesGroupAffixedLengthForPrimaryAndAliasSlots() throws {
@@ -572,7 +589,7 @@ final class TriggerConflictResolutionTests: XCTestCase {
         XCTAssertTrue(updated.enabled)
         XCTAssertEqual(saved.first { $0.id == peer.id }, peer)
         XCTAssertEqual(saved.first { $0.id == late.id }, late)
-        XCTAssertTrue(store.triggerConflicts().isEmpty)
+        assertOnlySiblingShadow(store.triggerConflicts(), of: target.id, trigger: ":ty", blocked: [":ty2"])
     }
 
     func testRenameAliasRefusesInvalidStaleAndMissingTargetsAndIsIdempotent() throws {

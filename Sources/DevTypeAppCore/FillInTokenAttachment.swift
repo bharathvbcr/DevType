@@ -524,7 +524,7 @@ final class FillInEditorTextView: NSTextView, ThemeReactive {
     }
 
     private func pasteFromPasteboard() {
-        guard let pasted = NSPasteboard.general.string(forType: .string) else { return }
+        guard let pasted = PasteboardBroker.shared.readUserClipboardString() else { return }
         insertSerializedText(pasted, replacementRange: selectedRange())
     }
 

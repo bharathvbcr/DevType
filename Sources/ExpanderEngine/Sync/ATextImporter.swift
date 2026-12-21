@@ -1046,7 +1046,8 @@ public enum ATextImporter {
             }
         }
 
-        if requireWordBoundary {
+        // A search-only snippet has no typed trigger, so there is no word boundary to report.
+        if requireWordBoundary, !effectiveTrigger.isEmpty {
             accumulator.wordBoundaryCount += 1
         }
 
@@ -1126,6 +1127,22 @@ public enum ATextImporter {
         return snippet
     }
 
+    /// Bare `{name}` tags the adapter did not recognize. It leaves them as written (braces are
+    /// ordinary text in code and templates), but in an aText library one may be a macro that
+    /// will now paste literally, so the import preview names it.
+    private static func unrecognizedTags(in adapted: DynamicPlaceholderAdapter.Result) -> [String] {
+        let source = adapted.originalText
+        guard source.contains("{"),
+              let regex = try? NSRegularExpression(pattern: "(?<![{$\\\\])\\{[A-Za-z][A-Za-z0-9_]*\\}(?!\\})")
+        else { return [] }
+        let text = source as NSString
+        let recognized = adapted.nodes.map(\.span.nsRange)
+        return regex.matches(in: source, range: NSRange(location: 0, length: text.length))
+            .map(\.range)
+            .filter { tag in !recognized.contains { NSIntersectionRange($0, tag).length > 0 } }
+            .map { text.substring(with: $0) }
+    }
+
     private static func appendPlaceholderDiagnostics(
         adapted: DynamicPlaceholderAdapter.Result,
         trigger: String,
@@ -1135,7 +1152,8 @@ public enum ATextImporter {
         into accumulator: inout Accumulator
     ) {
         var seenUnsupportedTokens: Set<String> = []
-        for node in adapted.unsupportedNodes where seenUnsupportedTokens.insert(node.rawToken).inserted {
+        let unsupportedTokens = adapted.unsupportedNodes.map(\.rawToken) + unrecognizedTags(in: adapted)
+        for token in unsupportedTokens where seenUnsupportedTokens.insert(token).inserted {
             accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
                 trigger: trigger,
                 title: title,
@@ -1143,7 +1161,7 @@ public enum ATextImporter {
                 severity: .downgraded,
                 reason: .unsupportedPlaceholder,
                 snippetID: snippetID,
-                sourceToken: node.rawToken,
+                sourceToken: token,
                 beforePreview: adapted.originalText,
                 afterPreview: adapted.text
             ))

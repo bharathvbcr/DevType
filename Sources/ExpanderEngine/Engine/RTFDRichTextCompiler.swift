@@ -250,7 +250,10 @@ public enum RTFDRichTextCompiler {
                             )
                         }
 
-                        if expanded.needsFillIn {
+                        // `MacroRenderer` reports that the template has fill-ins. This output refuses
+                        // delivery only while one of them has no submitted value.
+                        if expanded.needsFillIn,
+                           shiftedValues.count < probe.fillFields.count {
                             needsFillIn = true
                         }
                         if let failure = expanded.failure, firstFailure == nil {

@@ -524,7 +524,12 @@ final class ImagePasteBytesTests: XCTestCase {
         let holdLoop = try XCTUnwrap(brokerSource.range(of: "private func runImageHoldLoop("))
         let body = String(brokerSource[imagePaste.lowerBound..<holdLoop.lowerBound])
         XCTAssertTrue(body.contains("imagePath: String? = nil"))
-        XCTAssertTrue(body.contains("let prepared = expansionImageRepresentations(image: image, imagePath: imagePath)"))
+        // The call also names the owning library's images directory (mounted libraries), one
+        // argument per line.
+        XCTAssertNotNil(body.range(
+            of: #"let prepared = expansionImageRepresentations\(\s*image: image,\s*imagePath: imagePath,\s*imagesDirectory: imagesDirectory\s*\)"#,
+            options: .regularExpression
+        ))
         XCTAssertTrue(body.contains("let payloadBytes = prepared.payloadBytes"))
         XCTAssertTrue(body.contains("calculateImageRestoreDelay(payloadBytes: payloadBytes)"))
         let payload = try XCTUnwrap(body.range(of: "let payloadBytes = prepared.payloadBytes"))

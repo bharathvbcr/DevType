@@ -837,7 +837,7 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
         if let defaultPreviewEvaluator {
             return defaultPreviewEvaluator(raw)
         }
-        let clipboard = NSPasteboard.general.string(forType: .string) ?? ""
+        let clipboard = PasteboardBroker.shared.readUserClipboardString() ?? ""
         return MacroRenderer.evaluateDefaultValue(raw, clipboardText: clipboard)
     }
 

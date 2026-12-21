@@ -96,4 +96,34 @@ final class FillInSegmentRenderingTests: XCTestCase {
         XCTAssertEqual(unbalancedDoc.fields.map(\.id), [0, 1])
         XCTAssertEqual(unbalancedDoc.segments.count, 2)
     }
+
+    func testLinkedFieldsShareOneCanonicalIDAcrossCanvasSegments() {
+        let template = "%filltext:name=Client% and %filltext:name=Client% (%filltext:name=Role%)"
+        let doc = MacroRenderer.renderFillInDocument(content: template, clipboardText: "")
+        let segmentIDs = doc.segments.compactMap { segment -> Int? in
+            if case .field(let field) = segment { return field.id }
+            return nil
+        }
+        XCTAssertEqual(doc.fields.map(\.id), [0, 1])
+        XCTAssertEqual(segmentIDs, [0, 0, 1], "every segment must name a field the document declares")
+    }
+
+    func testRenderingTheCanvasNeverRunsAScript() {
+        var runs = 0
+        var environment = MacroEnvironment()
+        environment.scriptResolver = { _, _ in
+            runs += 1
+            return .success("RAN")
+        }
+        let doc = MacroRenderer.renderFillInDocument(
+            content: "{{shell:echo hi}} %shell:echo hi% %filltext:name=Client%",
+            environment: environment
+        )
+        XCTAssertEqual(runs, 0)
+        XCTAssertEqual(doc.fields.map(\.name), ["Client"])
+        XCTAssertFalse(doc.segments.contains { segment in
+            if case .text(let text) = segment { return text.contains("RAN") }
+            return false
+        })
+    }
 }

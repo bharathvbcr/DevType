@@ -481,6 +481,18 @@ public enum MacroParser {
         sectionMarkersAfterBody.contains { text.hasPrefix($0) }
     }
 
+    /// Bare value macros that may be written, `%%`-escaped, as a field's dynamic default.
+    private static let escapedDefaultMacros = [
+        "selection%", "clipboard%", "url%", "url:host%", "url:path%",
+        "app%", "app_id%", "window%", "user%", "username%"
+    ]
+
+    /// `…default=%%selection%` writes the bare macro as the field's dynamic default. The closing
+    /// `%` is what tells this apart from an empty default that is simply followed by the token.
+    private static func escapedMacroOpensDefault(body: String, following: Substring) -> Bool {
+        body.hasSuffix(":default=") && escapedDefaultMacros.contains { following.hasPrefix($0) }
+    }
+
     private static func scanBody(
         _ rest: Substring,
         from bodyStart: Substring.Index,
@@ -496,7 +508,8 @@ public enum MacroParser {
             if character == "%" {
                 let next = rest.index(after: index)
                 if honorsEscapes, next < rest.endIndex, rest[next] == "%",
-                   !sectionMarkerFollows(rest[rest.index(after: next)...]) {
+                   !sectionMarkerFollows(rest[rest.index(after: next)...])
+                   || escapedMacroOpensDefault(body: body, following: rest[rest.index(after: next)...]) {
                     body.append("%")
                     index = rest.index(after: next)
                     continue
@@ -673,7 +686,7 @@ public enum MacroParser {
         var seenOptions: Set<String> = []
         var listsExplicitOptions = false
 
-        for part in body.components(separatedBy: ":") {
+        for part in popupBodyParts(body) {
             if part.hasPrefix("name=") {
                 name = String(part.dropFirst("name=".count))
             } else if part.hasPrefix("remember=") {
@@ -703,6 +716,22 @@ public enum MacroParser {
             options = []
         }
         return (name, options, defaultValue, rememberLastValue)
+    }
+
+    /// Splits a popup body on `:`, except inside a `{{…}}` tag (`{{date:iso}}` is one value).
+    /// Unbalanced braces are ordinary text, so such a body splits on every `:` as before.
+    private static func popupBodyParts(_ body: String) -> [String] {
+        var parts: [String] = []
+        var open = 0
+        for piece in body.components(separatedBy: ":") {
+            if open > 0 {
+                parts[parts.count - 1] += ":" + piece
+            } else {
+                parts.append(piece)
+            }
+            open = max(0, open + piece.components(separatedBy: "{{").count - piece.components(separatedBy: "}}").count)
+        }
+        return open > 0 ? body.components(separatedBy: ":") : parts
     }
 
     private static func rangeOfDefaultClause(in body: String) -> Range<String.Index>? {
@@ -1653,7 +1682,7 @@ public enum MacroParser {
         var rootSegments: [FillInSegment] = []
         var sectionStack: [(field: FillField, segments: [FillInSegment])] = []
         var caseStack: [[TextCaseTransform]] = []
-        var fieldID = 0
+        let fieldPlan = fillFieldPlan(in: tokens)
         var volatileOccurrence = 0
 
         func appendSegment(_ segment: FillInSegment) {
@@ -1691,22 +1720,20 @@ public enum MacroParser {
             }
         }
 
-        for token in tokens {
+        for (tokenIndex, token) in tokens.enumerated() {
+            // Only fill-in openers are in the plan; every other token ignores this.
+            let fieldID = fieldPlan.tokenFieldIDs[tokenIndex] ?? 0
             switch token {
             case .text(let s):
                 appendText(s)
             case .fillText(let name, let def, let remember):
                 appendSegment(.field(FillField(id: fieldID, name: name, kind: .text, defaultValue: def, rememberLastValue: remember)))
-                fieldID += 1
             case .fillArea(let name, let def, let remember):
                 appendSegment(.field(FillField(id: fieldID, name: name, kind: .area, defaultValue: def, rememberLastValue: remember)))
-                fieldID += 1
             case .fillPopup(let name, let options, let def, let remember):
                 appendSegment(.field(FillField(id: fieldID, name: name, kind: .popup(options: options), defaultValue: def, rememberLastValue: remember)))
-                fieldID += 1
             case .fillPartStart(let name, let defaultOn, let remember):
                 let field = FillField(id: fieldID, name: name, kind: .part, defaultValue: defaultOn ? "yes" : "no", rememberLastValue: remember)
-                fieldID += 1
                 sectionStack.append((field: field, segments: []))
             case .fillPartEnd:
                 if let closed = sectionStack.popLast() {
@@ -1714,7 +1741,6 @@ public enum MacroParser {
                 }
             case .fillCondStart(let name, let options, let def, let remember):
                 let field = FillField(id: fieldID, name: name, kind: .popup(options: options), defaultValue: def, rememberLastValue: remember)
-                fieldID += 1
                 appendSegment(.field(field))
             case .fillBranch, .fillCondEnd:
                 break

@@ -541,6 +541,17 @@ final class RTFDRichTextTests: XCTestCase {
         XCTAssertEqual(blankCompiled.plainText, "Dear , welcome ! Ref: ")
     }
 
+    func testCompilerRefusesUntilEveryFieldHasASubmittedValue() {
+        let doc = NSAttributedString(
+            string: "Dear %filltext:name=Client% (%filltext:name=Role:default=Owner%)"
+        )
+        XCTAssertTrue(RTFDRichTextCompiler.compile(attributedString: doc).needsFillIn)
+        XCTAssertTrue(RTFDRichTextCompiler.compile(attributedString: doc, fillValues: [0: "Ada"]).needsFillIn)
+        let complete = RTFDRichTextCompiler.compile(attributedString: doc, fillValues: [0: "Ada", 1: "Lead"])
+        XCTAssertFalse(complete.needsFillIn)
+        XCTAssertEqual(complete.plainText, "Dear Ada (Lead)")
+    }
+
     func testCompilerDeduplicatesLinkedFieldsAcrossAttachment() throws {
         let png = try makePNGData(width: 10, height: 10, color: .systemBlue)
         let doc = makeStyledDocumentWithAttachment(

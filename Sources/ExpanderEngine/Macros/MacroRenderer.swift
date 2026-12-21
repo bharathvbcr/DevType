@@ -204,7 +204,7 @@ public enum MacroRenderer {
         inResolvedContent resolved: String,
         captures: [String: String] = [:]
     ) -> Bool {
-        if MacroParser.parse(resolved).contains(.selection) {
+        if containsToken(.selection, in: resolved) {
             return true
         }
         guard resolved.contains("{{") else { return false }
@@ -224,6 +224,19 @@ public enum MacroRenderer {
         return false
     }
 
+    /// `token` in the template itself or in a `%filltext:` / `%fillarea:` default
+    /// (`default=%%selection%`), which is evaluated before the panel opens.
+    private static func containsToken(_ token: MacroToken, in text: String) -> Bool {
+        MacroParser.parse(text).contains { candidate in
+            switch candidate {
+            case .fillText(_, let defaultValue, _), .fillArea(_, let defaultValue, _):
+                return MacroParser.parse(defaultValue).contains(token)
+            default:
+                return candidate == token
+            }
+        }
+    }
+
     /// Returns `true` when `content` (after resolving nested snippets) contains a `%clipboard`
     /// TextExpander token or a `{{clipboard}}` Mustache tag.
     public static func referencesClipboard(
@@ -240,7 +253,7 @@ public enum MacroRenderer {
         inResolvedContent resolved: String,
         captures: [String: String] = [:]
     ) -> Bool {
-        if MacroParser.parse(resolved).contains(.clipboard) {
+        if containsToken(.clipboard, in: resolved) {
             return true
         }
         guard resolved.contains("{{") else { return false }
@@ -402,22 +415,34 @@ public enum MacroRenderer {
         case .failure(let reason):
             return MacroExpansionResult(text: "", cursorOffset: nil, trailingKeys: [], fillFields: [], needsFillIn: false, failure: reason)
         }
-        let fields = MacroParser.fillFields(in: tokens)
+        let fields = evaluateFillFields(
+            MacroParser.fillFields(in: tokens),
+            context: context,
+            templateEngine: templateEngine
+        )
         let needsFillIn = MacroParser.hasFillIns(tokens)
 
         if needsFillIn && fillValues.isEmpty {
+            let document = renderFillInDocument(
+                content: content,
+                lookup: lookup,
+                templateEngine: templateEngine,
+                context: context
+            )
             return MacroExpansionResult(
                 text: "",
                 cursorOffset: nil,
                 trailingKeys: [],
                 fillFields: fields,
-                needsFillIn: true
+                needsFillIn: true,
+                fillInDocument: FillInDocument(segments: document.segments, fields: fields)
             )
         }
 
         let teResult = MacroParser.renderDocument(
             tokens: tokens,
             fillValues: fillValues,
+            evaluatedDefaults: evaluatedDefaultValues(fields),
             clipboard: clipboardSnapshot,
             selectedText: selectionSnapshot,
             now: now,
@@ -489,6 +514,10 @@ public enum MacroRenderer {
         templateEngine: DynamicTemplateEngine,
         environment: MacroEnvironment
     ) -> [FillInSegment] {
+        var environment = environment
+        environment.peekCounters = true
+        environment.scriptResolver = nil
+        environment.rendersScriptPlaceholders = true
         let rawSegments = MacroParser.renderFillInSegments(
             tokens: tokens,
             clipboard: clipboard,
@@ -745,6 +774,14 @@ public enum MacroRenderer {
         }
     }
 
+    private static func evaluatedDefaultValues(_ fields: [FillField]) -> [Int: String] {
+        var values: [Int: String] = [:]
+        for field in fields where field.kind == .text || field.kind == .area {
+            values[field.id] = field.defaultValue
+        }
+        return values
+    }
+
     public static func preview(
         content: String,
         fillValues: [Int: String] = [:],
@@ -807,9 +844,15 @@ public enum MacroRenderer {
         previewEnvironment.scriptResolver = nil
         previewEnvironment.rendersScriptPlaceholders = true
 
+        let fields = evaluateFillFields(
+            MacroParser.fillFields(in: tokens),
+            context: context,
+            templateEngine: templateEngine
+        )
         let teResult = MacroParser.renderDocument(
             tokens: tokens,
             fillValues: fillValues,
+            evaluatedDefaults: evaluatedDefaultValues(fields),
             clipboard: context.clipboardText,
             selectedText: context.selectedText,
             now: context.now,

@@ -1006,7 +1006,8 @@ public enum TypinatorImporter {
                 }
             }
 
-            if requireWordBoundary {
+            // A search-only snippet has no typed trigger, so there is no word boundary to report.
+            if requireWordBoundary, !effectiveTrigger.isEmpty {
                 accumulator.wordBoundaryCount += 1
             }
 

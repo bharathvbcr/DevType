@@ -26,36 +26,36 @@ final class AbbreviationMatcherLengthIndexTests: XCTestCase {
         )
     }
 
-    /// The pre-index loop, verbatim in shape: every length, longest first, both rules.
+    /// The pre-index loop, verbatim in shape: every length, longest first, both rules. Among
+    /// snippets sharing a trigger, the first in library order whose firing rule applies at this
+    /// keystroke wins (PR #533), so a boundary-bound duplicate does not mask an immediate one.
     private func referenceMatch(
         _ matcher: AbbreviationMatcher,
+        _ snippets: [SnippetModel],
         _ chars: [Character]
     ) -> AbbreviationMatch? {
         guard matcher.maxLength > 0, !chars.isEmpty else { return nil }
         let n = chars.count
         let upper = min(matcher.maxLength, n)
 
-        func lookup(_ key: String) -> SnippetModel? {
-            if let hit = matcher.exact[key] { return hit }
-            return matcher.insensitive[key.lowercased()]
+        func lookup(_ key: String, _ applies: (SnippetModel) -> Bool) -> SnippetModel? {
+            snippets.first { snippet in
+                let sameTrigger = snippet.isCaseSensitive
+                    ? snippet.triggerKeyword == key
+                    : snippet.triggerKeyword.lowercased() == key.lowercased()
+                return sameTrigger && applies(snippet)
+            }
         }
 
         for len in stride(from: upper, through: 1, by: -1) {
             let start = n - len
             let suffixKey = String(chars[start..<n])
-            if let hit = lookup(suffixKey) {
-                if !AbbreviationMatcher.isWordCharacter(chars[start]) {
-                    return AbbreviationMatch(
-                        snippet: hit, backspaces: len, terminator: "",
-                        triggerLength: len, matchedText: suffixKey
-                    )
-                }
-                if !hit.requireWordBoundary {
-                    return AbbreviationMatch(
-                        snippet: hit, backspaces: len, terminator: "",
-                        triggerLength: len, matchedText: suffixKey
-                    )
-                }
+            let punctuationStarted = !AbbreviationMatcher.isWordCharacter(chars[start])
+            if let hit = lookup(suffixKey, { punctuationStarted || !$0.requireWordBoundary }) {
+                return AbbreviationMatch(
+                    snippet: hit, backspaces: len, terminator: "",
+                    triggerLength: len, matchedText: suffixKey
+                )
             }
             let abbrevEnd = n - 1
             let abbrevStart = abbrevEnd - len
@@ -64,7 +64,7 @@ final class AbbreviationMatcherLengthIndexTests: XCTestCase {
                AbbreviationMatcher.isWordCharacter(chars[abbrevStart]),
                abbrevStart == 0 || !AbbreviationMatcher.isWordCharacter(chars[abbrevStart - 1]) {
                 let innerKey = String(chars[abbrevStart..<abbrevEnd])
-                if let hit = lookup(innerKey), hit.requireWordBoundary {
+                if let hit = lookup(innerKey, \.requireWordBoundary) {
                     let terminator = String(chars[abbrevEnd])
                     return AbbreviationMatch(
                         snippet: hit, backspaces: len + terminator.count, terminator: terminator,
@@ -85,7 +85,7 @@ final class AbbreviationMatcherLengthIndexTests: XCTestCase {
         let matcher = AbbreviationMatcher(snippets: snippets)
         for buffer in buffers {
             let chars = Array(buffer)
-            let expected = referenceMatch(matcher, chars)
+            let expected = referenceMatch(matcher, snippets, chars)
             let actual = matcher.match(characters: chars)
             XCTAssertEqual(
                 actual?.snippet.triggerKeyword, expected?.snippet.triggerKeyword,

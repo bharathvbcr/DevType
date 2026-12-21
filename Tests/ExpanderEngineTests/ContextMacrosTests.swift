@@ -363,10 +363,15 @@ final class ContextMacrosTests: XCTestCase {
 
     func testEventTapEngineResolvesBrowserURLLazilyOnlyWhenReferencedAndUncached() throws {
         var bridgeQueryCount = 0
+        // PR #520 resolves every browser over Accessibility; Apple Events must stay unused.
         let bridge = BrowserURLBridge(
-            queryExecutor: { browser in
+            queryExecutor: { _ in
+                XCTFail("Snippet-scoped URL lookup must not send Apple Events")
+                return .noActiveTab
+            },
+            axURLResolver: { processID, _ in
                 bridgeQueryCount += 1
-                XCTAssertEqual(browser, .safari)
+                XCTAssertGreaterThan(processID, 0)
                 return .url("https://bugs.example.com/issues/77")
             }
         )
@@ -425,6 +430,10 @@ final class ContextMacrosTests: XCTestCase {
         var bridgeQueryCount = 0
         let bridge = BrowserURLBridge(
             queryExecutor: { _ in
+                XCTFail("Snippet-scoped URL lookup must not send Apple Events")
+                return .noActiveTab
+            },
+            axURLResolver: { _, _ in
                 bridgeQueryCount += 1
                 return .url("https://tracker.example.com/tickets/99")
             }

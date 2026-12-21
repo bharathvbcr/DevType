@@ -376,13 +376,21 @@ final class ATextImporterTests: XCTestCase {
         XCTAssertEqual(group.includeApps, ["com.tinyspeck.slackmacgap"])
         XCTAssertEqual(group.excludeApps, ["com.apple.Terminal"])
 
-        XCTAssertEqual(plan.appRuleProposals.count, 2)
-        let includeProposal = try XCTUnwrap(plan.appRuleProposals.first { !$0.disablesExpansion })
+        // Resolved scopes are proposals too, as in the Espanso importer: the preview lists them
+        // so the user can rebind or skip them.
+        XCTAssertEqual(plan.appRuleProposals.count, 4)
+        let resolved = plan.appRuleProposals.filter { $0.status == .resolved }
+        XCTAssertEqual(resolved.map(\.disablesExpansion), [false, true])
+        XCTAssertEqual(resolved.map(\.resolvedBundleIDs), [["com.tinyspeck.slackmacgap"], ["com.apple.Terminal"]])
+        XCTAssertEqual(resolved.map(\.applyGlobalMute), [false, false])
+        let unresolved = plan.appRuleProposals.filter { $0.status != .resolved }
+        XCTAssertEqual(unresolved.count, 2)
+        let includeProposal = try XCTUnwrap(unresolved.first { !$0.disablesExpansion })
         XCTAssertEqual(includeProposal.filterExec, "CustomChatApp")
         XCTAssertEqual(includeProposal.status, .unresolved)
         XCTAssertEqual(includeProposal.affectedGroupNames, ["Chat"])
 
-        let excludeProposal = try XCTUnwrap(plan.appRuleProposals.first { $0.disablesExpansion })
+        let excludeProposal = try XCTUnwrap(unresolved.first { $0.disablesExpansion })
         XCTAssertEqual(excludeProposal.filterExec, "InternalSecretTool")
         XCTAssertEqual(excludeProposal.status, .unresolved)
         XCTAssertEqual(excludeProposal.affectedGroupNames, ["Chat"])
