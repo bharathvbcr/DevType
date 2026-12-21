@@ -414,7 +414,8 @@ fi
 XPC_WORKER_UNCHANGED=0
 if [[ -n "${OLD_XPC_WORKER_HASH}" \
    && "${NEW_XPC_WORKER_HASH}" == "${OLD_XPC_WORKER_HASH}" \
-   && -d "${XPC_SERVICE_DST}" ]]; then
+   && -d "${XPC_SERVICE_DST}" ]] \
+   && devtype_xpc_worker_resolves_frameworks "${XPC_SERVICE_DST}/Contents/MacOS/DevTypeLLMWorker"; then
   XPC_WORKER_UNCHANGED=1
 fi
 

@@ -79,41 +79,11 @@ fi
 
 # 5. Cask parity verification via Scripts/verify-release-docs.sh
 PARITY_REPO="${TMP}/parity-repo"
-mkdir -p "${PARITY_REPO}/Casks" \
-         "${PARITY_REPO}/Sources/DevTypeAppCore" \
-         "${PARITY_REPO}/Sources/ExpanderEngine/Sync" \
-         "${PARITY_REPO}/Sources/ExpanderEngine/Matching" \
-         "${PARITY_REPO}/Sources/ExpanderEngine/Updates" \
-         "${PARITY_REPO}/.github/workflows" \
-         "${PARITY_REPO}/docs"
+# shellcheck source=Scripts/lib-release-docs-fixture.sh
+source "${ROOT}/Scripts/lib-release-docs-fixture.sh"
+seed_release_docs_fixture "${ROOT}" "${PARITY_REPO}"
+mkdir -p "${PARITY_REPO}/Casks"
 cp "${ROOT}/Casks/devtype.rb" "${PARITY_REPO}/Casks/devtype.rb"
-cp "${ROOT}/docs/capabilities.json" "${PARITY_REPO}/docs/capabilities.json"
-cp "${ROOT}/Sources/DevTypeAppCore/PreferencesWindowController.swift" \
-   "${PARITY_REPO}/Sources/DevTypeAppCore/PreferencesWindowController.swift"
-cp "${ROOT}/Sources/DevTypeAppCore/ShortcutReferenceWindowController.swift" \
-   "${PARITY_REPO}/Sources/DevTypeAppCore/ShortcutReferenceWindowController.swift"
-cp "${ROOT}/Sources/DevTypeAppCore/ShortcutRecorder.swift" \
-   "${PARITY_REPO}/Sources/DevTypeAppCore/ShortcutRecorder.swift"
-cp "${ROOT}/Sources/DevTypeAppCore/PermissionOnboardingController.swift" \
-   "${PARITY_REPO}/Sources/DevTypeAppCore/PermissionOnboardingController.swift"
-cp "${ROOT}/Sources/DevTypeAppCore/LibraryExporter.swift" \
-   "${PARITY_REPO}/Sources/DevTypeAppCore/LibraryExporter.swift"
-cp "${ROOT}/Sources/ExpanderEngine/Sync/SnippetImporter.swift" \
-   "${PARITY_REPO}/Sources/ExpanderEngine/Sync/SnippetImporter.swift"
-cp "${ROOT}/Sources/ExpanderEngine/Matching/ParameterizedTrigger.swift" \
-   "${PARITY_REPO}/Sources/ExpanderEngine/Matching/ParameterizedTrigger.swift"
-cp "${ROOT}/Sources/ExpanderEngine/Updates/UpdatePreferences.swift" \
-   "${PARITY_REPO}/Sources/ExpanderEngine/Updates/UpdatePreferences.swift"
-cp "${ROOT}/.github/workflows/release.yml" "${PARITY_REPO}/.github/workflows/release.yml"
-cp "${ROOT}/README.md" "${PARITY_REPO}/README.md"
-cp "${ROOT}/SECURITY.md" "${PARITY_REPO}/SECURITY.md"
-cp "${ROOT}/SUPPORT.md" "${PARITY_REPO}/SUPPORT.md"
-cp "${ROOT}/CHANGELOG.md" "${PARITY_REPO}/CHANGELOG.md"
-cp "${ROOT}/docs/README.md" "${PARITY_REPO}/docs/README.md"
-cp "${ROOT}/docs/USER_GUIDE.md" "${PARITY_REPO}/docs/USER_GUIDE.md"
-cp "${ROOT}/docs/PERMISSIONS_GUIDE.md" "${PARITY_REPO}/docs/PERMISSIONS_GUIDE.md"
-cp "${ROOT}/docs/MACRO_REFERENCE.md" "${PARITY_REPO}/docs/MACRO_REFERENCE.md"
-cp "${ROOT}/docs/index.html" "${PARITY_REPO}/docs/index.html"
 
 PUBLISHED_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["publishedVersion"])' "${PARITY_REPO}/docs/capabilities.json")"
 NEXT_VERSION="$(python3 -c 'import json, sys; v = json.load(open(sys.argv[1], encoding="utf-8")).get("nextVersion"); print(v or "")' "${PARITY_REPO}/docs/capabilities.json")"

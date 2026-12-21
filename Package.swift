@@ -122,9 +122,16 @@ let package = Package(
         ),
         // Standalone macOS XPC service executable bundled under
         // DevType.app/Contents/XPCServices/com.devtype.llm-worker.xpc.
+        // The worker is its own process, so it needs its own route to the app's
+        // Contents/Frameworks (llama.framework): four levels up from
+        // Contents/XPCServices/<service>.xpc/Contents/MacOS. Set at link time because the
+        // linked binary has no room for install_name_tool to add it.
         .executableTarget(
             name: "DevTypeLLMWorker",
-            dependencies: ["LocalLLMWorkerXPC"]
+            dependencies: ["LocalLLMWorkerXPC"],
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../../../../Frameworks"])
+            ]
         ),
 
         // Note: The pinned `llama` xcframework binaryTarget is declared in
@@ -333,13 +340,15 @@ let package = Package(
         ),
         // Test support, not product code: the headless injection harness (fake AX tree, real
         // PasteboardBroker / HIDKeyPoster / EraseExecutor / TextInjectionPipeline wiring) shared by
-        // `ExpanderEngineTests` and the release-clean `DevTypeBenchmarkTests`. It relies on no
-        // `#if DEBUG` hook, so it builds under `DEVTYPE_BENCH_ONLY=1` without `-DDEBUG`; consumers
-        // `@testable import` it (the benchmark build passes `-enable-testing`).
+        // `ExpanderEngineTests` and the release-clean `DevTypeBenchmarkTests`; consumers
+        // `@testable import` it. `swift build` compiles every non-test target, and a release build
+        // has no testability to import ExpanderEngine with, so the sources compile only in debug or
+        // under `DEVTYPE_BENCH_ONLY=1` (which builds with `-enable-testing` and without `-DDEBUG`).
         .target(
             name: "InjectionTestSupport",
             dependencies: ["ExpanderEngine"],
-            path: "Tests/InjectionTestSupport"
+            path: "Tests/InjectionTestSupport",
+            swiftSettings: benchmarkOnly ? [.define("DEVTYPE_BENCH_ONLY")] : []
         ),
         // Test support, not product code: keeps every window a test creates transparent at the
         // WindowServer so a test run never shows windows over the person's work. ObjC because it

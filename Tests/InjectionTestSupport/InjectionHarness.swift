@@ -1,3 +1,5 @@
+// Empty in a plain release build; see the InjectionTestSupport target in Package.swift.
+#if DEBUG || DEVTYPE_BENCH_ONLY
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
@@ -855,3 +857,4 @@ final class InjectionHarness {
         return outcome
     }
 }
+#endif
