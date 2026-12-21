@@ -672,6 +672,7 @@
 "prefs.general.appRules.customDelimiters" = "사용자 지정 구분자 문자";
 "prefs.general.appRules.customDelimiters.placeholder" = "예: .,:;";
 "prefs.general.appRules.error.emptyCustomDelimiters" = "사용자 지정 구분자 문자를 하나 이상 입력하세요.";
+"prefs.general.appRules.error.existingRuleLoaded" = "%@에는 이미 규칙이 있습니다. 저장된 설정을 불러왔으니 수정한 후 다시 저장하세요.";
 "prefs.general.appRules.saveRule" = "규칙 저장";
 "prefs.general.appRules.announced.saved" = "%@의 규칙을 저장했습니다.";
 "prefs.general.appRules.announced.removed" = "%@의 규칙을 제거했습니다.";

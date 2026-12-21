@@ -112,6 +112,96 @@ final class AppRulesPreferencesTests: XCTestCase {
         XCTAssertEqual(ruleStore.injectionPolicy(for: "com.example.paceonly")?.backspaceDelayMs, 6)
     }
 
+    /// Typing the bundle ID of an app that already has a rule, without selecting its row, must not
+    /// replace that rule with the form's defaults.
+    func testSavingATypedBundleIDThatHasARuleLoadsItInsteadOfOverwritingIt() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(
+            fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName),
+            selfBundleIdentifierProvider: { "com.devtype.DevType" }
+        )
+        let blocked = AppRule(enabled: false, aiEgressPolicy: .blockAI)
+        let localOnly = AppRule(aiEgressPolicy: .localOnly)
+        ruleStore.setRule(blocked, for: "com.example.Blocked")
+        ruleStore.setRule(localOnly, for: "com.example.local")
+        let timingStore = InjectTimingStore()
+        timingStore.setPostPasteSettleProfile(0.2, forBundleID: "com.example.Blocked")
+        var announced: [String] = []
+        let editor = AppRulesEditorView(
+            ruleStore: ruleStore,
+            timingStore: timingStore,
+            excludedSelfBundleID: { "com.devtype.DevType" },
+            announcement: { announced.append($0) },
+            feedbackSound: {}
+        )
+
+        editor.bundleIDField.stringValue = "COM.EXAMPLE.BLOCKED"
+        editor.saveRuleTapped()
+
+        XCTAssertEqual(ruleStore.rule(for: "com.example.blocked"), blocked)
+        XCTAssertEqual(timingStore.persistedPostPasteSettleProfile(forBundleID: "com.example.Blocked"), 0.2)
+        XCTAssertNotNil(editor.validationFeedback)
+        XCTAssertEqual(announced.last, editor.validationFeedback)
+        XCTAssertEqual(editor.bundleIDField.stringValue, "com.example.Blocked")
+        XCTAssertEqual(editor.appStatusPopup.selectedItem?.representedObject as? Bool, false)
+        XCTAssertEqual(
+            editor.appAIEgressPolicyPopup.selectedItem?.representedObject as? String,
+            AIEgressPolicy.blockAI.rawValue
+        )
+        XCTAssertEqual(editor.appSettleDelayField.stringValue, "200")
+        XCTAssertEqual(editor.rulesTableView.selectedRow, 0, "Remove must act on the rule the form shows")
+
+        // The loaded rule is now being edited, so the next save applies.
+        editor.appForcePlainTextPopup.selectItem(at: 2)
+        editor.saveRuleTapped()
+        XCTAssertNil(editor.validationFeedback)
+        let saved = try XCTUnwrap(ruleStore.rule(for: "com.example.blocked"))
+        XCTAssertEqual(saved.injectionPolicy?.forcePlainText, true)
+        XCTAssertFalse(saved.enabled)
+        XCTAssertEqual(saved.aiEgressPolicy, .blockAI)
+
+        // A form filled from one row must not be saved over a different app's rule.
+        editor.rulesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        editor.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification))
+        editor.bundleIDField.stringValue = "com.example.LOCAL"
+        editor.saveRuleTapped()
+        XCTAssertEqual(ruleStore.rule(for: "com.example.local"), localOnly)
+        XCTAssertNotNil(editor.validationFeedback)
+        XCTAssertEqual(editor.rulesTableView.selectedRow, 1)
+    }
+
+    func testPickingAnAppThatHasARuleShowsTheStoredRule() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(
+            fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName),
+            selfBundleIdentifierProvider: { "com.devtype.DevType" }
+        )
+        ruleStore.setRule(AppRule(enabled: false, aiEgressPolicy: .blockAI), for: "com.example.Blocked")
+        let editor = AppRulesEditorView(
+            ruleStore: ruleStore,
+            timingStore: InjectTimingStore(),
+            excludedSelfBundleID: { "com.devtype.DevType" },
+            announcement: { _ in },
+            feedbackSound: {}
+        )
+
+        editor.fillBundleID("com.example.blocked")
+
+        XCTAssertEqual(editor.bundleIDField.stringValue, "com.example.Blocked")
+        XCTAssertEqual(editor.appStatusPopup.selectedItem?.representedObject as? Bool, false)
+        XCTAssertEqual(
+            editor.appAIEgressPolicyPopup.selectedItem?.representedObject as? String,
+            AIEgressPolicy.blockAI.rawValue
+        )
+        XCTAssertEqual(editor.rulesTableView.selectedRow, 0)
+    }
+
     func testFilterModeSwitchingAndUnifiedPerAppRuleCRUD() throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()

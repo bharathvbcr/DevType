@@ -144,7 +144,12 @@ final class DeliveryRulesPreferencesTests: XCTestCase {
             accuracy: 1e-9
         )
 
+        // Retyping an app that has a rule first shows the stored rule and saves nothing.
         editor.bundleIDField.stringValue = "com.microsoft.VSCode"
+        editor.saveRuleTapped()
+        XCTAssertNotNil(editor.validationFeedback)
+        XCTAssertEqual(editor.appSettleDelayField.stringValue, "30")
+        XCTAssertEqual(store.policy(for: "com.microsoft.VSCode")?.postPasteActions, .cursorAndTrailingKeys)
         editor.appSettleDelayField.stringValue = "900"
         editor.saveRuleTapped()
         XCTAssertEqual(
@@ -215,7 +220,12 @@ final class DeliveryRulesPreferencesTests: XCTestCase {
         XCTAssertFalse(store.resolvedPolicy(for: "com.apple.Terminal").forcePlainText)
 
         // Updating the rule back to Use Default (index 0) restores nil inheritance.
+        // Retyping an app that has a rule first shows the stored rule and saves nothing.
         editor.bundleIDField.stringValue = "com.apple.Terminal"
+        editor.saveRuleTapped()
+        XCTAssertNotNil(editor.validationFeedback)
+        XCTAssertEqual(editor.appForcePlainTextPopup.selectedItem?.representedObject as? Bool, false)
+        XCTAssertEqual(store.policy(for: "com.apple.Terminal")?.forcePlainText, false)
         editor.appForcePlainTextPopup.selectItem(at: 0) // nil
         editor.saveRuleTapped()
         XCTAssertNil(store.policy(for: "com.apple.Terminal")?.forcePlainText)

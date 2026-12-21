@@ -76,6 +76,17 @@ final class RTFDRichTextTests: XCTestCase {
         return count
     }
 
+    func testHTMLConvertsImagesWebHostsCannotShow() throws {
+        let png = try makePNGData()
+        let tiff = try XCTUnwrap(NSBitmapImageRep(data: png)?.representation(using: .tiff, properties: [:]))
+        let doc = NSAttributedString(attachment: makeImageAttachment(pngData: tiff, filename: "scan.tiff"))
+
+        let html = String(decoding: RTFDRichTextCompiler.compile(attributedString: doc).html, as: UTF8.self)
+
+        XCTAssertTrue(html.contains("data:image/png;base64,"), html)
+        XCTAssertFalse(html.contains("data:image/tiff"), html)
+    }
+
     // MARK: - SnippetModel Codable & Backward Compatibility
 
     func testSnippetModelRTFDCodableRoundTripAndLegacyDecode() throws {

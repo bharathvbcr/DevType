@@ -2,6 +2,19 @@ import AppKit
 import Darwin
 import Foundation
 
+/// An attachment whose display image does not replace the file it came from.
+///
+/// Assigning `image` to a plain `NSTextAttachment` swaps its file wrapper for a re-encoded
+/// "Attachment.png", which loses the user's bytes, file type and animation frames.
+final class SourcePreservingTextAttachment: NSTextAttachment {
+    private var displayImage: NSImage?
+
+    override var image: NSImage? {
+        get { displayImage }
+        set { displayImage = newValue }
+    }
+}
+
 /// Persistent storage for managed `.rtfd` rich-text snippet packages.
 ///
 /// Each rich-text snippet persists its styled text (`TXT.rtf`) and inline image
@@ -605,8 +618,7 @@ public final class RichTextDocumentStore {
     public static func prepareDocument(
         from attributedString: NSAttributedString
     ) throws -> PreparedDocument {
-        // Assigning `NSTextAttachment.image` renames the wrapper to "Attachment.png", and the alt
-        // text manifest is keyed by filename, so give every attachment its own name first.
+        // The alt text manifest is keyed by filename, so give every attachment its own name first.
         let attributedString = Self.withUniqueAttachmentNames(attributedString)
         let fullRange = NSRange(location: 0, length: attributedString.length)
         let wrapper: FileWrapper
@@ -1054,13 +1066,25 @@ public final class RichTextDocumentStore {
                   !customAlt.isEmpty else {
                 return
             }
-            if attachment.image == nil, let imageData = attachment.fileWrapper?.regularFileContents {
-                attachment.image = NSImage(data: imageData)
-            }
-            attachment.image?.accessibilityDescription = customAlt
+            let displayed = Self.attachmentWithDisplayImage(attachment)
+            displayed.image?.accessibilityDescription = customAlt
+            mutable.addAttribute(.attachment, value: displayed, range: range)
             mutable.addAttribute(.toolTip, value: customAlt, range: range)
         }
         return mutable
+    }
+
+    /// `attachment` with a readable `image`, keeping its file wrapper untouched.
+    public static func attachmentWithDisplayImage(_ attachment: NSTextAttachment) -> NSTextAttachment {
+        guard attachment.image == nil,
+              let wrapper = attachment.fileWrapper,
+              let data = wrapper.regularFileContents else {
+            return attachment
+        }
+        let preserving = SourcePreservingTextAttachment(fileWrapper: wrapper)
+        preserving.bounds = attachment.bounds
+        preserving.image = NSImage(data: data)
+        return preserving
     }
 
     // MARK: - Deletion & Orphan Collection

@@ -1809,6 +1809,54 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertEqual(inspector.bodyTextView.string, "User Unsaved Rich Edit")
     }
 
+    func testInspectorRTFDImageFileDropKeepsTheFileBytes() throws {
+        let rtfdStore = try makeRichTextStore()
+        let rtfdPath = try rtfdStore.save(
+            attributedString: NSAttributedString(
+                string: "Body",
+                attributes: [.font: NSFont.systemFont(ofSize: 13)]
+            )
+        )
+        let snippet = makeRTFDSnippet(rtfdPath: rtfdPath, replacement: "Body")
+        let group = SnippetGroup(name: "General", snippets: [snippet])
+
+        let inspector = SnippetInspectorPaneController(loc: .shared)
+        inspector.richTextStore = rtfdStore
+        inspector.groupsProvider = { [group] }
+        _ = inspector.view
+        inspector.display(
+            .single(
+                SnippetInspectorPaneController.Context(
+                    snippet: snippet,
+                    groupName: group.name,
+                    groupID: group.id
+                )
+            )
+        )
+
+        let bitmap = try XCTUnwrap(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            )
+        )
+        let jpeg = try XCTUnwrap(bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.5]))
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-inspector-drop-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("drop.jpg")
+        try jpeg.write(to: file)
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.writeObjects([file as NSURL])
+        XCTAssertTrue(inspector.handleRichTextPaste(from: pasteboard, at: NSRange(location: 0, length: 0)))
+
+        let savedPath = try rtfdStore.save(attributedString: inspector.bodyTextView.attributedString())
+        XCTAssertEqual(try rtfdStore.exportEntries(forRTFDPath: savedPath)["drop.jpg"], jpeg)
+    }
+
     func testInspectorRTFDPasteRejectsInvalidAttachmentPayload() throws {
         let rtfdStore = try makeRichTextStore()
         let rtfdPath = try rtfdStore.save(
