@@ -227,6 +227,31 @@ public enum DynamicPlaceholderAdapter {
         return Result(originalText: input, text: output, dialect: dialect, nodes: nodes)
     }
 
+    /// Translates competitor placeholders inside an `NSAttributedString` in place while
+    /// preserving text attributes, styles, and embedded `NSTextAttachment` objects.
+    public static func adapt(
+        _ attributed: NSAttributedString,
+        dialect: PlaceholderDialect = .generic
+    ) -> (attributed: NSAttributedString, result: Result) {
+        let sourceText = attributed.string
+        let result = adapt(sourceText, dialect: dialect)
+        let editableNodes = result.nodes.filter { $0.replacement != $0.rawToken }
+        guard !editableNodes.isEmpty else {
+            return (attributed, result)
+        }
+
+        let mutable = NSMutableAttributedString(attributedString: attributed)
+        for node in editableNodes.reversed() {
+            let nsRange = node.span.nsRange
+            guard nsRange.location >= 0,
+                  nsRange.location + nsRange.length <= mutable.length else {
+                continue
+            }
+            mutable.replaceCharacters(in: nsRange, with: node.replacement)
+        }
+        return (mutable, result)
+    }
+
     /// Scans from the character immediately after `{` to the matching `}` on the same line,
     /// respecting quoted attribute values (`"..."` / `'...'`) with backslash escapes.
     /// When `allowNestedBraces` is true (used for Typinator `{?...}` fill-ins), balanced

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import ExpanderEngine
@@ -443,5 +444,57 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         let otherDialect = DynamicPlaceholderAdapter.adapt("Keep {^} and {?Name}", dialect: .alfred)
         XCTAssertEqual(otherDialect.text, "Keep {^} and {?Name}")
         XCTAssertTrue(otherDialect.nodes.isEmpty)
+    }
+
+    func testAttributedStringAdaptationPreservesStylesAndAttachments() throws {
+        let boldFont = NSFont.boldSystemFont(ofSize: 13)
+        let italicFont = NSFont.systemFont(ofSize: 13)
+        let source = NSMutableAttributedString(
+            string: "Hello {?Name=Alex} ",
+            attributes: [.font: boldFont, .foregroundColor: NSColor.systemRed]
+        )
+
+        let attachment = NSTextAttachment()
+        let wrapper = FileWrapper(regularFileWithContents: try TestPNG.makePNGData())
+        wrapper.preferredFilename = "icon.png"
+        attachment.fileWrapper = wrapper
+        source.append(NSAttributedString(attachment: attachment))
+
+        source.append(NSAttributedString(
+            string: " on {YYYY} from {clip} and {/CustomScript}",
+            attributes: [.font: italicFont, .foregroundColor: NSColor.systemBlue]
+        ))
+
+        let (adaptedAttributed, result) = DynamicPlaceholderAdapter.adapt(source, dialect: .typinator)
+        let expectedFillIn = FillInBuilder.fillText(name: "Name", defaultValue: "Alex")
+        XCTAssertTrue(adaptedAttributed.string.contains("Hello \(expectedFillIn) "))
+        XCTAssertTrue(adaptedAttributed.string.contains(" on {{date:year}} from {{clipboard}} and {/CustomScript}"))
+        XCTAssertTrue(result.hasTranslatedPlaceholders)
+        XCTAssertEqual(result.unsupportedNodes.map(\.rawToken), ["{/CustomScript}"])
+
+        // Leading run preserves bold font and red color.
+        let leadingColor = adaptedAttributed.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(leadingColor, NSColor.systemRed)
+        let leadingFont = adaptedAttributed.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertEqual(leadingFont, boldFont)
+
+        // Trailing run preserves blue color.
+        let trailingColor = adaptedAttributed.attribute(
+            .foregroundColor,
+            at: adaptedAttributed.length - 1,
+            effectiveRange: nil
+        ) as? NSColor
+        XCTAssertEqual(trailingColor, NSColor.systemBlue)
+
+        // Inline NSTextAttachment remains intact.
+        var attachmentCount = 0
+        adaptedAttributed.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: adaptedAttributed.length),
+            options: []
+        ) { value, _, _ in
+            if value is NSTextAttachment { attachmentCount += 1 }
+        }
+        XCTAssertEqual(attachmentCount, 1)
     }
 }
