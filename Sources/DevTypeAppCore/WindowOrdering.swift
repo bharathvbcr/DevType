@@ -25,43 +25,12 @@ enum WindowOrdering {
         )
     }
 
-    /// Returns `true` when an interactive floating panel should be ordered front and made key
-    /// without calling `NSApp.activate(ignoringOtherApps:)` so full-screen Spaces stay active.
-    static func shouldPresentWithoutAppActivation(
-        panel: NSPanel,
-        aboveWindow: NSWindow?,
-        activationPolicy: NSApplication.ActivationPolicy
-    ) -> Bool {
-        aboveWindow == nil
-            && activationPolicy == .accessory
-            && panel.styleMask.contains(.nonactivatingPanel)
-    }
-
-    /// Orders an interactive floating panel front and gives it key focus through the ObjC
-    /// exception catches.
-    ///
-    /// Free-floating `.nonactivatingPanel` overlays in `.accessory` mode avoid
-    /// `NSApp.activate(ignoringOtherApps: true)` so macOS does not switch away from a
-    /// full-screen app Space. In-app sheets (`aboveWindow != nil`) and `.regular` mode keep
-    /// standard app activation and `makeKeyAndOrderFront`.
-    static func presentInteractivePanel(
-        _ panel: NSPanel?,
-        aboveWindow: NSWindow? = nil,
-        context: String,
-        activationPolicy: NSApplication.ActivationPolicy? = nil
-    ) {
-        guard let panel else { return }
-        let policy = activationPolicy ?? NSApplication.shared.activationPolicy()
-        if shouldPresentWithoutAppActivation(
-            panel: panel,
-            aboveWindow: aboveWindow,
-            activationPolicy: policy
-        ) {
-            logCaught(DTOrderFrontRegardlessCatchingException(panel), context: context)
-            logCaught(DTMakeKeyCatchingException(panel), context: context)
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-            WindowOrdering.makeKeyAndOrderFront(panel, context: context)
-        }
+    /// Orders a non-activating keyable panel in front and makes it key without activating `NSApp`.
+    /// Both AppKit calls go through the ObjC `@catch` trampolines so third-party `NSRemoteView`
+    /// observers cannot abort DevType.
+    static func orderNonActivatingKey(_ window: NSWindow?, context: String) {
+        guard let window else { return }
+        logCaught(DTOrderFrontRegardlessCatchingException(window), context: context)
+        logCaught(DTMakeKeyCatchingException(window), context: context)
     }
 }

@@ -826,7 +826,7 @@ final class AsyncOperationCenterTests: XCTestCase {
             "menu.checkForUpdates.checking",
             "prefs.general.updates.checking",
             "ax.activity.hud.title",
-            "ax.activity.cancel",
+            "ax.activity.cancel"
         ]
 
         for language in AppLanguage.concreteCases {

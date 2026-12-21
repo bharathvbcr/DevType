@@ -129,8 +129,8 @@ final class PanelSurfaceCoordinator {
         }
         let configured =
             DTSetValueForKeyCatching(glass, NSNumber(value: radius), "cornerRadius")
-            && DTSetValueForKeyCatching(glass, tint, "tintColor")
-            && DTSetValueForKeyCatching(glass, contentView, "contentView")
+                && DTSetValueForKeyCatching(glass, tint, "tintColor")
+                && DTSetValueForKeyCatching(glass, contentView, "contentView")
         guard configured else { return false }
 
         addPinned(glass, to: host)

@@ -35,17 +35,8 @@ final class InteractiveOverlayPanelTests: XCTestCase {
         )
     }
 
-    private func activeFloatingGlassPanel(excluding existing: Set<ObjectIdentifier> = []) throws -> NSPanel {
-        try XCTUnwrap(
-            NSApp.windows
-                .compactMap { $0 as? NSPanel }
-                .first { panel in
-                    panel.isVisible
-                        && panel.canBecomeKey
-                        && panel.contentView is GlassContainerView
-                        && !existing.contains(ObjectIdentifier(panel))
-                }
-        )
+    private func activeOverlayPanel() throws -> NSPanel {
+        try XCTUnwrap(InteractiveOverlayCoordinator.shared.activeSession?.panel)
     }
 
     private func waitForInlineSearchPanel(timeout: TimeInterval = 2.0) -> Bool {
@@ -82,42 +73,38 @@ final class InteractiveOverlayPanelTests: XCTestCase {
     }
 
     func testInlineSearchPanelSetsFullScreenOverlayBehavior() throws {
-        let existing = Set(NSApp.windows.map(ObjectIdentifier.init))
         InlineSearchPanel.open(mode: .insert) { _, _, _ in }
         XCTAssertTrue(waitForInlineSearchPanel(), "InlineSearchPanel should open asynchronously")
-        let panel = try activeFloatingGlassPanel(excluding: existing)
+        let panel = try activeOverlayPanel()
         XCTAssertEqual(panel.collectionBehavior, expectedOverlayBehavior)
         InlineSearchPanel.close()
     }
 
     func testAIActionPanelSetsFullScreenOverlayBehaviorOnlyWhenFreeFloating() throws {
-        let existingFree = Set(NSApp.windows.map(ObjectIdentifier.init))
         AIActionPanel.present(
             input: "Sample text",
             source: .live,
             aboveWindow: nil,
             onPick: { _, _ in }
         )
-        let freeFloating = try activeFloatingGlassPanel(excluding: existingFree)
+        let freeFloating = try activeOverlayPanel()
         XCTAssertEqual(freeFloating.collectionBehavior, expectedOverlayBehavior)
         AIActionPanel.close()
 
         let host = makeHostWindow()
-        let existingAnchored = Set(NSApp.windows.map(ObjectIdentifier.init))
         AIActionPanel.present(
             input: "Sample text",
             source: .live,
             aboveWindow: host,
             onPick: { _, _ in }
         )
-        let anchored = try activeFloatingGlassPanel(excluding: existingAnchored)
+        let anchored = try activeOverlayPanel()
         XCTAssertFalse(anchored.collectionBehavior.contains(.canJoinAllSpaces))
         XCTAssertTrue(anchored.worksWhenModal)
         AIActionPanel.close()
     }
 
     func testAIPreviewPanelSetsFullScreenOverlayBehaviorOnlyWhenFreeFloating() throws {
-        let existingFree = Set(NSApp.windows.map(ObjectIdentifier.init))
         AIPreviewPanel.present(
             input: "**bold**",
             kind: .removeMarkdown,
@@ -126,12 +113,11 @@ final class InteractiveOverlayPanelTests: XCTestCase {
             clipboardWriter: { _ in true },
             onReplace: { _, _ in }
         )
-        let freeFloating = try activeFloatingGlassPanel(excluding: existingFree)
+        let freeFloating = try activeOverlayPanel()
         XCTAssertEqual(freeFloating.collectionBehavior, expectedOverlayBehavior)
         AIPreviewPanel.close()
 
         let host = makeHostWindow()
-        let existingAnchored = Set(NSApp.windows.map(ObjectIdentifier.init))
         AIPreviewPanel.present(
             input: "**bold**",
             kind: .removeMarkdown,
@@ -140,13 +126,13 @@ final class InteractiveOverlayPanelTests: XCTestCase {
             clipboardWriter: { _ in true },
             onReplace: { _, _ in }
         )
-        let anchored = try activeFloatingGlassPanel(excluding: existingAnchored)
+        let anchored = try activeOverlayPanel()
         XCTAssertFalse(anchored.collectionBehavior.contains(.canJoinAllSpaces))
         XCTAssertTrue(anchored.worksWhenModal)
         AIPreviewPanel.close()
     }
 
-    // MARK: - Guardrails: DevTypeTheme.styleFloatingPanel & WindowOrdering activation policy
+    // MARK: - Guardrail: DevTypeTheme.styleFloatingPanel
 
     func testStyleFloatingPanelDoesNotAddFullScreenOverlayCollectionBehavior() {
         let panel = FormKeyablePanel(
@@ -158,50 +144,5 @@ final class InteractiveOverlayPanelTests: XCTestCase {
         DevTypeTheme.styleFloatingPanel(panel)
         XCTAssertFalse(panel.collectionBehavior.contains(.canJoinAllSpaces))
         XCTAssertFalse(panel.collectionBehavior.contains(.fullScreenAuxiliary))
-    }
-
-    func testShouldPresentWithoutAppActivationRespectsAboveWindowAndActivationPolicy() {
-        let nonActivatingPanel = FormKeyablePanel(
-            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        let regularPanel = FormKeyablePanel(
-            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        let host = makeHostWindow()
-
-        XCTAssertTrue(
-            WindowOrdering.shouldPresentWithoutAppActivation(
-                panel: nonActivatingPanel,
-                aboveWindow: nil,
-                activationPolicy: .accessory
-            )
-        )
-        XCTAssertFalse(
-            WindowOrdering.shouldPresentWithoutAppActivation(
-                panel: nonActivatingPanel,
-                aboveWindow: host,
-                activationPolicy: .accessory
-            )
-        )
-        XCTAssertFalse(
-            WindowOrdering.shouldPresentWithoutAppActivation(
-                panel: nonActivatingPanel,
-                aboveWindow: nil,
-                activationPolicy: .regular
-            )
-        )
-        XCTAssertFalse(
-            WindowOrdering.shouldPresentWithoutAppActivation(
-                panel: regularPanel,
-                aboveWindow: nil,
-                activationPolicy: .accessory
-            )
-        )
     }
 }

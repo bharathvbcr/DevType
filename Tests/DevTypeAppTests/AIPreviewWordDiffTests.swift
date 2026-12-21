@@ -186,11 +186,11 @@ final class AIPreviewWordDiffTests: XCTestCase {
 
         func linearize(_ channel: CGFloat) -> Double {
             let value = Double(channel)
-            return value <= 0.039_28 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+            return value <= 0.03_928 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
         }
 
         func relativeLuminance(_ color: SRGBColor) -> Double {
-            0.212_6 * linearize(color.r) + 0.715_2 * linearize(color.g) + 0.072_2 * linearize(color.b)
+            0.2_126 * linearize(color.r) + 0.7_152 * linearize(color.g) + 0.0_722 * linearize(color.b)
         }
 
         func composite(_ fg: SRGBColor, over bg: SRGBColor) -> SRGBColor {

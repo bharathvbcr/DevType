@@ -1,4 +1,5 @@
 import XCTest
+import SourceTreeTestSupport
 @testable import ExpanderEngine
 
 final class FillInTargetReactivationTests: XCTestCase {
@@ -7,7 +8,7 @@ final class FillInTargetReactivationTests: XCTestCase {
         var frontmost: pid_t? = 30 // Third app (e.g. browser user copied text from)
         var activations = 0
         var scheduled: [() -> Void] = []
-        var result: EventTapEngine.FillInTargetReactivationResult?
+        var outcome: EventTapEngine.FillInFocusRestoreOutcome?
 
         EventTapEngine.reactivateFillInTarget(
             targetPID: 20,
@@ -15,33 +16,33 @@ final class FillInTargetReactivationTests: XCTestCase {
             frontmostPID: { frontmost },
             isTerminated: { false },
             activate: { activations += 1 },
-            axFocus: { .notObserved },
             schedule: { _, action in scheduled.append(action) },
+            axFocus: { .notObserved },
             maxPolls: 5,
-            pollInterval: 0.02,
-            completion: { result = $0 }
+            pollInterval: 0.025,
+            completion: { outcome = $0 }
         )
 
         XCTAssertEqual(activations, 1)
-        XCTAssertNil(result)
+        XCTAssertNil(outcome)
         XCTAssertEqual(scheduled.count, 1)
 
         // First poll: still on third app.
         scheduled.removeFirst()()
-        XCTAssertNil(result)
+        XCTAssertNil(outcome)
         XCTAssertEqual(scheduled.count, 1)
 
         // Original target app comes back to the front.
         frontmost = 20
         scheduled.removeFirst()()
-        XCTAssertEqual(result, .ready)
+        XCTAssertEqual(outcome, .restored)
         XCTAssertTrue(scheduled.isEmpty)
         XCTAssertEqual(activations, 1)
     }
 
-    func testReactivateFillInTargetCompletesImmediatelyWhenAlreadyFrontmostAndUnobservedAX() {
+    func testReactivateFillInTargetCompletesImmediatelyWhenAlreadyFrontmost() {
         var activations = 0
-        var result: EventTapEngine.FillInTargetReactivationResult?
+        var outcome: EventTapEngine.FillInFocusRestoreOutcome?
 
         EventTapEngine.reactivateFillInTarget(
             targetPID: 20,
@@ -49,107 +50,19 @@ final class FillInTargetReactivationTests: XCTestCase {
             frontmostPID: { 20 },
             isTerminated: { false },
             activate: { activations += 1 },
+            schedule: { _, _ in XCTFail("Must not poll when target is already frontmost") },
             axFocus: { .notObserved },
-            schedule: { _, _ in XCTFail("Must not poll when target is already frontmost and AX is unobserved") },
-            completion: { result = $0 }
+            completion: { outcome = $0 }
         )
 
         XCTAssertEqual(activations, 0)
-        XCTAssertEqual(result, .ready)
+        XCTAssertEqual(outcome, .restored)
     }
 
-    func testReactivateFillInTargetWaitsForTwoConsecutiveMatchingExternalAXReadings() {
-        var frontmost: pid_t? = 10
+    func testReactivateFillInTargetFailsClosedWhenTargetTerminatedOrBudgetExhausted() {
         var activations = 0
         var scheduled: [() -> Void] = []
-        var result: EventTapEngine.FillInTargetReactivationResult?
-        let observations: [SelectionReader.AXFocusObservation] = [
-            .ownProcess,
-            .unfocused,
-            .external(element: 101),
-            .external(element: 202),
-            .external(element: 202)
-        ]
-        var obsIndex = 0
-        var axProbes = 0
-
-        EventTapEngine.reactivateFillInTarget(
-            targetPID: 20,
-            ownPID: 10,
-            frontmostPID: { frontmost },
-            isTerminated: { false },
-            activate: { activations += 1 },
-            axFocus: {
-                axProbes += 1
-                defer { obsIndex += 1 }
-                return observations[min(obsIndex, observations.count - 1)]
-            },
-            schedule: { _, action in scheduled.append(action) },
-            completion: { result = $0 }
-        )
-
-        // While DevType is frontmost, AX is not probed.
-        XCTAssertEqual(activations, 1)
-        XCTAssertEqual(axProbes, 0)
-        XCTAssertNil(result)
-
-        // Target app becomes frontmost; still waits for AX to leave DevType and settle.
-        frontmost = 20
-        scheduled.removeFirst()() // .ownProcess
-        XCTAssertNil(result)
-        scheduled.removeFirst()() // .unfocused
-        XCTAssertNil(result)
-        scheduled.removeFirst()() // .external(101)
-        XCTAssertNil(result)
-        scheduled.removeFirst()() // .external(202) - first reading
-        XCTAssertNil(result)
-        scheduled.removeFirst()() // .external(202) - second consecutive matching reading
-        XCTAssertEqual(result, .ready)
-        XCTAssertEqual(axProbes, 5)
-        XCTAssertTrue(scheduled.isEmpty)
-    }
-
-    func testReactivateFillInTargetRespects1000msSpaceAwareRetryBudget() {
-        XCTAssertEqual(SelectionReader.sourceFocusMaxPolls, 50)
-        XCTAssertEqual(SelectionReader.sourceFocusPollInterval, 0.02, accuracy: 0.0001)
-        XCTAssertEqual(
-            Double(SelectionReader.sourceFocusMaxPolls) * SelectionReader.sourceFocusPollInterval,
-            1.0,
-            accuracy: 0.0001
-        )
-
-        // Survives a 35-poll (700 ms) full-screen Space transition that previously timed out at 500 ms.
-        var frontmost: pid_t? = 10
-        var scheduled: [() -> Void] = []
-        var result: EventTapEngine.FillInTargetReactivationResult?
-
-        EventTapEngine.reactivateFillInTarget(
-            targetPID: 20,
-            ownPID: 10,
-            frontmostPID: { frontmost },
-            isTerminated: { false },
-            activate: {},
-            axFocus: { .external(element: 77) },
-            schedule: { _, action in scheduled.append(action) },
-            completion: { result = $0 }
-        )
-
-        for _ in 0..<35 {
-            XCTAssertNil(result)
-            scheduled.removeFirst()()
-        }
-        frontmost = 20
-        scheduled.removeFirst()() // first .external(77)
-        XCTAssertNil(result)
-        scheduled.removeFirst()() // second .external(77)
-        XCTAssertEqual(result, .ready)
-    }
-
-    func testReactivateFillInTargetFailsClosedOnTimeoutTerminationAndThirdAppTakeover() {
-        // 1. Timeout fails with .focusNeverReturned instead of calling submit continuation.
-        var activations = 0
-        var scheduled: [() -> Void] = []
-        var timeoutResult: EventTapEngine.FillInTargetReactivationResult?
+        var outcome: EventTapEngine.FillInFocusRestoreOutcome?
 
         EventTapEngine.reactivateFillInTarget(
             targetPID: 20,
@@ -157,11 +70,11 @@ final class FillInTargetReactivationTests: XCTestCase {
             frontmostPID: { 30 },
             isTerminated: { false },
             activate: { activations += 1 },
-            axFocus: { .notObserved },
             schedule: { _, action in scheduled.append(action) },
+            axFocus: { .notObserved },
             maxPolls: 2,
-            pollInterval: 0.02,
-            completion: { timeoutResult = $0 }
+            pollInterval: 0.025,
+            completion: { outcome = $0 }
         )
 
         var steps = 0
@@ -171,10 +84,9 @@ final class FillInTargetReactivationTests: XCTestCase {
         }
         XCTAssertEqual(activations, 1)
         XCTAssertEqual(steps, 2)
-        XCTAssertEqual(timeoutResult, .failed(.focusNeverReturned))
+        XCTAssertEqual(outcome, .unavailable(.focusNeverReturned))
 
-        // 2. Terminated target fails immediately with .sourceTerminated without activating or polling.
-        var terminatedResult: EventTapEngine.FillInTargetReactivationResult?
+        var terminatedOutcome: EventTapEngine.FillInFocusRestoreOutcome?
         var terminatedActivations = 0
         EventTapEngine.reactivateFillInTarget(
             targetPID: 20,
@@ -182,103 +94,150 @@ final class FillInTargetReactivationTests: XCTestCase {
             frontmostPID: { 30 },
             isTerminated: { true },
             activate: { terminatedActivations += 1 },
-            axFocus: { .notObserved },
             schedule: { _, _ in XCTFail("Must not poll a terminated app") },
-            completion: { terminatedResult = $0 }
+            axFocus: { .notObserved },
+            completion: { terminatedOutcome = $0 }
         )
         XCTAssertEqual(terminatedActivations, 0)
-        XCTAssertEqual(terminatedResult, .failed(.sourceTerminated))
+        XCTAssertEqual(terminatedOutcome, .unavailable(.sourceTerminated))
+    }
 
-        // 3. Third-app takeover mid-activation fails immediately with .replacedByAnotherApp.
+    func testReactivateFillInTargetWaitsForTwoPollAXSettlementAndUses1000msBudget() {
+        var frontmost: pid_t? = 10
+        var scheduled: [(TimeInterval, () -> Void)] = []
+        let axSequence: [SelectionReader.AXFocusObservation] = [
+            .ownProcess,
+            .external(element: 11),
+            .external(element: 12),
+            .external(element: 12)
+        ]
+        var axIndex = 0
+        var outcome: EventTapEngine.FillInFocusRestoreOutcome?
+
+        EventTapEngine.reactivateFillInTarget(
+            targetPID: 20,
+            ownPID: 10,
+            frontmostPID: { frontmost },
+            isTerminated: { false },
+            activate: {},
+            schedule: { delay, action in scheduled.append((delay, action)) },
+            axFocus: {
+                defer { axIndex += 1 }
+                return axSequence[min(axIndex, axSequence.count - 1)]
+            },
+            completion: { outcome = $0 }
+        )
+
+        XCTAssertNil(outcome)
+        frontmost = 20
+
+        // Poll 1: AX focus is still in DevType (.ownProcess).
+        scheduled.removeFirst().1()
+        XCTAssertNil(outcome)
+
+        // Poll 2: first external element observed (arriving, not yet settled).
+        scheduled.removeFirst().1()
+        XCTAssertNil(outcome)
+
+        // Poll 3: focus moved to a new element (still changing).
+        scheduled.removeFirst().1()
+        XCTAssertNil(outcome)
+
+        // Poll 4: same element twice running -> settled.
+        scheduled.removeFirst().1()
+        XCTAssertEqual(outcome, .restored)
+        XCTAssertTrue(scheduled.isEmpty)
+
+        // Verify full 1000 ms (50 x 0.02s) budget enforcement on timeout.
+        var timeoutScheduled: [(TimeInterval, () -> Void)] = []
+        var timeoutOutcome: EventTapEngine.FillInFocusRestoreOutcome?
+        EventTapEngine.reactivateFillInTarget(
+            targetPID: 20,
+            ownPID: 10,
+            frontmostPID: { 10 },
+            isTerminated: { false },
+            activate: {},
+            schedule: { delay, action in timeoutScheduled.append((delay, action)) },
+            axFocus: { .unfocused },
+            completion: { timeoutOutcome = $0 }
+        )
+
+        var polls = 0
+        var elapsed: TimeInterval = 0
+        while !timeoutScheduled.isEmpty, polls < 60 {
+            let (delay, action) = timeoutScheduled.removeFirst()
+            elapsed += delay
+            polls += 1
+            action()
+        }
+        XCTAssertEqual(polls, 50)
+        XCTAssertEqual(elapsed, 1.0, accuracy: 0.001)
+        XCTAssertEqual(timeoutOutcome, .unavailable(.focusNeverReturned))
+    }
+
+    func testReactivateFillInTargetSurvivesSpaceAnimationAndAbortsOnThirdAppTakeover() {
+        // Survives a 35-poll (700 ms) full-screen Space transition that previously timed out at 500 ms.
+        var frontmost: pid_t? = 10
+        var scheduled: [() -> Void] = []
+        var outcome: EventTapEngine.FillInFocusRestoreOutcome?
+
+        EventTapEngine.reactivateFillInTarget(
+            targetPID: 20,
+            ownPID: 10,
+            frontmostPID: { frontmost },
+            isTerminated: { false },
+            activate: {},
+            schedule: { _, action in scheduled.append(action) },
+            axFocus: { .external(element: 77) },
+            completion: { outcome = $0 }
+        )
+
+        for _ in 0..<35 {
+            XCTAssertNil(outcome)
+            scheduled.removeFirst()()
+        }
+        frontmost = 20
+        scheduled.removeFirst()() // first .external(77)
+        XCTAssertNil(outcome)
+        scheduled.removeFirst()() // second .external(77)
+        XCTAssertEqual(outcome, .restored)
+
+        // Third-app takeover mid-activation fails immediately with .replacedByAnotherApp.
         var takeoverFrontmost: pid_t? = 10
         var takeoverScheduled: [() -> Void] = []
-        var takeoverResult: EventTapEngine.FillInTargetReactivationResult?
+        var takeoverOutcome: EventTapEngine.FillInFocusRestoreOutcome?
         EventTapEngine.reactivateFillInTarget(
             targetPID: 20,
             ownPID: 10,
             frontmostPID: { takeoverFrontmost },
             isTerminated: { false },
             activate: {},
-            axFocus: { .notObserved },
             schedule: { _, action in takeoverScheduled.append(action) },
-            completion: { takeoverResult = $0 }
+            axFocus: { .notObserved },
+            completion: { takeoverOutcome = $0 }
         )
-        XCTAssertNil(takeoverResult)
+        XCTAssertNil(takeoverOutcome)
         takeoverFrontmost = 40
         takeoverScheduled.removeFirst()()
-        XCTAssertEqual(takeoverResult, .failed(.replacedByAnotherApp))
+        XCTAssertEqual(takeoverOutcome, .unavailable(.replacedByAnotherApp))
         XCTAssertTrue(takeoverScheduled.isEmpty)
     }
 
-    func testFillInCancelReactivatesTargetBeforeReinjectingAndSkipsReinjectionWhenFocusMoved() {
-        let swallowed = SwallowedKey(didSwallow: true, unicode: " ", keyCode: 49)
-        var events: [String] = []
-        var frontmost: pid_t? = 10
-        var scheduled: [() -> Void] = []
-
-        // Success path: reactivates targetApp and waits for AX settlement before reinjecting.
-        EventTapEngine.reactivateFillInTarget(
-            targetPID: 20,
-            ownPID: 10,
-            frontmostPID: { frontmost },
-            isTerminated: { false },
-            activate: { events.append("activate") },
-            axFocus: { .external(element: 5) },
-            schedule: { _, action in scheduled.append(action) },
-            completion: { result in
-                if EventTapEngine.shouldReinjectSwallowedKey(
-                    afterFillInReactivation: result,
-                    swallowed: swallowed
-                ) {
-                    events.append("reinject")
-                }
-            }
+    func testExpansionFillInCancelAndSubmitBothRouteThroughReactivateFillInTarget() throws {
+        let expansion = try SourceTree.text("Sources/ExpanderEngine/Engine/EventTapEngine+Expansion.swift")
+        let reactivateCalls = expansion.components(separatedBy: "Self.reactivateFillInTarget(").count - 1
+        XCTAssertGreaterThanOrEqual(
+            reactivateCalls,
+            4,
+            "Both fill-in sites must call Self.reactivateFillInTarget on cancel and submit"
         )
-        XCTAssertEqual(events, ["activate"])
-
-        frontmost = 20
-        scheduled.removeFirst()() // first .external(5)
-        XCTAssertEqual(events, ["activate"])
-        scheduled.removeFirst()() // second .external(5)
-        XCTAssertEqual(events, ["activate", "reinject"])
-
-        // Failure path: focus moved to another app -> must skip reinjection.
-        var movedEvents: [String] = []
-        var movedFrontmost: pid_t? = 10
-        var movedScheduled: [() -> Void] = []
-        EventTapEngine.reactivateFillInTarget(
-            targetPID: 20,
-            ownPID: 10,
-            frontmostPID: { movedFrontmost },
-            isTerminated: { false },
-            activate: { movedEvents.append("activate") },
-            axFocus: { .external(element: 5) },
-            schedule: { _, action in movedScheduled.append(action) },
-            completion: { result in
-                if EventTapEngine.shouldReinjectSwallowedKey(
-                    afterFillInReactivation: result,
-                    swallowed: swallowed
-                ) {
-                    movedEvents.append("reinject")
-                } else {
-                    movedEvents.append("skipReinject")
-                }
-            }
+        XCTAssertTrue(
+            expansion.contains("reinjectKey = .notSwallowed"),
+            "Cancelled fill-in must suppress swallowed-key reinjection when target focus is unavailable"
         )
-        movedFrontmost = 40
-        movedScheduled.removeFirst()()
-        XCTAssertEqual(movedEvents, ["activate", "skipReinject"])
-        XCTAssertFalse(
-            EventTapEngine.shouldReinjectSwallowedKey(
-                afterFillInReactivation: .failed(.replacedByAnotherApp),
-                swallowed: swallowed
-            )
-        )
-        XCTAssertFalse(
-            EventTapEngine.shouldReinjectSwallowedKey(
-                afterFillInReactivation: .failed(.focusNeverReturned),
-                swallowed: swallowed
-            )
+        XCTAssertTrue(
+            expansion.contains("Fill-in target focus did not return:"),
+            "Timed-out fill-in submit must fail closed instead of injecting"
         )
     }
 }

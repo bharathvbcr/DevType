@@ -680,7 +680,12 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
 
     private func makeScrollingPane(for tab: PreferencesTab) -> NSView {
         guard let controller = paneController(for: tab) else {
-            let homeVC = HomeViewController(store: store, hotkeyManager: hotkeyManager)
+            let readinessCoordinator = (NSApp.delegate as? AppDelegate)?.onboardingReadinessCoordinator ?? .shared
+            let homeVC = HomeViewController(
+                store: store,
+                hotkeyManager: hotkeyManager,
+                readinessCoordinator: readinessCoordinator
+            )
             homeVC.onViewHierarchyDidChange = { [weak self] in
                 guard let self, self.selectedTab == .home else { return }
                 self.focusManager.scheduleRebuild()

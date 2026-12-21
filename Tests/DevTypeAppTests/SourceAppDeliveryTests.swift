@@ -5,6 +5,7 @@ import ExpanderEngine
 final class SourceAppDeliveryTests: XCTestCase {
     private final class Harness {
         var frontmost: pid_t? = 10
+        var frontmostBundleID: String?
         var terminated = false
         var activations = 0
         var failures = 0
@@ -28,13 +29,19 @@ final class SourceAppDeliveryTests: XCTestCase {
             return axFocus[min(axFocusIndex, axFocus.count - 1)]
         }
 
-        func start(sourcePID: pid_t = 20, allowInitialThirdApp: Bool = false) {
+        func start(
+            sourcePID: pid_t = 20,
+            allowInitialThirdApp: Bool = false,
+            allowInitialAuthAgent: Bool = false
+        ) {
             SourceAppDelivery.perform(
                 sourcePID: sourcePID,
                 ownPID: 10,
                 allowInitialThirdApp: allowInitialThirdApp,
+                allowInitialAuthAgent: allowInitialAuthAgent,
                 environment: .init(
                     frontmostPID: { [weak self] in self?.frontmost },
+                    frontmostBundleID: { [weak self] in self?.frontmostBundleID },
                     sourceTerminated: { [weak self] in self?.terminated ?? true },
                     activate: { self.activations += 1 },
                     schedule: { _, action in self.pending.append(action) },
@@ -384,5 +391,72 @@ final class SourceAppDeliveryTests: XCTestCase {
         h.drain()
         XCTAssertEqual(h.deliveries, 1)
         XCTAssertEqual(h.failures, 0)
+    }
+
+    // MARK: - Authentication agent handoff tolerance
+
+    func testAllowInitialAuthAgentToleratesKnownMacOSAuthAgentsUntilSourceReactivates() {
+        let authAgentBundleIDs = [
+            "com.apple.LocalAuthentication.UIAgent",
+            "com.apple.CoreAuthUI",
+            "com.apple.CoreAuthenticationUI",
+            "com.apple.SecurityAgent"
+        ]
+        for bundleID in authAgentBundleIDs {
+            let h = Harness()
+            h.frontmost = 30
+            h.frontmostBundleID = bundleID
+            h.start(allowInitialAuthAgent: true)
+
+            XCTAssertEqual(h.activations, 1, bundleID)
+            XCTAssertEqual(h.failures, 0, bundleID)
+            XCTAssertEqual(h.deliveries, 0, bundleID)
+            XCTAssertEqual(h.pending.count, 1, bundleID)
+
+            // Auth agent finishes dismissing and original source app regains focus.
+            h.frontmost = 20
+            h.frontmostBundleID = "com.todesktop.230313mzl4w4u92"
+            h.drain()
+            XCTAssertEqual(h.deliveries, 1, bundleID)
+            XCTAssertEqual(h.failures, 0, bundleID)
+            XCTAssertEqual(h.continuation?(), true, bundleID)
+        }
+    }
+
+    func testAllowInitialAuthAgentRejectsUnrelatedThirdPartyBundleIDsImmediately() {
+        let unrelatedBundleIDs: [String?] = [
+            "com.tinyspeck.slackmacgap",
+            "com.apple.Safari",
+            "",
+            nil
+        ]
+        for bundleID in unrelatedBundleIDs {
+            let h = Harness()
+            h.frontmost = 30
+            h.frontmostBundleID = bundleID
+            h.start(allowInitialAuthAgent: true)
+            h.drain()
+
+            XCTAssertEqual(h.deliveries, 0, String(describing: bundleID))
+            XCTAssertEqual(h.causes, [.replacedByAnotherApp], String(describing: bundleID))
+        }
+    }
+
+    func testAllowInitialAuthAgentAbortsIfUserSwitchesFromAuthAgentToUnrelatedApp() {
+        let h = Harness()
+        h.frontmost = 30
+        h.frontmostBundleID = "com.apple.LocalAuthentication.UIAgent"
+        h.start(allowInitialAuthAgent: true)
+
+        XCTAssertEqual(h.failures, 0)
+        XCTAssertEqual(h.pending.count, 1)
+
+        // User switches to a chat window while Touch ID is dismissing.
+        h.frontmost = 40
+        h.frontmostBundleID = "com.tinyspeck.slackmacgap"
+        h.drain()
+
+        XCTAssertEqual(h.deliveries, 0)
+        XCTAssertEqual(h.causes, [.replacedByAnotherApp])
     }
 }

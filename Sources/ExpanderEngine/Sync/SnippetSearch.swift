@@ -58,6 +58,8 @@ public struct SearchHit: Identifiable, Equatable {
     public let isOutOfScope: Bool
     /// Composed effective trigger resolved through `SnippetGroupTree` (matches `.trigger` highlight offsets).
     public let effectiveTrigger: String
+    /// All unique composed effective triggers (primary + aliases) resolved through `SnippetGroupTree`.
+    public let effectiveTriggers: [String]
 
     public var id: UUID { snippet.id }
 
@@ -69,7 +71,8 @@ public struct SearchHit: Identifiable, Equatable {
             score: score,
             highlights: [],
             isOutOfScope: false,
-            effectiveTrigger: snippet.triggerKeyword
+            effectiveTrigger: snippet.triggerKeyword,
+            effectiveTriggers: snippet.allTriggers
         )
     }
 
@@ -80,15 +83,36 @@ public struct SearchHit: Identifiable, Equatable {
         score: Int,
         highlights: [SearchHighlight],
         isOutOfScope: Bool = false,
-        effectiveTrigger: String? = nil
+        effectiveTrigger: String? = nil,
+        effectiveTriggers: [String]? = nil
     ) {
+        let resolvedPrimary = effectiveTrigger ?? snippet.triggerKeyword
         self.snippet = snippet
         self.groupID = groupID
         self.groupName = groupName
         self.score = score
         self.highlights = highlights
         self.isOutOfScope = isOutOfScope
-        self.effectiveTrigger = effectiveTrigger ?? snippet.triggerKeyword
+        self.effectiveTrigger = resolvedPrimary
+        if let effectiveTriggers {
+            self.effectiveTriggers = Self.deduplicatedNonEmpty(effectiveTriggers)
+        } else if effectiveTrigger == nil {
+            self.effectiveTriggers = Self.deduplicatedNonEmpty(snippet.allTriggers)
+        } else {
+            let fallbackAliases = snippet.triggerAliases.isEmpty ? [] : Array(snippet.allTriggers.dropFirst())
+            self.effectiveTriggers = Self.deduplicatedNonEmpty([resolvedPrimary] + fallbackAliases)
+        }
+    }
+
+    private static func deduplicatedNonEmpty(_ triggers: [String]) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        for trigger in triggers {
+            let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
     }
 }
 
@@ -668,9 +692,16 @@ public enum SnippetSearch {
             if let boostedKey, let cached = cachedResult(for: boostedKey) { return cached }
             let base = run(query: trimmed, index: index, limit: nil)
             let result = ranked(base.map { hit in
-                SearchHit(snippet: hit.snippet, groupID: hit.groupID, groupName: hit.groupName,
-                          score: Saturating.adding(hit.score, max(0, boost(hit.id))),
-                          highlights: hit.highlights, effectiveTrigger: hit.effectiveTrigger)
+                SearchHit(
+                    snippet: hit.snippet,
+                    groupID: hit.groupID,
+                    groupName: hit.groupName,
+                    score: Saturating.adding(hit.score, max(0, boost(hit.id))),
+                    highlights: hit.highlights,
+                    isOutOfScope: hit.isOutOfScope,
+                    effectiveTrigger: hit.effectiveTrigger,
+                    effectiveTriggers: hit.effectiveTriggers
+                )
             }, limit: limit)
             if let boostedKey { storeResult(result, for: boostedKey) }
             return result
@@ -709,7 +740,8 @@ public enum SnippetSearch {
                 groupName: entry.groupName,
                 score: evaluation.score,
                 highlights: evaluation.highlights,
-                effectiveTrigger: evaluation.matchedTrigger ?? entry.effectiveTrigger
+                effectiveTrigger: evaluation.matchedTrigger ?? entry.effectiveTrigger,
+                effectiveTriggers: entry.triggerVariants.map(\.effectiveTrigger)
             ))
         }
         if let candidates {

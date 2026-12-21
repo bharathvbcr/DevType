@@ -210,12 +210,13 @@ final class SelectionReaderThreadingTests: XCTestCase {
                 recorder.offMainOnly("clipboardCapture")
                 return .captured("must not run")
             },
-            platform: platform(recorder, isElementSecure: { _, _ in true })
-        ) {
-            outcome = $0
-            deliveredOnMain = Thread.isMainThread
-            delivered.fulfill()
-        }
+            platform: platform(recorder, isElementSecure: { _, _ in true }),
+            completion: {
+                outcome = $0
+                deliveredOnMain = Thread.isMainThread
+                delivered.fulfill()
+            }
+        )
         wait(for: [delivered], timeout: 30)
 
         XCTAssertTrue(deliveredOnMain, "The outcome is delivered on main")
@@ -256,11 +257,12 @@ final class SelectionReaderThreadingTests: XCTestCase {
             },
             platform: platform(recorder, isElementSecure: { _, element in
                 CFEqual(element, second)
-            })
-        ) {
-            outcome = $0
-            delivered.fulfill()
-        }
+            }),
+            completion: {
+                outcome = $0
+                delivered.fulfill()
+            }
+        )
         wait(for: [delivered], timeout: 30)
 
         XCTAssertEqual(outcome?.failure, .secureInputActive)

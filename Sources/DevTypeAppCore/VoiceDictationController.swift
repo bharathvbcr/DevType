@@ -226,7 +226,8 @@ struct VoiceCorrectionDiffRequest: Sendable {
         transcriptLookup: @escaping @Sendable (
             SessionGeneration
         ) async -> (raw: String, final: String)?,
-        isLatestAttempt: @escaping @Sendable (VoiceDictationLifecycle.Attempt) -> Bool
+        isLatestAttempt: @escaping @Sendable (VoiceDictationLifecycle.Attempt) -> Bool,
+        onDiffMeasured: (@Sendable (Double) -> Void)? = nil
     ) async -> [TranscriptDiffEngine.Segment]? {
         guard !Task.isCancelled, isLatestAttempt(attempt) else { return nil }
         guard let transcripts = await transcriptLookup(generation) else { return nil }
@@ -235,10 +236,13 @@ struct VoiceCorrectionDiffRequest: Sendable {
         let raw = transcripts.raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty, raw != finalText else { return nil }
 
+        let diffStartNs = DispatchTime.now().uptimeNanoseconds
         let comparison = TranscriptDiffEngine.compare(
             verbatim: raw, cleaned: finalText,
             isCancelled: { Task.isCancelled || !isLatestAttempt(attempt) }
         )
+        let diffMs = Double(DispatchTime.now().uptimeNanoseconds &- diffStartNs) / 1_000_000.0
+        onDiffMeasured?(diffMs)
         switch comparison {
         case .compared(let segments):
             guard !Task.isCancelled, isLatestAttempt(attempt),
@@ -1165,8 +1169,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         await VoiceSessionCoordinator.shared.setOnTerminalDiagnostic { diagnostic in
             ActivityHistoryStore.publish(.voiceTerminal(diagnostic))
         }
-        await VoiceSessionCoordinator.shared.setOnRecoverableSessionSaved {
-            [weak self] sessionID, characterCount, recordedAt in
+        await VoiceSessionCoordinator.shared.setOnRecoverableSessionSaved { [weak self] sessionID, characterCount, recordedAt in
             let metadata = RecoveredVoiceActivityMetadata(
                 sessionID: sessionID,
                 timestamp: recordedAt,
@@ -1315,6 +1318,14 @@ public final class VoiceDictationController: @unchecked Sendable {
                         guard let self else { return false }
                         return self.lock.withLock {
                             self.lifecycle.isLatestAttempt(candidate)
+                        }
+                    },
+                    onDiffMeasured: { diffMs in
+                        Task {
+                            await VoiceSessionCoordinator.shared.recordDiffLatency(
+                                diffMs,
+                                for: request.generation
+                            )
                         }
                     }
                   ) else { return }

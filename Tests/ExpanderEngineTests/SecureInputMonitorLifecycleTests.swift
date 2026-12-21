@@ -151,4 +151,198 @@ final class SecureInputMonitorLifecycleTests: XCTestCase {
         wait(for: [obsolete], timeout: 0.1)
         XCTAssertNil(weakMonitor)
     }
+
+    func testIOKitHolderResolvesRunningApplicationForActiveConsoleSession() {
+        var frontmostCalled = false
+        let monitor = SecureInputMonitor(
+            isSecureInputEnabled: { true },
+            consoleUsersProvider: {
+                [
+                    [
+                        "kCGSSessionOnConsoleKey": true,
+                        "kCGSSessionSecureInputPID": NSNumber(value: 4_242)
+                    ]
+                ]
+            },
+            runningApplicationLookup: { pid in
+                guard pid == 4_242 else { return nil }
+                return .init(pid: pid, name: "1Password", executablePath: "/Applications/1Password.app")
+            },
+            pidPathLookup: { _ in nil },
+            frontmostApplicationProvider: {
+                frontmostCalled = true
+                return .init(pid: 999, name: "Safari", executablePath: "/Applications/Safari.app")
+            }
+        )
+
+        let status = monitor.checkLockStatus()
+        XCTAssertTrue(status.isLocked)
+        XCTAssertEqual(status.holdingPID, 4_242)
+        XCTAssertEqual(status.holdingAppName, "1Password")
+        XCTAssertEqual(status.holdingExecutablePath, "/Applications/1Password.app")
+        XCTAssertEqual(status.attributionSource, .iokitHolder)
+        XCTAssertFalse(frontmostCalled)
+    }
+
+    func testMultiSessionConsoleUsersPreferActiveOnConsoleSession() {
+        let sessions: [[String: Any]] = [
+            [
+                "kCGSSessionOnConsoleKey": false,
+                "kCGSSessionSecureInputPID": 1_111
+            ],
+            [
+                "kCGSSessionOnConsoleKey": true,
+                "kCGSSessionSecureInputPID": 2_222
+            ]
+        ]
+
+        XCTAssertEqual(SecureInputMonitor.resolveSecureInputPID(from: sessions), 2_222)
+    }
+
+    func testMultiSessionDoesNotMisattributeBackgroundSessionWhenActiveConsoleHasZeroPID() {
+        let monitor = SecureInputMonitor(
+            isSecureInputEnabled: { true },
+            consoleUsersProvider: {
+                [
+                    [
+                        "kCGSSessionOnConsoleKey": false,
+                        "kCGSSessionSecureInputPID": 1_111
+                    ],
+                    [
+                        "kCGSSessionOnConsoleKey": true,
+                        "kCGSSessionSecureInputPID": 0
+                    ]
+                ]
+            },
+            runningApplicationLookup: { _ in nil },
+            pidPathLookup: { _ in nil },
+            frontmostApplicationProvider: {
+                .init(pid: 3_333, name: "Terminal", executablePath: "/System/Applications/Utilities/Terminal.app")
+            }
+        )
+
+        let status = monitor.checkLockStatus()
+        XCTAssertTrue(status.isLocked)
+        XCTAssertEqual(status.holdingPID, 3_333)
+        XCTAssertEqual(status.holdingAppName, "Terminal")
+        XCTAssertEqual(status.holdingExecutablePath, "/System/Applications/Utilities/Terminal.app")
+        XCTAssertEqual(status.attributionSource, .frontmostFallback)
+    }
+
+    func testIOKitHolderFallsBackToProcPidpathForBackgroundDaemon() {
+        let daemonPath = "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow"
+        let monitor = SecureInputMonitor(
+            isSecureInputEnabled: { true },
+            consoleUsersProvider: {
+                [
+                    [
+                        "kCGSSessionOnConsoleKey": true,
+                        "kCGSSessionSecureInputPID": 185
+                    ]
+                ]
+            },
+            runningApplicationLookup: { _ in nil },
+            pidPathLookup: { pid in
+                pid == 185 ? daemonPath : nil
+            },
+            frontmostApplicationProvider: {
+                .init(pid: 999, name: "Safari", executablePath: "/Applications/Safari.app")
+            }
+        )
+
+        let status = monitor.checkLockStatus()
+        XCTAssertTrue(status.isLocked)
+        XCTAssertEqual(status.holdingPID, 185)
+        XCTAssertEqual(status.holdingAppName, "loginwindow")
+        XCTAssertEqual(status.holdingExecutablePath, daemonPath)
+        XCTAssertEqual(status.attributionSource, .iokitHolder)
+    }
+
+    func testIOKitHolderRetainsConfirmedPIDWhenProcessMetadataUnavailable() {
+        let monitor = SecureInputMonitor(
+            isSecureInputEnabled: { true },
+            consoleUsersProvider: {
+                [
+                    [
+                        "kCGSSessionOnConsoleKey": true,
+                        "kCGSSessionSecureInputPID": 777
+                    ]
+                ]
+            },
+            runningApplicationLookup: { _ in nil },
+            pidPathLookup: { _ in nil },
+            frontmostApplicationProvider: {
+                .init(pid: 999, name: "Safari", executablePath: "/Applications/Safari.app")
+            }
+        )
+
+        let status = monitor.checkLockStatus()
+        XCTAssertTrue(status.isLocked)
+        XCTAssertEqual(status.holdingPID, 777)
+        XCTAssertNil(status.holdingAppName)
+        XCTAssertNil(status.holdingExecutablePath)
+        XCTAssertEqual(status.attributionSource, .iokitHolder)
+    }
+
+    func testFrontmostFallbackUsedWhenIOKitPIDMissingZeroOrUnreadable() {
+        let cases: [[[String: Any]]?] = [
+            nil,
+            [],
+            [["kCGSSessionOnConsoleKey": true]],
+            [["kCGSSessionOnConsoleKey": true, "kCGSSessionSecureInputPID": 0]],
+            [["kCGSSessionOnConsoleKey": true, "kCGSSessionSecureInputPID": -5]],
+            [["kCGSSessionOnConsoleKey": true, "kCGSSessionSecureInputPID": true]]
+        ]
+
+        for consoleUsers in cases {
+            let monitor = SecureInputMonitor(
+                isSecureInputEnabled: { true },
+                consoleUsersProvider: { consoleUsers },
+                runningApplicationLookup: { _ in nil },
+                pidPathLookup: { _ in nil },
+                frontmostApplicationProvider: {
+                    .init(pid: 5_001, name: "Safari", executablePath: "/Applications/Safari.app")
+                }
+            )
+
+            let status = monitor.checkLockStatus()
+            XCTAssertTrue(status.isLocked)
+            XCTAssertEqual(status.holdingPID, 5_001)
+            XCTAssertEqual(status.holdingAppName, "Safari")
+            XCTAssertEqual(status.holdingExecutablePath, "/Applications/Safari.app")
+            XCTAssertEqual(status.attributionSource, .frontmostFallback)
+        }
+    }
+
+    func testUnlockedStatusSkipsIOKitAndFrontmostLookups() {
+        var iokitCalled = false
+        var frontmostCalled = false
+        let monitor = SecureInputMonitor(
+            isSecureInputEnabled: { false },
+            consoleUsersProvider: {
+                iokitCalled = true
+                return nil
+            },
+            runningApplicationLookup: { _ in nil },
+            pidPathLookup: { _ in nil },
+            frontmostApplicationProvider: {
+                frontmostCalled = true
+                return nil
+            }
+        )
+
+        let status = monitor.checkLockStatus()
+        XCTAssertEqual(
+            status,
+            .init(
+                isLocked: false,
+                holdingPID: nil,
+                holdingAppName: nil,
+                holdingExecutablePath: nil,
+                attributionSource: .none
+            )
+        )
+        XCTAssertFalse(iokitCalled)
+        XCTAssertFalse(frontmostCalled)
+    }
 }

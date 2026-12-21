@@ -34,10 +34,21 @@ final class InjectionHarness {
         /// of the same control from another control at the same frame. See `ControlIdentity`.
         var attributes: [String: ControlIdentity.Attributes] = [:]
         var unreadable: Set<String> = []
+        /// Runs after the verifier reads an element's text (count, range, substring or whole
+        /// observation) and before the next read: where a test lets the host change the tree only
+        /// once DevType has seen what is there. Handed the page, so it never retains the harness.
+        var onRead: (Page, AXUIElement) -> Void = { _, _ in }
 
         func key(_ element: AXUIElement) -> String { String(describing: element) }
 
         func value(of element: AXUIElement) -> String? { values[key(element)] }
+
+        /// Answers one text read of `element`, then tells `onRead` it happened.
+        private func reading<T>(_ element: AXUIElement, _ answer: () -> T) -> T {
+            let result = answer()
+            onRead(self, element)
+            return result
+        }
 
         /// What a reader of `element` sees right now.
         func access() -> DeliveryVerifier.TextAccess {
@@ -47,31 +58,41 @@ final class InjectionHarness {
             .init(
                 focusedElement: { [weak self] in self?.focused },
                 numberOfCharacters: { [weak self] element in
-                    guard let self, !self.unreadable.contains(self.key(element)) else { return nil }
-                    return self.values[self.key(element)].map { ($0 as NSString).length }
+                    guard let self else { return nil }
+                    return self.reading(element) {
+                        guard !self.unreadable.contains(self.key(element)) else { return nil }
+                        return self.values[self.key(element)].map { ($0 as NSString).length }
+                    }
                 },
                 selectedRange: { [weak self] element in
                     guard let self else { return nil }
-                    return self.unreadable.contains(self.key(element)) ? nil : self.selections[self.key(element)]
+                    return self.reading(element) {
+                        self.unreadable.contains(self.key(element)) ? nil : self.selections[self.key(element)]
+                    }
                 },
                 stringForRange: { [weak self] element, range in
-                    guard let self, !self.unreadable.contains(self.key(element)),
-                          let value = self.values[self.key(element)] else { return nil }
-                    let text = value as NSString
-                    guard range.location >= 0, NSMaxRange(range) <= text.length else { return nil }
-                    return text.substring(with: range)
+                    guard let self else { return nil }
+                    return self.reading(element) {
+                        guard !self.unreadable.contains(self.key(element)),
+                              let value = self.values[self.key(element)] else { return nil }
+                        let text = value as NSString
+                        guard range.location >= 0, NSMaxRange(range) <= text.length else { return nil }
+                        return text.substring(with: range)
+                    }
                 },
                 observation: { [weak self] element in
                     guard let self else {
                         return .init(value: nil, selectedText: nil, selectedRange: nil, target: element)
                     }
-                    let k = self.key(element)
-                    if self.unreadable.contains(k) {
-                        return .init(value: nil, selectedText: nil, selectedRange: nil, target: element)
+                    return self.reading(element) {
+                        let k = self.key(element)
+                        if self.unreadable.contains(k) {
+                            return .init(value: nil, selectedText: nil, selectedRange: nil, target: element)
+                        }
+                        let range = self.selections[k]
+                        return .init(value: self.values[k], selectedText: nil,
+                                     caretLocation: range?.location, selectedRange: range, target: element)
                     }
-                    let range = self.selections[k]
-                    return .init(value: self.values[k], selectedText: nil,
-                                 caretLocation: range?.location, selectedRange: range, target: element)
                 },
                 frame: { [weak self] element in
                     guard let self else { return nil }
@@ -189,6 +210,7 @@ final class InjectionHarness {
     var trusted = true
     var secureInput = false
     var canPostEvents = true
+    var shellLike = false
     var frontmostPID: pid_t? = InjectionHarness.hostPID
     var frontmostBundleID: String? = InjectionHarness.makeHostBundleID()
 
@@ -276,12 +298,16 @@ final class InjectionHarness {
     var targetMovedAfterPaste = false
     /// What the focus query answers; `nil` answers the page's focused element.
     var focusAnswer: (Int) -> AXContextChecker.FocusQueryResult? = { _ in nil }
+    /// Whether the given focused element is a shell-like terminal context.
+    var shellLikeContext: (FocusedElementSource) -> Bool = { _ in false }
 
     // MARK: - The wired system
 
     let board = NSPasteboard.withUniqueName()
     let imageStoreDirectory: URL
     let imageStore: ImageAttachmentStore
+    let richTextStoreDirectory: URL
+    let richTextStore: RichTextDocumentStore
     let broker: PasteboardBroker
     let poster: HIDKeyPoster
     let eraser: EraseExecutor
@@ -305,7 +331,8 @@ final class InjectionHarness {
         trusted: Bool = true,
         secureInput: Bool = false,
         telemetry: InjectTelemetryLog = InjectTelemetryLog(),
-        policyStore: AppInjectionPolicyStore = .shared
+        policyStore: AppInjectionPolicyStore = .shared,
+        ax: AXTextWriter = .shared
     ) throws {
         self.trusted = trusted
         self.secureInput = secureInput
@@ -316,6 +343,10 @@ final class InjectionHarness {
             .appendingPathComponent("InjectionHarness-images-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: imageStoreDirectory, withIntermediateDirectories: true)
         imageStore = ImageAttachmentStore(directory: imageStoreDirectory)
+        richTextStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("InjectionHarness-richtext-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: richTextStoreDirectory, withIntermediateDirectories: true)
+        richTextStore = RichTextDocumentStore(directory: richTextStoreDirectory)
         let box = Box()
 
         for element in [field, replacementNode, elsewhere] {
@@ -367,6 +398,7 @@ final class InjectionHarness {
             verifier: verifier,
             timing: InjectTimingStore(),
             policyStore: policyStore,
+            telemetry: telemetry,
             environment: brokerEnvironment
         )
         eraser = EraseExecutor(
@@ -403,7 +435,12 @@ final class InjectionHarness {
         }
         environment.acceptsTextMutation = { _ in nil }
         environment.imeMarkedText = { _ in false }
-        environment.shellLikeContext = { _ in false }
+        environment.shellLikeContext = { focus in
+            (box.harness?.shellLike ?? false) || (box.harness?.shellLikeContext(focus) ?? false)
+        }
+        environment.readClipboardString = {
+            box.harness.flatMap { GuardedClipboardReader.readString(from: $0.board) }
+        }
         environment.expandGate = { canUseAX, _, focus in
             let allowed = canUseAX && box.harness?.trusted == true
             let reason = allowed ? "ok" : "AXIsProcessTrusted false — expand blocked (fail-closed)"
@@ -430,10 +467,12 @@ final class InjectionHarness {
             deliveryTrust: { _, _ in true },
             environment: environment,
             hid: poster,
+            ax: ax,
             eraser: eraser,
             telemetry: telemetry,
             policyStore: policyStore,
-            imageStore: imageStore
+            imageStore: imageStore,
+            richTextStore: richTextStore
         )
         keeper = { [weak self] text in
             guard let self else { return false }
@@ -465,6 +504,7 @@ final class InjectionHarness {
         board.releaseGlobally()
         defaults.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: imageStoreDirectory)
+        try? FileManager.default.removeItem(at: richTextStoreDirectory)
     }
 
     // MARK: - The host
@@ -567,6 +607,149 @@ final class InjectionHarness {
         board.setString(text, forType: .string)
     }
 
+    /// Publishes deterministic multi-item, multi-representation payloads onto the isolated private
+    /// board (`NSPasteboard.withUniqueName()`). Never touches `NSPasteboard.general`.
+    @discardableResult
+    func seedUserClipboardItems(_ items: [[NSPasteboard.PasteboardType: Data]]) -> Bool {
+        Self.writeClipboardItems(items, to: board)
+    }
+
+    /// Writes `items` to `pasteboard` atomically via `NSPasteboardItem`s so tests and benchmarks
+    /// can seed rich text, HTML, PNG images, promised types, and near-cap multi-item boards.
+    @discardableResult
+    static func writeClipboardItems(
+        _ items: [[NSPasteboard.PasteboardType: Data]],
+        to pasteboard: NSPasteboard
+    ) -> Bool {
+        pasteboard.clearContents()
+        guard !items.isEmpty else { return true }
+        var pasteboardItems: [NSPasteboardItem] = []
+        pasteboardItems.reserveCapacity(items.count)
+        for representations in items {
+            let item = NSPasteboardItem()
+            for (type, data) in representations.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+                guard item.setData(data, forType: type) else { return false }
+            }
+            pasteboardItems.append(item)
+        }
+        return pasteboard.writeObjects(pasteboardItems)
+    }
+
+    /// Captures all current representations on `board` for before/after restore parity checks.
+    /// Ignores nspasteboard.org marker types by default so parity assertions remain compatible
+    /// with restore paths that prepend transient/auto-generated markers.
+    func snapshotCurrentClipboardRepresentations(
+        ignoring ignoredTypes: Set<NSPasteboard.PasteboardType> = InjectionHarness.defaultIgnoredClipboardTypes
+    ) -> [[NSPasteboard.PasteboardType: Data]] {
+        Self.readClipboardItems(from: board, ignoring: ignoredTypes)
+    }
+
+    /// Marker types plus the representation macOS derives on its own: writing plain text to a
+    /// board makes AppKit offer `public.utf16-external-plain-text` too, so a board read back never
+    /// equals the explicit types a fixture wrote.
+    static let defaultIgnoredClipboardTypes: Set<NSPasteboard.PasteboardType> = [
+        PasteboardBroker.transientType,
+        PasteboardBroker.autoGeneratedType,
+        PasteboardBroker.concealedType,
+        NSPasteboard.PasteboardType("public.utf16-external-plain-text")
+    ]
+
+    static func readClipboardItems(
+        from pasteboard: NSPasteboard,
+        ignoring ignoredTypes: Set<NSPasteboard.PasteboardType> = InjectionHarness.defaultIgnoredClipboardTypes
+    ) -> [[NSPasteboard.PasteboardType: Data]] {
+        guard let items = pasteboard.pasteboardItems else { return [] }
+        return items.compactMap { item in
+            var dict: [NSPasteboard.PasteboardType: Data] = [:]
+            for type in item.types where !ignoredTypes.contains(type) {
+                if let data = item.data(forType: type) {
+                    dict[type] = data
+                }
+            }
+            return dict.isEmpty ? nil : dict
+        }
+    }
+
+    /// Deterministic PNG-prefixed byte payload of exact `byteLength` (minimum 16 bytes) for
+    /// reproducible clipboard snapshot/restore benchmarks without `NSBitmapImageRep` overhead.
+    static func deterministicPNGData(byteLength: Int, seed: UInt8 = 0x2A) -> Data {
+        let count = max(16, byteLength)
+        let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        var bytes = [UInt8](repeating: 0, count: count)
+        for index in 0..<signature.count {
+            bytes[index] = signature[index]
+        }
+        for index in signature.count..<count {
+            bytes[index] = UInt8((index &* 31 &+ Int(seed)) & 0xFF)
+        }
+        return Data(bytes)
+    }
+
+    /// Typical rich-text user clipboard fixture: 2 items carrying plain text, RTF, HTML, and a
+    /// small PNG thumbnail (~36 KiB total).
+    static func richTextClipboardFixture(
+        plainText: String = "Quarterly engineering review — action items and benchmarks.",
+        htmlText: String = "<p><strong>Quarterly engineering review</strong> — action items and benchmarks.</p>",
+        rtfText: String = "{\\rtf1\\ansi{\\b Quarterly engineering review} — action items and benchmarks.}"
+    ) -> [[NSPasteboard.PasteboardType: Data]] {
+        [
+            [
+                .string: Data(plainText.utf8),
+                .rtf: Data(rtfText.utf8),
+                .html: Data(htmlText.utf8)
+            ],
+            [
+                .string: Data("Attached diagram thumbnail".utf8),
+                .png: deterministicPNGData(byteLength: 32 * 1_024, seed: 0x11)
+            ]
+        ]
+    }
+
+    /// Near-cap multi-item fixture exercising `PasteboardBroker.snapshotMaxItems` (8 items) and
+    /// `PasteboardBroker.snapshotMaxBytes` (4 MiB) while staying safely below the cap so every
+    /// item and representation must be snapshotted and restored identically.
+    static func nearCapClipboardFixture(
+        itemCount: Int = PasteboardBroker.snapshotMaxItems,
+        targetTotalBytes: Int = PasteboardBroker.snapshotMaxBytes - 64 * 1_024
+    ) -> [[NSPasteboard.PasteboardType: Data]] {
+        let clampedItems = max(1, min(itemCount, PasteboardBroker.snapshotMaxItems))
+        let clampedTotal = max(clampedItems * 1_024, min(targetTotalBytes, PasteboardBroker.snapshotMaxBytes))
+        let perItemBudget = clampedTotal / clampedItems
+        return (0..<clampedItems).map { index in
+            let plain = Data("DevType near-cap clipboard item \(index) plain text payload.".utf8)
+            let html = Data("<p>DevType near-cap clipboard item <em>\(index)</em> HTML payload.</p>".utf8)
+            let rtf = Data("{\\rtf1\\ansi DevType near-cap clipboard item \(index) RTF payload.}".utf8)
+            let textBytes = plain.count + html.count + rtf.count
+            let pngBytes = max(64, perItemBudget - textBytes)
+            return [
+                .string: plain,
+                .html: html,
+                .rtf: rtf,
+                .png: deterministicPNGData(byteLength: pngBytes, seed: UInt8((index + 1) * 17))
+            ]
+        }
+    }
+
+    /// Over-cap fixture (>8 items and >4 MiB) with skipped promised-file representations and
+    /// redundant TIFF alongside PNG so `PasteboardBroker.snapshotRepresentations` exercises every
+    /// filtering branch.
+    static func overCapWithPromisedTypesClipboardFixture() -> [[NSPasteboard.PasteboardType: Data]] {
+        let promisedContent = NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-content-type")
+        let promisedURL = NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-url")
+        let promisedName = NSPasteboard.PasteboardType("com.apple.pasteboard.promised-suggested-file-name")
+        return (0..<(PasteboardBroker.snapshotMaxItems + 2)).map { index in
+            [
+                .string: Data("Over-cap clipboard item \(index)".utf8),
+                .rtf: Data("{\\rtf1\\ansi Over-cap item \(index)}".utf8),
+                .png: deterministicPNGData(byteLength: 700 * 1_024, seed: UInt8((index + 3) * 19)),
+                .tiff: Data(repeating: UInt8((index + 7) & 0xFF), count: 256 * 1_024),
+                promisedContent: Data("public.png".utf8),
+                promisedURL: Data("file:///tmp/promised-\(index).png".utf8),
+                promisedName: Data("promised-\(index).png".utf8)
+            ]
+        }
+    }
+
     // MARK: - Runs
 
     struct Run {
@@ -585,6 +768,8 @@ final class InjectionHarness {
         erasing: Bool = true,
         swallowed: SwallowedKey = .notSwallowed,
         cursorFromEnd: Int? = nil,
+        trailingKeys: [String] = [],
+        replayKeptDelimiter: Bool = false,
         operationStillOurs: @escaping () -> Bool = { true },
         timeout: TimeInterval = 10
     ) -> Run {
@@ -599,11 +784,13 @@ final class InjectionHarness {
             erasePlan: erasing ? ErasePlan(text: trigger) : .empty,
             preResolvedText: result,
             preResolvedCursorOffset: cursorFromEnd.map { (result as NSString).length - $0 },
+            trailingKeys: trailingKeys,
             shouldContinue: { [weak self] in
                 guard let self else { return false }
                 return !self.targetMovedAfterPaste && operationStillOurs()
             },
             targetFocus: .resolved(field),
+            replayKeptDelimiter: replayKeptDelimiter,
             completion: { outcome = $0; finished = true }
         )
         pump(in: test, timeout: timeout, "the typed expansion to finish") { finished }

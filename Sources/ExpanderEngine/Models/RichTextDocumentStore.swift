@@ -27,9 +27,11 @@ public final class RichTextDocumentStore {
 
     public static let packageExtension = "rtfd"
     public static let rtfBodyFileName = "TXT.rtf"
+    public static let altTextManifestFileName = "alt-text.json"
 
     /// Hard bounds on RTFD package contents. Mutable `internal static var` for tests only.
     static var maxRTFBytes = 10 * 1_024 * 1_024
+    static var maxAltTextManifestBytes = 64 * 1_024
     static var maxPackageBytes = 64 * 1_024 * 1_024
     static var maxAttachmentCount = 64
 
@@ -613,9 +615,50 @@ public final class RichTextDocumentStore {
         } catch {
             throw StoreError.invalidDocument(error.localizedDescription)
         }
-        let entries = try validateFileWrapper(wrapper)
+        var entries = try validateFileWrapper(wrapper)
+        let altTextByFilename = extractAttachmentAltText(from: attributedString)
+        if !altTextByFilename.isEmpty {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let manifestData: Data
+            do {
+                manifestData = try encoder.encode(altTextByFilename)
+            } catch {
+                throw StoreError.invalidDocument(error.localizedDescription)
+            }
+            guard manifestData.count <= maxAltTextManifestBytes else {
+                throw StoreError.oversizedDocument("\(altTextManifestFileName) exceeds \(maxAltTextManifestBytes) bytes")
+            }
+            let currentBytes = entries.values.reduce(0) { $0 + $1.count }
+            guard currentBytes <= maxPackageBytes - manifestData.count else {
+                throw StoreError.oversizedDocument("package exceeds \(maxPackageBytes) bytes")
+            }
+            entries[Self.altTextManifestFileName] = manifestData
+        }
         let plainFallback = RTFDRichTextCompiler.plainTextFallback(from: attributedString)
         return PreparedDocument(entries: entries, plainTextFallback: plainFallback)
+    }
+
+    private static func extractAttachmentAltText(from attributedString: NSAttributedString) -> [String: String] {
+        var altTextByFilename: [String: String] = [:]
+        let fullRange = NSRange(location: 0, length: attributedString.length)
+        attributedString.enumerateAttribute(.attachment, in: fullRange, options: []) { value, range, _ in
+            guard let attachment = value as? NSTextAttachment,
+                  let filename = attachment.fileWrapper?.preferredFilename ?? attachment.fileWrapper?.filename,
+                  !filename.isEmpty else {
+                return
+            }
+            let imageDesc = attachment.image?.accessibilityDescription?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let toolTipDesc = (attributedString.attribute(.toolTip, at: range.location, effectiveRange: nil) as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let imageDesc, !imageDesc.isEmpty {
+                altTextByFilename[filename] = imageDesc
+            } else if let toolTipDesc, !toolTipDesc.isEmpty {
+                altTextByFilename[filename] = toolTipDesc
+            }
+        }
+        return altTextByFilename
     }
 
     /// Validates raw `.rtfd` package members carried by an export (`RichText/<name>.rtfd/*` in a
@@ -728,9 +771,14 @@ public final class RichTextDocumentStore {
             }
             try validateChildFileName(name)
             let childURL = packageURL.appendingPathComponent(name, isDirectory: false)
-            let cap = name == Self.rtfBodyFileName
-                ? maxRTFBytes
-                : ImageAttachmentStore.maxImportedImageBytes
+            let cap: Int
+            if name == Self.rtfBodyFileName {
+                cap = maxRTFBytes
+            } else if name == Self.altTextManifestFileName {
+                cap = maxAltTextManifestBytes
+            } else {
+                cap = ImageAttachmentStore.maxImportedImageBytes
+            }
             let data = try readBoundedRegularFile(at: childURL, maxBytes: cap, name: name)
             try validateMemberBytes(
                 name: name,
@@ -767,6 +815,13 @@ public final class RichTextDocumentStore {
         if name == rtfBodyFileName {
             guard data.count <= maxRTFBytes else {
                 throw StoreError.oversizedDocument("\(rtfBodyFileName) exceeds \(maxRTFBytes) bytes")
+            }
+        } else if name == altTextManifestFileName {
+            guard data.count <= maxAltTextManifestBytes else {
+                throw StoreError.oversizedDocument("\(altTextManifestFileName) exceeds \(maxAltTextManifestBytes) bytes")
+            }
+            guard (try? JSONDecoder().decode([String: String].self, from: data)) != nil else {
+                throw StoreError.invalidDocument(name)
             }
         } else {
             attachmentCount += 1
@@ -818,7 +873,7 @@ public final class RichTextDocumentStore {
             throw StoreError.unsafeWrapper(name)
         }
         guard info.st_size >= 0, info.st_size <= Int64(maxBytes) else {
-            if name == Self.rtfBodyFileName {
+            if name == Self.rtfBodyFileName || name == Self.altTextManifestFileName {
                 throw StoreError.oversizedDocument(name)
             }
             throw StoreError.attachmentValidationFailed(.oversizedImage(name))
@@ -840,7 +895,7 @@ public final class RichTextDocumentStore {
         }
 
         guard data.count <= maxBytes else {
-            if name == Self.rtfBodyFileName {
+            if name == Self.rtfBodyFileName || name == Self.altTextManifestFileName {
                 throw StoreError.oversizedDocument(name)
             }
             throw StoreError.attachmentValidationFailed(.oversizedImage(name))
@@ -943,13 +998,36 @@ public final class RichTextDocumentStore {
 
     static func buildAttributedString(fromValidatedEntries entries: [String: Data]) -> NSAttributedString? {
         var wrappers: [String: FileWrapper] = [:]
-        for (name, data) in entries {
+        for (name, data) in entries where name != Self.altTextManifestFileName {
             let child = FileWrapper(regularFileWithContents: data)
             child.preferredFilename = name
             wrappers[name] = child
         }
         let dirWrapper = FileWrapper(directoryWithFileWrappers: wrappers)
-        return NSAttributedString(rtfdFileWrapper: dirWrapper, documentAttributes: nil)
+        guard let decoded = NSAttributedString(rtfdFileWrapper: dirWrapper, documentAttributes: nil) else {
+            return nil
+        }
+        guard let manifestData = entries[Self.altTextManifestFileName],
+              let altTextByFilename = try? JSONDecoder().decode([String: String].self, from: manifestData),
+              !altTextByFilename.isEmpty else {
+            return decoded
+        }
+        let mutable = NSMutableAttributedString(attributedString: decoded)
+        let fullRange = NSRange(location: 0, length: mutable.length)
+        mutable.enumerateAttribute(.attachment, in: fullRange, options: []) { value, range, _ in
+            guard let attachment = value as? NSTextAttachment,
+                  let filename = attachment.fileWrapper?.preferredFilename ?? attachment.fileWrapper?.filename,
+                  let customAlt = altTextByFilename[filename]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !customAlt.isEmpty else {
+                return
+            }
+            if attachment.image == nil, let imageData = attachment.fileWrapper?.regularFileContents {
+                attachment.image = NSImage(data: imageData)
+            }
+            attachment.image?.accessibilityDescription = customAlt
+            mutable.addAttribute(.toolTip, value: customAlt, range: range)
+        }
+        return mutable
     }
 
     // MARK: - Deletion & Orphan Collection

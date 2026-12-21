@@ -152,7 +152,8 @@ final class PermissionLiveRefreshTests: XCTestCase {
         XCTAssertTrue(controller.handleLiveRefreshTickForTesting())
         XCTAssertEqual(statusChangedCount, baselineCount + 2)
         XCTAssertEqual(controller.inputMonitoringStatusTextForTesting, loc.s("recovery.status.missing"))
-        XCTAssertEqual(controller.relaunchButtonForTesting?.title, loc.s("recovery.relaunchRecommended"))
+        XCTAssertEqual(controller.relaunchButtonForTesting?.title, loc.s("recovery.relaunch"))
+        XCTAssertEqual(controller.relaunchButtonForTesting?.buttonStyle, CapsuleButton.Style.secondary)
     }
 
     func testRecoveryLiveRefreshAndActivationClearFallbackHintWhenGranted() {

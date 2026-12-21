@@ -63,7 +63,7 @@ public enum TranscriptDiffEngine {
 
         var result: [Segment] = []
         var currentTokens: [String] = []
-        var currentCut: Bool? = nil
+        var currentCut: Bool?
         
         for (i, token) in saidTokens.enumerated() {
             let isKept = flags[i]

@@ -1,64 +1,94 @@
 import AppKit
 
-/// Shared `ThemeReactive` button bar for multi-button window footers.
+/// Shared `ThemeReactive` button bar for multi-button window footers and card action rows.
 ///
 /// Arranges its visible buttons on a single horizontal row when their combined intrinsic widths
-/// fit within the available width, and automatically reflows them into two leading-bounded rows
-/// when the window width or `ThemeSnapshot.textScale` exceeds the single-row budget.
+/// fit within the available width, and automatically reflows them into multiple rows when the
+/// window width or `ThemeSnapshot.textScale` exceeds the single-row budget.
 ///
 /// All buttons remain permanently attached as direct subviews in reading order
 /// (`leadingButtons + trailingButtons`) so `WindowFocusManager` KVO observers and
 /// `KeyViewLoopCoordinator` tab order stay invariant across single-row and wrapped states.
 @MainActor
 final class AdaptiveButtonBar: NSView, ThemeReactive {
+    enum LayoutMode {
+        /// Window footer layout: splits leading and trailing groups on one row when wide,
+        /// and wraps into two (or more if needed) rows with the final row trailing-aligned.
+        case splitFooter
+        /// Card action bar layout: packs visible buttons left-to-right across as many
+        /// leading-aligned rows as needed to fit without clipping.
+        case leadingFlow
+    }
+
+    private struct LayoutRow {
+        let views: [NSView]
+        let height: CGFloat
+        let alignTrailing: Bool
+    }
+
     private struct ComputedLayout {
-        let row1: [NSView]
-        let row2: [NSView]
-        let row1Height: CGFloat
-        let row2Height: CGFloat
+        let rows: [LayoutRow]
         let isWrapped: Bool
         let usesSplitSingleRow: Bool
+        let rowSpacing: CGFloat
 
         var height: CGFloat {
-            if row2.isEmpty {
-                return row1Height
-            }
-            return row1Height + rowSpacing + row2Height
+            guard !rows.isEmpty else { return 0 }
+            let rowsHeight = rows.reduce(CGFloat(0)) { $0 + $1.height }
+            return rowsHeight + CGFloat(max(0, rows.count - 1)) * rowSpacing
         }
-
-        let rowSpacing: CGFloat
     }
 
     private let leadingButtons: [NSView]
     private let trailingButtons: [NSView]
+    private let layoutMode: LayoutMode
     private let horizontalSpacing: CGFloat
     private let groupSpacing: CGFloat
     private let rowSpacing: CGFloat
 
     private var cachedHeight: CGFloat = 0
     private(set) var isWrapped = false
+    private var activeRowCount = 0
 
     /// All buttons managed by this bar in reading order.
     var arrangedButtons: [NSView] {
         leadingButtons + trailingButtons
     }
 
-    /// Number of active visual rows (1 in single-row mode, 2 when wrapped).
+    /// Number of active visual rows (0 when all buttons are hidden, 1 in single-row mode, 2+ when wrapped).
     var rowCountForTesting: Int {
-        isWrapped ? 2 : 1
+        activeRowCount
     }
 
     override var isFlipped: Bool { true }
 
+    /// Creates a leading-aligned multi-row wrapping button bar for card action rows.
+    convenience init(
+        buttons: [NSView],
+        horizontalSpacing: CGFloat = 8,
+        rowSpacing: CGFloat = 8
+    ) {
+        self.init(
+            leadingButtons: buttons,
+            trailingButtons: [],
+            layoutMode: .leadingFlow,
+            horizontalSpacing: horizontalSpacing,
+            groupSpacing: horizontalSpacing,
+            rowSpacing: rowSpacing
+        )
+    }
+
     init(
         leadingButtons: [NSView] = [],
         trailingButtons: [NSView],
+        layoutMode: LayoutMode = .splitFooter,
         horizontalSpacing: CGFloat = 8,
         groupSpacing: CGFloat = 12,
         rowSpacing: CGFloat = 8
     ) {
         self.leadingButtons = leadingButtons
         self.trailingButtons = trailingButtons
+        self.layoutMode = layoutMode
         self.horizontalSpacing = horizontalSpacing
         self.groupSpacing = groupSpacing
         self.rowSpacing = rowSpacing
@@ -75,7 +105,10 @@ final class AdaptiveButtonBar: NSView, ThemeReactive {
             addSubview(button)
         }
 
-        cachedHeight = computeLayout(forWidth: 0).height
+        let initialPlan = computeLayout(forWidth: 0)
+        cachedHeight = initialPlan.height
+        activeRowCount = initialPlan.rows.count
+        isWrapped = initialPlan.isWrapped
         ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
@@ -87,11 +120,13 @@ final class AdaptiveButtonBar: NSView, ThemeReactive {
         invalidateLayout()
     }
 
-    /// Recomputes single-row vs two-row geometry after button titles or `isHidden` flags change.
+    /// Recomputes single-row vs multi-row geometry after button titles or `isHidden` flags change.
     func invalidateLayout() {
-        let newHeight = computeLayout(forWidth: bounds.width).height
-        if abs(newHeight - cachedHeight) > 0.5 {
-            cachedHeight = newHeight
+        let plan = computeLayout(forWidth: bounds.width)
+        isWrapped = plan.isWrapped
+        activeRowCount = plan.rows.count
+        if abs(plan.height - cachedHeight) > 0.5 {
+            cachedHeight = plan.height
             invalidateIntrinsicContentSize()
         }
         needsLayout = true
@@ -116,6 +151,7 @@ final class AdaptiveButtonBar: NSView, ThemeReactive {
         let availableWidth = max(0, bounds.width)
         let plan = computeLayout(forWidth: availableWidth)
         isWrapped = plan.isWrapped
+        activeRowCount = plan.rows.count
 
         if abs(plan.height - cachedHeight) > 0.5 {
             cachedHeight = plan.height
@@ -123,49 +159,36 @@ final class AdaptiveButtonBar: NSView, ThemeReactive {
             superview?.needsLayout = true
         }
 
-        if !plan.isWrapped {
-            if plan.usesSplitSingleRow {
-                let visibleLeading = leadingButtons.filter { !$0.isHidden }
-                let visibleTrailing = trailingButtons.filter { !$0.isHidden }
-                layoutRow(
-                    visibleLeading,
-                    y: 0,
-                    rowHeight: plan.row1Height,
-                    availableWidth: availableWidth,
-                    alignTrailing: false
-                )
-                layoutRow(
-                    visibleTrailing,
-                    y: 0,
-                    rowHeight: plan.row1Height,
-                    availableWidth: availableWidth,
-                    alignTrailing: true
-                )
-            } else {
-                let alignTrailing = leadingButtons.filter { !$0.isHidden }.isEmpty
-                layoutRow(
-                    plan.row1,
-                    y: 0,
-                    rowHeight: plan.row1Height,
-                    availableWidth: availableWidth,
-                    alignTrailing: alignTrailing
-                )
-            }
-        } else {
+        if plan.usesSplitSingleRow, let singleRow = plan.rows.first {
+            let visibleLeading = leadingButtons.filter { !$0.isHidden }
+            let visibleTrailing = trailingButtons.filter { !$0.isHidden }
             layoutRow(
-                plan.row1,
+                visibleLeading,
                 y: 0,
-                rowHeight: plan.row1Height,
+                rowHeight: singleRow.height,
                 availableWidth: availableWidth,
                 alignTrailing: false
             )
             layoutRow(
-                plan.row2,
-                y: plan.row1Height + rowSpacing,
-                rowHeight: plan.row2Height,
+                visibleTrailing,
+                y: 0,
+                rowHeight: singleRow.height,
                 availableWidth: availableWidth,
                 alignTrailing: true
             )
+            return
+        }
+
+        var cursorY: CGFloat = 0
+        for row in plan.rows {
+            layoutRow(
+                row.views,
+                y: cursorY,
+                rowHeight: row.height,
+                availableWidth: availableWidth,
+                alignTrailing: row.alignTrailing
+            )
+            cursorY += row.height + rowSpacing
         }
     }
 
@@ -178,16 +201,67 @@ final class AdaptiveButtonBar: NSView, ThemeReactive {
 
         guard !visibleAll.isEmpty else {
             return ComputedLayout(
-                row1: [],
-                row2: [],
-                row1Height: 0,
-                row2Height: 0,
+                rows: [],
                 isWrapped: false,
                 usesSplitSingleRow: false,
                 rowSpacing: rowSpacing
             )
         }
 
+        if layoutMode == .leadingFlow {
+            return computeLeadingFlowLayout(visibleAll: visibleAll, availableWidth: availableWidth)
+        }
+
+        return computeSplitFooterLayout(
+            visibleLeading: visibleLeading,
+            visibleTrailing: visibleTrailing,
+            visibleAll: visibleAll,
+            availableWidth: availableWidth
+        )
+    }
+
+    private func computeLeadingFlowLayout(
+        visibleAll: [NSView],
+        availableWidth: CGFloat
+    ) -> ComputedLayout {
+        let singleRowWidth = totalWidth(of: visibleAll)
+        if availableWidth <= 0 || visibleAll.count <= 1 || singleRowWidth <= availableWidth + 0.5 {
+            return ComputedLayout(
+                rows: [
+                    LayoutRow(
+                        views: visibleAll,
+                        height: maxHeight(of: visibleAll),
+                        alignTrailing: false
+                    )
+                ],
+                isWrapped: false,
+                usesSplitSingleRow: false,
+                rowSpacing: rowSpacing
+            )
+        }
+
+        let packedGroups = greedyPackRows(visibleAll, availableWidth: availableWidth)
+        let rows = packedGroups.map { group in
+            LayoutRow(
+                views: group,
+                height: maxHeight(of: group),
+                alignTrailing: false
+            )
+        }
+        return ComputedLayout(
+            rows: rows,
+            isWrapped: rows.count > 1,
+            usesSplitSingleRow: false,
+            rowSpacing: rowSpacing
+        )
+    }
+
+    private func computeSplitFooterLayout(
+        visibleLeading: [NSView],
+        visibleTrailing: [NSView],
+        visibleAll: [NSView],
+        availableWidth: CGFloat
+    ) -> ComputedLayout {
         let leadingWidth = totalWidth(of: visibleLeading)
         let trailingWidth = totalWidth(of: visibleTrailing)
         let hasBothGroups = !visibleLeading.isEmpty && !visibleTrailing.isEmpty
@@ -198,10 +272,13 @@ final class AdaptiveButtonBar: NSView, ThemeReactive {
         // Before an initial width is assigned or when all buttons fit on one row, stay single-row.
         if availableWidth <= 0 || visibleAll.count <= 1 || singleRowWidth <= availableWidth + 0.5 {
             return ComputedLayout(
-                row1: visibleAll,
-                row2: [],
-                row1Height: maxHeight(of: visibleAll),
-                row2Height: 0,
+                rows: [
+                    LayoutRow(
+                        views: visibleAll,
+                        height: maxHeight(of: visibleAll),
+                        alignTrailing: visibleLeading.isEmpty
+                    )
+                ],
                 isWrapped: false,
                 usesSplitSingleRow: hasBothGroups,
                 rowSpacing: rowSpacing
@@ -211,17 +288,25 @@ final class AdaptiveButtonBar: NSView, ThemeReactive {
         // Prefer preserving the semantic leading/trailing group split when each group fits its row.
         if hasBothGroups, leadingWidth <= availableWidth + 0.5, trailingWidth <= availableWidth + 0.5 {
             return ComputedLayout(
-                row1: visibleLeading,
-                row2: visibleTrailing,
-                row1Height: maxHeight(of: visibleLeading),
-                row2Height: maxHeight(of: visibleTrailing),
+                rows: [
+                    LayoutRow(
+                        views: visibleLeading,
+                        height: maxHeight(of: visibleLeading),
+                        alignTrailing: false
+                    ),
+                    LayoutRow(
+                        views: visibleTrailing,
+                        height: maxHeight(of: visibleTrailing),
+                        alignTrailing: true
+                    )
+                ],
                 isWrapped: true,
                 usesSplitSingleRow: false,
                 rowSpacing: rowSpacing
             )
         }
 
-        // Otherwise choose the reading-order partition that minimizes the wider row's width.
+        // Otherwise choose the reading-order two-row partition that minimizes the wider row's width.
         var bestSplit = max(1, visibleAll.count / 2)
         var bestMaxWidth = CGFloat.greatestFiniteMagnitude
         for split in 1..<visibleAll.count {
@@ -234,17 +319,62 @@ final class AdaptiveButtonBar: NSView, ThemeReactive {
             }
         }
 
-        let row1 = Array(visibleAll[0..<bestSplit])
-        let row2 = Array(visibleAll[bestSplit..<visibleAll.count])
+        if bestMaxWidth <= availableWidth + 0.5 {
+            let row1 = Array(visibleAll[0..<bestSplit])
+            let row2 = Array(visibleAll[bestSplit..<visibleAll.count])
+            return ComputedLayout(
+                rows: [
+                    LayoutRow(views: row1, height: maxHeight(of: row1), alignTrailing: false),
+                    LayoutRow(views: row2, height: maxHeight(of: row2), alignTrailing: true)
+                ],
+                isWrapped: true,
+                usesSplitSingleRow: false,
+                rowSpacing: rowSpacing
+            )
+        }
+
+        // When even two rows exceed the available width, pack greedily across as many rows as needed
+        // while keeping the final primary-action row trailing-aligned.
+        let packedGroups = greedyPackRows(visibleAll, availableWidth: availableWidth)
+        let rows = packedGroups.enumerated().map { index, group in
+            LayoutRow(
+                views: group,
+                height: maxHeight(of: group),
+                alignTrailing: index == packedGroups.count - 1
+            )
+        }
         return ComputedLayout(
-            row1: row1,
-            row2: row2,
-            row1Height: maxHeight(of: row1),
-            row2Height: maxHeight(of: row2),
-            isWrapped: true,
+            rows: rows,
+            isWrapped: rows.count > 1,
             usesSplitSingleRow: false,
             rowSpacing: rowSpacing
         )
+    }
+
+    private func greedyPackRows(_ views: [NSView], availableWidth: CGFloat) -> [[NSView]] {
+        var rows: [[NSView]] = []
+        var currentRow: [NSView] = []
+        var currentRowWidth: CGFloat = 0
+
+        for view in views {
+            let width = max(0, ceil(view.intrinsicContentSize.width))
+            if !currentRow.isEmpty, currentRowWidth + horizontalSpacing + width > availableWidth + 0.5 {
+                rows.append(currentRow)
+                currentRow = [view]
+                currentRowWidth = width
+            } else {
+                if !currentRow.isEmpty {
+                    currentRowWidth += horizontalSpacing
+                }
+                currentRow.append(view)
+                currentRowWidth += width
+            }
+        }
+
+        if !currentRow.isEmpty {
+            rows.append(currentRow)
+        }
+        return rows
     }
 
     private func layoutRow(

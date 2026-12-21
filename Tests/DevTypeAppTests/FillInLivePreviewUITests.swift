@@ -149,7 +149,7 @@ final class FillInLivePreviewUITests: XCTestCase {
 
     // MARK: - FillInBuilderController validation & token building
 
-    func testBuilderBuildsAllFourTokenTypesAndValidatesPartContentLive() throws {
+    func testBuilderBuildsAllFourTokenTypesAndValidatesPartContentLive() {
         _ = NSApplication.shared
 
         var savedTokens: [String] = []

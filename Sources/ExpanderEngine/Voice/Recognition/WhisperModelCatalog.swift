@@ -65,7 +65,7 @@ public enum WhisperModelCatalog {
             byteCount: 77_704_715,
             sha256: "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f",
             isMultilingual: false,
-            minimumAvailableRAMBytes: 512 * 1024 * 1024,
+            minimumAvailableRAMBytes: 512 * 1_024 * 1_024,
             summaryLocalizationKey: "prefs.voice.whisper.model.tinyEn"
         ),
         WhisperModelDescriptor(
@@ -74,7 +74,7 @@ public enum WhisperModelCatalog {
             byteCount: 77_691_713,
             sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
             isMultilingual: true,
-            minimumAvailableRAMBytes: 512 * 1024 * 1024,
+            minimumAvailableRAMBytes: 512 * 1_024 * 1_024,
             summaryLocalizationKey: "prefs.voice.whisper.model.tiny"
         ),
         WhisperModelDescriptor(
@@ -83,7 +83,7 @@ public enum WhisperModelCatalog {
             byteCount: 147_964_211,
             sha256: "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002",
             isMultilingual: false,
-            minimumAvailableRAMBytes: 768 * 1024 * 1024,
+            minimumAvailableRAMBytes: 768 * 1_024 * 1_024,
             summaryLocalizationKey: "prefs.voice.whisper.model.baseEn"
         ),
         WhisperModelDescriptor(
@@ -92,7 +92,7 @@ public enum WhisperModelCatalog {
             byteCount: 147_951_465,
             sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
             isMultilingual: true,
-            minimumAvailableRAMBytes: 768 * 1024 * 1024,
+            minimumAvailableRAMBytes: 768 * 1_024 * 1_024,
             summaryLocalizationKey: "prefs.voice.whisper.model.base"
         ),
         WhisperModelDescriptor(
@@ -101,7 +101,7 @@ public enum WhisperModelCatalog {
             byteCount: 487_614_201,
             sha256: "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d",
             isMultilingual: false,
-            minimumAvailableRAMBytes: 1_536 * 1024 * 1024,
+            minimumAvailableRAMBytes: 1_536 * 1_024 * 1_024,
             summaryLocalizationKey: "prefs.voice.whisper.model.smallEn"
         ),
         WhisperModelDescriptor(
@@ -110,7 +110,7 @@ public enum WhisperModelCatalog {
             byteCount: 487_601_967,
             sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
             isMultilingual: true,
-            minimumAvailableRAMBytes: 1_536 * 1024 * 1024,
+            minimumAvailableRAMBytes: 1_536 * 1_024 * 1_024,
             summaryLocalizationKey: "prefs.voice.whisper.model.small"
         ),
         WhisperModelDescriptor(
@@ -119,7 +119,7 @@ public enum WhisperModelCatalog {
             byteCount: 1_533_763_059,
             sha256: "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
             isMultilingual: true,
-            minimumAvailableRAMBytes: 3_584 * 1024 * 1024,
+            minimumAvailableRAMBytes: 3_584 * 1_024 * 1_024,
             summaryLocalizationKey: "prefs.voice.whisper.model.medium"
         ),
         WhisperModelDescriptor(
@@ -128,7 +128,7 @@ public enum WhisperModelCatalog {
             byteCount: 574_041_195,
             sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
             isMultilingual: true,
-            minimumAvailableRAMBytes: 2_048 * 1024 * 1024,
+            minimumAvailableRAMBytes: 2_048 * 1_024 * 1_024,
             summaryLocalizationKey: "prefs.voice.whisper.model.largeV3TurboQ5"
         )
     ]

@@ -602,11 +602,18 @@ public struct SpeechMetricsSample: Codable, Sendable, Equatable {
     public let audioLevel: Float
     public let processedFrames: Int64
     public let latencyMs: Double
+    public let flacEncodeMs: Double?
 
-    public init(audioLevel: Float, processedFrames: Int64, latencyMs: Double) {
+    public init(
+        audioLevel: Float,
+        processedFrames: Int64,
+        latencyMs: Double,
+        flacEncodeMs: Double? = nil
+    ) {
         self.audioLevel = audioLevel
         self.processedFrames = processedFrames
         self.latencyMs = latencyMs
+        self.flacEncodeMs = flacEncodeMs
     }
 }
 

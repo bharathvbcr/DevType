@@ -1114,6 +1114,62 @@ final class SelectionReplacementGuardTests: XCTestCase {
         XCTAssertNil(SelectionReader.Result(text: original, bundleID: nil, isWeakAX: false, source: .cached).replacement?.capturedElement)
     }
 
+    func testWidenedReadsProduceUnverifiedReplacementsWhileDirectReadsRequireEvidence() throws {
+        let widenedVias: [SelectionReader.ReadVia] = [
+            .ancestor(1),
+            .ancestor(4),
+            .applicationElement
+        ]
+        for via in widenedVias {
+            let result = SelectionReader.Result(
+                text: original,
+                bundleID: "com.google.Chrome",
+                isWeakAX: true,
+                source: .live,
+                via: via,
+                element: element
+            )
+            let replacement = try XCTUnwrap(result.replacement)
+            XCTAssertEqual(replacement.original, original)
+            XCTAssertFalse(
+                replacement.requiresEvidence,
+                "Widened read \(via.rawValue) must deliver unverified instead of refusing as .unreadable"
+            )
+            let captured = try XCTUnwrap(replacement.capturedElement)
+            XCTAssertTrue(CFEqual(captured, element))
+            XCTAssertEqual(
+                confirm(FakeField([observation(value: nil)]), replacement: replacement),
+                .unverified
+            )
+        }
+
+        let directVias: [SelectionReader.ReadVia] = [
+            .selectedText,
+            .selectedTextSlow,
+            .stringForRange,
+            .attributedStringForRange,
+            .valueSubstring,
+            .selectedTextRanges,
+            .textMarker,
+            .unknown
+        ]
+        for via in directVias {
+            let result = SelectionReader.Result(
+                text: original,
+                bundleID: "com.apple.Safari",
+                isWeakAX: false,
+                source: .live,
+                via: via,
+                element: element
+            )
+            let replacement = try XCTUnwrap(result.replacement)
+            XCTAssertTrue(
+                replacement.requiresEvidence,
+                "Direct focused-element read \(via.rawValue) must still require replacement evidence"
+            )
+        }
+    }
+
     func testBlankReadingAbandonsOnlyWindowLevelContainers() {
         let containers = [
             kAXApplicationRole, kAXWindowRole, kAXSheetRole, kAXDrawerRole, kAXPopoverRole,
@@ -1229,5 +1285,385 @@ final class SelectionReplacementGuardTests: XCTestCase {
         // Prose that is not the guard's own vocabulary never reaches the report verbatim.
         let foreign = InjectRefusalKind.classify("field said: secret text", path: SelectionReplacementGuard.refusalPath)
         XCTAssertEqual(foreign.sentence, SelectionReplacementGuard.Refusal.selectionChanged.reason)
+    }
+
+    // MARK: - Widened selection provenance & confirmation
+
+    /// A widened replacement exactly as production builds it: `SelectionReader.Result.replacement`
+    /// is the only production constructor, and for a widened live read it sets
+    /// `requiresEvidence: false`. Tests of the reachable path build through it rather than
+    /// calling `SelectionReplacement(...)` with its `requiresEvidence: true` default.
+    private func widenedReplacementAsRead(
+        via: SelectionReader.ReadVia, capturedElement: AXUIElement
+    ) throws -> SelectionReplacement {
+        let read = SelectionReader.Result(
+            text: original, bundleID: "com.google.Chrome", isWeakAX: true,
+            source: .live, via: via, element: capturedElement
+        )
+        return try XCTUnwrap(read.replacement)
+    }
+
+    func testResultReplacementPropagatesWidenedReadProvenance() throws {
+        let focused = SelectionReader.Result(
+            text: original, bundleID: "com.apple.TextEdit", isWeakAX: false,
+            source: .live, via: .selectedText, element: element
+        )
+        XCTAssertEqual(focused.replacement?.provenance, .focused)
+
+        let ancestor = SelectionReader.Result(
+            text: original, bundleID: "com.google.Chrome", isWeakAX: true,
+            source: .live, via: .ancestor(2), element: element
+        )
+        XCTAssertEqual(ancestor.replacement?.provenance, .ancestor(2))
+
+        let appElement = SelectionReader.Result(
+            text: original, bundleID: "com.microsoft.VSCode", isWeakAX: true,
+            source: .live, via: .applicationElement, element: element
+        )
+        XCTAssertEqual(appElement.replacement?.provenance, .applicationElement)
+    }
+
+    func testConfirmerConfirmsWhenFocusedChildIsBlankAndAncestorHoldsSelection() throws {
+        let leaf = AXUIElementCreateApplication(101)
+        let group = AXUIElementCreateApplication(102)
+        let webArea = AXUIElementCreateApplication(103)
+        let access = SelectionReplacementGuard.Confirmer.Access(
+            observe: { candidate in
+                if CFEqual(candidate, webArea) {
+                    return self.observation(value: nil, selectedText: self.original)
+                }
+                return self.observation(value: nil, selectedText: "")
+            },
+            select: { _, _ in false },
+            schedule: { _, action in action() },
+            role: { candidate in
+                if CFEqual(candidate, leaf) { return "AXStaticText" }
+                if CFEqual(candidate, group) { return "AXGroup" }
+                return "AXWebArea"
+            },
+            ancestors: { candidate in
+                CFEqual(candidate, leaf) ? [group, webArea] : []
+            }
+        )
+        let replacement = try widenedReplacementAsRead(via: .ancestor(2), capturedElement: webArea)
+        var verdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: access).confirm(replacement, element: leaf) {
+            verdict = $0
+        }
+        XCTAssertEqual(verdict, .confirmed(reselected: false, refocusedOn: nil))
+    }
+
+    func testConfirmerConfirmsWhenFocusedChildIsBlankAndApplicationElementHoldsSelection() throws {
+        let leaf = AXUIElementCreateApplication(201)
+        let appElement = AXUIElementCreateApplication(202)
+        let access = SelectionReplacementGuard.Confirmer.Access(
+            observe: { candidate in
+                if CFEqual(candidate, appElement) {
+                    return self.observation(value: nil, selectedText: self.original)
+                }
+                return self.observation(value: nil, selectedText: "")
+            },
+            select: { _, _ in false },
+            schedule: { _, action in action() },
+            role: { _ in "AXGroup" },
+            applicationElement: { candidate in
+                CFEqual(candidate, leaf) ? appElement : nil
+            }
+        )
+        let replacement = try widenedReplacementAsRead(via: .applicationElement, capturedElement: appElement)
+        var verdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: access).confirm(replacement, element: leaf) {
+            verdict = $0
+        }
+        XCTAssertEqual(verdict, .confirmed(reselected: false, refocusedOn: nil))
+    }
+
+    func testConfirmerRefusesWhenWidenedSelectionChangedOrCollapsed() throws {
+        let leaf = AXUIElementCreateApplication(301)
+        let webArea = AXUIElementCreateApplication(302)
+        let appElement = AXUIElementCreateApplication(303)
+
+        // 1. Widened ancestor selection changed to different text -> refused(.selectionChanged).
+        let changedAccess = SelectionReplacementGuard.Confirmer.Access(
+            observe: { candidate in
+                if CFEqual(candidate, webArea) {
+                    return self.observation(value: nil, selectedText: "different selection")
+                }
+                return self.observation(value: nil, selectedText: "")
+            },
+            select: { _, _ in false },
+            schedule: { _, action in action() },
+            role: { _ in "AXGroup" },
+            ancestors: { CFEqual($0, leaf) ? [webArea] : [] }
+        )
+        let ancestorReplacement = try widenedReplacementAsRead(via: .ancestor(1), capturedElement: webArea)
+        var changedVerdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: changedAccess).confirm(ancestorReplacement, element: leaf) {
+            changedVerdict = $0
+        }
+        XCTAssertEqual(changedVerdict, .refused(.selectionChanged))
+
+        // 2. Widened application-element selection collapsed to a caret -> refused(.selectionChanged).
+        let collapsedAccess = SelectionReplacementGuard.Confirmer.Access(
+            observe: { candidate in
+                if CFEqual(candidate, appElement) {
+                    return self.observation(value: nil, selectedText: "", range: NSRange(location: 4, length: 0))
+                }
+                return self.observation(value: nil, selectedText: "")
+            },
+            select: { _, _ in false },
+            schedule: { _, action in action() },
+            role: { _ in "AXGroup" },
+            applicationElement: { CFEqual($0, leaf) ? appElement : nil }
+        )
+        let appReplacement = try widenedReplacementAsRead(via: .applicationElement, capturedElement: appElement)
+        var collapsedVerdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: collapsedAccess).confirm(appReplacement, element: leaf) {
+            collapsedVerdict = $0
+        }
+        XCTAssertEqual(collapsedVerdict, .refused(.selectionChanged))
+    }
+
+    // The two `restoreFocus` tests below build `requiresEvidence: true` on purpose. The settle
+    // wait and the focus restore run only for a replacement that must prove its selection, and
+    // production builds every widened read with `requiresEvidence: false` (see
+    // `widenedReplacementAsRead`). They pin #502's guarded path for the day widened reads require
+    // evidence again; the reachable widened path is pinned by
+    // `testWidenedReadAsProductionBuildsItIsDeliveredUnverifiedWithoutASettleOrAFocusWrite`.
+
+    func testRestoreFocusAcceptsDescendantOfCapturedAncestor() throws {
+        let window = AXUIElementCreateApplication(401)
+        let webArea = AXUIElementCreateApplication(402)
+        let leaf = AXUIElementCreateApplication(403)
+        var focused: AXUIElement = window
+
+        let access = SelectionReplacementGuard.Confirmer.Access(
+            observe: { candidate in
+                if CFEqual(candidate, webArea) {
+                    return self.observation(value: nil, selectedText: self.original)
+                }
+                return self.observation(value: nil, selectedText: "")
+            },
+            select: { _, _ in false },
+            schedule: { _, action in action() },
+            refocus: { focused },
+            role: { candidate in
+                if CFEqual(candidate, window) { return "AXWindow" }
+                if CFEqual(candidate, webArea) { return "AXWebArea" }
+                return "AXStaticText"
+            },
+            focus: { target in
+                guard CFEqual(target, webArea) else { return false }
+                focused = leaf
+                return true
+            },
+            ancestors: { candidate in
+                CFEqual(candidate, leaf) ? [webArea] : []
+            }
+        )
+        let replacement = try XCTUnwrap(
+            SelectionReplacement(
+                original: original,
+                requiresEvidence: true,
+                capturedElement: webArea,
+                provenance: .ancestor(1)
+            )
+        )
+        var verdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: access).confirm(replacement, element: window) {
+            verdict = $0
+        }
+        XCTAssertEqual(verdict, .confirmed(reselected: false, refocusedOn: leaf))
+    }
+
+    func testRestoreFocusAcceptsSamePIDElementForApplicationCaptureAndRejectsWindowOrWrongPID() throws {
+        let window = AXUIElementCreateApplication(501)
+        let appElement = AXUIElementCreateApplication(502)
+        let leafSamePID = AXUIElementCreateApplication(503)
+        let leafWrongPID = AXUIElementCreateApplication(504)
+
+        // Same PID non-window element is accepted.
+        var focused: AXUIElement = window
+        let matchingAccess = SelectionReplacementGuard.Confirmer.Access(
+            observe: { candidate in
+                if CFEqual(candidate, appElement) {
+                    return self.observation(value: nil, selectedText: self.original)
+                }
+                return self.observation(value: nil, selectedText: "")
+            },
+            select: { _, _ in false },
+            schedule: { _, action in action() },
+            refocus: { focused },
+            role: { CFEqual($0, window) ? "AXWindow" : "AXGroup" },
+            focus: { target in
+                guard CFEqual(target, appElement) else { return false }
+                focused = leafSamePID
+                return true
+            },
+            applicationElement: { CFEqual($0, leafSamePID) ? appElement : nil },
+            pid: { candidate in
+                if CFEqual(candidate, appElement) || CFEqual(candidate, leafSamePID) || CFEqual(candidate, window) {
+                    return 4_242
+                }
+                return 9_999
+            }
+        )
+        let replacement = try XCTUnwrap(
+            SelectionReplacement(
+                original: original,
+                requiresEvidence: true,
+                capturedElement: appElement,
+                provenance: .applicationElement
+            )
+        )
+        var okVerdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: matchingAccess).confirm(replacement, element: window) {
+            okVerdict = $0
+        }
+        XCTAssertEqual(okVerdict, .confirmed(reselected: false, refocusedOn: leafSamePID))
+
+        // Different PID is rejected even when focus() returns true.
+        //
+        // Production derives the application element from the element's own PID
+        // (`Access.live.applicationElement`: `AXUIElementGetPid` → `AXUIElementCreateApplication`,
+        // pinned by `testLiveAccessClimbsOnlyToTheElementsOwnProcess`). This double used to map the
+        // foreign-PID leaf to the *captured* application element, a topology no host can produce,
+        // and the ladder then confirmed on it. The foreign leaf climbs to its own process here.
+        let foreignAppElement = AXUIElementCreateApplication(505)
+        let wrongPID: (AXUIElement) -> pid_t? = { candidate in
+            CFEqual(candidate, appElement) || CFEqual(candidate, window) ? 4_242 : 9_999
+        }
+        var wrongFocused: AXUIElement = window
+        let wrongPIDAccess = SelectionReplacementGuard.Confirmer.Access(
+            observe: { candidate in
+                if CFEqual(candidate, appElement) {
+                    return self.observation(value: nil, selectedText: self.original)
+                }
+                return self.observation(value: nil, selectedText: "")
+            },
+            select: { _, _ in false },
+            schedule: { _, action in action() },
+            refocus: { wrongFocused },
+            role: { CFEqual($0, window) ? "AXWindow" : "AXGroup" },
+            focus: { target in
+                guard CFEqual(target, appElement) else { return false }
+                wrongFocused = leafWrongPID
+                return true
+            },
+            applicationElement: { wrongPID($0) == 4_242 ? appElement : foreignAppElement },
+            pid: wrongPID
+        )
+        var wrongPIDVerdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: wrongPIDAccess).confirm(replacement, element: window) {
+            wrongPIDVerdict = $0
+        }
+        XCTAssertEqual(wrongPIDVerdict, .refused(.unreadable))
+    }
+
+    // MARK: - The widened path production reaches
+
+    /// A widened read as production builds it does not have to prove its selection, so a blank
+    /// window-level reading is delivered unverified at once: no settle tick, no focus resolve, no
+    /// `AXFocused` write. The frontmost-app gate (`SourceAppDelivery`'s `shouldContinue`) is
+    /// what still guards the paste on this path.
+    func testWidenedReadAsProductionBuildsItIsDeliveredUnverifiedWithoutASettleOrAFocusWrite() throws {
+        let window = AXUIElementCreateApplication(601)
+        let webArea = AXUIElementCreateApplication(602)
+        var scheduled = 0
+        var refocusReads = 0
+        var focusWrites = 0
+        let access = SelectionReplacementGuard.Confirmer.Access(
+            observe: { _ in self.observation(value: nil, selectedText: "") },
+            select: { _, _ in false },
+            schedule: { _, action in
+                scheduled += 1
+                action()
+            },
+            refocus: {
+                refocusReads += 1
+                return window
+            },
+            role: { CFEqual($0, window) ? "AXWindow" : "AXWebArea" },
+            focus: { _ in
+                focusWrites += 1
+                return true
+            }
+        )
+        let replacement = try widenedReplacementAsRead(via: .ancestor(1), capturedElement: webArea)
+        XCTAssertFalse(replacement.requiresEvidence)
+
+        var verdict: SelectionReplacementGuard.Confirmer.Verdict?
+        SelectionReplacementGuard.Confirmer(access: access).confirm(replacement, element: window) {
+            verdict = $0
+        }
+
+        XCTAssertEqual(verdict, .unverified)
+        XCTAssertEqual(scheduled, 0)
+        XCTAssertEqual(refocusReads, 0)
+        XCTAssertEqual(focusWrites, 0)
+    }
+
+    /// The selection recheck on the reachable widened path: the application-element ladder climbs
+    /// only to the focused element's own process. A leaf in another app can never confirm against
+    /// the captured app's selection; readable foreign text refuses, and a blank foreign app is
+    /// delivered unverified behind the frontmost-app gate.
+    func testWidenedApplicationReadClimbsOnlyToTheFocusedElementsOwnProcess() throws {
+        let sourceApp = AXUIElementCreateApplication(701)
+        let sourceLeaf = AXUIElementCreateApplication(702)
+        let foreignLeaf = AXUIElementCreateApplication(703)
+        let foreignApp = AXUIElementCreateApplication(704)
+        let pid: (AXUIElement) -> pid_t? = { candidate in
+            CFEqual(candidate, sourceApp) || CFEqual(candidate, sourceLeaf) ? 4_242 : 9_999
+        }
+        func access(foreignSelection: String) -> SelectionReplacementGuard.Confirmer.Access {
+            SelectionReplacementGuard.Confirmer.Access(
+                observe: { candidate in
+                    if CFEqual(candidate, sourceApp) {
+                        return self.observation(value: nil, selectedText: self.original)
+                    }
+                    if CFEqual(candidate, foreignApp) {
+                        return self.observation(value: nil, selectedText: foreignSelection)
+                    }
+                    return self.observation(value: nil, selectedText: "")
+                },
+                select: { _, _ in false },
+                schedule: { _, action in action() },
+                role: { _ in "AXGroup" },
+                applicationElement: { pid($0) == 4_242 ? sourceApp : foreignApp },
+                pid: pid
+            )
+        }
+        let replacement = try widenedReplacementAsRead(via: .applicationElement, capturedElement: sourceApp)
+        func verdict(
+            _ access: SelectionReplacementGuard.Confirmer.Access, on element: AXUIElement
+        ) -> SelectionReplacementGuard.Confirmer.Verdict? {
+            var result: SelectionReplacementGuard.Confirmer.Verdict?
+            SelectionReplacementGuard.Confirmer(access: access).confirm(replacement, element: element) {
+                result = $0
+            }
+            return result
+        }
+
+        XCTAssertEqual(
+            verdict(access(foreignSelection: ""), on: sourceLeaf),
+            .confirmed(reselected: false, refocusedOn: nil)
+        )
+        XCTAssertEqual(verdict(access(foreignSelection: ""), on: foreignLeaf), .unverified)
+        XCTAssertEqual(
+            verdict(access(foreignSelection: "something else entirely"), on: foreignLeaf),
+            .refused(.selectionChanged)
+        )
+    }
+
+    /// Why a foreign leaf cannot climb to the captured app in production: the live access builds
+    /// the application element from the element's own PID.
+    func testLiveAccessClimbsOnlyToTheElementsOwnProcess() throws {
+        let live = SelectionReplacementGuard.Confirmer.Access.live
+        for processID: pid_t in [4_242, 9_999] {
+            let element = AXUIElementCreateApplication(processID)
+            let climbed = try XCTUnwrap(live.applicationElement(element))
+            XCTAssertEqual(live.pid(climbed), processID)
+            XCTAssertEqual(live.pid(climbed), live.pid(element))
+        }
     }
 }

@@ -14,8 +14,8 @@ extension PasteShortcut {
 
 /// Native AppKit editor for global and per-app injection delivery policies
 /// (backend mode, optional custom paste chord, post-paste actions, plain-text override,
-/// and per-app settle delay).
-final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+/// per-app settle delay, and keystroke/backspace pacing delays).
+final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelegate, ThemeReactive, NSTextFieldDelegate {
 
     private let policyStore: AppInjectionPolicyStore
     private let timingStore: InjectTimingStore
@@ -39,6 +39,8 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
     let appPostPasteActionsPopup = DevTypeTheme.makePopUpButton()
     let appForcePlainTextPopup = DevTypeTheme.makePopUpButton()
     let appSettleDelayField = NSTextField()
+    let appKeystrokeDelayField = NSTextField()
+    let appBackspaceDelayField = NSTextField()
     private(set) var quickActionButton: CapsuleButton!
     private(set) var chooseAppButton: CapsuleButton!
     private(set) var saveRuleButton: CapsuleButton!
@@ -62,6 +64,17 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
     private var rules: [(bundleID: String, policy: AppInjectionPolicy)] = []
     private var trackerToken: UUID?
     private var keyWindowObserver: NSObjectProtocol?
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
+    private var tableHeightConstraint: NSLayoutConstraint?
+    private var settleDelayWidthConstraint: NSLayoutConstraint?
+    private var appPickerFlowRow: AdaptiveFlowRow?
+    private var flowRows: [AdaptiveFlowRow] = []
+
+    var tableContainerForTesting: NSView { tableContainer }
+    var feedbackBannerForTesting: NSView { feedbackBanner }
+    var tableHeightConstraintForTesting: NSLayoutConstraint? { tableHeightConstraint }
+    var settleDelayWidthConstraintForTesting: NSLayoutConstraint? { settleDelayWidthConstraint }
+    var flowRowsForTesting: [AdaptiveFlowRow] { flowRows }
 
     var validationFeedback: String? {
         feedbackBanner.isHidden ? nil : feedbackLabel.stringValue
@@ -94,6 +107,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         setupUI()
+        ThemeEngine.shared.register(self)
         trackerToken = tracker.addObserver { [weak self] in
             if Thread.isMainThread {
                 self?.refreshQuickAction()
@@ -141,6 +155,19 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         applyDynamicLayerColors()
     }
 
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        tableContainer.layer?.borderWidth = snapshot.borderWidth
+        feedbackBanner.layer?.borderWidth = snapshot.borderWidth
+        tableHeightConstraint?.constant = snapshot.scaled(110)
+        settleDelayWidthConstraint?.constant = snapshot.scaled(110)
+        applyDynamicLayerColors()
+        for row in flowRows {
+            row.invalidateLayout()
+        }
+        needsLayout = true
+    }
+
     // MARK: - Reload
 
     func reload() {
@@ -167,6 +194,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             quickActionButton.title = loc.s("applist.noRecentApp")
             quickActionButton.isEnabled = false
         }
+        appPickerFlowRow?.invalidateLayout()
     }
 
     func clearFeedback() {
@@ -215,17 +243,17 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             color: DevTypeTheme.textSecondary
         )
 
-        let globalControlsRow = NSStackView(views: [
-            globalBackendLabel,
-            globalBackendPopup,
-            globalShortcutLabel,
-            globalShortcutRecorder,
-            globalResetShortcutButton
-        ])
-        globalControlsRow.orientation = .horizontal
-        globalControlsRow.alignment = .centerY
-        globalControlsRow.spacing = 8
-        globalControlsRow.translatesAutoresizingMaskIntoConstraints = false
+        let globalControlsRow = AdaptiveFlowRow(
+            views: [
+                globalBackendLabel,
+                globalBackendPopup,
+                globalShortcutLabel,
+                globalShortcutRecorder,
+                globalResetShortcutButton
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
 
         configurePostPasteActionsPopup(
             globalPostPasteActionsPopup,
@@ -317,7 +345,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         tableContainer.translatesAutoresizingMaskIntoConstraints = false
         tableContainer.wantsLayer = true
         tableContainer.layer?.cornerRadius = DevTypeTheme.Radius.control
-        tableContainer.layer?.borderWidth = 1
+        tableContainer.layer?.borderWidth = lastSnapshot.borderWidth
 
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyLabel.alignment = .center
@@ -326,8 +354,11 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         tableContainer.addSubview(scroll)
         tableContainer.addSubview(emptyLabel)
 
+        let tableHeight = tableContainer.heightAnchor.constraint(equalToConstant: lastSnapshot.scaled(110))
+        tableHeightConstraint = tableHeight
+
         NSLayoutConstraint.activate([
-            tableContainer.heightAnchor.constraint(equalToConstant: 110),
+            tableHeight,
             scroll.topAnchor.constraint(equalTo: tableContainer.topAnchor, constant: 4),
             scroll.leadingAnchor.constraint(equalTo: tableContainer.leadingAnchor, constant: 6),
             scroll.trailingAnchor.constraint(equalTo: tableContainer.trailingAnchor, constant: -6),
@@ -342,6 +373,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         bundleIDField.placeholderString = loc.s("prefs.general.mutedApps.bundleID")
         bundleIDField.dtBindFont(style: .footnote)
         bundleIDField.setAccessibilityLabel(loc.s("prefs.general.mutedApps.bundleID"))
+        bundleIDField.delegate = self
         bundleIDField.target = self
         bundleIDField.action = #selector(saveRuleTapped)
         bundleIDField.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -363,11 +395,12 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         )
         quickActionButton.isEnabled = false
 
-        let appPickerRow = NSStackView(views: [bundleIDField, chooseAppButton, quickActionButton])
-        appPickerRow.orientation = .horizontal
-        appPickerRow.alignment = .centerY
-        appPickerRow.spacing = 8
-        appPickerRow.translatesAutoresizingMaskIntoConstraints = false
+        let appPickerRow = AdaptiveFlowRow(
+            views: [bundleIDField, chooseAppButton, quickActionButton],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        appPickerFlowRow = appPickerRow
 
         configureBackendPopup(
             appBackendPopup,
@@ -388,15 +421,15 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         )
         appResetShortcutButton.isEnabled = false
 
-        let appRuleControlsRow = NSStackView(views: [
-            appBackendPopup,
-            appShortcutRecorder,
-            appResetShortcutButton
-        ])
-        appRuleControlsRow.orientation = .horizontal
-        appRuleControlsRow.alignment = .centerY
-        appRuleControlsRow.spacing = 8
-        appRuleControlsRow.translatesAutoresizingMaskIntoConstraints = false
+        let appRuleControlsRow = AdaptiveFlowRow(
+            views: [
+                appBackendPopup,
+                appShortcutRecorder,
+                appResetShortcutButton
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
 
         configurePostPasteActionsPopup(
             appPostPasteActionsPopup,
@@ -425,18 +458,21 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         appSettleDelayField.setAccessibilityHelp(loc.s("prefs.general.deliveryRules.settleDelay.help"))
         appSettleDelayField.target = self
         appSettleDelayField.action = #selector(saveRuleTapped)
-        appSettleDelayField.widthAnchor.constraint(equalToConstant: 110).isActive = true
+        let settleDelayWidth = appSettleDelayField.widthAnchor.constraint(equalToConstant: lastSnapshot.scaled(110))
+        settleDelayWidth.isActive = true
+        settleDelayWidthConstraint = settleDelayWidth
 
-        let appPostPasteRow = NSStackView(views: [
-            appPostPasteLabel,
-            appPostPasteActionsPopup,
-            appSettleDelayLabel,
-            appSettleDelayField
-        ])
-        appPostPasteRow.orientation = .horizontal
-        appPostPasteRow.alignment = .centerY
-        appPostPasteRow.spacing = 8
-        appPostPasteRow.translatesAutoresizingMaskIntoConstraints = false
+        let appPostPasteRow = AdaptiveFlowRow(
+            views: [
+                appPostPasteLabel,
+                appPostPasteActionsPopup,
+                appSettleDelayLabel,
+                appSettleDelayField
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        flowRows = [globalControlsRow, appPickerRow, appRuleControlsRow, appPostPasteRow]
 
         configureForcePlainTextPopup(
             appForcePlainTextPopup,
@@ -460,6 +496,45 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         appForcePlainTextRow.alignment = .centerY
         appForcePlainTextRow.spacing = 8
         appForcePlainTextRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let appKeystrokeDelayLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.keystrokeDelay"),
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+        appKeystrokeDelayField.translatesAutoresizingMaskIntoConstraints = false
+        appKeystrokeDelayField.dtBindFont(style: .footnote)
+        appKeystrokeDelayField.setAccessibilityLabel(loc.s("prefs.general.deliveryRules.appKeystrokeDelay"))
+        appKeystrokeDelayField.setAccessibilityHelp(loc.s("prefs.general.deliveryRules.keystrokeDelay.help"))
+        appKeystrokeDelayField.target = self
+        appKeystrokeDelayField.action = #selector(saveRuleTapped)
+        appKeystrokeDelayField.widthAnchor.constraint(equalToConstant: 110).isActive = true
+
+        let appBackspaceDelayLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.backspaceDelay"),
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+        appBackspaceDelayField.translatesAutoresizingMaskIntoConstraints = false
+        appBackspaceDelayField.dtBindFont(style: .footnote)
+        appBackspaceDelayField.setAccessibilityLabel(loc.s("prefs.general.deliveryRules.appBackspaceDelay"))
+        appBackspaceDelayField.setAccessibilityHelp(loc.s("prefs.general.deliveryRules.backspaceDelay.help"))
+        appBackspaceDelayField.target = self
+        appBackspaceDelayField.action = #selector(saveRuleTapped)
+        appBackspaceDelayField.widthAnchor.constraint(equalToConstant: 110).isActive = true
+
+        updatePacingPlaceholders(for: bundleIDField.stringValue)
+
+        let appPacingRow = NSStackView(views: [
+            appKeystrokeDelayLabel,
+            appKeystrokeDelayField,
+            appBackspaceDelayLabel,
+            appBackspaceDelayField
+        ])
+        appPacingRow.orientation = .horizontal
+        appPacingRow.alignment = .centerY
+        appPacingRow.spacing = 8
+        appPacingRow.translatesAutoresizingMaskIntoConstraints = false
 
         saveRuleButton = CapsuleButton(
             title: loc.s("prefs.general.deliveryRules.saveRule"),
@@ -486,7 +561,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         feedbackBanner.translatesAutoresizingMaskIntoConstraints = false
         feedbackBanner.wantsLayer = true
         feedbackBanner.layer?.cornerRadius = DevTypeTheme.Radius.control
-        feedbackBanner.layer?.borderWidth = 1
+        feedbackBanner.layer?.borderWidth = lastSnapshot.borderWidth
         feedbackBanner.isHidden = true
 
         feedbackLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -511,6 +586,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             appRuleControlsRow,
             appPostPasteRow,
             appForcePlainTextRow,
+            appPacingRow,
             actionRow,
             feedbackBanner
         ])
@@ -525,10 +601,13 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
             rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
             rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            globalControlsRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             unicodeHint.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             postPasteHint.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             tableContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             appPickerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            appRuleControlsRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            appPostPasteRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             feedbackBanner.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
         ])
 
@@ -695,10 +774,50 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         guard let milliseconds = Double(trimmed),
               milliseconds.isFinite,
               milliseconds > 0,
-              let clamped = InjectTiming.clampedOptionalPostPasteSettle(milliseconds / 1000.0) else {
+              let clamped = InjectTiming.clampedOptionalPostPasteSettle(milliseconds / 1_000.0) else {
             return (false, nil)
         }
         return (true, clamped)
+    }
+
+    private func parsePacingDelayInput(
+        _ field: NSTextField,
+        floor: Int,
+        ceiling: Int
+    ) -> (valid: Bool, milliseconds: Int?) {
+        let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return (true, nil)
+        }
+        guard let milliseconds = Int(trimmed),
+              milliseconds >= floor,
+              milliseconds <= ceiling else {
+            return (false, nil)
+        }
+        return (true, milliseconds)
+    }
+
+    func updatePacingPlaceholders(for bundleID: String) {
+        if let preset = AppInjectionPolicyStore.builtInPacingPreset(for: bundleID) {
+            appKeystrokeDelayField.placeholderString = loc.s(
+                "prefs.general.deliveryRules.delayPresetPlaceholder",
+                preset.keystrokeDelayMs
+            )
+            appBackspaceDelayField.placeholderString = loc.s(
+                "prefs.general.deliveryRules.delayPresetPlaceholder",
+                preset.backspaceDelayMs
+            )
+        } else {
+            let defaultPlaceholder = loc.s("prefs.general.deliveryRules.delayDefaultPlaceholder")
+            appKeystrokeDelayField.placeholderString = defaultPlaceholder
+            appBackspaceDelayField.placeholderString = defaultPlaceholder
+        }
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        if (obj.object as? NSTextField) === bundleIDField {
+            updatePacingPlaceholders(for: bundleIDField.stringValue)
+        }
     }
 
     private func applyDynamicLayerColors() {
@@ -782,6 +901,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
     @objc private func quickActionTapped() {
         guard let bundleID = tracker.lastExternalApp?.bundleIdentifier else { return }
         bundleIDField.stringValue = bundleID
+        updatePacingPlaceholders(for: bundleID)
         clearFeedback()
     }
 
@@ -789,6 +909,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         AppBundlePicker.present(from: window, prompt: loc.s("appscope.chooseApp")) { [weak self] bundleIDs in
             guard let first = bundleIDs.first else { return }
             self?.bundleIDField.stringValue = first
+            self?.updatePacingPlaceholders(for: first)
             self?.clearFeedback()
         }
     }
@@ -823,11 +944,33 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             return
         }
 
+        let keystrokeDelayParse = parsePacingDelayInput(
+            appKeystrokeDelayField,
+            floor: InjectTiming.keystrokeDelayFloorMs,
+            ceiling: InjectTiming.keystrokeDelayCeilingMs
+        )
+        guard keystrokeDelayParse.valid else {
+            showFeedback(loc.s("prefs.general.deliveryRules.error.invalidKeystrokeDelay"))
+            return
+        }
+
+        let backspaceDelayParse = parsePacingDelayInput(
+            appBackspaceDelayField,
+            floor: InjectTiming.backspaceDelayFloorMs,
+            ceiling: InjectTiming.backspaceDelayCeilingMs
+        )
+        guard backspaceDelayParse.valid else {
+            showFeedback(loc.s("prefs.general.deliveryRules.error.invalidBackspaceDelay"))
+            return
+        }
+
         let policy = AppInjectionPolicy(
             backend: selectedBackend(in: appBackendPopup),
             pasteShortcut: pasteShortcut,
             postPasteActions: selectedAppPostPasteActionMode(),
-            forcePlainText: selectedAppForcePlainText()
+            forcePlainText: selectedAppForcePlainText(),
+            keystrokeDelayMs: keystrokeDelayParse.milliseconds,
+            backspaceDelayMs: backspaceDelayParse.milliseconds
         )
         policyStore.setPolicy(policy, for: canonical)
         timingStore.setPostPasteSettleProfile(settleParse.seconds, forBundleID: canonical)
@@ -842,6 +985,9 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         selectAppPostPasteActionMode(nil)
         selectAppForcePlainText(nil)
         appSettleDelayField.stringValue = ""
+        appKeystrokeDelayField.stringValue = ""
+        appBackspaceDelayField.stringValue = ""
+        updatePacingPlaceholders(for: "")
         reload()
     }
 
@@ -877,8 +1023,14 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             parts.append(forcePlainTextTitle(for: forcePlainText))
         }
         if let settleSeconds = timingStore.persistedPostPasteSettleProfile(forBundleID: entry.bundleID) {
-            let settleMs = Int((settleSeconds * 1000).rounded())
+            let settleMs = Int((settleSeconds * 1_000).rounded())
             parts.append(loc.s("prefs.general.deliveryRules.settleDelayValue", settleMs))
+        }
+        if let keystrokeDelayMs = entry.policy.keystrokeDelayMs {
+            parts.append(loc.s("prefs.general.deliveryRules.keystrokeDelayValue", keystrokeDelayMs))
+        }
+        if let backspaceDelayMs = entry.policy.backspaceDelayMs {
+            parts.append(loc.s("prefs.general.deliveryRules.backspaceDelayValue", backspaceDelayMs))
         }
         let summary = "\(entry.bundleID) — \(parts.joined(separator: " · "))"
 
@@ -917,10 +1069,21 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         selectAppPostPasteActionMode(entry.policy.postPasteActions)
         selectAppForcePlainText(entry.policy.forcePlainText)
         if let settleSeconds = timingStore.persistedPostPasteSettleProfile(forBundleID: entry.bundleID) {
-            appSettleDelayField.stringValue = "\(Int((settleSeconds * 1000).rounded()))"
+            appSettleDelayField.stringValue = "\(Int((settleSeconds * 1_000).rounded()))"
         } else {
             appSettleDelayField.stringValue = ""
         }
+        if let keystrokeDelayMs = entry.policy.keystrokeDelayMs {
+            appKeystrokeDelayField.stringValue = "\(keystrokeDelayMs)"
+        } else {
+            appKeystrokeDelayField.stringValue = ""
+        }
+        if let backspaceDelayMs = entry.policy.backspaceDelayMs {
+            appBackspaceDelayField.stringValue = "\(backspaceDelayMs)"
+        } else {
+            appBackspaceDelayField.stringValue = ""
+        }
+        updatePacingPlaceholders(for: entry.bundleID)
         clearFeedback()
     }
 }

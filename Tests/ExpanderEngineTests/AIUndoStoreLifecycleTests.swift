@@ -35,7 +35,7 @@ final class AIUndoStoreLifecycleTests: XCTestCase {
     /// Reactivating the source app resigns DevType; both that resign-active event
     /// and subsequent activation of the source app or DevType itself must preserve the stash.
     func testSourceAppReactivationAndResignActivePreserveStash() {
-        let sourcePID: pid_t = ProcessInfo.processInfo.processIdentifier + 1000
+        let sourcePID: pid_t = ProcessInfo.processInfo.processIdentifier + 1_000
         AIUndoStore.stash("selected text", sourcePID: sourcePID)
 
         NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
@@ -60,8 +60,8 @@ final class AIUndoStoreLifecycleTests: XCTestCase {
     /// Switching to a third app (neither the source app nor DevType) clears the stash.
     func testThirdAppSwitchClearsStash() {
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let sourcePID: pid_t = ownPID + 1000
-        let thirdAppPID: pid_t = ownPID + 2000
+        let sourcePID: pid_t = ownPID + 1_000
+        let thirdAppPID: pid_t = ownPID + 2_000
 
         AIUndoStore.stash("selected text", sourcePID: sourcePID)
         AIUndoStore.handleActivatedApplication(pid: thirdAppPID)
@@ -74,7 +74,7 @@ final class AIUndoStoreLifecycleTests: XCTestCase {
 
     /// Callers that stash without a `sourcePID` skip third-app clearing and rely on TTL / sleep hooks.
     func testNilSourcePIDSkipsThirdAppClearing() {
-        let thirdAppPID: pid_t = ProcessInfo.processInfo.processIdentifier + 2000
+        let thirdAppPID: pid_t = ProcessInfo.processInfo.processIdentifier + 2_000
 
         AIUndoStore.stash("without pid")
         AIUndoStore.handleActivatedApplication(pid: thirdAppPID)
@@ -85,7 +85,7 @@ final class AIUndoStoreLifecycleTests: XCTestCase {
 
     /// Screen sleep clears the stash.
     func testScreenSleepClearsStash() {
-        AIUndoStore.stash("selected text", sourcePID: ProcessInfo.processInfo.processIdentifier + 1000)
+        AIUndoStore.stash("selected text", sourcePID: ProcessInfo.processInfo.processIdentifier + 1_000)
 
         NSWorkspace.shared.notificationCenter.post(
             name: NSWorkspace.screensDidSleepNotification,
@@ -100,7 +100,7 @@ final class AIUndoStoreLifecycleTests: XCTestCase {
 
     /// Session resign (fast user switch / lock) clears the stash.
     func testSessionResignActiveClearsStash() {
-        AIUndoStore.stash("selected text", sourcePID: ProcessInfo.processInfo.processIdentifier + 1000)
+        AIUndoStore.stash("selected text", sourcePID: ProcessInfo.processInfo.processIdentifier + 1_000)
 
         NSWorkspace.shared.notificationCenter.post(
             name: NSWorkspace.sessionDidResignActiveNotification,
@@ -152,8 +152,8 @@ final class AIUndoStoreLifecycleTests: XCTestCase {
     /// and the source app reactivates, and hide it once cleared.
     func testCommandPaletteCatalogReturnsUndoAfterSourceAppReactivation() {
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let sourcePID: pid_t = ownPID + 1000
-        let thirdAppPID: pid_t = ownPID + 2000
+        let sourcePID: pid_t = ownPID + 1_000
+        let thirdAppPID: pid_t = ownPID + 2_000
 
         AIUndoStore.stash("original paragraph", sourcePID: sourcePID)
 
@@ -234,13 +234,79 @@ final class AIUndoStoreLifecycleTests: XCTestCase {
         XCTAssertFalse(AIUndoStore.hasUndo)
 
         // ...but leaves .externalApp entries untouched.
-        AIUndoStore.stash("external text", sourcePID: ProcessInfo.processInfo.processIdentifier + 1000)
+        AIUndoStore.stash(
+            "external text",
+            transformedText: "rewritten external text",
+            sourcePID: ProcessInfo.processInfo.processIdentifier + 1_000
+        )
         AIUndoStore.clearInAppEditorUndo()
         XCTAssertTrue(AIUndoStore.hasUndo)
-        if case .externalApp(let original, _) = AIUndoStore.consumeEntry() {
+        if case .externalApp(let original, let transformed, _) = AIUndoStore.consumeEntry() {
             XCTAssertEqual(original, "external text")
+            XCTAssertEqual(transformed, "rewritten external text")
         } else {
             XCTFail("Expected .externalApp entry to survive clearInAppEditorUndo")
         }
+    }
+
+    func testPeekEntryPreservesStashAndConsumeIfMatchingChecksGeneration() throws {
+        let sourcePID: pid_t = ProcessInfo.processInfo.processIdentifier + 1_500
+        AIUndoStore.stash("first original", transformedText: "first output", sourcePID: sourcePID)
+
+        let firstSnapshot = try XCTUnwrap(AIUndoStore.peekEntry())
+        XCTAssertTrue(AIUndoStore.hasUndo, "peekEntry must not consume the stash")
+        if case .externalApp(let original, let transformed, let pid) = firstSnapshot.entry {
+            XCTAssertEqual(original, "first original")
+            XCTAssertEqual(transformed, "first output")
+            XCTAssertEqual(pid, sourcePID)
+        } else {
+            XCTFail("Expected .externalApp entry from peekEntry")
+        }
+
+        // A newer stash invalidates the older generation so a late undo completion cannot clear it.
+        AIUndoStore.stash("second original", transformedText: "second output", sourcePID: sourcePID)
+        let secondSnapshot = try XCTUnwrap(AIUndoStore.peekEntry())
+        XCTAssertNotEqual(firstSnapshot.generation, secondSnapshot.generation)
+
+        XCTAssertFalse(AIUndoStore.consumeIfMatching(generation: firstSnapshot.generation))
+        XCTAssertTrue(AIUndoStore.hasUndo)
+        XCTAssertEqual(AIUndoStore.stashedOriginal(), "second original")
+
+        XCTAssertTrue(AIUndoStore.consumeIfMatching(generation: secondSnapshot.generation))
+        XCTAssertFalse(AIUndoStore.hasUndo)
+        XCTAssertNil(AIUndoStore.peekEntry())
+    }
+
+    func testPeekEntryInspectsWithoutConsumingAndHonorsTTL() {
+        var now = Date(timeIntervalSince1970: 2_000_000)
+        AIUndoStore.nowProvider = { now }
+
+        XCTAssertNil(AIUndoStore.peekEntry())
+
+        let expectedPID: pid_t = ProcessInfo.processInfo.processIdentifier + 1_000
+        AIUndoStore.stash("external selection", sourcePID: expectedPID)
+        if case .externalApp(let original, _, let sourcePID) = AIUndoStore.peekEntry()?.entry {
+            XCTAssertEqual(original, "external selection")
+            XCTAssertEqual(sourcePID, expectedPID)
+        } else {
+            XCTFail("Expected .externalApp entry from peekEntry()")
+        }
+        XCTAssertTrue(AIUndoStore.hasUndo, "peekEntry() must not consume the stashed entry")
+
+        var inAppCalled = false
+        AIUndoStore.stashInAppEditor("sandbox selection") {
+            inAppCalled = true
+        }
+        if case .inAppEditor(let original, _) = AIUndoStore.peekEntry()?.entry {
+            XCTAssertEqual(original, "sandbox selection")
+        } else {
+            XCTFail("Expected .inAppEditor entry from peekEntry()")
+        }
+        XCTAssertFalse(inAppCalled)
+        XCTAssertTrue(AIUndoStore.hasUndo, "peekEntry() must not consume in-app editor undo")
+
+        now = now.addingTimeInterval(AIUndoStore.ttl)
+        XCTAssertNil(AIUndoStore.peekEntry(), "peekEntry() must expire at TTL")
+        XCTAssertFalse(AIUndoStore.hasUndo)
     }
 }

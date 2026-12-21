@@ -124,10 +124,7 @@ struct AIActionPaletteProjection: Equatable {
 enum AIActionPanel {
     private static var panel: FormKeyablePanel?
     private static var controller: AIActionController?
-    /// This panel's claim on matching being suspended. Owned, so double-open and double-close are
-    /// both harmless — see `EventTapEngine.MatchingSuspension`.
-    private static var suspension: EventTapEngine.MatchingSuspension?
-    private static let dismissWatchers = PanelDismissWatchers()
+    private static var activeSessionID: UUID?
     private static var pendingOnCancel: (() -> Void)?
 
     static var isOpen: Bool { panel?.isVisible == true }
@@ -176,18 +173,20 @@ enum AIActionPanel {
     }
 
     static func close(resumeMatching: Bool = true) {
+        let sessionID = activeSessionID
+        clearLocalState()
+        InteractiveOverlayCoordinator.shared.dismiss(
+            sessionID: sessionID,
+            kind: .aiAction,
+            resumeMatching: resumeMatching
+        )
+    }
+
+    private static func clearLocalState() {
         pendingOnCancel = nil
-        removeDismissWatchers()
-        panel?.close()
+        activeSessionID = nil
         panel = nil
         controller = nil
-        if resumeMatching {
-            // Releasing our own token, not decrementing a shared count: a second `close()` (the
-            // dismiss watcher racing `onPick`) finds it already released and does nothing, so it
-            // cannot resume matching out from under a fill-in panel that suspended it next.
-            suspension?.release()
-            suspension = nil
-        }
     }
 
     private static func open(
@@ -202,33 +201,24 @@ enum AIActionPanel {
         onCancel: (() -> Void)?,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     ) {
-        let sourceApp = NSWorkspace.shared.frontmostApplication
         pendingOnCancel = onCancel
-        // Assigning over a live token releases the old one (ARC → `deinit` → `release`), so a
-        // second `open()` — reachable because `isOpen` reads `panel?.isVisible`, already false
-        // while the panel animates out — cannot leave a suspension stranded.
-        suspension = EventTapEngine.shared.suspendMatching(reason: "AIActionPanel")
 
         // No point warming a session for a panel that is about to offer only local work.
         if modelUnavailable == nil {
             Task { await AITransformRouter.shared.prewarm(kind: .proofread) }
         }
 
-        let panel = FormKeyablePanel(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 520),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.keyboardPolicy = .aiActionPalette
-        DevTypeTheme.styleFloatingPanel(panel)
         let panelTitle = loc.s("ai.palette.title")
-        panel.title = panelTitle
-        panel.setAccessibilityTitle(panelTitle)
-        panel.setAccessibilityLabel(panelTitle)
-        panel.becomesKeyOnlyIfNeeded = false
-        FloatingPanelChrome.configureInteractiveOverlay(panel, aboveWindow: aboveWindow)
+        let panel = InteractiveOverlayCoordinator.shared.makePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 520),
+            keyboardPolicy: .aiActionPalette,
+            title: panelTitle,
+            accessibilityLabel: panelTitle,
+            aboveWindow: aboveWindow
+        )
 
+        var presentedSessionID: UUID?
+        var capturedSourceApp: NSRunningApplication?
         let controller = AIActionController(
             input: input,
             source: source,
@@ -237,15 +227,19 @@ enum AIActionPanel {
             savedCommands: savedCommands,
             onSaveCustomPrompt: onSaveCustomPrompt,
             onPick: { selection in
+                let sourceApp = capturedSourceApp
                 close(resumeMatching: true)
                 onPick(selection, sourceApp)
             },
             onCancel: {
                 let cancelCallback = pendingOnCancel
-                close(resumeMatching: true)
-                if aboveWindow == nil {
-                    sourceApp?.activate()
-                }
+                let sessionID = presentedSessionID ?? activeSessionID
+                clearLocalState()
+                InteractiveOverlayCoordinator.shared.dismissAndRestoreFocus(
+                    sessionID: sessionID,
+                    kind: .aiAction,
+                    mode: .cancel
+                )
                 cancelCallback?()
             },
             onAnnouncement: onAnnouncement
@@ -269,25 +263,31 @@ enum AIActionPanel {
         controller.rebuildKeyViewLoop(in: panel)
         FloatingPanelChrome.positionNearTop(panel)
 
-        WindowOrdering.presentInteractivePanel(panel, aboveWindow: aboveWindow, context: "AIAction")
-        controller.focusSearch()
-        FloatingPanelChrome.animateIn(panel)
-
         self.panel = panel
         self.controller = controller
-        installDismissWatchers(for: panel)
-    }
-
-    private static func installDismissWatchers(for panel: NSPanel) {
-        dismissWatchers.install(
-            for: panel,
-            isStillCurrent: { self.panel === panel },
-            dismiss: dismissFromOutsideInteraction
+        let session = InteractiveOverlayCoordinator.shared.present(
+            kind: .aiAction,
+            panel: panel,
+            aboveWindow: aboveWindow,
+            afterOrder: {
+                controller.focusSearch()
+                FloatingPanelChrome.animateIn(panel)
+            },
+            onOutsideDismiss: {
+                dismissFromOutsideInteraction()
+            },
+            onSuperseded: {
+                clearLocalState()
+            },
+            onWindowClosed: {
+                clearLocalState()
+            }
         )
-    }
-
-    private static func removeDismissWatchers() {
-        dismissWatchers.removeAll()
+        presentedSessionID = session.id
+        capturedSourceApp = session.sourceApp
+        if self.panel === panel {
+            activeSessionID = session.id
+        }
     }
 
     private static func dismissFromOutsideInteraction() {

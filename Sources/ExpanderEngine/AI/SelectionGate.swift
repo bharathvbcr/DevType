@@ -28,6 +28,9 @@ public extension SelectionReader {
         case appMuted(String)
         /// No AX probe resolved a focused element (common in Electron / some web views).
         case noFocusedElement
+        /// A focused AX element was resolved, but it does not expose any supported selection
+        /// attribute (common in terminals, JetBrains IDEs, and custom canvas views).
+        case selectionAttributeUnsupported
         /// DevType itself was frontmost and nothing had been captured from the app behind it.
         ///
         /// Distinct from `.noFocusedElement` because the advice is opposite. That one says "click
@@ -48,6 +51,7 @@ public extension SelectionReader {
             case .concealedSelection: return "concealedSelection"
             case .appMuted: return "appMuted"
             case .noFocusedElement: return "noFocus"
+            case .selectionAttributeUnsupported: return "selectionUnsupported"
             case .noSourceSelection: return "noSource"
             case .emptySelection: return "emptySelection"
             case .selectionTooLarge: return "tooLarge"
@@ -58,7 +62,7 @@ public extension SelectionReader {
             switch self {
             case .emptySelection: return "ai.alert.noSelection.title"
             case .accessibilityUntrusted, .secureInputActive, .concealedSelection, .appMuted,
-                 .noFocusedElement, .noSourceSelection, .selectionTooLarge:
+                 .noFocusedElement, .selectionAttributeUnsupported, .noSourceSelection, .selectionTooLarge:
                 return "ai.selection.unavailable.title"
             }
         }
@@ -70,6 +74,7 @@ public extension SelectionReader {
             case .concealedSelection: return "ai.selection.fail.concealed"
             case .appMuted: return "ai.selection.fail.muted"
             case .noFocusedElement: return "ai.selection.fail.noFocus"
+            case .selectionAttributeUnsupported: return "ai.selection.fail.selectionUnsupported"
             case .noSourceSelection: return "ai.selection.fail.noSource"
             case .emptySelection: return "ai.alert.noSelection.message"
             case .selectionTooLarge: return "ai.selection.fail.tooLarge"
@@ -91,7 +96,7 @@ public extension SelectionReader {
                     "\(SelectionReader.maxSelectionCharacters)"
                 )
             case .accessibilityUntrusted, .secureInputActive, .concealedSelection,
-                 .noFocusedElement, .noSourceSelection, .emptySelection:
+                 .noFocusedElement, .selectionAttributeUnsupported, .noSourceSelection, .emptySelection:
                 return loc.s(messageKey)
             }
         }
@@ -125,6 +130,19 @@ public extension SelectionReader {
         case clipboardCopy
         /// No rung answered, or the caller did not track one.
         case unknown
+
+        /// True when the selection was read by widening outward past the focused element
+        /// (an `AXParent` ancestor or the application element itself). `SelectionReplacementGuard`
+        /// only observes the focused child, so widened reads cannot be confirmed there.
+        public var isWidened: Bool {
+            switch self {
+            case .ancestor, .applicationElement:
+                return true
+            case .selectedText, .selectedTextSlow, .stringForRange, .attributedStringForRange,
+                 .valueSubstring, .selectedTextRanges, .textMarker, .cache, .clipboardCopy, .unknown:
+                return false
+            }
+        }
 
         public var rawValue: String {
             switch self {
@@ -186,6 +204,10 @@ public extension SelectionReader {
         public let via: ReadVia
         /// Set only when a non-blank body was over the character cap and was not retained.
         public let oversizedCharacterCount: Int?
+        /// True when the focused element answered at least one selection attribute with `.success`.
+        /// When false on every external focused candidate, the app exposes a focused element
+        /// without selection accessibility rather than confirming an empty selection.
+        public let supportsSelectionAttributes: Bool
         /// The element that answered, kept for `Result.element`.
         public var element: AXUIElement? { elementHandle?.element }
         private let elementHandle: AXElementHandle?
@@ -196,6 +218,7 @@ public extension SelectionReader {
             bundleID: String? = nil,
             via: ReadVia = .unknown,
             oversizedCharacterCount: Int? = nil,
+            supportsSelectionAttributes: Bool = true,
             element: AXUIElement? = nil
         ) {
             self.text = oversizedCharacterCount == nil ? text : nil
@@ -203,12 +226,14 @@ public extension SelectionReader {
             self.bundleID = bundleID
             self.via = via
             self.oversizedCharacterCount = oversizedCharacterCount
+            self.supportsSelectionAttributes = supportsSelectionAttributes
             self.elementHandle = element.map(AXElementHandle.init)
         }
 
         public static func == (lhs: Self, rhs: Self) -> Bool {
             guard lhs.text == rhs.text, lhs.isOwnProcess == rhs.isOwnProcess, lhs.bundleID == rhs.bundleID,
-                  lhs.via == rhs.via, lhs.oversizedCharacterCount == rhs.oversizedCharacterCount else { return false }
+                  lhs.via == rhs.via, lhs.oversizedCharacterCount == rhs.oversizedCharacterCount,
+                  lhs.supportsSelectionAttributes == rhs.supportsSelectionAttributes else { return false }
             switch (lhs.element, rhs.element) {
             case (nil, nil): return true
             case let (left?, right?): return CFEqual(left, right)
@@ -355,6 +380,11 @@ public extension SelectionReader {
         if !focusAvailable, candidates.isEmpty {
             return .failure(.noFocusedElement)
         }
+        let externalCandidates = candidates.filter { !$0.isOwnProcess }
+        if !externalCandidates.isEmpty,
+           externalCandidates.allSatisfy({ !$0.supportsSelectionAttributes }) {
+            return .failure(.selectionAttributeUnsupported)
+        }
         return .failure(.emptySelection)
     }
 
@@ -448,21 +478,34 @@ public extension SelectionReader {
     static let sourceFocusMaxPolls = 50
     static let sourceFocusPollInterval: TimeInterval = 0.02
 
-    /// Probes the current system-wide AX focused element and classifies it for focus settlement.
-    static func currentAXFocusObservation(
+    /// Classify an AX focus reading for the focus wait. `elementRole` is the focused element's
+    /// `kAXRoleAttribute`; nil when the host did not answer it. Pure so every branch is reachable
+    /// in tests without a window server.
+    static func classifyAXFocus(
+        elementOwner: pid_t?,
+        elementIdentity: UInt64?,
+        ownPID: pid_t,
+        elementRole: String? = nil
+    ) -> AXFocusObservation {
+        guard let elementIdentity else { return .unfocused }
+        guard elementOwner != ownPID else { return .ownProcess }
+        if AXContextChecker.isWindowLevelContainer(role: elementRole) { return .unfocused }
+        return .external(element: elementIdentity)
+    }
+
+    /// Probes the live system-wide AX focused element and classifies it for focus settlement.
+    static func observeLiveAXFocus(
         ownPID: pid_t = ProcessInfo.processInfo.processIdentifier
     ) -> AXFocusObservation {
         guard let element = AXContextChecker.shared.focusedElement() else {
-            return .unfocused
+            return classifyAXFocus(elementOwner: nil, elementIdentity: nil, ownPID: ownPID)
         }
-        if SelectionMonitor.pid(owning: element) == ownPID {
-            return .ownProcess
-        }
-        let role = AXContextChecker.shared.focusedElementRole(element: element)
-        if AXContextChecker.isWindowLevelContainer(role: role) {
-            return .unfocused
-        }
-        return .external(element: UInt64(CFHash(element)))
+        return classifyAXFocus(
+            elementOwner: SelectionMonitor.pid(owning: element),
+            elementIdentity: UInt64(CFHash(element)),
+            ownPID: ownPID,
+            elementRole: AXContextChecker.shared.focusedElementRole(element: element)
+        )
     }
 
     /// What a caller observed about system-wide AX focus while waiting for activation.
@@ -582,17 +625,19 @@ public extension SelectionReader {
 
     /// Pure policy: may the brokered ⌘C fallback run after this failure?
     ///
-    /// `.noFocusedElement` **only** — the app published no usable accessibility tree at all
-    /// (Java without the a11y bridge, custom OpenGL views, a Chromium tree that never settled),
-    /// so a synthetic copy is the only read left. Never on `.emptySelection`: there AX resolved a
-    /// focused element and answered "nothing selected", and that answer must be believed —
-    /// VS Code-family editors treat ⌘C with no selection as "copy the whole current line", which
-    /// would surface a line the user never selected as their "selection".
+    /// `.noFocusedElement` and `.selectionAttributeUnsupported` **only** — either the app
+    /// published no usable accessibility tree at all (Java without the a11y bridge, custom OpenGL
+    /// views, a Chromium tree that never settled), or its focused element exposes no supported
+    /// selection attribute (terminals, JetBrains IDEs, custom canvas views), so a synthetic copy
+    /// is the only read left. Never on `.emptySelection`: there AX resolved a focused element that
+    /// supports selection attributes and answered "nothing selected", and that answer must be
+    /// believed — VS Code-family editors treat ⌘C with no selection as "copy the whole current
+    /// line", which would surface a line the user never selected as their "selection".
     ///
     /// Every hard block stays hard: an untrusted / secure-input / muted failure never reaches
-    /// here as `.noFocusedElement` (precedence in `evaluate`), and the live re-checks guard the
-    /// time that has passed since. `frontmostIsOwnProcess` because a ⌘C while DevType is
-    /// frontmost lands on our own panel.
+    /// here (precedence in `evaluate`), and the live re-checks guard the time that has passed
+    /// since. `frontmostIsOwnProcess` because a ⌘C while DevType is frontmost lands on our own
+    /// panel.
     static func shouldAttemptClipboardFallback(
         failure: Failure,
         frontmostIsOwnProcess: Bool,
@@ -600,7 +645,12 @@ public extension SelectionReader {
         secureInputActive: Bool,
         sourceAppStillFrontmost: Bool
     ) -> Bool {
-        guard case .noFocusedElement = failure else { return false }
+        switch failure {
+        case .noFocusedElement, .selectionAttributeUnsupported:
+            break
+        default:
+            return false
+        }
         return !frontmostIsOwnProcess
             && canPostEvents
             && !secureInputActive

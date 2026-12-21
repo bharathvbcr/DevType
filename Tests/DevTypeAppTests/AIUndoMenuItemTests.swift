@@ -24,7 +24,7 @@ final class AIUndoMenuItemTests: XCTestCase {
         XCTAssertEqual(item.title, LocalizationManager.shared.s("palette.ai.undo"))
         XCTAssertTrue(item.isHidden, "Undo Last AI menu item must be hidden when no undo is stashed")
 
-        AIUndoStore.stash("original selection", sourcePID: ProcessInfo.processInfo.processIdentifier + 1000)
+        AIUndoStore.stash("original selection", sourcePID: ProcessInfo.processInfo.processIdentifier + 1_000)
         appDelegate.refreshStatusItemUIForTesting()
         XCTAssertFalse(item.isHidden, "Undo Last AI menu item must appear while AIUndoStore.hasUndo is true")
 

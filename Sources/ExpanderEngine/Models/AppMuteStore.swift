@@ -2,8 +2,9 @@ import Foundation
 
 /// Per-app mute denylist persisted under Application Support.
 public final class AppMuteStore {
-    public static let shared = AppMuteStore()
+    public static let shared = AppMuteStore(ruleStore: .shared)
 
+    private let backingRuleStore: AppRuleStore?
     private let explicitFileURL: URL?
     /// Where `muted-apps.json` lives whenever the library is not a `.devtype` package: the
     /// Application Support directory every earlier build used. A loose synced `.json` library
@@ -34,7 +35,18 @@ public final class AppMuteStore {
         AXContextChecker.shared.frontmostApplicationBundleIdentifier()
     }
 
+    /// True when this facade delegates all reads and writes to an `AppRuleStore`.
+    var isBackedByRuleStore: Bool { backingRuleStore != nil }
+
+    /// Creates a compatibility facade backed by `ruleStore`.
+    public init(ruleStore: AppRuleStore) {
+        self.backingRuleStore = ruleStore
+        self.explicitFileURL = nil
+        self.localDirectory = SupportDirectory.devType
+    }
+
     public init(fileURL: URL? = nil, localDirectory: URL = SupportDirectory.devType) {
+        self.backingRuleStore = nil
         self.localDirectory = localDirectory
         if let fileURL {
             let parent = fileURL.deletingLastPathComponent()
@@ -54,7 +66,8 @@ public final class AppMuteStore {
     }
 
     public var activeFileURL: URL {
-        resolvedFileURL()
+        if let backingRuleStore { return backingRuleStore.activeFileURL }
+        return resolvedFileURL()
     }
 
     /// The active library's `.devtype` package when there is one, otherwise `localDirectory`.
@@ -67,7 +80,8 @@ public final class AppMuteStore {
 
     /// True while the list is read from and written to a `.devtype` package.
     public var isFollowingLibraryPackage: Bool {
-        explicitFileURL == nil && LibraryPackage.isPackageURL(resolvedFileURL().deletingLastPathComponent())
+        if let backingRuleStore { return backingRuleStore.isFollowingLibraryPackage }
+        return explicitFileURL == nil && LibraryPackage.isPackageURL(resolvedFileURL().deletingLastPathComponent())
     }
 
     private func resolvedFileURL() -> URL {
@@ -87,6 +101,10 @@ public final class AppMuteStore {
     /// The mute list returns to `localDirectory`, carrying the package's current list there so
     /// mutes made while syncing are kept. A store that was not following a package is untouched.
     public func releaseLibraryPackage() {
+        if let backingRuleStore {
+            backingRuleStore.releaseLibraryPackage()
+            return
+        }
         guard isFollowingLibraryPackage else { return }
         adoptLibraryDirectory(localDirectory, migrateExisting: true)
     }
@@ -100,6 +118,10 @@ public final class AppMuteStore {
     ///     into `directory/muted-apps.json` if absent or when overwriting. When `false` (Link),
     ///     adopts whatever `directory/muted-apps.json` holds on disk.
     public func adoptLibraryDirectory(_ directory: URL, migrateExisting: Bool = true) {
+        if let backingRuleStore {
+            backingRuleStore.adoptLibraryDirectory(directory, migrateExisting: migrateExisting)
+            return
+        }
         lock.lock()
         guard explicitFileURL == nil else {
             lock.unlock()
@@ -138,6 +160,10 @@ public final class AppMuteStore {
 
     /// Replaces the entire muted-apps list (used when importing a `.devtype` package backup).
     public func replaceAll(_ bundleIDs: [String]) {
+        if let backingRuleStore {
+            backingRuleStore.replaceMutedApps(bundleIDs)
+            return
+        }
         let sanitized = Set(
             bundleIDs
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -155,6 +181,9 @@ public final class AppMuteStore {
     /// - Returns: The number of newly added bundle identifiers.
     @discardableResult
     public func merge(_ bundleIDs: [String]) -> Int {
+        if let backingRuleStore {
+            return backingRuleStore.mergeMutedApps(bundleIDs)
+        }
         let sanitized = bundleIDs
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && !isSelfBundleIdentifier($0) }
@@ -162,11 +191,9 @@ public final class AppMuteStore {
 
         var addedCount = 0
         persistSynchronized { locked in
-            for bundleID in sanitized {
-                if !locked.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) {
-                    locked.insert(bundleID)
-                    addedCount += 1
-                }
+            for bundleID in sanitized where !locked.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) {
+                locked.insert(bundleID)
+                addedCount += 1
             }
         }
         return addedCount
@@ -175,6 +202,10 @@ public final class AppMuteStore {
     /// Reloads `muted-apps.json` from disk through `NSFileCoordinator` and notifies listeners
     /// if the set changed (for example after another Mac synced changes to the `.devtype` package).
     public func reloadFromDisk() {
+        if let backingRuleStore {
+            backingRuleStore.reloadFromDisk()
+            return
+        }
         let url = resolvedFileURL()
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         let loaded = Self.loadFromDisk(fileURL: url)
@@ -213,12 +244,19 @@ public final class AppMuteStore {
     }
 
     public func addListener(_ listener: @escaping () -> Void) {
+        if let backingRuleStore {
+            backingRuleStore.addListener(listener)
+            return
+        }
         lock.lock()
         listeners.append(listener)
         lock.unlock()
     }
 
     public func isSelfBundleIdentifier(_ bundleID: String) -> Bool {
+        if let backingRuleStore {
+            return backingRuleStore.isSelfBundleIdentifier(bundleID)
+        }
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let selfID = selfBundleIdentifierProvider()?
@@ -230,6 +268,9 @@ public final class AppMuteStore {
     }
 
     public func isMuted(_ bundleID: String) -> Bool {
+        if let backingRuleStore {
+            return backingRuleStore.isBlocked(bundleID)
+        }
         guard !bundleID.isEmpty, !isSelfBundleIdentifier(bundleID) else { return false }
         lock.lock()
         defer { lock.unlock() }
@@ -238,6 +279,9 @@ public final class AppMuteStore {
     }
 
     public func allMuted() -> [String] {
+        if let backingRuleStore {
+            return backingRuleStore.mutedBundleIDs()
+        }
         lock.lock()
         defer { lock.unlock() }
         return mutedBundleIDs.sorted()
@@ -250,6 +294,9 @@ public final class AppMuteStore {
     func mutedIdentifierProjection(
         limit: Int
     ) -> (identifiers: [String], observedCount: Int) {
+        if let backingRuleStore {
+            return backingRuleStore.mutedIdentifierProjection(limit: limit)
+        }
         let resolvedLimit = max(0, limit)
         var retained: [String] = []
         retained.reserveCapacity(min(resolvedLimit, 64))
@@ -275,6 +322,10 @@ public final class AppMuteStore {
     }
 
     public func mute(_ bundleID: String) {
+        if let backingRuleStore {
+            backingRuleStore.setEnabled(false, for: bundleID)
+            return
+        }
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isSelfBundleIdentifier(trimmed) else { return }
         persistSynchronized { locked in
@@ -286,6 +337,10 @@ public final class AppMuteStore {
     }
 
     public func unmute(_ bundleID: String) {
+        if let backingRuleStore {
+            backingRuleStore.setEnabled(true, for: bundleID)
+            return
+        }
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         persistSynchronized { locked in
@@ -352,8 +407,8 @@ public final class AppMuteStore {
     public func muteFrontmost() -> String? {
         guard let id = frontmostBundleIdentifierProvider()?
             .trimmingCharacters(in: .whitespacesAndNewlines),
-              !id.isEmpty,
-              !isSelfBundleIdentifier(id) else {
+            !id.isEmpty,
+            !isSelfBundleIdentifier(id) else {
             return nil
         }
         mute(id)

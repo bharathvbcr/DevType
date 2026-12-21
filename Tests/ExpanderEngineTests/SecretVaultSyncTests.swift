@@ -5,7 +5,7 @@ import XCTest
 @testable import ExpanderEngine
 
 /// Mock Data Protection Keychain provider for hermetic Vault Sync tests.
-private final class MockMasterKeySyncBacking: MasterKeySyncBacking {
+private final class MockVaultKeySyncBacking: VaultKeySyncBacking {
     var isAvailable: Bool
     var stored: [String: String] = [:]
     var writeStatus: OSStatus = errSecSuccess
@@ -18,7 +18,7 @@ private final class MockMasterKeySyncBacking: MasterKeySyncBacking {
         self.isAvailable = isAvailable
     }
 
-    func readSynchronizableMasterKey(account: String) -> (status: OSStatus, value: String?) {
+    func readSynchronizableVaultKey(account: String) -> (status: OSStatus, value: String?) {
         guard isAvailable else { return (errSecMissingEntitlement, nil) }
         if let readBackStatus {
             return (readBackStatus, readBackValueOverride)
@@ -29,14 +29,14 @@ private final class MockMasterKeySyncBacking: MasterKeySyncBacking {
         return (errSecSuccess, readBackValueOverride ?? value)
     }
 
-    func writeSynchronizableMasterKey(_ value: String, account: String) -> OSStatus {
+    func writeSynchronizableVaultKey(_ value: String, account: String) -> OSStatus {
         guard isAvailable else { return errSecMissingEntitlement }
         guard writeStatus == errSecSuccess else { return writeStatus }
         stored[account] = value
         return errSecSuccess
     }
 
-    func deleteSynchronizableMasterKey(account: String) -> OSStatus {
+    func deleteSynchronizableVaultKey(account: String) -> OSStatus {
         deleteCallCount += 1
         guard isAvailable else { return errSecMissingEntitlement }
         stored.removeValue(forKey: account)
@@ -67,7 +67,7 @@ final class SecretVaultSyncTests: XCTestCase {
 
     private func makeStore(
         tier: SecretBackingStore = InMemorySecretBackingStore(),
-        syncBacking: MasterKeySyncBacking = MockMasterKeySyncBacking(isAvailable: false),
+        syncBacking: VaultKeySyncBacking = MockVaultKeySyncBacking(isAvailable: false),
         diagnostics: SecretAccessDiagnostics = SecretAccessDiagnostics(),
         entryRevisionClock: @escaping () -> TimeInterval = { 1_700_000_000 }
     ) -> (ConsolidatedSecretBackingStore, URL) {
@@ -85,7 +85,7 @@ final class SecretVaultSyncTests: XCTestCase {
 
     // MARK: - Acceptance Criterion 1: Key-Epoch Guard refuses to mint a key
 
-    func testMasterKeyRefusesToMintWhenArchiveHasSealedEntriesAndKeyIsMissing() throws {
+    func testVaultKeyRefusesToMintWhenArchiveHasSealedEntriesAndKeyIsMissing() throws {
         let tierA = InMemorySecretBackingStore()
         let (storeA, archiveURL) = makeStore(tier: tierA)
         let secretID = UUID().uuidString
@@ -97,8 +97,8 @@ final class SecretVaultSyncTests: XCTestCase {
         let (storeB, _) = makeStore(tier: tierB)
 
         XCTAssertNil(
-            storeB.masterKey(createIfNeeded: true),
-            "masterKey(createIfNeeded: true) must refuse to mint a key when secrets.enc has sealed entries"
+            storeB.vaultKey(createIfNeeded: true),
+            "vaultKey(createIfNeeded: true) must refuse to mint a key when secrets.enc has sealed entries"
         )
         XCTAssertFalse(
             tierB.contains(account: ConsolidatedSecretBackingStore.masterKeyAccount),
@@ -150,7 +150,7 @@ final class SecretVaultSyncTests: XCTestCase {
 
     // MARK: - Acceptance Criterion 2: Value-free diagnostics & storageDescription
 
-    func testStorageDescriptionAndDiagnosticsReportKeyMismatchAndTierWithoutLeakingSecrets() throws {
+    func testStorageDescriptionAndDiagnosticsReportKeyMismatchAndTierWithoutLeakingSecrets() {
         let tierA = InMemorySecretBackingStore()
         let (storeA, _) = makeStore(tier: tierA)
         let secretUUID = UUID()
@@ -202,7 +202,7 @@ final class SecretVaultSyncTests: XCTestCase {
 
     func testOptInMigrationToICloudKeychainSucceedsAndSwitchesTier() {
         let tier = InMemorySecretBackingStore()
-        let mockSync = MockMasterKeySyncBacking(isAvailable: true)
+        let mockSync = MockVaultKeySyncBacking(isAvailable: true)
         let (store, _) = makeStore(tier: tier, syncBacking: mockSync)
         let secretID = UUID().uuidString
 
@@ -238,7 +238,7 @@ final class SecretVaultSyncTests: XCTestCase {
 
     func testOptInMigrationRollsBackSafelyWhenSyncWriteFails() {
         let tier = InMemorySecretBackingStore()
-        let mockSync = MockMasterKeySyncBacking(isAvailable: true)
+        let mockSync = MockVaultKeySyncBacking(isAvailable: true)
         let (store, _) = makeStore(tier: tier, syncBacking: mockSync)
         let secretID = UUID().uuidString
 
@@ -255,7 +255,7 @@ final class SecretVaultSyncTests: XCTestCase {
 
     func testOptInMigrationRollsBackSafelyWhenSyncReadBackFails() {
         let tier = InMemorySecretBackingStore()
-        let mockSync = MockMasterKeySyncBacking(isAvailable: true)
+        let mockSync = MockVaultKeySyncBacking(isAvailable: true)
         let (store, _) = makeStore(tier: tier, syncBacking: mockSync)
         let secretID = UUID().uuidString
 
@@ -274,7 +274,7 @@ final class SecretVaultSyncTests: XCTestCase {
 
     func testUnprovisionedBuildRefusesOptInAndStaysOnLocalTier() {
         let tier = InMemorySecretBackingStore()
-        let mockSync = MockMasterKeySyncBacking(isAvailable: false)
+        let mockSync = MockVaultKeySyncBacking(isAvailable: false)
         let (store, _) = makeStore(tier: tier, syncBacking: mockSync)
 
         XCTAssertEqual(store.enableVaultSync(), .unavailable(.unavailableUnprovisioned))
@@ -379,9 +379,9 @@ final class SecretVaultSyncTests: XCTestCase {
 
     /// A reset is scoped to this Mac: it turns Vault Sync off and replaces only the local key.
     /// Deleting the iCloud-synchronizable key would orphan every other Mac still sealing with it.
-    func testResetVaultNeverDeletesTheSyncedMasterKey() throws {
+    func testResetVaultNeverDeletesTheSyncedVaultKey() throws {
         let tier = InMemorySecretBackingStore()
-        let mockSync = MockMasterKeySyncBacking(isAvailable: true)
+        let mockSync = MockVaultKeySyncBacking(isAvailable: true)
         let (store, _) = makeStore(tier: tier, syncBacking: mockSync)
         XCTAssertEqual(store.set("synced-secret", account: UUID().uuidString), errSecSuccess)
         XCTAssertEqual(store.enableVaultSync(), .migratedToICloud)

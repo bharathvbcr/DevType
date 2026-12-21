@@ -15,6 +15,7 @@ public enum MustacheTag: Equatable, Sendable {
     case random(spec: String?)
     case counter(name: String, step: Int)
     case transform(TextCaseTransform, innerRange: NSRange)
+    case transformChain([TextCaseTransform], innerRange: NSRange)
     case shell(command: String?)
     case script(command: String?)
     case snippet(abbreviation: String)
@@ -49,13 +50,16 @@ public enum MustacheTagParser {
         let name = colon.map { String(body[..<$0]) } ?? body
         let spec = colon.map { String(body[body.index(after: $0)...]) }
 
-        if let transform = TextCaseTransform(rawValue: name), spec != nil {
+        if spec != nil, let transforms = TextCaseTransform.chain(named: name) {
             let offset = name.utf16.count + 1
             let innerRange = NSRange(
                 location: resolvedBodyRange.location + offset,
                 length: resolvedBodyRange.length - offset
             )
-            return .transform(transform, innerRange: innerRange)
+            if transforms.count == 1 {
+                return .transform(transforms[0], innerRange: innerRange)
+            }
+            return .transformChain(transforms, innerRange: innerRange)
         }
 
         if spec == nil, name != "cursor", captureNames.contains(name) {

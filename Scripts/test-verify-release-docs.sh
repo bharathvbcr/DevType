@@ -63,8 +63,33 @@ seed_fixture() {
 FIXTURE="${TMP_ROOT}/fixture"
 seed_fixture "${FIXTURE}"
 expect_ok "clean fixture passes" "${FIXTURE}"
-expect_ok "matching --tag passes" --tag v1.6.1 "${FIXTURE}"
+expect_ok "matching published --tag passes" --tag v1.2.0 "${FIXTURE}"
+expect_ok "matching next --tag passes" --tag v1.6.1 "${FIXTURE}"
 expect_fail "mismatched --tag rejected" --tag v1.6.2 "${FIXTURE}"
+
+# 1b. Split version validation and hard Cask/tag parity
+seed_fixture "${FIXTURE}"
+mkdir -p "${FIXTURE}/Casks"
+cp "${ROOT}/Casks/devtype.rb" "${FIXTURE}/Casks/devtype.rb"
+expect_ok "fixture with matching Casks/devtype.rb passes --check-cask-parity" --check-cask-parity "${FIXTURE}"
+
+python3 - "${FIXTURE}/Casks/devtype.rb" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace('version "1.2.0"', 'version "1.1.0"'), encoding="utf-8")
+PY
+expect_fail "divergent Casks/devtype.rb fails even without --check-cask-parity" "${FIXTURE}"
+expect_fail "divergent Casks/devtype.rb fails with --check-cask-parity" --check-cask-parity "${FIXTURE}"
+
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/docs/capabilities.json" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+doc = json.loads(p.read_text(encoding="utf-8"))
+doc["nextVersion"] = doc["publishedVersion"]
+p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+PY
+expect_fail "nextVersion equal to publishedVersion rejected" "${FIXTURE}"
 
 # 2. Drift: new SnippetImporter.SourceKind case missing from manifest
 seed_fixture "${FIXTURE}"
@@ -353,28 +378,74 @@ expect_fail "docs/index.html omitting exporter rejected" "${FIXTURE}"
 harness_subject "${ROOT}/Scripts/release-preflight.sh" "${TMP_ROOT}"
 GIT_FIXTURE="${TMP_ROOT}/git-fixture"
 seed_fixture "${GIT_FIXTURE}"
-printf '%s\n' '# DevType v1.6.1' > "${GIT_FIXTURE}/docs/releases/v1.6.1.md"
+mkdir -p "${GIT_FIXTURE}/Casks"
+cp "${ROOT}/Casks/devtype.rb" "${GIT_FIXTURE}/Casks/devtype.rb"
 git -C "${GIT_FIXTURE}" init -q
 git -C "${GIT_FIXTURE}" config user.email test@example.com
 git -C "${GIT_FIXTURE}" config user.name "DevType Release Test"
 git -C "${GIT_FIXTURE}" add .
+git -C "${GIT_FIXTURE}" commit -q -m 'test: v1.2.0 published base'
+# Release preflight requires a committed release benchmark report whose provenance names a
+# commit reachable from the tag with no later code edits (#435). Record one for the base
+# commit and keep the adapted claims for the drift checks below to restore.
+FIXTURE_CLAIMS="${TMP_ROOT}/fixture-devtype-claims.json"
+python3 - "${GIT_FIXTURE}" "$(git -C "${GIT_FIXTURE}" rev-parse HEAD)" "${FIXTURE_CLAIMS}" <<'PY'
+import hashlib, json, pathlib, sys
+root, sha, saved = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
+report_bytes = (
+    json.dumps(
+        {
+            "schema_version": 1,
+            "generated_at": "2026-10-14T00:00:00Z",
+            "git_sha": sha,
+            "configuration": "release",
+            "executed_tests": 1,
+            "suites": ["AuditBenchmarkTests"],
+            "metrics": {
+                "audit.p3_matcher_20k": {
+                    "suite": "AuditBenchmarkTests",
+                    "label": "P3 matcher x20k keystrokes (longest 61)",
+                    "measured_ms": 1.69,
+                    "ceiling_ms": 40,
+                }
+            },
+        },
+        indent=2,
+    )
+    + "\n"
+).encode("utf-8")
+(root / "docs/benchmarks/benchmark-report.json").write_bytes(report_bytes)
+claims_path = root / "docs/benchmarks/devtype-claims.json"
+doc = json.loads(claims_path.read_text(encoding="utf-8"))
+doc["commit"] = sha
+doc["benchmarks"]["provenance"]["gitSha"] = sha
+doc["benchmarks"]["provenance"]["reportSha256"] = hashlib.sha256(report_bytes).hexdigest()
+text = json.dumps(doc, indent=2) + "\n"
+claims_path.write_text(text, encoding="utf-8")
+saved.write_text(text, encoding="utf-8")
+PY
+git -C "${GIT_FIXTURE}" add docs/benchmarks
+git -C "${GIT_FIXTURE}" commit -q -m 'test: record release benchmark report for the base commit'
+git -C "${GIT_FIXTURE}" tag v1.2.0
+printf '%s\n' '# DevType v1.6.1' > "${GIT_FIXTURE}/docs/releases/v1.6.1.md"
+git -C "${GIT_FIXTURE}" add docs/releases/v1.6.1.md
 git -C "${GIT_FIXTURE}" commit -q -m 'test: v1.6.1 passing preflight fixture'
 git -C "${GIT_FIXTURE}" tag v1.6.1
-expect_ok "release-preflight.sh passes with synced docs and enums" v1.6.1 "${GIT_FIXTURE}"
+expect_ok "release-preflight.sh passes with synced docs, cask, and enums" v1.6.1 "${GIT_FIXTURE}"
 
-# Both version manifests are checked against the tag; one drifting must fail the release.
+# Both version manifests are checked against each other and the tag; one drifting must fail the release.
 python3 - "${GIT_FIXTURE}/docs/benchmarks/devtype-claims.json" <<'PY'
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
 doc = json.loads(p.read_text(encoding="utf-8"))
-doc["version"], doc["tag"] = "1.2.0", "v1.2.0"
+doc["publishedVersion"], doc["tag"] = "1.1.0", "v1.1.0"
 p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 PY
 git -C "${GIT_FIXTURE}" add docs/benchmarks/devtype-claims.json
 git -C "${GIT_FIXTURE}" commit -q --amend --no-edit
 git -C "${GIT_FIXTURE}" tag -f v1.6.1 >/dev/null 2>&1
 expect_fail "release-preflight.sh rejects claims that disagree with docs/capabilities.json" v1.6.1 "${GIT_FIXTURE}"
-cp "${ROOT}/docs/benchmarks/devtype-claims.json" "${GIT_FIXTURE}/docs/benchmarks/devtype-claims.json"
+cp "${FIXTURE_CLAIMS}" "${GIT_FIXTURE}/docs/benchmarks/devtype-claims.json"
 git -C "${GIT_FIXTURE}" add docs/benchmarks/devtype-claims.json
 git -C "${GIT_FIXTURE}" commit -q --amend --no-edit
 git -C "${GIT_FIXTURE}" tag -f v1.6.1 >/dev/null 2>&1

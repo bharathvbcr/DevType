@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 final class RTFDRichTextTests: XCTestCase {
 
@@ -566,6 +567,122 @@ final class RTFDRichTextTests: XCTestCase {
         XCTAssertEqual(types, [.rtfd, .html, .string])
     }
 
+    func testCompiledRTFDEmitsRTFForStyledTextWithoutAttachments() throws {
+        let doc = NSMutableAttributedString()
+        doc.append(NSAttributedString(
+            string: "Hello ",
+            attributes: [.font: NSFont.boldSystemFont(ofSize: 15)]
+        ))
+        doc.append(NSAttributedString(
+            string: "World",
+            attributes: [.foregroundColor: NSColor.systemBlue]
+        ))
+
+        let compiled = RTFDRichTextCompiler.compile(attributedString: doc)
+        XCTAssertFalse(compiled.rtfd.isEmpty)
+        XCTAssertFalse(compiled.rtf.isEmpty)
+        XCTAssertFalse(compiled.html.isEmpty)
+        XCTAssertEqual(compiled.plainText, "Hello World")
+
+        let decodedRTF = try XCTUnwrap(NSAttributedString(rtf: compiled.rtf, documentAttributes: nil))
+        XCTAssertEqual(decodedRTF.string, "Hello World")
+        let prefixFont = decodedRTF.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertNotNil(prefixFont)
+        XCTAssertTrue(NSFontManager.shared.traits(of: prefixFont!).contains(.boldFontMask))
+
+        XCTAssertEqual(compiled.richRepresentations.map(\.0), [.rtfd, .rtf, .html])
+        XCTAssertEqual(compiled.pasteboardRepresentations.map(\.0), [.rtfd, .rtf, .html, .string])
+    }
+
+    func testImageOnlyRTFDCompilesToEmptyPlainTextWithRichRepresentationsAndRoutesToClipboard() throws {
+        let png = try makePNGData(width: 8, height: 8)
+        let doc = NSAttributedString(attachment: makeImageAttachment(pngData: png))
+
+        let compiled = RTFDRichTextCompiler.compile(attributedString: doc)
+        XCTAssertTrue(compiled.plainText.isEmpty)
+        XCTAssertFalse(compiled.rtfd.isEmpty)
+        XCTAssertFalse(compiled.html.isEmpty)
+        XCTAssertTrue(compiled.rtf.isEmpty)
+        XCTAssertFalse(compiled.richRepresentations.isEmpty)
+
+        XCTAssertEqual(
+            InjectionPlanner.insertAfterErase(
+                bundleID: "com.apple.TextEdit",
+                text: compiled.plainText,
+                isRichPaste: !compiled.richRepresentations.isEmpty
+            ),
+            .clipboard
+        )
+    }
+
+    func testStandaloneImageSnippetRefusedInShellLikeAndForcePlainTextContextsWithoutErasingTrigger() throws {
+        let policyDir = try makeTempDir("image-policy-gate")
+        let policyStore = AppInjectionPolicyStore(fileURL: policyDir.appendingPathComponent("policies.json"))
+        let harness = try InjectionHarness(policyStore: policyStore)
+        let imageName = try harness.imageStore.save(data: makePNGData(), preferredExtension: "png")
+
+        let trigger = ";img"
+        let snippet = SnippetModel(
+            title: "Logo",
+            triggerKeyword: trigger,
+            replacementText: "",
+            imagePath: imageName
+        )
+
+        // 1. Shell-like / terminal context refuses before erasing the trigger.
+        harness.shellLike = true
+        harness.seed("cmd " + trigger)
+        var shellOutcome: PermissionCoordinator.InjectOutcome?
+        var shellDone = false
+        harness.pipeline.inject(
+            snippet: snippet,
+            triggerLength: (trigger as NSString).length,
+            swallowed: .notSwallowed,
+            erasePlan: ErasePlan(text: trigger),
+            targetFocus: .resolved(harness.field),
+            completion: { shellOutcome = $0; shellDone = true }
+        )
+        harness.pump(in: self, timeout: 10, "shell-like image refusal") { shellDone }
+
+        if case .refused = shellOutcome {
+            // expected
+        } else {
+            XCTFail("Expected standalone image snippet to be refused in shell-like context, got \(String(describing: shellOutcome))")
+        }
+        XCTAssertEqual(harness.backspaces, 0)
+        XCTAssertEqual(harness.chords, 0)
+        XCTAssertEqual(harness.page.value(of: harness.field), "cmd " + trigger)
+
+        // 2. App with forcePlainText enabled refuses before erasing the trigger.
+        harness.shellLike = false
+        let bundleID = try XCTUnwrap(harness.frontmostBundleID)
+        policyStore.setPolicy(
+            AppInjectionPolicy(backend: .auto, forcePlainText: true),
+            for: bundleID
+        )
+        harness.seed("note " + trigger)
+        var plainOutcome: PermissionCoordinator.InjectOutcome?
+        var plainDone = false
+        harness.pipeline.inject(
+            snippet: snippet,
+            triggerLength: (trigger as NSString).length,
+            swallowed: .notSwallowed,
+            erasePlan: ErasePlan(text: trigger),
+            targetFocus: .resolved(harness.field),
+            completion: { plainOutcome = $0; plainDone = true }
+        )
+        harness.pump(in: self, timeout: 10, "forcePlainText image refusal") { plainDone }
+
+        if case .refused = plainOutcome {
+            // expected
+        } else {
+            XCTFail("Expected standalone image snippet to be refused when forcePlainText is enabled, got \(String(describing: plainOutcome))")
+        }
+        XCTAssertEqual(harness.backspaces, 0)
+        XCTAssertEqual(harness.chords, 0)
+        XCTAssertEqual(harness.page.value(of: harness.field), "note " + trigger)
+    }
+
     // MARK: - TEImporter RTFD Import
 
     func testTEImporterPreservesRichTextWithEmbeddedImageAsRTFD() throws {
@@ -685,4 +802,3 @@ final class RTFDRichTextTests: XCTestCase {
         XCTAssertEqual(counters.value(for: "n"), 2)
     }
 }
-

@@ -132,23 +132,29 @@ extension SnippetStore {
 
     /// When `statedByteCount` is set it replaces the filesystem size. A nil size
     /// from that closure, or a filesystem that reports none, still caps the read.
+    ///
+    /// The filesystem size comes from `fstat` on the descriptor being read, never from
+    /// `URL.resourceValues`. Those values are cached on the `NSURL` object, which the store
+    /// shares with whoever handed it the library URL: a background digest read used to cache
+    /// the size there, so a later read (the store's or its caller's) through the same object
+    /// saw the size from before the file changed. `fstat` describes the file actually opened.
     private static func readBounded(
         at url: URL,
         maximumBytes: Int,
         statedByteCount: ((URL) -> Int?)?
     ) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
         let stated: Int?
         if let statedByteCount {
             stated = statedByteCount(url)
         } else {
-            stated = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+            stated = openedFileSize(of: handle)
         }
         if let stated, stated > maximumBytes {
             throw OversizedLibraryRead(byteCount: stated, ceiling: maximumBytes)
         }
 
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
         var data = Data()
         if let stated, stated > 0, stated <= maximumBytes {
             data.reserveCapacity(stated)
@@ -166,6 +172,37 @@ extension SnippetStore {
             throw OversizedLibraryRead(byteCount: data.count, ceiling: maximumBytes)
         }
         return data
+    }
+
+    /// Size of the regular file behind `handle`, or `nil` when `fstat` fails or the descriptor
+    /// is not a regular file (the read loop still caps those).
+    private static func openedFileSize(of handle: FileHandle) -> Int? {
+        var status = stat()
+        guard fstat(handle.fileDescriptor, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_size >= 0 else {
+            return nil
+        }
+        return Int(exactly: status.st_size)
+    }
+
+    /// The file's modification date as the filesystem reports it now (`stat`, following a
+    /// symlink as `contentModificationDate` does), or `nil` when the path cannot be stat'd.
+    ///
+    /// Same rule as the `fstat` size above: library, group, conflict and snapshot metadata the
+    /// store orders, compares or dedupes by is never read through `URL.resourceValues`. Those
+    /// values are cached on the `NSURL` object, and the store shares its library URL with
+    /// whoever handed it over, so a date read earlier through that object survives the file
+    /// changing.
+    static func currentModificationDate(at url: URL) -> Date? {
+        var status = stat()
+        let result = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return stat(path, &status)
+        }
+        guard result == 0 else { return nil }
+        let stamp = status.st_mtimespec
+        return Date(timeIntervalSince1970: TimeInterval(stamp.tv_sec) + TimeInterval(stamp.tv_nsec) / 1_000_000_000)
     }
 
     static func loadFrom(

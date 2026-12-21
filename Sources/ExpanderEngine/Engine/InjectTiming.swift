@@ -115,6 +115,32 @@ public enum InjectTiming {
     public static let arrowPerKeyDelay: TimeInterval = 0.0015
     public static let arrowTrailingDelay: TimeInterval = 0.005
 
+    /// Bounds for per-app synthetic keystroke and backspace pacing delays (milliseconds).
+    public static let keystrokeDelayFloorMs = 0
+    public static let keystrokeDelayCeilingMs = 50
+    public static let backspaceDelayFloorMs = 0
+    public static let backspaceDelayCeilingMs = 50
+
+    /// Pure clamp for a keystroke pacing delay in milliseconds (`0...50`).
+    public static func clampedKeystrokeDelayMs(_ raw: Int) -> Int {
+        min(keystrokeDelayCeilingMs, max(keystrokeDelayFloorMs, raw))
+    }
+
+    /// Pure clamp for a backspace pacing delay in milliseconds (`0...50`).
+    public static func clampedBackspaceDelayMs(_ raw: Int) -> Int {
+        min(backspaceDelayCeilingMs, max(backspaceDelayFloorMs, raw))
+    }
+
+    /// Pure optional clamp for a keystroke pacing delay in milliseconds (`0...50`).
+    public static func clampedOptionalKeystrokeDelayMs(_ raw: Int?) -> Int? {
+        raw.map(clampedKeystrokeDelayMs)
+    }
+
+    /// Pure optional clamp for a backspace pacing delay in milliseconds (`0...50`).
+    public static func clampedOptionalBackspaceDelayMs(_ raw: Int?) -> Int? {
+        raw.map(clampedBackspaceDelayMs)
+    }
+
     /// Most left-arrow presses one expansion may post to place the caret.
     ///
     /// The HID fallback runs wherever AX cannot set the caret — Chrome, VS Code, every Electron
@@ -148,6 +174,18 @@ public enum InjectTiming {
     /// §1.3: hard upper bound on one inject. Generous — the secure-clipboard path legitimately
     /// holds for `secureClipboardPasteHoldTimeout` (8 s) before restoring.
     public static let injectCompletionTimeout: TimeInterval = 10.0
+    /// Hard ceiling for `injectCompletionTimeout(expectedPacedDuration:)` so a stuck paced inject
+    /// still trips the watchdog instead of wedging the serial inject queue forever.
+    public static let maxPacedCompletionTimeout: TimeInterval = 60.0
+
+    /// Computes the watchdog timeout for an inject that may pace synthetic backspaces and/or
+    /// Unicode keystrokes. Returns `injectCompletionTimeout` unchanged when no pacing is active.
+    public static func injectCompletionTimeout(expectedPacedDuration: TimeInterval) -> TimeInterval {
+        guard expectedPacedDuration.isFinite, expectedPacedDuration > 0 else {
+            return injectCompletionTimeout
+        }
+        return min(maxPacedCompletionTimeout, injectCompletionTimeout + expectedPacedDuration)
+    }
     /// §1.7: delay before retrying a pasteboard restore whose write did not land.
     public static let pasteboardRestoreRetryDelay: TimeInterval = 0.05
     public static let maxPasteboardRestoreAttempts = 3
@@ -178,13 +216,15 @@ public enum InjectTiming {
     // MARK: - Post-paste settle profiles
 
     /// Host bundle classes with distinct post-paste settle characteristics when AX cannot confirm
-    /// clipboard delivery (Chrome, Electron, Safari, Firefox, Office, or generic/terminals).
+    /// clipboard delivery (Chrome, Electron, Safari, Firefox, Office, JetBrains, Zed, or generic/terminals).
     public enum PostPasteHostClass: String, Equatable, CaseIterable, Codable, Sendable {
         case chromium
         case electron
         case safari
         case firefox
         case office
+        case jetbrains
+        case zed
         case generic
 
         /// Built-in post-paste settle delay before dispatching cursor arrows and trailing keys
@@ -196,6 +236,8 @@ public enum InjectTiming {
             case .safari: return 0.10
             case .firefox: return 0.12
             case .office: return 0.20
+            case .jetbrains: return 0.16
+            case .zed: return 0.12
             case .generic: return InjectTiming.postPasteSettleDefault
             }
         }
@@ -236,69 +278,7 @@ public enum InjectTiming {
     /// Classifies `bundleID` (after canonicalizing installed browser web apps) into a
     /// `PostPasteHostClass` for built-in settle defaults.
     public static func postPasteHostClass(for bundleID: String?) -> PostPasteHostClass {
-        guard let bundleID, !bundleID.isEmpty, bundleID != "nil" else { return .generic }
-        let canonical = AXWriteCapabilityStore.canonicalBundleID(bundleID)
-        let lower = canonical.lowercased()
-
-        // Chromium browsers
-        if lower == "com.google.chrome"
-            || lower.hasPrefix("com.google.chrome.")
-            || lower == "com.brave.browser"
-            || lower == "com.microsoft.edgemac"
-            || lower == "company.thebrowser.browser"
-            || lower == "com.operasoftware.opera"
-            || lower == "com.vivaldi.vivaldi"
-            || lower == "org.chromium.chromium" {
-            return .chromium
-        }
-
-        // Electron apps and IDEs
-        if lower == "com.tinyspeck.slackmacgap"
-            || lower == "com.hnc.discord"
-            || lower == "com.facebook.archon"
-            || lower == "net.whatsapp.whatsapp"
-            || lower.hasPrefix("net.whatsapp.whatsapp.")
-            || lower == "com.microsoft.teams"
-            || lower == "com.microsoft.teams2"
-            || lower == "com.github.githubapp"
-            || lower == "com.github.githubclient"
-            || lower == "com.google.antigravity"
-            || lower == "com.anthropic.claudefordesktop"
-            || lower == "notion.id"
-            || lower == "com.linear"
-            || lower == "md.obsidian"
-            || lower.hasPrefix("com.todesktop.")
-            || lower.hasPrefix("com.microsoft.vscode")
-            || lower.hasPrefix("com.visualstudio.code")
-            || lower.hasPrefix("com.electron.") {
-            return .electron
-        }
-
-        // Safari / WebKit
-        if lower == "com.apple.safari" || lower == "com.apple.safaritechnologypreview" {
-            return .safari
-        }
-
-        // Firefox / Gecko
-        if lower.hasPrefix("org.mozilla.")
-            || lower.hasPrefix("org.torproject.")
-            || lower.hasPrefix("app.zen-browser.") {
-            return .firefox
-        }
-
-        // Office suites
-        if lower == "com.microsoft.word"
-            || lower == "com.microsoft.excel"
-            || lower == "com.microsoft.powerpoint"
-            || lower == "com.microsoft.outlook"
-            || lower == "com.microsoft.onenote.mac"
-            || lower.hasPrefix("org.libreoffice.")
-            || lower.hasPrefix("org.openoffice.")
-            || lower.hasPrefix("com.kingsoft.wpsoffice.") {
-            return .office
-        }
-
-        return .generic
+        HostCompatibilityRegistry.postPasteHostClass(for: bundleID)
     }
 }
 

@@ -216,10 +216,11 @@ final class LocalAITransformBenchmarkTests: XCTestCase {
                     customInstructions: nil,
                     after: nil,
                     onPartial: { _ in },
-                    completionQueue: .global(qos: .userInitiated)
-                ) { result in
-                    continuation.resume(returning: result)
-                }
+                    completionQueue: .global(qos: .userInitiated),
+                    completion: { result in
+                        continuation.resume(returning: result)
+                    }
+                )
             }
             let wallTotalMs = Double(DispatchTime.now().uptimeNanoseconds &- startNs) / 1_000_000.0
             let output = try result.get()
@@ -374,8 +375,8 @@ private final class LocalBenchStubURLProtocol: URLProtocol {
         lock.unlock()
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
         Self.lock.lock()

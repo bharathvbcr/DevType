@@ -33,21 +33,18 @@ enum LibraryConflictRecovery {
     static let maximumRecoveryBytes = 256 * 1024 * 1024
     static let maximumVersions = 32
 
+    /// The store's one bounded reader (`SnippetStore.uncoordinatedBoundedRead`): the file is sized
+    /// by `fstat` on the opened descriptor and refused before any byte is read when it is over the
+    /// bound, and the read itself stops one byte past it. This used to be a second reader that
+    /// read up to `maximumCandidateBytes + 1` before refusing, so conflict discovery during a
+    /// reload pulled 64 MiB of an oversized library into memory before the bound refused it.
+    /// Over-bound files still throw `Failure.oversizedCandidate`, which callers match on.
     static func boundedRead(_ url: URL) throws -> Data {
-        let handle = try FileHandle(forReadingFrom: url)
-        var data = Data()
         do {
-            while let chunk = try handle.read(upToCount: min(65_536, maximumCandidateBytes + 1 - data.count)),
-                  !chunk.isEmpty {
-                data.append(chunk)
-                guard data.count <= maximumCandidateBytes else { throw Failure.oversizedCandidate }
-            }
-        } catch {
-            try handle.close()
-            throw error
+            return try SnippetStore.uncoordinatedBoundedRead(at: url, maximumBytes: maximumCandidateBytes)
+        } catch is SnippetStore.OversizedLibraryRead {
+            throw Failure.oversizedCandidate
         }
-        try handle.close()
-        return data
     }
 
     private static func persist(_ journal: Journal, in folder: URL, io: IO) throws {

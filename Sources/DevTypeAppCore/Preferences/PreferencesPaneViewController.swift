@@ -297,6 +297,9 @@ class PreferencesPaneViewController: NSViewController,
                 || subview is PreferenceRowView
                 || subview is PreferenceTableAreaView
                 || subview is AppListEditorView
+                || subview is DeliveryRulesEditorView
+                || subview is AdaptiveButtonBar
+                || subview is AdaptiveFlowRow
                 || (subview as? NSStackView)?.orientation == .horizontal {
                 subview.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             } else {

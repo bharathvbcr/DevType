@@ -541,7 +541,7 @@ final class VoiceHistoryAndRetranscriptionTests: XCTestCase {
                 privacyRoute: .onDeviceOnly
             ),
             privacyRoute: .onDeviceOnly,
-            targetLease: TargetLease(bundleIdentifier: bundleID, processIdentifier: 4242)
+            targetLease: TargetLease(bundleIdentifier: bundleID, processIdentifier: 4_242)
         )
         let dir = try store.createSession(snapshot: snapshot)
 
@@ -598,9 +598,11 @@ private actor UnusedCaptureEngine: VoiceCaptureEngine {
     func startCapture(sessionDirectory: URL) throws {
         XCTFail("re-transcription must not start live capture")
     }
+
     func stopCapture() async throws -> AudioArtifact {
         XCTFail("re-transcription must not stop live capture")
         return AudioArtifact(fileURL: URL(fileURLWithPath: "/dev/null"), frameCount: 0, durationSeconds: 0, byteCount: 0)
     }
+
     func cancelCapture() {}
 }

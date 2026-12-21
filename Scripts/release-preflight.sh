@@ -62,7 +62,11 @@ python3 "${SCRIPT_DIR}/verify-doc-claims.py" --repo-root "${ROOT}" --release-tag
 if [[ -f "${ROOT}/docs/capabilities.json" \
   || -f "${ROOT}/Sources/ExpanderEngine/Sync/SnippetImporter.swift" \
   || -f "${ROOT}/Sources/DevTypeAppCore/PreferencesWindowController.swift" ]]; then
-  "${SCRIPT_DIR}/verify-release-docs.sh" --tag "${TAG}" "${ROOT}"
+  if [[ -f "${ROOT}/Casks/devtype.rb" ]]; then
+    "${SCRIPT_DIR}/verify-release-docs.sh" --tag "${TAG}" --check-cask-parity "${ROOT}"
+  else
+    "${SCRIPT_DIR}/verify-release-docs.sh" --tag "${TAG}" "${ROOT}"
+  fi
 fi
 
 echo "release preflight passed: ${TAG} at ${HEAD_COMMIT}"
