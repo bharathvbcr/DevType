@@ -50,6 +50,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
 
     private let featureAvailable: Bool
     private let showExperimentalLappi: Bool
+    private let modelStorage: LocalModelStorageManager
+    private var modelObserverToken: UUID?
 
     weak var hotkeyManager: HotkeyManager?
     private let aiEnabledSwitch = NSSwitch()
@@ -82,6 +84,12 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         color: DevTypeTheme.textSecondary,
         wrapping: true
     )
+    private let idleUnloadPopup = DevTypeTheme.makePopUpButton()
+    private let embeddedSectionStack = NSStackView()
+    private var modelStatusLabels: [String: NSTextField] = [:]
+    private var modelProgressBars: [String: NSProgressIndicator] = [:]
+    private var modelPrimaryButtons: [String: CapsuleButton] = [:]
+    private var modelDeleteButtons: [String: CapsuleButton] = [:]
     private var aiPaletteRecorder: ShortcutRecorderView?
     private var aiOutputModePopups: [AITransformKind: NSPopUpButton] = [:]
     private let outputModesSummaryLabel = DevTypeTheme.makeLabel(
@@ -99,12 +107,22 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
 
     var aiAllowlistField: NSTextField { allowlistEditor.bundleIDField }
 
+    private static let idleUnloadOptions: [(seconds: TimeInterval, key: String)] = [
+        (60, "prefs.ai.idleUnload.1m"),
+        (300, "prefs.ai.idleUnload.5m"),
+        (900, "prefs.ai.idleUnload.15m"),
+        (1800, "prefs.ai.idleUnload.30m"),
+        (0, "prefs.ai.idleUnload.never")
+    ]
+
     init(
         featureAvailable: Bool = true,
-        showExperimentalLappi: Bool = AIPreferencesViewController.shouldShowExperimentalLappi()
+        showExperimentalLappi: Bool = AIPreferencesViewController.shouldShowExperimentalLappi(),
+        modelStorage: LocalModelStorageManager = .shared
     ) {
         self.featureAvailable = featureAvailable
         self.showExperimentalLappi = showExperimentalLappi
+        self.modelStorage = modelStorage
         allowlistEditor = Self.makeAllowlistEditor()
         super.init()
         allowlistEditor.onAdd = { [weak self] bundleIDs in
@@ -117,9 +135,19 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             AIPreferences.removeTypedPathApps(bundleIDs)
             self?.reload()
         }
+        modelObserverToken = modelStorage.addObserver { [weak self] _, _ in
+            DispatchQueue.main.async {
+                self?.refreshLocalModelsUI()
+                self?.applyAvailabilityPresentation(AITextTransformSupport.availability)
+                self?.refreshLiveAvailability()
+            }
+        }
     }
 
     deinit {
+        if let token = modelObserverToken {
+            modelStorage.removeObserver(token)
+        }
         localModelScanTask?.cancel()
         availabilityRefreshTask?.cancel()
     }
@@ -181,7 +209,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             return
         }
 
-        // Enable + provider + passive selection caching + availability
+        // Enable + provider + embedded model manager + local LLM + passive selection caching + availability
         let enableCard = makeCard(title: loc.s("prefs.ai.enable.card"), symbol: "sparkles")
         let disclaimerPill = PillBadgeView(
             text: loc.s("prefs.ai.pill.onDevice"),
@@ -213,6 +241,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         )
 
         configureLocalLLMConfiguration()
+        buildEmbeddedModelSection()
 
         let privacyNote = DevTypeTheme.makeLabel(
             loc.s("prefs.ai.privacy"),
@@ -243,6 +272,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
                 disclaimerPill,
                 enableRow,
                 providerRow,
+                embeddedSectionStack,
                 localLLMConfigContainer,
                 privacyNote,
                 typedTriggersDivider,
@@ -475,13 +505,15 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             lappiAskSwitch.state = LappiPreferences.isAskEnabled ? .on : .off
             lappiRecordSwitch.state = LappiPreferences.isRecordEnabled ? .on : .off
         }
-
         let providerMode = AIPreferences.providerMode
         if let idx = providerPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == providerMode.rawValue }) {
             providerPopup.selectItem(at: idx)
         }
         updateProviderPill(for: providerMode)
-        localLLMConfigContainer.isHidden = providerMode == .appleIntelligence
+        embeddedSectionStack.isHidden = providerMode != .embeddedLocalLLM
+        localLLMConfigContainer.isHidden = providerMode != .localLLM && providerMode != .automatic
+        refreshIdleUnloadSelection()
+        refreshLocalModelsUI()
         localLLMEndpointField.stringValue = VoicePreferences.localLLMEndpoint.absoluteString
         refreshLocalLLMModelsPopup()
 
@@ -625,6 +657,248 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         applyAIPaletteShortcut(.aiPaletteDefault)
     }
 
+    // MARK: - Embedded Local LLM Model Manager
+
+    private func buildEmbeddedModelSection() {
+        embeddedSectionStack.orientation = .vertical
+        embeddedSectionStack.alignment = .leading
+        embeddedSectionStack.spacing = 8
+        embeddedSectionStack.translatesAutoresizingMaskIntoConstraints = false
+        for subview in embeddedSectionStack.arrangedSubviews {
+            embeddedSectionStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+
+        idleUnloadPopup.translatesAutoresizingMaskIntoConstraints = false
+        idleUnloadPopup.removeAllItems()
+        for option in Self.idleUnloadOptions {
+            idleUnloadPopup.addItem(withTitle: loc.s(option.key))
+            idleUnloadPopup.lastItem?.representedObject = option.seconds
+        }
+        idleUnloadPopup.target = self
+        idleUnloadPopup.action = #selector(idleUnloadChanged(_:))
+        idleUnloadPopup.setAccessibilityLabel(loc.s("prefs.ai.idleUnload"))
+        let idleRow = makeLabeledControlRow(
+            title: loc.s("prefs.ai.idleUnload"),
+            control: idleUnloadPopup
+        )
+        embeddedSectionStack.addArrangedSubview(idleRow)
+        idleRow.widthAnchor.constraint(equalTo: embeddedSectionStack.widthAnchor).isActive = true
+
+        let modelsTitle = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.models.title"),
+            style: .caption2, weight: .semibold,
+            color: DevTypeTheme.textSecondary
+        )
+        modelsTitle.translatesAutoresizingMaskIntoConstraints = false
+        let modelsHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.models.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        modelsHint.translatesAutoresizingMaskIntoConstraints = false
+        embeddedSectionStack.addArrangedSubview(modelsTitle)
+        embeddedSectionStack.addArrangedSubview(modelsHint)
+        modelsHint.widthAnchor.constraint(equalTo: embeddedSectionStack.widthAnchor).isActive = true
+
+        modelStatusLabels.removeAll()
+        modelProgressBars.removeAll()
+        modelPrimaryButtons.removeAll()
+        modelDeleteButtons.removeAll()
+
+        for model in modelStorage.catalog {
+            let row = buildModelRow(for: model)
+            embeddedSectionStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: embeddedSectionStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func buildModelRow(for model: CuratedLocalModel) -> NSView {
+        let titleSuffix = model.isRecommended ? " · \(loc.s("prefs.ai.models.recommended"))" : ""
+        let nameLabel = DevTypeTheme.makeLabel(
+            "\(model.displayName) (\(model.quantization), \(model.formattedSize))\(titleSuffix)",
+            style: .footnote, weight: .medium,
+            color: DevTypeTheme.textPrimary,
+            wrapping: true
+        )
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let statusLabel = DevTypeTheme.makeLabel(
+            "",
+            style: .micro,
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
+        )
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        modelStatusLabels[model.id] = statusLabel
+
+        let progressBar = NSProgressIndicator()
+        progressBar.style = .bar
+        progressBar.isIndeterminate = false
+        progressBar.isHidden = true
+        progressBar.translatesAutoresizingMaskIntoConstraints = false
+        modelProgressBars[model.id] = progressBar
+
+        let primaryButton = CapsuleButton(
+            title: loc.s("prefs.ai.models.action.download"),
+            symbol: "arrow.down.circle",
+            style: .secondary,
+            target: self,
+            action: #selector(modelPrimaryActionClicked(_:))
+        )
+        primaryButton.identifier = NSUserInterfaceItemIdentifier(model.id)
+        modelPrimaryButtons[model.id] = primaryButton
+
+        let deleteButton = CapsuleButton(
+            title: loc.s("prefs.ai.models.action.delete"),
+            symbol: "trash",
+            style: .secondary,
+            target: self,
+            action: #selector(modelDeleteClicked(_:))
+        )
+        deleteButton.identifier = NSUserInterfaceItemIdentifier(model.id)
+        deleteButton.isHidden = true
+        modelDeleteButtons[model.id] = deleteButton
+
+        let infoStack = NSStackView(views: [nameLabel, statusLabel, progressBar])
+        infoStack.orientation = .vertical
+        infoStack.alignment = .leading
+        infoStack.spacing = 3
+        infoStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let actionsStack = NSStackView(views: [primaryButton, deleteButton])
+        actionsStack.orientation = .horizontal
+        actionsStack.alignment = .centerY
+        actionsStack.spacing = 6
+        actionsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let container = PreferenceRowView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(infoStack)
+        container.addSubview(actionsStack)
+        NSLayoutConstraint.activate([
+            infoStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            infoStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
+            infoStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -2),
+            infoStack.trailingAnchor.constraint(lessThanOrEqualTo: actionsStack.leadingAnchor, constant: -10),
+            progressBar.widthAnchor.constraint(lessThanOrEqualToConstant: 200),
+            actionsStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            actionsStack.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+        ])
+        return container
+    }
+
+    private func refreshIdleUnloadSelection() {
+        let currentIdle = AIPreferences.embeddedIdleUnloadSeconds
+        if let idx = Self.idleUnloadOptions.firstIndex(where: { abs($0.seconds - currentIdle) < 0.5 }) {
+            idleUnloadPopup.selectItem(at: idx)
+        } else {
+            idleUnloadPopup.selectItem(at: 1)
+        }
+    }
+
+    private func refreshLocalModelsUI() {
+        let activeModelID = modelStorage.resolvedInstalledModel()?.id
+        for model in modelStorage.catalog {
+            let state = modelStorage.state(for: model.id)
+            let statusLabel = modelStatusLabels[model.id]
+            let progressBar = modelProgressBars[model.id]
+            let primaryButton = modelPrimaryButtons[model.id]
+            let deleteButton = modelDeleteButtons[model.id]
+
+            switch state {
+            case .notDownloaded:
+                statusLabel?.stringValue = loc.s("prefs.ai.models.status.notDownloaded")
+                statusLabel?.textColor = DevTypeTheme.textSecondary
+                progressBar?.isHidden = true
+                primaryButton?.isHidden = false
+                primaryButton?.title = loc.s("prefs.ai.models.action.download")
+                primaryButton?.setSymbol("arrow.down.circle")
+                deleteButton?.isHidden = true
+
+            case .downloading(let progress):
+                let percent = Int((progress * 100).rounded())
+                statusLabel?.stringValue = loc.s("prefs.ai.models.status.downloading", percent)
+                statusLabel?.textColor = DevTypeTheme.accent
+                progressBar?.isIndeterminate = false
+                progressBar?.doubleValue = progress * 100
+                progressBar?.isHidden = false
+                primaryButton?.isHidden = false
+                primaryButton?.title = loc.s("prefs.ai.models.action.cancel")
+                primaryButton?.setSymbol("xmark.circle")
+                deleteButton?.isHidden = true
+
+            case .verifying:
+                statusLabel?.stringValue = loc.s("prefs.ai.models.status.verifying")
+                statusLabel?.textColor = DevTypeTheme.accent
+                progressBar?.isIndeterminate = true
+                progressBar?.startAnimation(nil)
+                progressBar?.isHidden = false
+                primaryButton?.isHidden = false
+                primaryButton?.title = loc.s("prefs.ai.models.action.cancel")
+                primaryButton?.setSymbol("xmark.circle")
+                deleteButton?.isHidden = true
+
+            case .installed:
+                let isActive = activeModelID == model.id
+                statusLabel?.stringValue = loc.s(
+                    isActive ? "prefs.ai.models.status.active" : "prefs.ai.models.status.installed"
+                )
+                statusLabel?.textColor = isActive ? DevTypeTheme.statusGreen : DevTypeTheme.textSecondary
+                progressBar?.stopAnimation(nil)
+                progressBar?.isHidden = true
+                primaryButton?.isHidden = isActive
+                primaryButton?.title = loc.s("prefs.ai.models.action.use")
+                primaryButton?.setSymbol("checkmark.circle")
+                deleteButton?.isHidden = false
+
+            case .failed(let message):
+                statusLabel?.stringValue = loc.s("prefs.ai.models.status.failed", message)
+                statusLabel?.textColor = DevTypeTheme.statusOrange
+                progressBar?.stopAnimation(nil)
+                progressBar?.isHidden = true
+                primaryButton?.isHidden = false
+                primaryButton?.title = loc.s("prefs.ai.models.action.download")
+                primaryButton?.setSymbol("arrow.down.circle")
+                deleteButton?.isHidden = true
+            }
+        }
+    }
+
+    @objc private func idleUnloadChanged(_ sender: NSPopUpButton) {
+        guard let seconds = sender.selectedItem?.representedObject as? TimeInterval else { return }
+        AIPreferences.embeddedIdleUnloadSeconds = seconds
+    }
+
+    @objc private func modelPrimaryActionClicked(_ sender: CapsuleButton) {
+        guard let modelID = sender.identifier?.rawValue else { return }
+        switch modelStorage.state(for: modelID) {
+        case .downloading, .verifying:
+            modelStorage.cancelDownload(modelID: modelID)
+        case .installed:
+            AIPreferences.selectedLocalModelID = modelID
+            refreshLocalModelsUI()
+            applyAvailabilityPresentation(AITextTransformSupport.availability)
+            refreshLiveAvailability()
+        case .notDownloaded, .failed:
+            Task { [modelStorage] in
+                _ = try? await modelStorage.downloadModel(id: modelID)
+            }
+        }
+    }
+
+    @objc private func modelDeleteClicked(_ sender: CapsuleButton) {
+        guard let modelID = sender.identifier?.rawValue else { return }
+        try? modelStorage.deleteModel(id: modelID)
+        Task {
+            await AITransformRouter.shared.unloadEmbeddedWeights()
+        }
+        refreshLocalModelsUI()
+        applyAvailabilityPresentation(AITextTransformSupport.availability)
+        refreshLiveAvailability()
+    }
+
     // MARK: - Provider & Local LLM Configuration
 
     private func configureLocalLLMConfiguration() {
@@ -727,6 +1001,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         switch mode {
         case .appleIntelligence:
             providerPill?.update(text: "Apple Intelligence", tint: DevTypeTheme.accent)
+        case .embeddedLocalLLM:
+            providerPill?.update(text: loc.s("prefs.ai.backend.embedded"), tint: DevTypeTheme.accent)
         case .localLLM:
             providerPill?.update(text: loc.s("prefs.ai.pill.localLLM"), tint: DevTypeTheme.accent)
         case .automatic:
@@ -767,7 +1043,9 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         AIPreferences.providerMode = mode
         AITransformRouter.shared.invalidateLocalAvailabilityCache(warmUp: true)
         updateProviderPill(for: mode)
-        localLLMConfigContainer.isHidden = mode == .appleIntelligence
+        embeddedSectionStack.isHidden = mode != .embeddedLocalLLM
+        localLLMConfigContainer.isHidden = mode != .localLLM && mode != .automatic
+        refreshLocalModelsUI()
         applyAvailabilityPresentation(AITextTransformSupport.availability)
         refreshLiveAvailability()
     }

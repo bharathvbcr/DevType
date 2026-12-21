@@ -1,7 +1,7 @@
 import Foundation
 
-/// Unified AI text-transform backend contract shared by Apple Foundation Models (macOS 26+)
-/// and local loopback HTTP LLM servers (macOS 14+).
+/// Unified AI text-transform backend contract shared by Apple Foundation Models (macOS 26+),
+/// embedded in-process local LLMs (macOS 14+), and local loopback HTTP LLM servers (macOS 14+).
 public protocol AITransformBackend: Sendable {
     var backendID: String { get }
 

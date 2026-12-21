@@ -45,6 +45,12 @@ public enum SupportDirectory {
         devType.appendingPathComponent("VoiceSessions", isDirectory: true)
     }
 
+    /// `~/Library/Application Support/DevType/LocalModels`: downloaded and checksum-verified
+    /// quantized local LLM model weights (GGUF) for the embedded inference runtime.
+    public static var localModels: URL {
+        devType.appendingPathComponent("LocalModels", isDirectory: true)
+    }
+
     /// `~/Library/Application Support/DevType/UpdateRollback`: the previous app bundle the
     /// in-app updater keeps for one-step rollback, created by `UpdateInstaller` when it swaps.
     public static var updateRollback: URL {
