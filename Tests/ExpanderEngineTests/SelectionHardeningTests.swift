@@ -1568,7 +1568,7 @@ final class SelectionHardeningTests: XCTestCase {
     func testAllFailureLabelsRemainDistinct() {
         let failures: [SelectionReader.Failure] = [
             .accessibilityUntrusted, .secureInputActive, .concealedSelection, .appMuted("x"),
-            .noFocusedElement, .emptySelection, .selectionTooLarge(1),
+            .noFocusedElement, .selectionAttributeUnsupported, .emptySelection, .selectionTooLarge(1)
         ]
         XCTAssertEqual(Set(failures.map(\.diagnosticLabel)).count, failures.count)
         XCTAssertEqual(Set(failures.map(\.messageKey)).count, failures.count)

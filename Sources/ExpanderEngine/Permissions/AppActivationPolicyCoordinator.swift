@@ -31,6 +31,7 @@ public final class AppActivationPolicyCoordinator {
     private var basePolicy: NSApplication.ActivationPolicy = .accessory
     private var trackedWindows: [ObjectIdentifier: TrackedWindow] = [:]
     private var activeHolds: Set<Hold> = []
+    private var activeOverlayHolds: Set<UUID> = []
 
     public init(
         currentPolicy: @escaping () -> NSApplication.ActivationPolicy? = { NSApp?.activationPolicy() },
@@ -66,6 +67,40 @@ public final class AppActivationPolicyCoordinator {
 
     public func hasHold(_ hold: Hold) -> Bool {
         activeHolds.contains(hold)
+    }
+
+    /// Whether at least one external interactive overlay hold is currently active.
+    public var hasActiveOverlayHold: Bool {
+        !activeOverlayHolds.isEmpty
+    }
+
+    /// Number of currently active external interactive overlay holds.
+    public var activeOverlayHoldCount: Int {
+        activeOverlayHolds.count
+    }
+
+    /// Acquires an external overlay hold that defers background activation policy transitions
+    /// while a floating interactive overlay is open, without changing the current policy or
+    /// dropping tracked titled windows.
+    @discardableResult
+    public func acquireOverlayHold(id: UUID = UUID(), reason: String) -> UUID {
+        activeOverlayHolds.insert(id)
+        DevTypeLog.app.debug(
+            "[Activation] acquired overlay hold (\(reason, privacy: .public), overlayHolds=\(self.activeOverlayHolds.count, privacy: .public), windows=\(self.trackedWindows.count, privacy: .public))"
+        )
+        return id
+    }
+
+    /// Releases a previously acquired external overlay hold and reconciles any deferred policy
+    /// transition once no overlay holds remain active.
+    public func releaseOverlayHold(_ id: UUID, reason: String) {
+        guard activeOverlayHolds.remove(id) != nil else { return }
+        DevTypeLog.app.debug(
+            "[Activation] released overlay hold (\(reason, privacy: .public), overlayHolds=\(self.activeOverlayHolds.count, privacy: .public), windows=\(self.trackedWindows.count, privacy: .public))"
+        )
+        if activeOverlayHolds.isEmpty {
+            syncPolicy(reason: reason)
+        }
     }
 
     /// Sets the baseline policy restored once all titled windows close and all holds release.
@@ -134,6 +169,12 @@ public final class AppActivationPolicyCoordinator {
 
     private func syncPolicy(reason: String) {
         pruneDeallocatedWindows()
+        guard activeOverlayHolds.isEmpty else {
+            DevTypeLog.app.debug(
+                "[Activation] deferring policy sync while overlay hold active (\(reason, privacy: .public), overlayHolds=\(self.activeOverlayHolds.count, privacy: .public), windows=\(self.trackedWindows.count, privacy: .public))"
+            )
+            return
+        }
         let target = (!trackedWindows.isEmpty || !activeHolds.isEmpty) ? .regular : basePolicy
         guard let current = currentPolicyProvider() else { return }
         guard current != target else { return }

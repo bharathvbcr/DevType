@@ -33,94 +33,98 @@ extension SnippetEditorController {
 
     // MARK: - Trigger aliases
 
-    /// Ordered trigger aliases currently present as chips in the editor.
+    /// Ordered trigger aliases currently committed as tokens in the editor.
     var currentTriggerAliases: [String] {
-        aliasChips.map(\.title)
+        aliasTokenField.committedTokens
     }
 
     func configureAliasSection() {
-        newAliasField.translatesAutoresizingMaskIntoConstraints = false
-        newAliasField.placeholderString = loc.s("editor.aliases.add.placeholder")
-        newAliasField.dtBindFont(style: .caption2, weight: .medium, family: .monospaced)
-        newAliasField.isBordered = false
-        newAliasField.drawsBackground = false
-        newAliasField.focusRingType = .none
-        newAliasField.target = self
-        newAliasField.action = #selector(newAliasEntered)
-        newAliasField.setAccessibilityLabel(loc.s("editor.aliases.add.placeholder"))
-        newAliasField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        newAliasField.widthAnchor.constraint(equalToConstant: 120).isActive = true
-
-        guard let aliasChipsRow else { return }
-        for alias in seed?.triggerAliases ?? [] {
-            let chip = makeAliasChip(alias)
-            aliasChips.append(chip)
-            aliasChipsRow.addArrangedSubview(chip)
-        }
-        aliasChipsRow.addArrangedSubview(newAliasField)
+        aliasTokenField.delegate = self
+        // Literal triggers may contain commas, so only Return/newline tokenizes aliases.
+        aliasTokenField.tokenizingCharacterSet = .newlines
+        aliasTokenField.placeholderString = loc.s("editor.aliases.add.placeholder")
+        aliasTokenField.setThemedPlaceholder(loc.s("editor.aliases.add.placeholder"))
+        aliasTokenField.target = self
+        aliasTokenField.action = #selector(aliasTokensAction)
+        aliasTokenField.setAccessibilityLabel(loc.s("ax.editor.aliases"))
+        aliasTokenField.setAccessibilityPlaceholderValue(loc.s("editor.aliases.add.placeholder"))
+        aliasTokenField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        aliasTokenField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let initialAliases = seed?.triggerAliases ?? []
+        aliasTokenField.objectValue = initialAliases
+        lastKnownAliases = currentTriggerAliases
     }
 
-    private func makeAliasChip(_ alias: String) -> ToggleChip {
-        ToggleChip(
-            title: alias,
-            symbol: "xmark.circle",
-            isOn: true,
-            help: loc.s("editor.aliases.chip.help"),
-            target: self,
-            action: #selector(aliasChipTapped(_:))
-        )
+    @objc func aliasTokensAction() {
+        syncAliasTokensChange()
     }
 
-    /// Return in the inline alias field. Adds the alias chip and runs live validation so
-    /// conflicts, duplicates, overlong triggers, or excess aliases immediately surface inline
-    /// and block Save until resolved.
-    @objc func newAliasEntered() {
-        let raw = newAliasField.stringValue
-        guard addTriggerAlias(raw) else {
-            NSSound.beep()
-            announcement(loc.s("ax.announce.editor.aliasRejected"))
-            return
+    func syncAliasTokensChange() {
+        let updated = currentTriggerAliases
+        var remainingCounts: [String: Int] = [:]
+        for alias in updated {
+            remainingCounts[alias, default: 0] += 1
         }
-        newAliasField.stringValue = ""
+        for previous in lastKnownAliases {
+            if let count = remainingCounts[previous], count > 0 {
+                remainingCounts[previous] = count - 1
+            } else {
+                announcement(loc.s("ax.announce.editor.aliasRemoved", previous))
+            }
+        }
+        lastKnownAliases = updated
+        triggerDidChange()
     }
 
     @discardableResult
     func addTriggerAlias(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let chip = makeAliasChip(trimmed)
-        aliasChips.append(chip)
-        if let row = aliasChipsRow, let index = row.arrangedSubviews.firstIndex(of: newAliasField) {
-            row.insertArrangedSubview(chip, at: index)
-        } else {
-            aliasChipsRow?.addArrangedSubview(chip)
-        }
+        var aliases = currentTriggerAliases
+        aliases.append(trimmed)
+        aliasTokenField.objectValue = aliases
+        lastKnownAliases = aliases
         triggerDidChange()
+        if !formState.triggerValidation.isError {
+            announcement(loc.s("ax.announce.editor.aliasAdded", trimmed))
+        }
         return true
     }
 
     func removeTriggerAlias(at index: Int) {
-        guard aliasChips.indices.contains(index) else { return }
-        let chip = aliasChips.remove(at: index)
-        aliasChipsRow?.removeArrangedSubview(chip)
-        chip.removeFromSuperview()
-        announcement(loc.s("ax.announce.editor.aliasRemoved", chip.title))
+        var aliases = currentTriggerAliases
+        guard aliases.indices.contains(index) else { return }
+        let removed = aliases.remove(at: index)
+        aliasTokenField.objectValue = aliases
+        lastKnownAliases = aliases
+        announcement(loc.s("ax.announce.editor.aliasRemoved", removed))
         triggerDidChange()
     }
 
-    @objc private func aliasChipTapped(_ sender: ToggleChip) {
-        guard let index = aliasChips.firstIndex(where: { $0 === sender }) else { return }
-        removeTriggerAlias(at: index)
+    /// Commits any pending alias text before save validation when editing ended or in headless tests.
+    func finalizeAliasTokensForSave() {
+        let uncommitted = aliasTokenField.uncommittedEditorText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !uncommitted.isEmpty {
+            var aliases = aliasTokenField.liveCommittedTokens
+            aliases.append(uncommitted)
+            aliasTokenField.objectValue = aliases
+        }
+        if currentTriggerAliases != lastKnownAliases {
+            syncAliasTokensChange()
+        }
     }
 
     func refreshAliasSectionVisibility(isAllowed: Bool) {
         guard let aliasScrollView else { return }
         aliasScrollView.isHidden = !isAllowed
-        let targetHeight = isAllowed
-            ? (aliasRowHeightConstraint?.constant ?? SnippetEditorSheet.chipRowHeight)
-            : 0
+        let targetHeight = isAllowed ? aliasExpandedHeight : 0
         aliasScrollHeightConstraint?.constant = targetHeight
         aliasTopConstraint?.constant = isAllowed ? 4 : 0
+    }
+
+    var currentInvocationMode: SnippetModel.InvocationMode {
+        (searchOnlyChip?.isOn ?? false) ? .searchOnly : .typedAndSearch
     }
 
     /// Purely evaluates the current trigger field and behavior controls via the shared
@@ -138,7 +142,8 @@ extension SnippetEditorController {
             excludingID: existing?.id,
             groupID: selectedGroupID,
             ignoreGroupAffixes: ignoreGroupAffixesChip?.isOn ?? false,
-            groups: groups
+            groups: groups,
+            invocationMode: currentInvocationMode
         )
     }
 
@@ -159,16 +164,33 @@ extension SnippetEditorController {
     func applyFormState(_ state: SnippetEditorFormState) {
         // 1. Trigger section & Expansion Stage
         stage.applyTriggerValidation(state.triggerValidation, loc: loc)
+        let showSwitchToSearchOnly = state.triggerValidation == .emptySubmitted && currentInvocationMode != .searchOnly
+        if let switchToSearchOnlyButton {
+            setViewVisibility(switchToSearchOnlyButton, isHidden: !showSwitchToSearchOnly)
+        }
         if let triggerError = state.triggerErrorMessage(loc: loc) {
             triggerStatusLabel.stringValue = ""
             triggerStatusLabel.setAccessibilityValue("")
             setTriggerRule(triggerError, isError: true)
         } else if state.triggerValidation == .valid {
             let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
-            triggerStatusLabel.stringValue = "✓ " + loc.s("editor.trigger.available")
-            triggerStatusLabel.textColor = DevTypeTheme.statusGreen
-            triggerStatusLabel.setAccessibilityValue(loc.s("editor.trigger.available"))
-            setTriggerRule(validTriggerRuleText(for: trigger), isError: false)
+            if currentInvocationMode == .searchOnly {
+                let statusText = loc.s("editor.trigger.searchOnlyStatus")
+                triggerStatusLabel.stringValue = statusText
+                triggerStatusLabel.textColor = DevTypeTheme.statusBlue
+                triggerStatusLabel.setAccessibilityValue(statusText)
+                setTriggerRule(
+                    trigger.isEmpty
+                        ? loc.s("editor.trigger.searchOnlyRule")
+                        : loc.s("editor.trigger.searchOnlyRetainedRule", trigger),
+                    isError: false
+                )
+            } else {
+                triggerStatusLabel.stringValue = "✓ " + loc.s("editor.trigger.available")
+                triggerStatusLabel.textColor = DevTypeTheme.statusGreen
+                triggerStatusLabel.setAccessibilityValue(loc.s("editor.trigger.available"))
+                setTriggerRule(validTriggerRuleText(for: trigger), isError: false)
+            }
         } else {
             triggerStatusLabel.stringValue = ""
             triggerStatusLabel.setAccessibilityValue("")
@@ -322,29 +344,35 @@ extension SnippetEditorController {
     }
 
     private func applyControlsEditable(_ editable: Bool) {
+        let bodyEditable = editable && !isRTFDBodyLocked
         setControlEnabled(titleField, isEnabled: editable)
         setControlEnabled(triggerField, isEnabled: editable)
         setControlEnabled(groupPopup, isEnabled: editable)
         setControlEnabled(aiTransformPopup, isEnabled: editable)
         setControlEnabled(delimiterModePopup, isEnabled: editable)
-        replacementView.isEditable = editable
-        if let macroButton { setControlEnabled(macroButton, isEnabled: editable) }
-        if let fillInButton { setControlEnabled(fillInButton, isEnabled: editable) }
-        if let imageButton { setControlEnabled(imageButton, isEnabled: editable) }
-        setControlEnabled(newTagField, isEnabled: editable)
-        setControlEnabled(newAliasField, isEnabled: editable)
-        for chip in aliasChips { setControlEnabled(chip, isEnabled: editable) }
+        replacementView.isEditable = bodyEditable
+        for button in richTextFormatButtons { setControlEnabled(button, isEnabled: bodyEditable) }
+        if let rtfdLoadRetryButton { setControlEnabled(rtfdLoadRetryButton, isEnabled: editable) }
+        if let macroButton { setControlEnabled(macroButton, isEnabled: bodyEditable) }
+        if let fillInButton { setControlEnabled(fillInButton, isEnabled: bodyEditable) }
+        if let imageButton { setControlEnabled(imageButton, isEnabled: bodyEditable) }
+        setControlEnabled(tagTokenField, isEnabled: editable)
+        setControlEnabled(aliasTokenField, isEnabled: editable)
         if let enabledChip { setControlEnabled(enabledChip, isEnabled: editable) }
+        if let searchOnlyChip { setControlEnabled(searchOnlyChip, isEnabled: editable) }
+        if let switchToSearchOnlyButton { setControlEnabled(switchToSearchOnlyButton, isEnabled: editable) }
         if let caseChip { setControlEnabled(caseChip, isEnabled: editable) }
         if let propagateCaseChip { setControlEnabled(propagateCaseChip, isEnabled: editable) }
         if let regexChip { setControlEnabled(regexChip, isEnabled: editable) }
         if let ignoreGroupAffixesChip { setControlEnabled(ignoreGroupAffixesChip, isEnabled: editable) }
         if let plainChip { setControlEnabled(plainChip, isEnabled: editable) }
+        if let richTextChip { setControlEnabled(richTextChip, isEnabled: editable) }
         if let appScopeChip { setControlEnabled(appScopeChip, isEnabled: editable) }
-        for chip in existingTagChips { setControlEnabled(chip, isEnabled: editable) }
         for chip in suggestionChips { setControlEnabled(chip, isEnabled: editable) }
         if let helpButton { setControlEnabled(helpButton, isEnabled: editable) }
+        for button in markdownFormatButtons { setControlEnabled(button, isEnabled: editable) }
         if let markdownPreviewToggle { setControlEnabled(markdownPreviewToggle, isEnabled: editable) }
+        if let richTextStyleControl { setControlEnabled(richTextStyleControl, isEnabled: bodyEditable) }
         if let scriptTrustActionButton {
             setControlEnabled(scriptTrustActionButton, isEnabled: editable && !isApprovingScript)
         }

@@ -6,7 +6,7 @@ import ExpanderEngine
 /// Renders full multi-line macro output via `MacroPreview.render`, shows trigger and group
 /// metadata, loads image snippet previews asynchronously through `SnippetThumbnailCache`, and
 /// keeps Keychain-backed secret snippets strictly masked.
-final class PalettePreviewPaneView: NSView {
+final class PalettePreviewPaneView: NSView, ThemeReactive {
     private static let imagePreviewEdge: CGFloat = 160
 
     let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
@@ -15,6 +15,14 @@ final class PalettePreviewPaneView: NSView {
     /// Shown for a snippet scoped away from the frontmost app: the list dims that row and picks it
     /// as a copy, so the pane names why.
     let outOfScopeBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange, style: .micro, weight: .semibold, truncates: true)
+    let aliasesLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        weight: .medium,
+        family: .monospaced,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
     let metadataLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
 
     private let headerStack = NSStackView()
@@ -71,10 +79,26 @@ final class PalettePreviewPaneView: NSView {
             _ = self?.startSpeechPlaybackIfEligible()
         }
         updateSpeechBarVisibility(isVisible: false, isPlayable: false)
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        bodyTextView.font = snapshot.font(for: .callout)
+        bodyTextView.textColor = DevTypeTheme.textPrimary
+        let maxPillWidth = snapshot.scaled(110)
+        triggerPill.maximumWidth = maxPillWidth
+        outOfScopeBadge.maximumWidth = maxPillWidth
+        secretIconView.image = DevTypeTheme.tintedSymbol(
+            "lock.shield.fill",
+            size: snapshot.scaled(22),
+            weight: .medium,
+            color: DevTypeTheme.accent
+        )
+        needsLayout = true
+    }
 
     private func setupUI() {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -102,12 +126,19 @@ final class PalettePreviewPaneView: NSView {
         outOfScopeBadge.isHidden = true
         metaRow.addArrangedSubview(outOfScopeBadge)
 
+        aliasesLabel.translatesAutoresizingMaskIntoConstraints = false
+        aliasesLabel.lineBreakMode = .byTruncatingTail
+        aliasesLabel.maximumNumberOfLines = 2
+        aliasesLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        aliasesLabel.isHidden = true
+
         headerStack.orientation = .vertical
         headerStack.alignment = .leading
         headerStack.spacing = 6
         headerStack.translatesAutoresizingMaskIntoConstraints = false
         headerStack.addArrangedSubview(titleLabel)
         headerStack.addArrangedSubview(metaRow)
+        headerStack.addArrangedSubview(aliasesLabel)
 
         bodyDivider.translatesAutoresizingMaskIntoConstraints = false
 
@@ -123,7 +154,7 @@ final class PalettePreviewPaneView: NSView {
         bodyTextView.isRichText = false
         bodyTextView.drawsBackground = false
         bodyTextView.textContainerInset = NSSize(width: 2, height: 6)
-        bodyTextView.font = DevTypeTheme.font(.callout)
+        bodyTextView.dtBindFont(style: .callout)
         bodyTextView.textColor = DevTypeTheme.textPrimary
         bodyTextView.isHorizontallyResizable = false
         bodyTextView.isVerticallyResizable = true
@@ -206,6 +237,7 @@ final class PalettePreviewPaneView: NSView {
 
             titleLabel.widthAnchor.constraint(lessThanOrEqualTo: headerStack.widthAnchor),
             metaRow.widthAnchor.constraint(lessThanOrEqualTo: headerStack.widthAnchor),
+            aliasesLabel.widthAnchor.constraint(lessThanOrEqualTo: headerStack.widthAnchor),
 
             bodyDivider.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 10),
             bodyDivider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
@@ -314,6 +346,9 @@ final class PalettePreviewPaneView: NSView {
         secretContainer.isHidden = true
         imageContainer.isHidden = true
         metadataLabel.isHidden = true
+        aliasesLabel.stringValue = ""
+        aliasesLabel.isHidden = true
+        aliasesLabel.toolTip = nil
         emptyContainer.isHidden = false
         bodyTextView.string = ""
         emptyLabel.stringValue = loc.s("search.preview.empty")
@@ -329,11 +364,34 @@ final class PalettePreviewPaneView: NSView {
         bodyDivider.isHidden = false
 
         titleLabel.stringValue = snippet.displayTitle
-        // The trigger the user types: group affixes composed in, as the result row shows it.
-        let trigger = hit.effectiveTrigger ?? snippet.triggerKeyword
-        let hasTrigger = !trigger.isEmpty
+        // Show the primary composed trigger in the pill and list any aliases below, noting a
+        // matched alias when the query matched an alias rather than the primary trigger.
+        let allTriggers = Self.deduplicatedTriggers(for: hit)
+        let primaryTrigger = allTriggers.first ?? (hit.effectiveTrigger.isEmpty ? snippet.triggerKeyword : hit.effectiveTrigger)
+        let hasTrigger = !primaryTrigger.isEmpty
         let tint = hasTrigger && snippet.enabled && !hit.isOutOfScope ? DevTypeTheme.accent : DevTypeTheme.statusGray
-        triggerPill.update(text: hasTrigger ? trigger : "—", tint: tint)
+        let allTriggersText = allTriggers.joined(separator: ", ")
+        triggerPill.update(text: hasTrigger ? primaryTrigger : "—", tint: tint)
+        triggerPill.toolTip = hasTrigger ? (allTriggersText.isEmpty ? primaryTrigger : allTriggersText) : nil
+
+        let otherTriggers = allTriggers.count > 1 ? Array(allTriggers.dropFirst()) : []
+        if hasTrigger, !otherTriggers.isEmpty {
+            let matchedAlias = hit.effectiveTrigger != primaryTrigger ? hit.effectiveTrigger : nil
+            let formattedAliases = otherTriggers.map { alias in
+                if let matchedAlias, alias == matchedAlias {
+                    return loc.s("palette.preview.matchedAlias", alias)
+                }
+                return alias
+            }
+            aliasesLabel.stringValue = "\(loc.s("ax.editor.aliases")): \(formattedAliases.joined(separator: ", "))"
+            aliasesLabel.toolTip = allTriggersText
+            aliasesLabel.isHidden = false
+        } else {
+            aliasesLabel.stringValue = ""
+            aliasesLabel.toolTip = nil
+            aliasesLabel.isHidden = true
+        }
+
         groupLabel.stringValue = hit.groupName
         groupLabel.toolTip = hit.groupName
         outOfScopeBadge.isHidden = !hit.isOutOfScope
@@ -401,12 +459,16 @@ final class PalettePreviewPaneView: NSView {
         bodyScrollView.isHidden = false
         metadataLabel.stringValue = ""
         metadataLabel.isHidden = true
+        aliasesLabel.stringValue = ""
+        aliasesLabel.toolTip = nil
+        aliasesLabel.isHidden = true
         outOfScopeBadge.isHidden = true
 
         titleLabel.stringValue = loc.s(hit.command.titleKey)
         let triggerText = hit.command.trigger.isEmpty ? "·" : hit.command.trigger
         let tint = hit.isEnabled ? DevTypeTheme.accent : DevTypeTheme.textTertiary
         triggerPill.update(text: triggerText, tint: tint)
+        triggerPill.toolTip = hit.command.trigger.isEmpty ? nil : hit.command.trigger
         groupLabel.stringValue = loc.s(hit.command.section.titleKey)
 
         if let reason = hit.disabledReason, !reason.isEmpty {
@@ -417,6 +479,27 @@ final class PalettePreviewPaneView: NSView {
             bodyTextView.string = hit.preview
         }
         bodyTextView.scrollToBeginningOfDocument(nil)
+    }
+
+    private static func deduplicatedTriggers(for hit: SearchHit) -> [String] {
+        let fallback = hit.effectiveTrigger.isEmpty ? hit.snippet.triggerKeyword : hit.effectiveTrigger
+        guard !fallback.isEmpty else { return [] }
+        guard !hit.snippet.isSecret, hit.snippet.isLiteralTrigger else {
+            return [fallback]
+        }
+        var result: [String] = []
+        var seen: Set<String> = []
+        let candidates = hit.effectiveTriggers.isEmpty ? [fallback] : hit.effectiveTriggers
+        for trigger in candidates {
+            let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        let trimmedMatched = hit.effectiveTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedMatched.isEmpty, seen.insert(trimmedMatched).inserted {
+            result.append(trimmedMatched)
+        }
+        return result
     }
 
     private func loadImagePreview(for path: String) {

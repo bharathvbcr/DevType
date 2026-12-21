@@ -78,10 +78,13 @@
 "status.speaking.stopHelp" = "DevType가 말하고 있습니다. %@을 클릭하면 재생을 즉시 중지합니다. 오른쪽 클릭, Control-클릭 또는 VoiceOver의 DevType 메뉴 열기 동작으로 DevType 메뉴를 열 수 있습니다.";
 "status.speaking.pausedStopHelp" = "음성 재생이 일시 정지되었습니다. %@을 클릭하면 재생을 즉시 중지합니다. 오른쪽 클릭, Control-클릭 또는 VoiceOver의 DevType 메뉴 열기 동작으로 DevType 메뉴를 열 수 있습니다.";
 "status.needsPermissions" = "권한 필요";
+"status.setupIncomplete" = "설정 미완료";
 "status.tapFailed" = "탭 실패";
 "status.injectIssue" = "삽입 문제";
 "status.tooltip.needsPermissions.generic" = "입력 감시를 시작하려면 권한 복구(⌘⇧P)에서 입력 모니터링과 손쉬운 사용을 허용하세요.";
 "status.tooltip.needsPermissions" = "%@. 권한 복구(⌘⇧P)를 여세요.";
+"status.tooltip.setupIncomplete.generic" = "설정이 완료되지 않았습니다. DevType 메뉴에서 '설정 완료…'를 열어 입력 모니터링과 손쉬운 사용 권한을 완료하세요.";
+"status.tooltip.setupIncomplete" = "설정이 완료되지 않았습니다 — %@. DevType 메뉴에서 '설정 완료…'를 여세요.";
 "status.tooltip.eventTapRequirements" = "입력 감시에는 입력 모니터링과 손쉬운 사용이 모두 필요합니다.";
 "status.tooltip.paused" = "DevType가 일시 정지되었습니다.";
 "status.tooltip.muted" = "최상위 앱에서 DevType가 음소거되어 있습니다.";
@@ -195,6 +198,12 @@
 "home.try.placeholder.single" = "여기에 %@ 입력하여 실시간 확장 테스트…";
 "home.try.placeholder.inactive" = "실시간 입력을 테스트하려면 키보드 감지를 켜세요…";
 "home.try.action.enableListening" = "키보드 감지 켜기";
+"home.try.chip.fillIn" = "이 시작 스니펫은 입력값이 필요합니다. 트리거를 직접 입력하거나 다른 시작 칩을 선택하세요.";
+"home.try.chip.macroFailed" = "매크로 처리에 실패하여 이 시작 스니펫을 확장할 수 없습니다.";
+"home.try.chip.empty" = "이 시작 스니펫의 확장 결과가 비어 있습니다. 다른 시작 칩을 시도해 보세요.";
+"home.try.chip.refused" = "macOS 권한으로 인해 텍스트 대체가 거부되었습니다. 아래의 키보드 감지 켜기를 눌러 권한을 복구한 뒤 다시 시도하세요.";
+"home.try.chip.unverified" = "확장을 자동으로 확인할 수 없습니다. 아래 입력란을 확인하거나 트리거를 직접 입력해 보세요.";
+"home.try.chip.missingText" = "확장된 텍스트가 스크래치패드에 나타나지 않았습니다. 입력란을 클릭한 뒤 다시 시도하세요.";
 "home.try.aiAction" = "텍스트에 AI 적용해 보기";
 "home.try.aiSample" = "**DevType**은 스니펫과 온디바이스 글쓰기 도구를 빠르고 안전하게 로컬에서 실행합니다.";
 "home.aiSandbox.title" = "AI 변환 샌드박스";
@@ -213,6 +222,9 @@
 "home.checklist.dismiss" = "닫기";
 "home.checklist.step.expand" = "실시간 확장 체험하기";
 "home.checklist.completedInSetup" = "(설정에서 완료됨)";
+"home.checklist.completed.summary" = "모든 설정 단계를 완료했습니다. 이제 DevType을 사용할 준비가 되었습니다.";
+"home.checklist.action.showSteps" = "단계 보기";
+"home.checklist.action.hideSteps" = "단계 숨기기";
 "home.checklist.action.tryNow" = "지금 해보기";
 "home.checklist.action.setUp" = "설정하기";
 "home.checklist.action.openAIPreferences" = "AI 설정";
@@ -376,6 +388,7 @@
 "toast.recentSnippet.none" = "아직 편집할 최근 확장 스니펫이 없습니다.";
 "toast.clipboard.private" = "클립보드에 암호 등 비공개 항목이 있어 스니펫으로 저장하지 않습니다.";
 "home.hotkeys.cancelActiveTask" = "실행 중인 작업 취소";
+"home.hotkeys.focusActivityHUD" = "활동 HUD에 포커스";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "실행 중인 작업";
@@ -404,6 +417,10 @@
 "menu.checkForUpdates.available" = "업데이트 사용 가능 (v%@)…";
 "prefs.general.updates.checking" = "확인 중…";
 "ax.activity.hud.title" = "실행 중인 작업";
+"ax.activity.hud.startHint.focusAndCancel" = "%1$@ 키로 포커스하거나 %2$@ 키로 취소할 수 있습니다.";
+"ax.activity.hud.startHint.focus" = "%@ 키로 활동 HUD에 포커스할 수 있습니다.";
+"ax.activity.hud.startHint.cancel" = "%@ 키로 취소할 수 있습니다.";
+"ax.activity.hud.startHint.menu" = "포커스하거나 취소하려면 DevType 메뉴 막대를 여세요.";
 "ax.activity.cancel" = "%@ 취소";
 "ax.toast.panel.title" = "알림";
 "menu.transcriptionStudio" = "전사 스튜디오…";
@@ -451,3 +468,4 @@
 "diagnostics.crashes.export" = "번들 내보내기…";
 "diagnostics.crashes.inspect" = "검토 및 보고…";
 "menu.focusVoiceHUD" = "음성 HUD에 포커스";
+"menu.focusActivityHUD" = "활동 HUD에 포커스";

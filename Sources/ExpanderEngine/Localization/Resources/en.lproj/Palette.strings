@@ -197,6 +197,9 @@
 "macro.case.lower" = "Lowercase";
 "macro.case.title" = "Title Case";
 "macro.case.sentence" = "Sentence case";
+"macro.case.trim" = "Trim Whitespace";
+"macro.case.percentEncoded" = "Percent-Encoded (URL)";
+"macro.case.jsonEncoded" = "JSON-Encoded String";
 "macro.case.detail" = "TextExpander block form — everything between the two markers is re-cased.";
 "macro.mustacheCase.detail" = "Mustache inline form — the wrapped text is re-cased.";
 "macro.uuid" = "UUID";
@@ -239,6 +242,9 @@
 "shortcut.clear" = "Clear";
 "shortcut.help" = "Press a key combination with at least one modifier.";
 "shortcut.needsModifier" = "Add ⌘, ⌥, ⌃, or ⇧ to the key.";
+"shortcut.saved" = "Shortcut set to %@";
+"shortcut.cleared" = "Shortcut cleared";
+"shortcut.cancelled" = "Shortcut recording cancelled";
 "palette.voice.dictation" = "Smart Dictation";
 "palette.voice.dictation.detail" = "Record speech and inject polished text";
 "palette.nav.voice" = "Voice & Dictation Settings";

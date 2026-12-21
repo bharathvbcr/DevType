@@ -755,9 +755,9 @@ final class PCMCaptureDrain: @unchecked Sendable {
         var processingDrops: Int64
         /// Host-clock seconds at which the first consumed buffer began, when the tap supplied
         /// host times.
-        var firstInputAt: Double? = nil
+        var firstInputAt: Double?
         /// Host-clock seconds at which the last consumed buffer ended.
-        var lastInputEnd: Double? = nil
+        var lastInputEnd: Double?
 
         static let idle = Outcome(joinFailure: nil, captureError: nil, acceptedFrames: 0, processingDrops: 0)
     }

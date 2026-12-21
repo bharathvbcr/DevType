@@ -63,10 +63,10 @@ final class SnippetStoreAsyncMutationTests: XCTestCase {
             mutationRanOffMain = !Thread.isMainThread
             groups[0].snippets[0].enabled.toggle()
             return true
-        }) { result in
+        }, completion: { result in
             XCTAssertTrue(Thread.isMainThread, "completion must run on main thread")
             events.append("completion")
-            guard case let .saved(before, after) = result else {
+            guard case .saved(let before, let after) = result else {
                 XCTFail("Expected .saved, got \(result)")
                 completionDone.fulfill()
                 return
@@ -74,7 +74,7 @@ final class SnippetStoreAsyncMutationTests: XCTestCase {
             XCTAssertTrue(before[0].snippets[0].enabled)
             XCTAssertFalse(after[0].snippets[0].enabled)
             completionDone.fulfill()
-        }
+        })
 
         wait(for: [listenerDone, groupListenerDone, completionDone], timeout: 5)
         XCTAssertTrue(mutationRanOffMain, "mutateGroupsAsync must run off the main thread")
@@ -89,24 +89,24 @@ final class SnippetStoreAsyncMutationTests: XCTestCase {
         let (store, _) = try makeStore(snippets: [initial])
 
         let unchangedExp = expectation(description: "unchanged")
-        store.mutateGroupsAsync({ _ in true }) { result in
+        store.mutateGroupsAsync({ _ in true }, completion: { result in
             XCTAssertTrue(Thread.isMainThread)
             if case .unchanged = result {
                 unchangedExp.fulfill()
             } else {
                 XCTFail("Expected .unchanged, got \(result)")
             }
-        }
+        })
 
         let rejectedExp = expectation(description: "rejected")
-        store.mutateGroupsAsync({ _ in false }) { result in
+        store.mutateGroupsAsync({ _ in false }, completion: { result in
             XCTAssertTrue(Thread.isMainThread)
             if case .rejected = result {
                 rejectedExp.fulfill()
             } else {
                 XCTFail("Expected .rejected, got \(result)")
             }
-        }
+        })
 
         wait(for: [unchangedExp, rejectedExp], timeout: 5)
 
@@ -132,14 +132,14 @@ final class SnippetStoreAsyncMutationTests: XCTestCase {
         store.mutateGroupsAsync({ groups in
             groups[0].snippets[0].title = "Local edit"
             return true
-        }) { result in
+        }, completion: { result in
             XCTAssertTrue(Thread.isMainThread)
             if case .refused(.blockedByRemoteChange) = result {
                 refusedExp.fulfill()
             } else {
                 XCTFail("Expected .refused(.blockedByRemoteChange), got \(result)")
             }
-        }
+        })
 
         wait(for: [refusedExp, failureListenerExp], timeout: 5)
     }
@@ -149,7 +149,7 @@ final class SnippetStoreAsyncMutationTests: XCTestCase {
         let (store, _) = try makeStore(snippets: [initial])
 
         let before = store.loadGroups()
-        guard case let .saved(_, after) = store.mutateGroups({ groups in
+        guard case .saved(_, let after) = store.mutateGroups({ groups in
             groups[0].snippets[0].title = "Updated"
             return true
         }) else {
@@ -192,12 +192,12 @@ final class SnippetStoreAsyncMutationTests: XCTestCase {
             store.mutateGroupsAsync({ groups in
                 groups[0].snippets[0].title = "\(step)"
                 return true
-            }) { result in
-                if case let .saved(_, after) = result {
+            }, completion: { result in
+                if case .saved(_, let after) = result {
                     observedTitles.append(after[0].snippets[0].title)
                 }
                 allDone.fulfill()
-            }
+            })
         }
 
         wait(for: [allDone], timeout: 5)

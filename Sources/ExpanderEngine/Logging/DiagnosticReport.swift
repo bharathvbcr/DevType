@@ -263,10 +263,10 @@ public enum DiagnosticReport {
         /// Opt-in debug-trace state and its latest typed write result. The type can represent only
         /// finite status values, so a configured path or trace payload cannot enter the report.
         public var debugTraceHealth: DebugTrace.Health?
-        public var expansionUndoEnabled: Bool? = nil
+        public var expansionUndoEnabled: Bool?
         /// Counts of what the library keeps for recovery: conflict-recovery folders retained by
         /// the last prune pass, and library backups on disk. Counts only — never a path or name.
-        public var libraryRecoveryLine: String? = nil
+        public var libraryRecoveryLine: String?
         /// Previous-process exit facts from `UncleanExitSentinel`. Empty when this launch did
         /// not find a surviving sentinel. Lines are already path-free and bounded.
         public var uncleanExitLines: [String] = []

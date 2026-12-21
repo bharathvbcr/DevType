@@ -80,10 +80,13 @@
 "status.speaking.stopHelp" = "DevType is speaking. Click %@ to stop playback immediately. Right-click, Control-click, or use the VoiceOver Open DevType Menu action for the DevType menu.";
 "status.speaking.pausedStopHelp" = "Speech playback is paused. Click %@ to stop playback immediately. Right-click, Control-click, or use the VoiceOver Open DevType Menu action for the DevType menu.";
 "status.needsPermissions" = "Needs Permissions";
+"status.setupIncomplete" = "Setup Incomplete";
 "status.tapFailed" = "Tap Failed";
 "status.injectIssue" = "Inject Issue";
 "status.tooltip.needsPermissions.generic" = "Grant Input Monitoring and Accessibility in Permission Recovery (⌘⇧P) so the typing monitor can start.";
 "status.tooltip.needsPermissions" = "%@. Open Permission Recovery (⌘⇧P).";
+"status.tooltip.setupIncomplete.generic" = "Setup is incomplete. Open Complete Setup… from the DevType menu to finish granting Input Monitoring and Accessibility.";
+"status.tooltip.setupIncomplete" = "Setup is incomplete — %@. Open Complete Setup… from the DevType menu.";
 "status.tooltip.eventTapRequirements" = "Input Monitoring and Accessibility are both required for the typing monitor.";
 "status.tooltip.paused" = "DevType is paused.";
 "status.tooltip.muted" = "DevType is muted in the frontmost app.";
@@ -204,6 +207,12 @@
 "home.try.placeholder.single" = "Type %@ here to test live expansion…";
 "home.try.placeholder.inactive" = "Enable Keyboard Listening to test live typing…";
 "home.try.action.enableListening" = "Enable Listening";
+"home.try.chip.fillIn" = "This starter snippet needs fill-in values. Type its trigger or pick another starter chip.";
+"home.try.chip.macroFailed" = "Could not expand this starter snippet because one of its macros failed.";
+"home.try.chip.empty" = "This starter snippet expanded to empty text. Try another starter chip.";
+"home.try.chip.refused" = "Text replacement was refused by macOS permissions. Click Enable Listening below to recover permissions, then try again.";
+"home.try.chip.unverified" = "Expansion could not be verified automatically. Check the field below or try typing the trigger.";
+"home.try.chip.missingText" = "Expanded text did not appear in the scratchpad. Click the field and try again.";
 "home.try.aiAction" = "Try AI on text";
 "home.try.aiSample" = "**DevType** keeps your snippets and on-device writing tools fast, private, and local.";
 "home.aiSandbox.title" = "AI Transform Sandbox";
@@ -220,6 +229,9 @@
 "home.checklist.title" = "Getting Started";
 "home.checklist.progress" = "%d of %d complete";
 "home.checklist.dismiss" = "Dismiss";
+"home.checklist.completed.summary" = "All setup steps complete. DevType is ready to use.";
+"home.checklist.action.showSteps" = "Show Steps";
+"home.checklist.action.hideSteps" = "Hide Steps";
 "home.checklist.step.expand" = "Try a live expansion";
 "home.checklist.completedInSetup" = "(completed in Setup)";
 "home.checklist.action.tryNow" = "Try Now";
@@ -385,6 +397,7 @@
 "toast.recentSnippet.none" = "No recently expanded snippet to edit yet.";
 "toast.clipboard.private" = "The clipboard holds a password or other private item, so DevType won't save it as a snippet.";
 "home.hotkeys.cancelActiveTask" = "Cancel Active Task";
+"home.hotkeys.focusActivityHUD" = "Focus Activity HUD";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "Active Tasks";
@@ -413,6 +426,10 @@
 "menu.checkForUpdates.available" = "Update Available (v%@)…";
 "prefs.general.updates.checking" = "Checking…";
 "ax.activity.hud.title" = "Active Tasks";
+"ax.activity.hud.startHint.focusAndCancel" = "Press %1$@ to focus or %2$@ to cancel.";
+"ax.activity.hud.startHint.focus" = "Press %@ to focus the Activity HUD.";
+"ax.activity.hud.startHint.cancel" = "Press %@ to cancel.";
+"ax.activity.hud.startHint.menu" = "Open the DevType menu bar to focus or cancel.";
 "ax.activity.cancel" = "Cancel %@";
 "ax.toast.panel.title" = "Notification";
 "menu.transcriptionStudio" = "Transcription Studio…";
@@ -460,3 +477,4 @@
 "diagnostics.crashes.export" = "Export Bundle…";
 "diagnostics.crashes.inspect" = "Inspect & Report…";
 "menu.focusVoiceHUD" = "Focus Voice HUD";
+"menu.focusActivityHUD" = "Focus Activity HUD";

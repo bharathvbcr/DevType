@@ -3,9 +3,15 @@ import ExpanderEngine
 
 /// Native `NSPopover` content controller for inspecting and toggling Touch ID / password
 /// protection for the Secrets vault directly from `SecretManagerViewController`.
-final class SecretProtectionPopoverController: NSViewController {
+final class SecretProtectionPopoverController: AccessiblePanelController {
     private final class PopoverRootView: NSView {
         var onEscape: (() -> Void)?
+        var onDidMoveToWindow: ((NSWindow?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onDidMoveToWindow?(window)
+        }
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             if event.keyCode == 53 {
@@ -46,6 +52,7 @@ final class SecretProtectionPopoverController: NSViewController {
     private let openPreferencesButton = DevTypeTheme.makeButton(title: "", target: nil, action: nil)
     private var coordinatorObserver: UUID?
     private var biometricObserver: UUID?
+    private var adaptiveLayout: AdaptiveFloatingPanelLayout?
 
     var focusCandidates: [NSView] { [requireBiometrySwitch, lockNowButton, openPreferencesButton] }
     var toggleSwitchForTesting: NSSwitch { requireBiometrySwitch }
@@ -53,6 +60,15 @@ final class SecretProtectionPopoverController: NSViewController {
     var openPreferencesButtonForTesting: NSButton { openPreferencesButton }
     var descriptionTextForTesting: String { descriptionLabel.stringValue }
     var scopeTextForTesting: String { scopeLabel.stringValue }
+    var focusManagerForTesting: WindowFocusManager { focusManager }
+
+    override var keyViewLoopSections: [[NSView]] {
+        [[requireBiometrySwitch, lockNowButton, openPreferencesButton]]
+    }
+
+    override var preferredInitialFocusView: NSView? {
+        requireBiometrySwitch
+    }
 
     init(
         coordinator: SecretVaultOperationCoordinator,
@@ -68,13 +84,11 @@ final class SecretProtectionPopoverController: NSViewController {
         self.loc = loc
         self.onOpenPreferences = onOpenPreferences
         self.onDismiss = onDismiss
-        super.init(nibName: nil, bundle: nil)
+        super.init()
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
     deinit {
+        focusManager.detach()
         if let coordinatorObserver {
             coordinator.removeStateObserver(coordinatorObserver)
         }
@@ -88,6 +102,14 @@ final class SecretProtectionPopoverController: NSViewController {
         root.translatesAutoresizingMaskIntoConstraints = false
         root.onEscape = { [weak self] in
             self?.onDismiss(false)
+        }
+        root.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.rebuildKeyViewLoop(in: window)
+            } else {
+                self.focusManager.detach()
+            }
         }
         view = root
 
@@ -161,7 +183,6 @@ final class SecretProtectionPopoverController: NSViewController {
 
         root.addSubview(stack)
         NSLayoutConstraint.activate([
-            root.widthAnchor.constraint(equalToConstant: 300),
             stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
@@ -171,6 +192,20 @@ final class SecretProtectionPopoverController: NSViewController {
             scopeLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
 
+        adaptiveLayout = AdaptiveFloatingPanelLayout(
+            containerView: root,
+            baseWidth: 300,
+            minimumHeight: 160,
+            horizontalInset: 24,
+            verticalInset: 24,
+            visibleFrameProvider: { [weak self] in
+                AdaptiveFloatingPanelLayout.activeVisibleFrame(for: self?.view.window)
+            },
+            onReflow: { [weak self] size, _ in
+                self?.preferredContentSize = size
+            }
+        )
+
         coordinatorObserver = coordinator.addStateObserver { [weak self] _ in
             self?.refreshState()
         }
@@ -178,6 +213,11 @@ final class SecretProtectionPopoverController: NSViewController {
             self?.refreshState()
         }
         refreshState()
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        focusManager.detach()
     }
 
     override func cancelOperation(_ sender: Any?) {
@@ -191,7 +231,7 @@ final class SecretProtectionPopoverController: NSViewController {
             availability: availability
         )
         requireBiometrySwitch.state = required ? .on : .off
-        requireBiometrySwitch.isEnabled = availability.canGate && !coordinator.isBusy
+        setControlEnabled(requireBiometrySwitch, isEnabled: availability.canGate && !coordinator.isBusy)
 
         let isUnlocked: Bool
         if case .unlocked = biometricGate.lockState(defaults: defaults) {
@@ -199,8 +239,8 @@ final class SecretProtectionPopoverController: NSViewController {
         } else {
             isUnlocked = false
         }
-        lockNowButton.isHidden = !isUnlocked
-        lockNowButton.isEnabled = isUnlocked && !coordinator.isBusy
+        setViewVisibility(lockNowButton, isHidden: !isUnlocked)
+        setControlEnabled(lockNowButton, isEnabled: isUnlocked && !coordinator.isBusy)
 
         switch availability {
         case .biometry(let name):
@@ -210,7 +250,8 @@ final class SecretProtectionPopoverController: NSViewController {
         case .unavailable:
             descriptionLabel.stringValue = loc.s("prefs.secrets.note.unavailable")
         }
-        KeyViewLoop.connect([requireBiometrySwitch, lockNowButton, openPreferencesButton])
+        rebuildKeyViewLoop()
+        adaptiveLayout?.reflow()
     }
 
     @objc private func lockNowTapped() {
@@ -221,7 +262,7 @@ final class SecretProtectionPopoverController: NSViewController {
     @objc private func requireBiometryToggled() {
         guard !coordinator.isBusy else { return }
         let requested = requireBiometrySwitch.state == .on
-        requireBiometrySwitch.isEnabled = false
+        setControlEnabled(requireBiometrySwitch, isEnabled: false)
         coordinator.requestRequireBiometry(requested) { [weak self] _ in
             self?.refreshState()
         }

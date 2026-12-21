@@ -14,10 +14,10 @@ extension SnippetManagerViewController {
     /// A test that only calls `store.mutateGroups` never reaches `finishMutation`.
     func performLibraryToggleForTesting() -> SnippetStore.GroupMutationResult {
         var result: SnippetStore.GroupMutationResult?
-        mutate("test-toggle", completion: { result = $0 }) { groups in
+        mutate("test-toggle", completion: { result = $0 }, { groups in
             guard !groups.isEmpty, !groups[0].snippets.isEmpty else { return }
             groups[0].snippets[0].enabled.toggle()
-        }
+        })
         let deadline = Date().addingTimeInterval(5)
         while result == nil && Date() < deadline {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
@@ -28,14 +28,18 @@ extension SnippetManagerViewController {
     func mutate(
         _ actionName: String,
         stagedImagePaths: [String] = [],
+        announcementKind: SnippetManagerAccessibilityCoordinator.MutationAnnouncementKind? = nil,
         onCommit: (() -> Void)? = nil,
+        afterReload: (() -> Void)? = nil,
         completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil,
         _ body: @escaping (inout [SnippetGroup]) -> Void
     ) {
         mutateValidated(
             actionName,
             stagedImagePaths: stagedImagePaths,
+            announcementKind: announcementKind,
             onCommit: onCommit,
+            afterReload: afterReload,
             completion: completion
         ) { latest in
             body(&latest)
@@ -46,7 +50,9 @@ extension SnippetManagerViewController {
     func mutateValidated(
         _ actionName: String,
         stagedImagePaths: [String] = [],
+        announcementKind: SnippetManagerAccessibilityCoordinator.MutationAnnouncementKind? = nil,
         onCommit: (() -> Void)? = nil,
+        afterReload: (() -> Void)? = nil,
         completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil,
         _ body: @escaping (inout [SnippetGroup]) -> Bool
     ) {
@@ -67,7 +73,9 @@ extension SnippetManagerViewController {
                     completion: cleanupOutcome,
                     actionName: actionName,
                     hadStagedImages: !stagedImagePaths.isEmpty,
-                    onCommit: onCommit
+                    announcementKind: announcementKind,
+                    onCommit: onCommit,
+                    afterReload: afterReload
                 )
                 completion?(result)
             }
@@ -104,11 +112,14 @@ extension SnippetManagerViewController {
         hadStagedImages: Bool = false,
         registerUndoOnCommit: Bool = true,
         announcementKind: SnippetManagerAccessibilityCoordinator.MutationAnnouncementKind? = nil,
-        onCommit: (() -> Void)? = nil
+        onCommit: (() -> Void)? = nil,
+        afterReload: (() -> Void)? = nil
     ) {
         var committedAnnouncement: SnippetManagerAccessibilityCoordinator.MutationAnnouncementKind?
+        var didCommit = false
         switch (result, completion) {
         case let (.saved(before, after), .committed(allowsUndo, cleanupFailures)):
+            didCommit = true
             if allowsUndo && registerUndoOnCommit {
                 registerUndo(restoring: before, expectedCurrent: after, actionName: actionName)
             }
@@ -148,6 +159,9 @@ extension SnippetManagerViewController {
 
         reloadGroups(clampSelectionOnRemoval: true)
         pendingMutationSelectionClamp = false
+        if didCommit {
+            afterReload?()
+        }
         if let committedAnnouncement {
             accessibilityCoordinator.announceMutation(committedAnnouncement)
         }
@@ -298,29 +312,135 @@ extension SnippetManagerViewController {
     func commitInlineInspectorEdit(
         original: SnippetModel,
         updated: SnippetModel,
+        pendingRTFDDocument: NSAttributedString? = nil,
         completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil
     ) {
-        inspectorController.markCommitted(updated)
-        mutateValidated(loc.s("manager.undo.edit"), completion: completion) { groups in
-            for gi in groups.indices {
-                if let si = groups[gi].snippets.firstIndex(where: { $0.id == original.id }) {
-                    guard groups[gi].snippets[si] == original else { return false }
-                    groups[gi].snippets[si] = updated
-                    return true
+        guard let pendingRTFDDocument else {
+            inspectorController.markCommitted(updated)
+            mutateValidated(loc.s("manager.undo.edit"), completion: completion) { groups in
+                for gi in groups.indices {
+                    if let si = groups[gi].snippets.firstIndex(where: { $0.id == original.id }) {
+                        guard groups[gi].snippets[si] == original else { return false }
+                        groups[gi].snippets[si] = updated
+                        return true
+                    }
+                }
+                return false
+            }
+            return
+        }
+
+        let store = library
+        let actionName = loc.s("manager.undo.edit")
+        let resources = inlineEditResourcesOverride ?? SnippetEditResourceAccess.using(
+            secretStore: .shared,
+            richTextStore: inspectorController.richTextStore,
+            snippetStore: store
+        )
+        let transaction = SnippetEditTransaction(resources: resources)
+        var committedResult: SnippetStore.GroupMutationResult?
+
+        pendingMutationSelectionClamp = true
+        transaction.saveAsync(
+            on: store.mutationQueue,
+            snippet: updated,
+            existing: original,
+            pickedImageURL: nil,
+            pendingRTFDDocument: pendingRTFDDocument,
+            secretIntent: .remove,
+            groupID: nil,
+            persist: { candidate, _ in
+                return .mutating(
+                    store: store,
+                    mutation: { latest in
+                        for gi in latest.indices {
+                            if let si = latest[gi].snippets.firstIndex(where: { $0.id == original.id }) {
+                                guard latest[gi].snippets[si] == original else { return false }
+                                latest[gi].snippets[si] = candidate
+                                return true
+                            }
+                        }
+                        return false
+                    },
+                    finalize: { [weak self] before, after in
+                        committedResult = .saved(before: before, after: after)
+                        guard let self else { return }
+                        let committed = after.flatMap(\.snippets).first(where: { $0.id == original.id })
+                            ?? candidate
+                        if SnippetLibraryEdit.supportsModelOnlyUndo(existing: original, candidate: committed) {
+                            self.registerUndo(
+                                restoring: before,
+                                expectedCurrent: after,
+                                actionName: actionName
+                            )
+                        }
+                        self.inspectorController.markCommitted(committed)
+                        self.groups = after
+                        self.reloadGroups(clampSelectionOnRemoval: true)
+                        self.pendingMutationSelectionClamp = false
+                        self.accessibilityCoordinator.announceMutation(.committed(actionName: actionName))
+                    }
+                )
+            },
+            completion: { [weak self] outcome in
+                guard let self else {
+                    completion?(committedResult ?? .rejected(current: store.loadGroups()))
+                    return
+                }
+                switch outcome {
+                case .committed, .committedWithWarning:
+                    completion?(committedResult ?? .saved(before: self.groups, after: self.groups))
+                case .failed(let failure):
+                    self.pendingMutationSelectionClamp = false
+                    let currentGroups = store.loadGroups()
+                    let result: SnippetStore.GroupMutationResult
+                    switch failure {
+                    case .persistence(.blockedByRemoteChange):
+                        result = .rejected(current: currentGroups)
+                        DevTypeAlert.warn(
+                            title: self.loc.s("library.save.title"),
+                            message: self.loc.s("manager.action.stale.message"),
+                            window: self.view.window
+                        )
+                    case .persistence(let saveOutcome):
+                        result = .refused(saveOutcome)
+                        LibraryHealthMonitor.shared.refresh()
+                    case .rtfdStaging:
+                        result = .refused(.failed(self.loc.s("editor.transaction.rtfdStageFailed")))
+                        DevTypeAlert.warn(
+                            title: self.loc.s("library.save.title"),
+                            message: self.loc.s("editor.transaction.rtfdStageFailed"),
+                            window: self.view.window
+                        )
+                    default:
+                        result = .refused(.failed(self.loc.s("editor.transaction.saveFailed")))
+                        DevTypeAlert.warn(
+                            title: self.loc.s("library.save.title"),
+                            message: self.loc.s("editor.transaction.saveFailed"),
+                            window: self.view.window
+                        )
+                    }
+                    self.reloadGroups(clampSelectionOnRemoval: true)
+                    completion?(result)
                 }
             }
-            return false
-        }
+        )
     }
 
     func openAdvancedEditorFromInspector(for snippet: SnippetModel) {
         if inspectorController.hasUnsavedChanges,
            inspectorController.inspectedSnippetID == snippet.id {
-            if let (original, updated) = inspectorController.pendingValidCommit() {
-                commitInlineInspectorEdit(original: original, updated: updated) { [weak self] result in
+            if let commit = inspectorController.pendingValidCommit() {
+                commitInlineInspectorEdit(
+                    original: commit.original,
+                    updated: commit.updated,
+                    pendingRTFDDocument: commit.pendingRTFDDocument
+                ) { [weak self] result in
                     guard let self else { return }
-                    if case .saved = result {
-                        self.presentEditor(for: updated, draft: nil)
+                    if case .saved(_, let after) = result {
+                        let committed = after.flatMap(\.snippets).first(where: { $0.id == commit.original.id })
+                            ?? commit.updated
+                        self.presentEditor(for: committed, draft: nil)
                     }
                 }
                 return

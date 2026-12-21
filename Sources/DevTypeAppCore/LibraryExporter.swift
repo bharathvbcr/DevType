@@ -41,6 +41,8 @@ enum LibraryExporter {
         /// a single concatenated document is convenient to hand around but not to install.
         case espansoDirectory
         case csv
+        /// Apple macOS Text Replacements XML `.plist` for dragging into System Settings.
+        case macOSTextReplacement
 
         var displayName: String {
             switch self {
@@ -51,6 +53,7 @@ enum LibraryExporter {
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.displayName
             case .espansoDirectory: return LocalizationManager.shared.s("export.espansoDirectory")
             case .csv: return SnippetExporter.Format.csv.displayName
+            case .macOSTextReplacement: return SnippetExporter.Format.macOSTextReplacement.displayName
             }
         }
 
@@ -63,6 +66,7 @@ enum LibraryExporter {
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.fileExtension
             case .espansoDirectory: return ""
             case .csv: return SnippetExporter.Format.csv.fileExtension
+            case .macOSTextReplacement: return SnippetExporter.Format.macOSTextReplacement.fileExtension
             }
         }
 
@@ -75,6 +79,7 @@ enum LibraryExporter {
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.suggestedFileName
             case .espansoDirectory: return LocalizationManager.shared.s("export.espansoDirectory.file")
             case .csv: return SnippetExporter.Format.csv.suggestedFileName
+            case .macOSTextReplacement: return SnippetExporter.Format.macOSTextReplacement.suggestedFileName
             }
         }
 
@@ -89,6 +94,7 @@ enum LibraryExporter {
             case .espansoYAML: return UTType(filenameExtension: "yml") ?? .plainText
             case .espansoDirectory: return .folder
             case .csv: return .commaSeparatedText
+            case .macOSTextReplacement: return .propertyList
             }
         }
     }
@@ -472,6 +478,7 @@ enum LibraryExporter {
                 mutedAppsFilterMode: AppMuteStore.shared.mode,
                 preferences: SyncedPreferencesStore.shared.currentSnapshot(),
                 injectionPolicies: AppInjectionPolicyStore.shared.currentSnapshot(),
+                appRules: AppRuleStore.shared.currentSnapshot(),
                 encryptedSyncVault: encryptedSyncVault,
                 layout: packageLayout,
                 options: options
@@ -483,6 +490,7 @@ enum LibraryExporter {
                 mutedAppsFilterMode: AppMuteStore.shared.mode,
                 preferences: SyncedPreferencesStore.shared.currentSnapshot(),
                 injectionPolicies: AppInjectionPolicyStore.shared.currentSnapshot(),
+                appRules: AppRuleStore.shared.currentSnapshot(),
                 encryptedSyncVault: encryptedSyncVault,
                 layout: packageLayout,
                 options: options
@@ -495,6 +503,9 @@ enum LibraryExporter {
             try SnippetExporter.data(from: groups, format: .espansoYAML, options: options).write(to: url, options: .atomic)
         case .csv:
             try SnippetExporter.data(from: groups, format: .csv, options: options).write(to: url, options: .atomic)
+        case .macOSTextReplacement:
+            try SnippetExporter.data(from: groups, format: .macOSTextReplacement, options: options)
+                .write(to: url, options: .atomic)
         case .espansoDirectory:
             try writeEspansoDirectory(groups: groups, to: url, options: options)
         }
@@ -526,6 +537,7 @@ enum LibraryExporter {
     ) -> String? {
         let snippets = groups.flatMap(\.snippets)
         let hasImages = snippets.contains(where: \.isImageSnippet)
+        let hasRichText = snippets.contains(where: \.isRTFDFormatted)
         let hasDevTypeOnlyFields = groups.contains(where: {
             $0.expansionPolicy != nil || !$0.includeInQuickSearch
                 || !$0.triggerPrefix.isEmpty || !$0.triggerSuffix.isEmpty
@@ -536,18 +548,31 @@ enum LibraryExporter {
         let hasCSVOnlyOmissions = snippets.contains(where: {
             $0.propagateCase || $0.isMarkdownFormatted || !$0.triggerAliases.isEmpty
         })
+        let hasMacOSTextReplacementOmissions = snippets.contains(where: {
+            $0.propagateCase || $0.isMarkdownFormatted || $0.isRTFDFormatted
+        })
 
         switch choice {
         case .devTypePackage, .devTypePackageZip, .devTypeArchive:
             return nil
         case .json:
+            if hasImages && hasRichText {
+                return loc.s("export.notice.jsonAttachments")
+            }
+            if hasRichText {
+                return loc.s("export.notice.jsonRichText")
+            }
             return hasImages ? loc.s("export.notice.jsonImages") : nil
         case .espansoYAML:
-            return (hasImages || hasDevTypeOnlyFields) ? loc.s("export.notice.espansoYAML") : nil
+            return (hasImages || hasRichText || hasDevTypeOnlyFields) ? loc.s("export.notice.espansoYAML") : nil
         case .espansoDirectory:
-            return hasDevTypeOnlyFields ? loc.s("export.notice.espansoDirectory") : nil
+            return (hasRichText || hasDevTypeOnlyFields) ? loc.s("export.notice.espansoDirectory") : nil
         case .csv:
-            return (hasImages || hasDevTypeOnlyFields || hasCSVOnlyOmissions) ? loc.s("export.notice.csv") : nil
+            return (hasImages || hasRichText || hasDevTypeOnlyFields || hasCSVOnlyOmissions) ? loc.s("export.notice.csv") : nil
+        case .macOSTextReplacement:
+            return (hasImages || hasDevTypeOnlyFields || hasMacOSTextReplacementOmissions)
+                ? loc.s("export.notice.macOSTextReplacement")
+                : nil
         }
     }
 

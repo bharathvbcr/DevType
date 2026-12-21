@@ -950,44 +950,35 @@ public enum EspansoImporter {
                 return
             }
             let regexTrigger = regexString.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !regexTrigger.isEmpty else {
-                counters.skippedEmptyTrigger += 1
-                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: "",
-                    title: label,
-                    groupName: groupName,
-                    severity: .skipped,
-                    reason: .missingTrigger
-                ))
-                return
-            }
-            // Simple patterns become structured parameterized triggers (prefix-indexed, no regex
-            // engine); anything else must compile on the linear-time engine, or it is skipped.
-            if let translated = translateSimpleRegex(regexTrigger) {
-                isParameterizedTrigger = true
-                translatedRegex = true
-                regexCaptureNames = translated.slotNames
-                rawTriggers = [translated.trigger]
-                primaryTrigger = translated.trigger
-                diagnosticTitle = label.isEmpty ? translated.trigger : label
-            } else {
-                switch LinearRegex.compile(pattern: regexTrigger) {
-                case .success(let compiled):
-                    isRegexTrigger = true
-                    regexCaptureNames = Set(compiled.captureGroupNames)
-                    rawTriggers = [regexTrigger]
-                    primaryTrigger = regexTrigger
-                    diagnosticTitle = label.isEmpty ? regexTrigger : label
-                case .failure:
-                    counters.skippedRegex += 1
-                    counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                        trigger: regexTrigger,
-                        title: label.isEmpty ? regexTrigger : label,
-                        groupName: groupName,
-                        severity: .skipped,
-                        reason: .regexTrigger
-                    ))
-                    return
+            if !regexTrigger.isEmpty {
+                // Simple patterns become structured parameterized triggers (prefix-indexed, no regex
+                // engine); anything else must compile on the linear-time engine, or it is skipped.
+                if let translated = translateSimpleRegex(regexTrigger) {
+                    isParameterizedTrigger = true
+                    translatedRegex = true
+                    regexCaptureNames = translated.slotNames
+                    rawTriggers = [translated.trigger]
+                    primaryTrigger = translated.trigger
+                    diagnosticTitle = label.isEmpty ? translated.trigger : label
+                } else {
+                    switch LinearRegex.compile(pattern: regexTrigger) {
+                    case .success(let compiled):
+                        isRegexTrigger = true
+                        regexCaptureNames = Set(compiled.captureGroupNames)
+                        rawTriggers = [regexTrigger]
+                        primaryTrigger = regexTrigger
+                        diagnosticTitle = label.isEmpty ? regexTrigger : label
+                    case .failure:
+                        counters.skippedRegex += 1
+                        counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                            trigger: regexTrigger,
+                            title: label.isEmpty ? regexTrigger : label,
+                            groupName: groupName,
+                            severity: .skipped,
+                            reason: .regexTrigger
+                        ))
+                        return
+                    }
                 }
             }
         }
@@ -1143,18 +1134,6 @@ public enum EspansoImporter {
             return
         }
 
-        if rawTriggers.isEmpty {
-            counters.skippedEmptyTrigger += 1
-            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                trigger: "",
-                title: label,
-                groupName: groupName,
-                severity: .skipped,
-                reason: .missingTrigger
-            ))
-            return
-        }
-
         // §3.8: `word` / `left_word` / `right_word` → requireWordBoundary.
         // Parameterized triggers always require a trailing delimiter.
         let word = boolValue(match["word"])
@@ -1185,22 +1164,14 @@ public enum EspansoImporter {
 
         var validTriggers: [String] = []
         var seenTriggers: Set<String> = []
+        var skippedAnyOversized = false
         for trigger in rawTriggers {
             let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else {
-                counters.skippedEmptyTrigger += 1
-                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: "",
-                    title: label,
-                    groupName: groupName,
-                    severity: .skipped,
-                    reason: .missingTrigger
-                ))
-                continue
-            }
+            guard !trimmed.isEmpty else { continue }
             if SnippetImporter.SnippetImportLimits.isOversized(
                 trigger: trimmed, replacement: replacement
             ) {
+                skippedAnyOversized = true
                 counters.skippedOversized += 1
                 counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
                     trigger: trimmed,
@@ -1215,12 +1186,42 @@ public enum EspansoImporter {
                 validTriggers.append(trimmed)
             }
         }
-        guard let primary = validTriggers.first else { return }
-        let aliases: [String] = (isRegexTrigger || isParameterizedTrigger)
+
+        let isSearchOnly = validTriggers.isEmpty
+        if isSearchOnly {
+            if skippedAnyOversized { return }
+            if replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                counters.skippedEmptyTrigger += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: label,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .missingTrigger
+                ))
+                return
+            }
+            if SnippetImporter.SnippetImportLimits.isOversized(trigger: "", replacement: replacement) {
+                counters.skippedOversized += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: label.isEmpty ? RaycastJSONImporter.derivedTitle(from: replacement) : label,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .oversizedItem
+                ))
+                return
+            }
+        }
+
+        let primary = validTriggers.first ?? ""
+        let aliases: [String] = (isSearchOnly || isRegexTrigger || isParameterizedTrigger)
             ? []
             : Array(validTriggers.dropFirst().prefix(SnippetModel.maxTriggerAliases))
-        let title = label.isEmpty ? primary : label
-        if validTriggers.count - 1 > aliases.count {
+        let title = label.isEmpty
+            ? (primary.isEmpty ? RaycastJSONImporter.derivedTitle(from: replacement) : primary)
+            : label
+        if !isSearchOnly, validTriggers.count - 1 > aliases.count {
             counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
                 trigger: primary,
                 title: title,
@@ -1246,7 +1247,8 @@ public enum EspansoImporter {
             includeApps: includeApps,
             excludeApps: excludeApps,
             isRegexTrigger: isRegexTrigger,
-            isParameterizedTrigger: isParameterizedTrigger
+            isParameterizedTrigger: isParameterizedTrigger,
+            invocationMode: isSearchOnly ? .searchOnly : .typedAndSearch
         ))
         counters.snippetCount += 1
 
@@ -1764,78 +1766,7 @@ public enum EspansoImporter {
 
     /// Converts common Espanso/chrono `strftime` format strings into UTS #35 `DateFormatter` patterns.
     static func convertStrftimeToDateFormat(_ strftime: String) -> String {
-        var result = ""
-        var literalBuffer = ""
-
-        func flushLiteral() {
-            guard !literalBuffer.isEmpty else { return }
-            let needsQuoting = literalBuffer.contains { ($0 >= "A" && $0 <= "Z") || ($0 >= "a" && $0 <= "z") }
-            if needsQuoting {
-                let escaped = literalBuffer.replacingOccurrences(of: "'", with: "''")
-                result += "'\(escaped)'"
-            } else {
-                result += literalBuffer
-            }
-            literalBuffer = ""
-        }
-
-        var index = strftime.startIndex
-        while index < strftime.endIndex {
-            let ch = strftime[index]
-            if ch == "%" {
-                let next = strftime.index(after: index)
-                guard next < strftime.endIndex else {
-                    literalBuffer.append(ch)
-                    break
-                }
-                let code = strftime[next]
-                let mapped: String?
-                switch code {
-                case "Y": mapped = "yyyy"
-                case "y": mapped = "yy"
-                case "m": mapped = "MM"
-                case "d": mapped = "dd"
-                case "e": mapped = "d"
-                case "B": mapped = "MMMM"
-                case "b", "h": mapped = "MMM"
-                case "A": mapped = "EEEE"
-                case "a": mapped = "EEE"
-                case "H": mapped = "HH"
-                case "k": mapped = "H"
-                case "I": mapped = "hh"
-                case "l": mapped = "h"
-                case "M": mapped = "mm"
-                case "S": mapped = "ss"
-                case "p", "P": mapped = "a"
-                case "Z": mapped = "zzz"
-                case "z": mapped = "Z"
-                case "j": mapped = "DDD"
-                case "F": mapped = "yyyy-MM-dd"
-                case "T": mapped = "HH:mm:ss"
-                case "R": mapped = "HH:mm"
-                case "D": mapped = "MM/dd/yy"
-                case "%":
-                    literalBuffer.append("%")
-                    index = strftime.index(after: next)
-                    continue
-                default:
-                    mapped = nil
-                }
-                if let mapped {
-                    flushLiteral()
-                    result += mapped
-                } else {
-                    literalBuffer.append("%")
-                    literalBuffer.append(code)
-                }
-                index = strftime.index(after: next)
-                continue
-            }
-            literalBuffer.append(ch)
-            index = strftime.index(after: index)
-        }
-        flushLiteral()
-        return result
+        StrftimeDateFormatConverter.convertStrftimeToDateFormat(strftime)
     }
 
     private static func translateRandomMacro(choices: [String]) -> String {

@@ -307,6 +307,89 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
         XCTAssertTrue(dirStore.pendingConflicts().isEmpty)
     }
 
+    /// A directory library with a base snapshot and one Dropbox conflict copy of the Engineering
+    /// group file that adds `:rem`. Returns the directory store and its groups folder.
+    private func makePerGroupConflictWithBaseSnapshot(named name: String) throws -> (SnippetStore, URL) {
+        let store = makeStore()
+        XCTAssertTrue(store.saveGroups(sampleGroups()).didSave)
+        let destination = root.appendingPathComponent(name, isDirectory: true)
+        let migration = store.migrateToDirectoryLibrary(at: destination)
+        XCTAssertTrue(migration.success, migration.message ?? "Migration failed")
+
+        let dirStore = makeStore(at: destination, expectsExisting: true)
+        let loaded = dirStore.loadGroups()
+        XCTAssertEqual(loaded.map(\.name), ["Engineering", "Personal"])
+        XCTAssertEqual(dirStore.currentBaseSnapshot()?.groups.map(\.name), ["Engineering", "Personal"])
+
+        let groupsDir = destination.appendingPathComponent(LibraryDirectoryFormat.groupsDirectoryName, isDirectory: true)
+        let engineeringFile = groupsDir.appendingPathComponent(LibraryDirectoryFormat.fileName(for: loaded[0]))
+        var remoteEngineering = loaded[0]
+        remoteEngineering.snippets.append(
+            SnippetModel(title: "Remote Snippet", triggerKeyword: ":rem", replacementText: "from remote")
+        )
+        let stem = engineeringFile.deletingPathExtension().lastPathComponent
+        try LibraryDirectoryFormat.deterministicEncoder().encode(remoteEngineering)
+            .write(to: groupsDir.appendingPathComponent("\(stem) (WorkMac's conflicted copy 2026-01-01).json"))
+        XCTAssertEqual(dirStore.unresolvedConflicts().map(\.source), [.dropbox])
+        return (dirStore, groupsDir)
+    }
+
+    private func assertEveryGroupAndSnippetSurvives(
+        _ groups: [SnippetGroup],
+        _ label: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(groups.map(\.name), ["Engineering", "Personal"], label, file: file, line: line)
+        XCTAssertEqual(
+            groups.first { $0.name == "Engineering" }?.snippets.map(\.triggerKeyword),
+            [":pr", ":lgtm", ":rem"],
+            label, file: file, line: line
+        )
+        XCTAssertEqual(
+            groups.first { $0.name == "Personal" }?.snippets.map(\.triggerKeyword),
+            [":eml"],
+            label, file: file, line: line
+        )
+    }
+
+    /// A per-group conflict copy is one group, not a whole library. Merge, the three-way
+    /// preview and its per-item resolution must change only that group: every other group and
+    /// snippet survives in the library on disk and in the new base snapshot.
+    func testMergingAPerGroupConflictKeepsEveryGroupInTheLibraryAndBaseSnapshot() throws {
+        let (dirStore, _) = try makePerGroupConflictWithBaseSnapshot(named: "MergeKeepsGroups")
+
+        let preview = try XCTUnwrap(dirStore.previewThreeWayConflictMerge())
+        XCTAssertTrue(preview.hasBaseSnapshot)
+        XCTAssertEqual(preview.items.map(\.triggerKeyword), [":rem"], "only the remote addition differs")
+        assertEveryGroupAndSnippetSurvives(preview.mergedDocument.groups, "preview")
+
+        let resolution = dirStore.resolveConflicts(keeping: .merge)
+        guard case .adopted = resolution else {
+            return XCTFail("merge left work pending: \(resolution)")
+        }
+        XCTAssertTrue(dirStore.pendingConflicts().isEmpty)
+        assertEveryGroupAndSnippetSurvives(dirStore.loadGroups(), "cached library")
+        assertEveryGroupAndSnippetSurvives(try XCTUnwrap(dirStore.currentBaseSnapshot()).groups, "base snapshot")
+
+        dirStore.reloadFromDisk()
+        assertEveryGroupAndSnippetSurvives(dirStore.loadGroups(), "library reloaded from disk")
+    }
+
+    /// Keeping the remote copy of one group, or resolving it per item, replaces that group only.
+    func testRemoteAndSelectiveResolutionOfAPerGroupConflictKeepEveryOtherGroup() throws {
+        let (remoteStore, _) = try makePerGroupConflictWithBaseSnapshot(named: "RemoteKeepsGroups")
+        XCTAssertTrue(remoteStore.resolveConflicts(keeping: .remote).didAdopt)
+        assertEveryGroupAndSnippetSurvives(remoteStore.loadGroups(), "remote")
+        remoteStore.reloadFromDisk()
+        assertEveryGroupAndSnippetSurvives(remoteStore.loadGroups(), "remote reloaded from disk")
+
+        let (selectiveStore, _) = try makePerGroupConflictWithBaseSnapshot(named: "SelectiveKeepsGroups")
+        let item = try XCTUnwrap(selectiveStore.previewThreeWayConflictMerge()?.items.first)
+        XCTAssertTrue(selectiveStore.resolveConflicts(keeping: .selective([item.snippetID: .remote])).didAdopt)
+        assertEveryGroupAndSnippetSurvives(selectiveStore.loadGroups(), "selective")
+    }
+
     func testDistinctProviderConflictsFoldAllVersionsOnRemoteAndPreviewDiff() throws {
         let store = makeStore()
         let initial = sampleGroups()

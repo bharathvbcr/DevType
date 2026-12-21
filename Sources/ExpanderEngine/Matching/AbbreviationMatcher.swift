@@ -194,7 +194,7 @@ public struct AbbreviationMatcher {
         var overBudgetRegex: [String] = []
         var uncompilableRegex: [String] = []
         var literalTriggers: [(trigger: String, requiresWordBoundary: Bool)] = []
-        for snippet in snippets where snippet.enabled && !snippet.triggerKeyword.isEmpty {
+        for snippet in snippets where snippet.enabled && snippet.isTypedTriggerExpandable {
             if snippet.hasAnyScope {
                 scoped = true
             }
@@ -358,9 +358,9 @@ public struct AbbreviationMatcher {
     private func isDelimiter(
         _ character: Character,
         for snippet: SnippetModel,
-        scopeContext: ScopeMatchContext
+        override compiledOverride: CompiledDelimiterSet? = nil
     ) -> Bool {
-        if let compiledOverride = scopeContext.compiledDelimiterSetOverride {
+        if let compiledOverride {
             return compiledOverride.contains(character)
         }
         if compiledDelimiterSets.isEmpty {
@@ -483,23 +483,24 @@ public struct AbbreviationMatcher {
               maxLength > 0 || !parameterizedMatcher.isEmpty || !compiledRegexEntries.isEmpty
         else { return nil }
         let n = chars.count
+        let policyOverride = scopeContext.expansionPolicyOverride
+        let compiledOverrideDelimiterSet = scopeContext.compiledDelimiterSetOverride
+            ?? policyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
+        let overrideHasCustomDelimiters: Bool
+        if case .custom? = policyOverride?.delimiterSet {
+            overrideHasCustomDelimiters = true
+        } else {
+            overrideHasCustomDelimiters = false
+        }
 
         if maxLength > 0 {
             let upper = min(maxLength, n)
-            let overridePolicy = scopeContext.expansionPolicyOverride
-            let overrideRequiresDelimiter = overridePolicy?.delimiterMode.requiresDelimiter
-            let overrideHasCustomDelimiters: Bool
-            if case .custom = overridePolicy?.delimiterSet {
-                overrideHasCustomDelimiters = true
-            } else {
-                overrideHasCustomDelimiters = false
-            }
 
             // Only lengths whose trigger could end at the buffer's last character are worth a
             // `String`. Rules (1) and (2) end the trigger on the character just typed; rule (3)
             // treats that character as the terminator and ends the trigger one earlier.
             let suffixLengths: [Int]
-            if overrideRequiresDelimiter == true {
+            if let policyOverride, policyOverride.delimiterMode.requiresDelimiter {
                 suffixLengths = []
             } else {
                 suffixLengths = candidateLengths(
@@ -509,19 +510,29 @@ public struct AbbreviationMatcher {
                 )
             }
             let boundaryLengths: [Int]
-            if n < 2 || overrideRequiresDelimiter == false {
-                boundaryLengths = []
+            if n >= 2 {
+                if let policyOverride {
+                    if policyOverride.delimiterMode.requiresDelimiter {
+                        // A per-app override can require a delimiter even for triggers normally
+                        // `.immediate`, so probe all trigger lengths rather than only those
+                        // statically requiring a delimiter.
+                        boundaryLengths = candidateLengths(
+                            endingAt: chars[n - 2],
+                            in: lengthsByFinalCharacter,
+                            atMost: min(maxLength, n - 1)
+                        )
+                    } else {
+                        boundaryLengths = []
+                    }
+                } else {
+                    boundaryLengths = candidateLengths(
+                        endingAt: chars[n - 2],
+                        in: boundaryLengthsByFinalCharacter,
+                        atMost: min(maxLength, n - 1)
+                    )
+                }
             } else {
-                // When a per-app override forces delimiter-terminated mode, even triggers whose
-                // snippet/group default is `.immediate` must be checked as delimiter-terminated.
-                let boundaryIndex = overrideRequiresDelimiter == true
-                    ? lengthsByFinalCharacter
-                    : boundaryLengthsByFinalCharacter
-                boundaryLengths = candidateLengths(
-                    endingAt: chars[n - 2],
-                    in: boundaryIndex,
-                    atMost: min(maxLength, n - 1)
-                )
+                boundaryLengths = []
             }
 
             // Merge both descending lists so candidates are still visited longest-first — a rule (3)
@@ -543,7 +554,7 @@ public struct AbbreviationMatcher {
                 if trySuffix {
                     let suffixKey = String(chars[start..<n])
                     if let snippet = lookup(suffixKey, scopeContext: scopeContext) {
-                        let effectiveMode = overridePolicy?.delimiterMode
+                        let effectiveMode = policyOverride?.delimiterMode
                             ?? snippet.resolvedDelimiterMode(forTrigger: suffixKey)
                         if effectiveMode == .immediate {
                             return AbbreviationMatch(
@@ -575,10 +586,10 @@ public struct AbbreviationMatcher {
                        hasCustomDelimiterSets || overrideHasCustomDelimiters || !Self.isWordCharacter(trailingChar) {
                         let innerKey = String(chars[abbrevStart..<abbrevEnd])
                         if let snippet = lookup(innerKey, scopeContext: scopeContext) {
-                            let effectiveMode = overridePolicy?.delimiterMode
+                            let effectiveMode = policyOverride?.delimiterMode
                                 ?? snippet.resolvedDelimiterMode(forTrigger: innerKey)
                             if effectiveMode.requiresDelimiter,
-                               isDelimiter(trailingChar, for: snippet, scopeContext: scopeContext) {
+                               isDelimiter(trailingChar, for: snippet, override: compiledOverrideDelimiterSet) {
                                 let terminator = String(trailingChar)
                                 return AbbreviationMatch(
                                     snippet: snippet,
@@ -603,19 +614,28 @@ public struct AbbreviationMatcher {
         }
         // (4) Linear-time regex triggers, in library order, only after every structured form missed.
         if !compiledRegexEntries.isEmpty {
-            return matchRegex(characters: chars, scopeContext: scopeContext)
+            return matchRegex(
+                characters: chars,
+                scopeContext: scopeContext,
+                compiledOverrideDelimiterSet: compiledOverrideDelimiterSet
+            )
         }
         return nil
     }
 
     /// Evaluates compiled linear-time regex triggers in library order after literal triggers miss.
     /// Enforces `AppScoped`, `resolvedDelimiterMode`, and `CompiledDelimiterSet` filtering.
-    private func matchRegex(characters chars: [Character], scopeContext: ScopeMatchContext) -> AbbreviationMatch? {
+    private func matchRegex(
+        characters chars: [Character],
+        scopeContext: ScopeMatchContext,
+        compiledOverrideDelimiterSet: CompiledDelimiterSet? = nil
+    ) -> AbbreviationMatch? {
         let n = chars.count
+        let overrideMode = scopeContext.expansionPolicyOverride?.delimiterMode
         for entry in compiledRegexEntries {
             guard entry.snippet.appliesTo(context: scopeContext, compiledScope: compiledScopeRules[entry.snippet.id]) else { continue }
             let needsURLVerification = entry.snippet.requiresDeferredURLVerification(for: scopeContext)
-            let effectiveMode = scopeContext.expansionPolicyOverride?.delimiterMode ?? entry.delimiterMode
+            let effectiveMode = overrideMode ?? entry.delimiterMode
             if effectiveMode == .immediate {
                 if let hit = entry.regex.matchSuffix(in: chars, endIndex: n) {
                     let len = hit.endIndex - hit.startIndex
@@ -633,7 +653,7 @@ public struct AbbreviationMatcher {
             } else {
                 guard n >= 2 else { continue }
                 let trailingChar = chars[n - 1]
-                guard isDelimiter(trailingChar, for: entry.snippet, scopeContext: scopeContext) else { continue }
+                guard isDelimiter(trailingChar, for: entry.snippet, override: compiledOverrideDelimiterSet) else { continue }
                 // The left word boundary depends only on where a match starts, so it filters start
                 // positions inside the single PikeVM pass: a refused earliest start no longer hides
                 // a later admissible one (e.g. "pre#12" still finds "#12" for `(?:re)?#\d+`).

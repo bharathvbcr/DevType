@@ -23,7 +23,7 @@ public enum DevTypeJSONImporter {
         try importFile(url, budget: SnippetImporter.ResourceBudget(limits: limits))
     }
 
-    internal static func importFile(
+    static func importFile(
         _ url: URL,
         budget: SnippetImporter.ResourceBudget
     ) throws -> ImportResult {
@@ -190,6 +190,10 @@ public enum DevTypeJSONImporter {
         /// True when the package carried `injection-policies.json` but it could not be decoded
         /// (malformed, newer schema, or oversized); reported as an import note, never as absent.
         public var injectionPoliciesUnreadable: Bool
+        public var appRules: AppRuleSnapshot?
+        /// True when the package carried `app-rules.json` but it could not be decoded
+        /// (malformed, newer schema, or oversized); reported as an import note, never as absent.
+        public var appRulesUnreadable: Bool
         public var encryptedSyncVault: Data?
         public var skippedSecrets: Int
         public var clearedImagePaths: Int
@@ -197,9 +201,9 @@ public enum DevTypeJSONImporter {
         public var skippedEmptyTrigger: Int
         public var skippedOversized: Int
         public var diagnostics: [SnippetImporter.ImportDiagnostic]
-        internal var stagedAttachments: [SnippetImporter.StagedAttachment]
+        var stagedAttachments: [SnippetImporter.StagedAttachment]
         /// Prepared `RichText/*.rtfd` packages waiting for materialization (staged imports only).
-        internal var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument] = []
+        var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument] = []
     }
 
     /// Imports a `.devtype` package directory while enforcing `O_NOFOLLOW`, `ResourceBudget`,
@@ -220,7 +224,7 @@ public enum DevTypeJSONImporter {
         )
     }
 
-    internal static func importPackage(
+    static func importPackage(
         _ packageURL: URL,
         imageStore: ImageAttachmentStore,
         richTextStore: RichTextDocumentStore = .shared,
@@ -298,6 +302,23 @@ public enum DevTypeJSONImporter {
             injectionPoliciesUnreadable = false
         }
 
+        let appRules: AppRuleSnapshot?
+        let appRulesUnreadable: Bool
+        let appRulesURL = LibraryPackage.appRulesFileURL(in: packageURL)
+        if FileManager.default.fileExists(atPath: appRulesURL.path) {
+            try budget.registerFile(appRulesURL)
+            let data = try readBoundedPackageMember(
+                at: appRulesURL,
+                maxBytes: LibraryPackage.maxSidecarBytes,
+                sourcePath: packageURL.path
+            )
+            try budget.consumeBytes(data.count, from: appRulesURL)
+            (appRules, appRulesUnreadable) = decodeAppRules(data)
+        } else {
+            appRules = nil
+            appRulesUnreadable = false
+        }
+
         let encryptedSyncVault: Data?
         let vaultURL = LibraryPackage.secretSyncVaultURL(in: packageURL)
         if FileManager.default.fileExists(atPath: vaultURL.path) {
@@ -323,6 +344,8 @@ public enum DevTypeJSONImporter {
             preferences: preferences,
             injectionPolicies: injectionPolicies,
             injectionPoliciesUnreadable: injectionPoliciesUnreadable,
+            appRules: appRules,
+            appRulesUnreadable: appRulesUnreadable,
             encryptedSyncVault: encryptedSyncVault,
             imageStore: imageStore,
             richTextStore: richTextStore,
@@ -335,18 +358,19 @@ public enum DevTypeJSONImporter {
                 let entries = try RichTextDocumentStore.readValidatedEntries(fromPackageAt: rtfdURL)
                 try budget.consumeBytes(entries.values.reduce(0) { $0 + $1.count }, from: rtfdURL)
                 return entries
+            },
+            loadImageData: { fileName in
+                let imageURL = imagesDir.appendingPathComponent(fileName)
+                guard FileManager.default.fileExists(atPath: imageURL.path) else { return nil }
+                try budget.registerFile(imageURL)
+                let imageData = try LibraryPackage.readBoundedMember(
+                    at: imageURL,
+                    maxBytes: ImageAttachmentStore.maxImportedImageBytes
+                )
+                try budget.consumeBytes(imageData.count, from: imageURL)
+                return imageData
             }
-        ) { fileName in
-            let imageURL = imagesDir.appendingPathComponent(fileName)
-            guard FileManager.default.fileExists(atPath: imageURL.path) else { return nil }
-            try budget.registerFile(imageURL)
-            let imageData = try LibraryPackage.readBoundedMember(
-                at: imageURL,
-                maxBytes: ImageAttachmentStore.maxImportedImageBytes
-            )
-            try budget.consumeBytes(imageData.count, from: imageURL)
-            return imageData
-        }
+        )
     }
 
     /// Imports a `.devtype.zip` archive via `InMemoryZipReader` while enforcing `ResourceBudget`
@@ -367,7 +391,7 @@ public enum DevTypeJSONImporter {
         )
     }
 
-    internal static func importPackageZip(
+    static func importPackageZip(
         _ zipURL: URL,
         imageStore: ImageAttachmentStore,
         richTextStore: RichTextDocumentStore = .shared,
@@ -447,6 +471,20 @@ public enum DevTypeJSONImporter {
             injectionPoliciesUnreadable = false
         }
 
+        let appRules: AppRuleSnapshot?
+        let appRulesUnreadable: Bool
+        if let appRulesData = entriesByMemberPath[LibraryPackage.appRulesFileName] {
+            if appRulesData.count <= LibraryPackage.maxSidecarBytes {
+                (appRules, appRulesUnreadable) = decodeAppRules(appRulesData)
+            } else {
+                appRules = nil
+                appRulesUnreadable = true
+            }
+        } else {
+            appRules = nil
+            appRulesUnreadable = false
+        }
+
         let encryptedSyncVault: Data?
         if let vaultData = entriesByMemberPath[LibraryPackage.secretSyncVaultFileName],
            vaultData.count <= SecretSyncVault.maximumVaultBytes {
@@ -463,6 +501,8 @@ public enum DevTypeJSONImporter {
             preferences: preferences,
             injectionPolicies: injectionPolicies,
             injectionPoliciesUnreadable: injectionPoliciesUnreadable,
+            appRules: appRules,
+            appRulesUnreadable: appRulesUnreadable,
             encryptedSyncVault: encryptedSyncVault,
             imageStore: imageStore,
             richTextStore: richTextStore,
@@ -480,18 +520,19 @@ public enum DevTypeJSONImporter {
                     members[member] = data
                 }
                 return members.isEmpty ? nil : members
+            },
+            loadImageData: { fileName in
+                let canonicalKey = "\(LibraryPackage.imagesDirectoryName)/\(fileName)"
+                let lowerKey = "images/\(fileName)"
+                guard let data = entriesByMemberPath[canonicalKey] ?? entriesByMemberPath[lowerKey] else {
+                    return nil
+                }
+                guard data.count <= ImageAttachmentStore.maxImportedImageBytes else {
+                    throw ImageAttachmentStore.StoreError.oversizedImage(fileName)
+                }
+                return data
             }
-        ) { fileName in
-            let canonicalKey = "\(LibraryPackage.imagesDirectoryName)/\(fileName)"
-            let lowerKey = "images/\(fileName)"
-            guard let data = entriesByMemberPath[canonicalKey] ?? entriesByMemberPath[lowerKey] else {
-                return nil
-            }
-            guard data.count <= ImageAttachmentStore.maxImportedImageBytes else {
-                throw ImageAttachmentStore.StoreError.oversizedImage(fileName)
-            }
-            return data
-        }
+        )
     }
 
     private static func decodeMonolithicPackageDocument(
@@ -680,6 +721,8 @@ public enum DevTypeJSONImporter {
         preferences: SyncedPreferencesSnapshot?,
         injectionPolicies: AppInjectionPolicySnapshot?,
         injectionPoliciesUnreadable: Bool,
+        appRules: AppRuleSnapshot?,
+        appRulesUnreadable: Bool,
         encryptedSyncVault: Data?,
         imageStore: ImageAttachmentStore,
         richTextStore: RichTextDocumentStore,
@@ -880,6 +923,8 @@ public enum DevTypeJSONImporter {
             preferences: preferences,
             injectionPolicies: injectionPolicies,
             injectionPoliciesUnreadable: injectionPoliciesUnreadable,
+            appRules: appRules,
+            appRulesUnreadable: appRulesUnreadable,
             encryptedSyncVault: encryptedSyncVault,
             skippedSecrets: skippedSecrets,
             clearedImagePaths: clearedImagePaths,
@@ -902,6 +947,21 @@ public enum DevTypeJSONImporter {
         } catch {
             DevTypeLog.store.error(
                 "[Import] injection-policies.json could not be decoded \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return (nil, true)
+        }
+    }
+
+    /// Decodes a package's `app-rules.json`. A file that is present but cannot be
+    /// decoded is reported as unreadable rather than treated as if the package had none.
+    private static func decodeAppRules(
+        _ data: Data
+    ) -> (snapshot: AppRuleSnapshot?, unreadable: Bool) {
+        do {
+            return (try AppRuleStore.decodeSnapshot(from: data), false)
+        } catch {
+            DevTypeLog.store.error(
+                "[Import] app-rules.json could not be decoded \(DevTypeLog.errorMetadata(error), privacy: .public)"
             )
             return (nil, true)
         }

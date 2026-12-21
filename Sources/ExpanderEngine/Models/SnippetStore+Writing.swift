@@ -17,6 +17,36 @@ extension SnippetStore {
         case required(LibraryBackupStore.Kind)
     }
 
+    /// A library, group or manifest file that would be larger than the store's own read bound.
+    /// Writing it would leave a file every later read refuses (`OversizedLibraryRead`), so the
+    /// write is refused before anything touches disk.
+    struct OversizedLibraryWrite: LocalizedError, Equatable {
+        let byteCount: Int
+        let ceiling: Int
+
+        /// The same localized text as `SaveOutcome.libraryTooLarge`, so a refusal that reaches the
+        /// user as an error message (conflict adoption, Save As, layout conversion) reads the same
+        /// as one that reaches them as a save outcome.
+        var errorDescription: String? {
+            SaveOutcome.libraryTooLargeMessage(byteCount: byteCount, limit: ceiling)
+        }
+
+        var saveOutcome: SaveOutcome { .libraryTooLarge(byteCount: byteCount, limit: ceiling) }
+    }
+
+    /// The write-side half of the library read bound: the same
+    /// `LibraryConflictRecovery.maximumCandidateBytes` every library, group-file and snapshot read
+    /// enforces. Every store write of library bytes checks here before it touches disk, so the
+    /// store never writes a file it cannot read back.
+    static func requireWithinReadBound(
+        _ data: Data,
+        ceiling: Int = LibraryConflictRecovery.maximumCandidateBytes
+    ) throws {
+        guard data.count <= ceiling else {
+            throw OversizedLibraryWrite(byteCount: data.count, ceiling: ceiling)
+        }
+    }
+
     enum ReplaceResult {
         case written(backupURL: URL?, backupFailure: String?)
         /// The file already held exactly these bytes; nothing was written or copied.
@@ -24,6 +54,8 @@ extension SnippetStore {
         case raceDetected
         case backupFailed(String)
         case failed(String)
+        /// The replacement is over the read bound; nothing was read, backed up or written.
+        case tooLarge(OversizedLibraryWrite)
     }
 
     /// The coordinated replace every whole-library write goes through — saves, the forced
@@ -40,6 +72,18 @@ extension SnippetStore {
         expecting expectedDigest: FileDigest?,
         backup requirement: BackupRequirement
     ) -> ReplaceResult {
+        // Refused before the fingerprint, the backup and the coordinated write: the live file and
+        // the backup rotation stay exactly as they were.
+        do {
+            try Self.requireWithinReadBound(data)
+        } catch let oversized as OversizedLibraryWrite {
+            DevTypeLog.store.error(
+                "[Store] Refusing library write over the read bound bytes=\(data.count, privacy: .public)"
+            )
+            return .tooLarge(oversized)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
         // Write-ahead: fingerprint the bytes as DevType's own before they can land, so a crash
         // after the write never makes this file look foreign to the cleanup hold.
         noteOwnLibraryWrite(data, at: url)
@@ -53,7 +97,9 @@ extension SnippetStore {
         ) { actualURL in
             let fm = FileManager.default
             let exists = fm.fileExists(atPath: actualURL.path)
-            let onDisk = exists ? try? Data(contentsOf: actualURL) : nil
+            // Bounded like every library read: a live file over the bound is `.unreadable` here,
+            // as `currentFileDigest` reports it, and is kept by link rather than read into memory.
+            let onDisk = exists ? try? Self.uncoordinatedBoundedRead(at: actualURL) : nil
             if let expectedDigest {
                 let digest: FileDigest = !exists
                     ? .absent
@@ -135,7 +181,7 @@ extension SnippetStore {
     private func backupGuardsNothing(_ backup: URL, live: URL, previous: Data?) -> Bool {
         if backups.sameInode(backup, live) { return true }
         guard let previous else { return false }
-        return (try? Data(contentsOf: live)).map { Self.sha256(of: $0) } == Self.sha256(of: previous)
+        return (try? Self.uncoordinatedBoundedRead(at: live)).map { Self.sha256(of: $0) } == Self.sha256(of: previous)
     }
 
     struct DiskWrite {
@@ -192,6 +238,8 @@ extension SnippetStore {
             return DiskWrite(outcome: .blockedByRemoteChange, backupURL: nil)
         case .backupFailed(let reason), .failed(let reason):
             return DiskWrite(outcome: .failed(reason), backupURL: nil)
+        case .tooLarge(let oversized):
+            return DiskWrite(outcome: oversized.saveOutcome, backupURL: nil)
         case .unchanged:
             outcome = .saved
         case .written(let url, let backupFailure):
@@ -203,6 +251,9 @@ extension SnippetStore {
         saveBlockLock.lock()
         _saveBlocked = nil
         saveBlockLock.unlock()
+        if safetyKind != .preRestore {
+            baseSnapshots.save(groups: groups, for: fileURL)
+        }
         return DiskWrite(outcome: outcome, backupURL: backupURL)
     }
 
@@ -213,8 +264,17 @@ extension SnippetStore {
     ) -> DiskWrite {
         let document = SnippetDocument(groups: groups)
         let snapshotData: Data
+        let encodedFiles: LibraryDirectoryFormat.EncodedFiles
         do {
+            // Encoded (and bounded) before the coordinated write: a file over the read bound is
+            // refused before any backup is taken or any group file is rewritten.
+            encodedFiles = try LibraryDirectoryFormat.encodedFiles(for: document)
             snapshotData = try Self.encodeLibrary(groups)
+        } catch let oversized as OversizedLibraryWrite {
+            DevTypeLog.store.error(
+                "[Store] Refusing directory library write over the read bound bytes=\(oversized.byteCount, privacy: .public)"
+            )
+            return DiskWrite(outcome: oversized.saveOutcome, backupURL: nil)
         } catch {
             DevTypeLog.store.error(
                 "[Store] Failed to encode directory snapshot \(DevTypeLog.errorMetadata(error), privacy: .public)"
@@ -289,7 +349,7 @@ extension SnippetStore {
             do {
                 let writeResult = try LibraryDirectoryFormat.writeDirectory(
                     at: actualRoot,
-                    document: document,
+                    encoded: encodedFiles,
                     previousDigests: previousDigests
                 )
                 newCompositeDigest = writeResult.compositeDigest
@@ -335,6 +395,9 @@ extension SnippetStore {
         saveBlockLock.lock()
         _saveBlocked = nil
         saveBlockLock.unlock()
+        if safetyKind != .preRestore {
+            baseSnapshots.save(groups: groups, for: fileURL)
+        }
         return DiskWrite(outcome: outcome, backupURL: backupURL)
     }
 

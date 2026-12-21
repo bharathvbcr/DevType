@@ -15,11 +15,15 @@ public enum SnippetExporter {
         case espansoYAML
         /// RFC 4180 CSV, one row per snippet.
         case csv
+        /// Apple macOS Text Replacements XML `.plist` (`shortcut` + `phrase` array).
+        /// Round-trips through `MacOSTextReplacementImporter` and can be dragged into System Settings.
+        case macOSTextReplacement
 
         public var fileExtension: String {
             switch self {
             case .espansoYAML: return "yml"
             case .csv: return "csv"
+            case .macOSTextReplacement: return "plist"
             }
         }
 
@@ -27,6 +31,7 @@ public enum SnippetExporter {
             switch self {
             case .espansoYAML: return "Espanso YAML"
             case .csv: return "CSV"
+            case .macOSTextReplacement: return "macOS Text Replacements"
             }
         }
 
@@ -35,6 +40,7 @@ public enum SnippetExporter {
             switch self {
             case .espansoYAML: return "devtype-espanso.\(fileExtension)"
             case .csv: return "devtype-snippets.\(fileExtension)"
+            case .macOSTextReplacement: return "Text Substitutions.\(fileExtension)"
             }
         }
     }
@@ -101,28 +107,38 @@ public enum SnippetExporter {
         format: Format,
         options: Options = .default
     ) throws -> Data {
-        let text: String
         switch format {
-        case .espansoYAML: text = try espansoYAML(from: groups, options: options)
-        case .csv: text = csv(from: groups, options: options)
+        case .espansoYAML:
+            let text = try espansoYAML(from: groups, options: options)
+            guard let data = text.data(using: .utf8) else { throw ExportError.encodingFailed }
+            return data
+        case .csv:
+            let text = csv(from: groups, options: options)
+            guard let data = text.data(using: .utf8) else { throw ExportError.encodingFailed }
+            return data
+        case .macOSTextReplacement:
+            return try macOSTextReplacementData(from: groups, options: options)
         }
-        guard let data = text.data(using: .utf8) else { throw ExportError.encodingFailed }
-        return data
     }
 
     // MARK: - DevType Archive (.devtypelib)
 
-    /// Builds a lossless `.devtypelib` ZIP archive containing `library.json` and validated
-    /// image attachment bytes under `images/`. Each image snippet's `imagePath` inside
-    /// `library.json` is rewritten to its relative archive key (`images/<safe name>`).
+    /// Builds a lossless `.devtypelib` ZIP archive containing `library.json`, validated image
+    /// attachment bytes under `images/`, and validated rich-text packages under
+    /// `RichText/<name>.rtfd/`. Each image snippet's `imagePath` inside `library.json` is
+    /// rewritten to its relative archive key (`images/<safe name>`).
     ///
     /// Secret snippets are never written into the archive. Missing, symlinked, or out-of-store
-    /// images fail with `ExportError.imageUnavailable` before any archive bytes are returned.
+    /// images fail with `ExportError.imageUnavailable`, and missing, unsafe, or unreadable
+    /// rich-text packages fail with `ExportError.richTextUnavailable`, before any archive bytes
+    /// are returned.
     public static func devTypeArchiveData(
         from groups: [SnippetGroup],
         options: Options = .default
     ) throws -> Data {
         var images = ImageExportPlan()
+        var richTextPackages: [(name: String, entries: [String: Data])] = []
+        var exportedRichTextNames: Set<String> = []
         var rewrittenGroups: [SnippetGroup] = []
         rewrittenGroups.reserveCapacity(groups.count)
 
@@ -146,6 +162,12 @@ public enum SnippetExporter {
                     }
                     copy.imagePath = relativePath
                 }
+                try collectRichTextPackage(
+                    for: copy,
+                    store: options.richTextStore,
+                    exportedNames: &exportedRichTextNames,
+                    packages: &richTextPackages
+                )
                 rewrittenSnippets.append(copy)
             }
 
@@ -154,6 +176,7 @@ public enum SnippetExporter {
         }
 
         let libraryJSON = try SnippetStore.exportLibraryData(groups: rewrittenGroups)
+        let richTextEntryCount = richTextPackages.reduce(0) { $0 + $1.entries.count }
         var entries: [InMemoryZipWriter.Entry] = [
             InMemoryZipWriter.Entry(
                 name: devTypeArchiveLibraryFileName,
@@ -161,7 +184,7 @@ public enum SnippetExporter {
                 compress: true
             )
         ]
-        entries.reserveCapacity(1 + images.files.count)
+        entries.reserveCapacity(1 + images.files.count + richTextEntryCount)
         for image in images.files {
             entries.append(InMemoryZipWriter.Entry(
                 name: image.relativePath,
@@ -169,6 +192,7 @@ public enum SnippetExporter {
                 compress: false
             ))
         }
+        appendRichTextZipEntries(from: richTextPackages, to: &entries)
         return try InMemoryZipWriter.writeArchive(entries: entries)
     }
 
@@ -185,6 +209,7 @@ public enum SnippetExporter {
         mutedAppsFilterMode: AppMuteFilterMode = .denylist,
         preferences: SyncedPreferencesSnapshot? = nil,
         injectionPolicies: AppInjectionPolicySnapshot? = nil,
+        appRules: AppRuleSnapshot? = nil,
         encryptedSyncVault: Data? = nil,
         layout: LibraryLocation.PackageLayout = .monolithicFile,
         options: Options = .default
@@ -195,6 +220,7 @@ public enum SnippetExporter {
             mutedAppsFilterMode: mutedAppsFilterMode,
             preferences: preferences,
             injectionPolicies: injectionPolicies,
+            appRules: appRules,
             encryptedSyncVault: encryptedSyncVault,
             options: options
         )
@@ -227,16 +253,7 @@ public enum SnippetExporter {
                 compress: false
             ))
         }
-        for package in prepared.richTextPackages {
-            for member in package.entries.keys.sorted() {
-                guard let data = package.entries[member] else { continue }
-                entries.append(InMemoryZipWriter.Entry(
-                    name: "\(LibraryPackage.richTextDirectoryName)/\(package.name)/\(member)",
-                    data: data,
-                    compress: member == RichTextDocumentStore.rtfBodyFileName
-                ))
-            }
-        }
+        appendRichTextZipEntries(from: prepared.richTextPackages, to: &entries)
         if let mutedAppsData = prepared.mutedAppsData {
             entries.append(InMemoryZipWriter.Entry(
                 name: LibraryPackage.mutedAppsFileName,
@@ -258,6 +275,13 @@ public enum SnippetExporter {
                 compress: true
             ))
         }
+        if let appRulesData = prepared.appRulesData {
+            entries.append(InMemoryZipWriter.Entry(
+                name: LibraryPackage.appRulesFileName,
+                data: appRulesData,
+                compress: true
+            ))
+        }
         if let encryptedSyncVault = prepared.encryptedSyncVault {
             entries.append(InMemoryZipWriter.Entry(
                 name: LibraryPackage.secretSyncVaultFileName,
@@ -276,6 +300,7 @@ public enum SnippetExporter {
         mutedAppsFilterMode: AppMuteFilterMode = .denylist,
         preferences: SyncedPreferencesSnapshot? = nil,
         injectionPolicies: AppInjectionPolicySnapshot? = nil,
+        appRules: AppRuleSnapshot? = nil,
         encryptedSyncVault: Data? = nil,
         layout: LibraryLocation.PackageLayout = .monolithicFile,
         options: Options = .default
@@ -286,6 +311,7 @@ public enum SnippetExporter {
             mutedAppsFilterMode: mutedAppsFilterMode,
             preferences: preferences,
             injectionPolicies: injectionPolicies,
+            appRules: appRules,
             encryptedSyncVault: encryptedSyncVault,
             options: options
         )
@@ -351,6 +377,12 @@ public enum SnippetExporter {
                     options: .atomic
                 )
             }
+            if let appRulesData = prepared.appRulesData {
+                try appRulesData.write(
+                    to: LibraryPackage.appRulesFileURL(in: staging),
+                    options: .atomic
+                )
+            }
             if let encryptedSyncVault = prepared.encryptedSyncVault {
                 try FilePermissions.atomicWrite(
                     encryptedSyncVault,
@@ -377,6 +409,7 @@ public enum SnippetExporter {
         let mutedAppsData: Data?
         let preferencesData: Data?
         let injectionPoliciesData: Data?
+        let appRulesData: Data?
         let encryptedSyncVault: Data?
     }
 
@@ -386,6 +419,7 @@ public enum SnippetExporter {
         mutedAppsFilterMode: AppMuteFilterMode = .denylist,
         preferences: SyncedPreferencesSnapshot?,
         injectionPolicies: AppInjectionPolicySnapshot?,
+        appRules: AppRuleSnapshot?,
         encryptedSyncVault: Data?,
         options: Options
     ) throws -> PreparedPackagePayload {
@@ -413,18 +447,12 @@ public enum SnippetExporter {
                     }
                     copy.imagePath = (relativePath as NSString).lastPathComponent
                 }
-                if copy.contentFormat == .rtfd, !copy.rtfdPath.isEmpty {
-                    let name = copy.rtfdPath
-                    if !exportedRichTextNames.contains(name) {
-                        guard RichTextDocumentStore.isSafePackageName(name),
-                              let store = options.richTextStore,
-                              let entries = try? store.exportEntries(forRTFDPath: name) else {
-                            throw ExportError.richTextUnavailable(copy.triggerKeyword)
-                        }
-                        exportedRichTextNames.insert(name)
-                        richTextPackages.append((name: name, entries: entries))
-                    }
-                }
+                try collectRichTextPackage(
+                    for: copy,
+                    store: options.richTextStore,
+                    exportedNames: &exportedRichTextNames,
+                    packages: &richTextPackages
+                )
                 rewrittenSnippets.append(copy)
             }
 
@@ -462,6 +490,13 @@ public enum SnippetExporter {
             injectionPoliciesData = nil
         }
 
+        let appRulesData: Data?
+        if let appRules {
+            appRulesData = try AppRuleStore.encodeSnapshot(appRules)
+        } else {
+            appRulesData = nil
+        }
+
         let validatedVault: Data?
         if let encryptedSyncVault, !encryptedSyncVault.isEmpty,
            encryptedSyncVault.count <= SecretSyncVault.maximumVaultBytes {
@@ -478,8 +513,43 @@ public enum SnippetExporter {
             mutedAppsData: mutedAppsData,
             preferencesData: preferencesData,
             injectionPoliciesData: injectionPoliciesData,
+            appRulesData: appRulesData,
             encryptedSyncVault: validatedVault
         )
+    }
+
+    private static func collectRichTextPackage(
+        for snippet: SnippetModel,
+        store: RichTextDocumentStore?,
+        exportedNames: inout Set<String>,
+        packages: inout [(name: String, entries: [String: Data])]
+    ) throws {
+        guard snippet.contentFormat == .rtfd, !snippet.rtfdPath.isEmpty else { return }
+        let name = snippet.rtfdPath
+        guard !exportedNames.contains(name) else { return }
+        guard RichTextDocumentStore.isSafePackageName(name),
+              let store,
+              let entries = try? store.exportEntries(forRTFDPath: name) else {
+            throw ExportError.richTextUnavailable(snippet.triggerKeyword)
+        }
+        exportedNames.insert(name)
+        packages.append((name: name, entries: entries))
+    }
+
+    private static func appendRichTextZipEntries(
+        from packages: [(name: String, entries: [String: Data])],
+        to entries: inout [InMemoryZipWriter.Entry]
+    ) {
+        for package in packages {
+            for member in package.entries.keys.sorted() {
+                guard let data = package.entries[member] else { continue }
+                entries.append(InMemoryZipWriter.Entry(
+                    name: "\(LibraryPackage.richTextDirectoryName)/\(package.name)/\(member)",
+                    data: data,
+                    compress: member == RichTextDocumentStore.rtfBodyFileName
+                ))
+            }
+        }
     }
 
     // MARK: - Espanso YAML
@@ -841,5 +911,49 @@ public enum SnippetExporter {
             || field.contains("\n") || field.contains("\r")
         guard needsQuoting else { return field }
         return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+
+    // MARK: - macOS Text Replacements (.plist)
+
+    /// Builds an XML property list containing an array of `{ shortcut, phrase }` dictionaries
+    /// compatible with macOS System Settings Text Replacements and `MacOSTextReplacementImporter`.
+    ///
+    /// Secret snippets, empty triggers, and image-only snippets with empty `replacementText` are
+    /// skipped. Repeated effective shortcuts are deduplicated in deterministic first-seen order.
+    public static func macOSTextReplacementData(
+        from groups: [SnippetGroup],
+        options: Options = .default
+    ) throws -> Data {
+        let tree = SnippetGroupTree(groups: groups)
+        var entries: [[String: String]] = []
+        var seenShortcuts: Set<String> = []
+
+        for group in groups {
+            if !options.includeDisabled && !group.enabled { continue }
+            for snippet in group.snippets {
+                if !options.includeDisabled && !snippet.enabled { continue }
+                if snippet.isSecret { continue }
+                if snippet.isImageSnippet && snippet.replacementText.isEmpty { continue }
+
+                for trigger in tree.effectiveTriggers(for: snippet, in: group.id) {
+                    let shortcut = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !shortcut.isEmpty, seenShortcuts.insert(shortcut).inserted else { continue }
+                    entries.append([
+                        "shortcut": shortcut,
+                        "phrase": snippet.replacementText
+                    ])
+                }
+            }
+        }
+
+        do {
+            return try PropertyListSerialization.data(
+                fromPropertyList: entries,
+                format: .xml,
+                options: 0
+            )
+        } catch {
+            throw ExportError.encodingFailed
+        }
     }
 }

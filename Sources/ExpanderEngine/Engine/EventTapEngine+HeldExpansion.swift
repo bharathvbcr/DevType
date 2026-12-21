@@ -248,11 +248,11 @@ extension EventTapEngine {
 
         let snippet = hold.payload.match.snippet
         let matchedCaptures = hold.payload.match.captures
-        let effectiveDelimiterMode = hold.payload.match.effectiveDelimiterMode
         let focusPID = hold.focusPID
         let pendingURLContext: FrontmostContext? = hold.payload.match.needsURLVerification
             ? hold.payload.context
             : nil
+        let expansionPolicyOverride = hold.payload.context?.expansionPolicyOverride
         let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
@@ -268,8 +268,8 @@ extension EventTapEngine {
                 caseShape: TriggerCaseShape.forExpansion(of: snippet, typedTrigger: trigger),
                 captures: matchedCaptures,
                 pendingURLContext: pendingURLContext,
-                tapMatchedAt: tapMatchedAt,
-                effectiveDelimiterMode: effectiveDelimiterMode
+                expansionPolicyOverride: expansionPolicyOverride,
+                tapMatchedAt: tapMatchedAt
             )
         }
     }
@@ -301,6 +301,7 @@ extension EventTapEngine {
         ringBuffer.removeAll()
         layoutBuffer.clear()
         lastEventUTF16Count = 1
+        deadKeyComposition.reset()
         lock.unlock()
     }
 }

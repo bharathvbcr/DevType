@@ -336,7 +336,8 @@ enum SnippetImportFlow {
         store: SnippetStore,
         muteStore: AppMuteStore = .shared,
         preferencesStore: SyncedPreferencesStore = .shared,
-        injectionPolicyStore: AppInjectionPolicyStore = .shared
+        injectionPolicyStore: AppInjectionPolicyStore = .shared,
+        appRuleStore: AppRuleStore = .shared
     ) -> (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary) {
         let committed = store.commitImport(remediatedPlan, mode: mode)
         guard committed.summary.outcome.didSave else {
@@ -348,7 +349,8 @@ enum SnippetImportFlow {
             from: remediatedPlan,
             muteStore: muteStore,
             preferencesStore: preferencesStore,
-            injectionPolicyStore: injectionPolicyStore
+            injectionPolicyStore: injectionPolicyStore,
+            appRuleStore: appRuleStore
         )
         guard !sidecarNotes.isEmpty else {
             return committed
@@ -363,22 +365,41 @@ enum SnippetImportFlow {
         from plan: SnippetImporter.ImportPlan,
         muteStore: AppMuteStore,
         preferencesStore: SyncedPreferencesStore,
-        injectionPolicyStore: AppInjectionPolicyStore
+        injectionPolicyStore: AppInjectionPolicyStore,
+        appRuleStore: AppRuleStore
     ) -> [SnippetImporter.ImportNote] {
         var notes: [SnippetImporter.ImportNote] = []
         var skippedAnySidecar = false
 
-        if plan.hasMutedAppsSidecar, let mutedApps = plan.mutedApps {
-            if plan.restoreMutedApps {
-                if let filterMode = plan.mutedAppsFilterMode {
-                    muteStore.setMode(filterMode)
-                }
-                let mergedCount = muteStore.merge(mutedApps)
-                if mergedCount > 0 {
-                    notes.append(.mutedAppsRestored(mergedCount))
-                }
+        if plan.hasAppRulesSidecar, let appRules = plan.appRules {
+            if plan.restoreAppRules {
+                appRuleStore.replaceAll(appRules)
+                notes.append(.appRulesRestored)
             } else {
                 skippedAnySidecar = true
+            }
+        } else {
+            if plan.hasMutedAppsSidecar, let mutedApps = plan.mutedApps {
+                if plan.restoreMutedApps {
+                    if let filterMode = plan.mutedAppsFilterMode {
+                        muteStore.setMode(filterMode)
+                    }
+                    let mergedCount = muteStore.merge(mutedApps)
+                    if mergedCount > 0 {
+                        notes.append(.mutedAppsRestored(mergedCount))
+                    }
+                } else {
+                    skippedAnySidecar = true
+                }
+            }
+
+            if plan.hasInjectionPoliciesSidecar, let injectionPolicies = plan.injectionPolicies {
+                if plan.restoreInjectionPolicies {
+                    injectionPolicyStore.replaceAll(injectionPolicies)
+                    notes.append(.injectionPoliciesRestored)
+                } else {
+                    skippedAnySidecar = true
+                }
             }
         }
 
@@ -389,15 +410,6 @@ enum SnippetImportFlow {
                     persistToDisk: preferencesStore.isFollowingLibraryPackage
                 )
                 notes.append(.preferencesRestored)
-            } else {
-                skippedAnySidecar = true
-            }
-        }
-
-        if plan.hasInjectionPoliciesSidecar, let injectionPolicies = plan.injectionPolicies {
-            if plan.restoreInjectionPolicies {
-                injectionPolicyStore.replaceAll(injectionPolicies)
-                notes.append(.injectionPoliciesRestored)
             } else {
                 skippedAnySidecar = true
             }
@@ -430,9 +442,9 @@ enum SnippetImportFlow {
                 SnippetStore.shared.mutateGroupsAsync({ latest in
                     appliedSummary = merge.apply(to: &latest)
                     return true
-                }) { result in
+                }, completion: { result in
                     continuation.resume(returning: (result, appliedSummary))
-                }
+                })
             }
             let outcome = mutation.saveOutcome ?? .blockedByRemoteChange
             var reportedSummary = summary
@@ -732,6 +744,8 @@ enum SnippetImportFlow {
             return loc.s("alert.import.saveFailed.remote")
         case .blockedByNewerSchema:
             return loc.s("alert.import.saveFailed.schema")
+        case .libraryTooLarge(let byteCount, let limit):
+            return SnippetStore.SaveOutcome.libraryTooLargeMessage(byteCount: byteCount, limit: limit, loc: loc)
         case .failed, .saved, .savedWithoutBackup:
             return loc.s("alert.import.saveFailed.generic")
         }

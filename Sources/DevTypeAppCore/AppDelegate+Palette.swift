@@ -61,7 +61,7 @@ extension AppDelegate {
             // Captured at panel-open; a live read here would always miss and silently
             // fall through to the clipboard, transforming the wrong text with no warning.
             let source = selection.result?.text
-                ?? NSPasteboard.general.string(forType: .string)
+                ?? GuardedClipboardReader.readString()
                 ?? ""
             guard !SelectionReader.isBlankSelection(source) else {
                 DevTypeAlert.info(
@@ -331,15 +331,19 @@ extension AppDelegate {
                 sourceApp: sourceApp
             )
 
-        case .failure(.noFocusedElement):
+        case .failure(.noFocusedElement), .failure(.selectionAttributeUnsupported):
             // The command palette captured before stealing focus, but some custom editors
-            // (including Codex) publish no focused AX element. Do not synthesize ⌘C merely
-            // because the general palette opened: wait until the user explicitly chooses an AI
-            // action, return focus to the source, then use the same brokered fallback as the
-            // dedicated AI hotkey. Polling the actual frontmost pid is load-bearing — posting
-            // before activation completes would copy from DevType's own search field.
+            // (including Codex, terminals, and JetBrains IDEs) publish no focused AX element or
+            // omit selection attributes. Do not synthesize ⌘C merely because the general palette
+            // opened: wait until the user explicitly chooses an AI action, return focus to the
+            // source, then use the same brokered fallback as the dedicated AI hotkey. Polling the
+            // actual frontmost pid is load-bearing — posting before activation completes would
+            // copy from DevType's own search field.
             guard let sourceApp else {
-                presentPaletteSelectionFailure(.noFocusedElement, sourceApp: nil)
+                presentPaletteSelectionFailure(
+                    selection.failure ?? .noFocusedElement,
+                    sourceApp: nil
+                )
                 return
             }
             sourceApp.activate()
@@ -457,10 +461,11 @@ extension AppDelegate {
             sourceApp?.activate()
             speakAdmittedSelection(resolved)
 
-        case .failure(.noFocusedElement):
+        case .failure(.noFocusedElement), .failure(.selectionAttributeUnsupported):
             guard let sourceApp else {
+                let failure = selection.failure ?? .noFocusedElement
                 speakSelectionToastPresenter(
-                    SelectionReader.Failure.noFocusedElement.message(loc: loc),
+                    failure.message(loc: loc),
                     "exclamationmark.triangle.fill"
                 )
                 return
@@ -596,8 +601,111 @@ extension AppDelegate {
         }
     }
 
+    struct ResolvedExternalUndoTarget: Equatable {
+        let pid: pid_t
+        let isTerminated: Bool
+    }
+
+    struct ExternalAIUndoEnvironment {
+        var ownPID: () -> pid_t
+        var resolveTarget: (
+            _ sourceApp: NSRunningApplication?,
+            _ expectedPID: pid_t,
+            _ ownPID: pid_t
+        ) -> (app: NSRunningApplication?, target: ResolvedExternalUndoTarget?)
+        var performSourceDelivery: (
+            _ sourceApp: NSRunningApplication?,
+            _ expectedPID: pid_t,
+            _ onUnavailable: @escaping (SelectionReader.SourceUnavailability) -> Void,
+            _ operation: @escaping (@escaping @Sendable () -> Bool) -> Void
+        ) -> Void
+        var canPostEvents: () -> Bool
+        var isSecureInputActive: () -> Bool
+        var postCmdZ: (
+            _ shouldContinue: @escaping () -> Bool,
+            _ completion: @escaping (Bool) -> Void
+        ) -> Void
+
+        static var live: Self {
+            Self(
+                ownPID: { ProcessInfo.processInfo.processIdentifier },
+                resolveTarget: { sourceApp, expectedPID, ownPID in
+                    if let sourceApp, sourceApp.processIdentifier != ownPID {
+                        return (
+                            sourceApp,
+                            ResolvedExternalUndoTarget(
+                                pid: sourceApp.processIdentifier,
+                                isTerminated: sourceApp.isTerminated
+                            )
+                        )
+                    }
+                    guard let running = NSRunningApplication(processIdentifier: expectedPID) else {
+                        return (nil, nil)
+                    }
+                    return (
+                        running,
+                        ResolvedExternalUndoTarget(
+                            pid: running.processIdentifier,
+                            isTerminated: running.isTerminated
+                        )
+                    )
+                },
+                performSourceDelivery: { sourceApp, _, onUnavailable, operation in
+                    SourceAppDelivery.perform(
+                        sourceApp: sourceApp,
+                        onUnavailable: onUnavailable,
+                        operation: operation
+                    )
+                },
+                canPostEvents: { CGPreflightPostEventAccess() },
+                isSecureInputActive: { AXContextChecker.isSecureEventInputEnabledLive() },
+                postCmdZ: { shouldContinue, completion in
+                    HIDKeyPoster.shared.postCmdZKeyEventsAsync(
+                        shouldContinue: shouldContinue,
+                        completion: completion
+                    )
+                }
+            )
+        }
+    }
+
+    /// Pure target validation for external-app AI undo: refuses missing, own-process, terminated,
+    /// or mismatched-PID targets so original text is never injected into the wrong process.
+    static func undoTargetUnavailability(
+        expectedSourcePID: pid_t?,
+        targetAppPID: pid_t?,
+        targetTerminated: Bool,
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) -> SelectionReader.SourceUnavailability? {
+        guard let targetAppPID, targetAppPID > 0 else {
+            return .noSourceApp
+        }
+        if targetAppPID == ownPID {
+            return .ownProcess
+        }
+        if targetTerminated {
+            return .sourceTerminated
+        }
+        if let expectedSourcePID, expectedSourcePID > 0, targetAppPID != expectedSourcePID {
+            return .replacedByAnotherApp
+        }
+        return nil
+    }
+
     func performUndoLastAI(sourceApp: NSRunningApplication?) {
-        guard let entry = AIUndoStore.consumeEntry() else {
+        performUndoLastAI(
+            sourceApp: sourceApp,
+            targetAppPID: sourceApp?.processIdentifier,
+            targetTerminated: sourceApp?.isTerminated ?? true
+        )
+    }
+
+    func performUndoLastAI(
+        sourceApp: NSRunningApplication?,
+        targetAppPID: pid_t?,
+        targetTerminated: Bool
+    ) {
+        guard let snapshot = AIUndoStore.peekEntry() else {
             refreshStatusItemUI()
             ToastPanel.show(
                 LocalizationManager.shared.s("ai.undo.empty"),
@@ -607,17 +715,181 @@ extension AppDelegate {
             sourceApp?.activate()
             return
         }
-        refreshStatusItemUI()
-        ToastPanel.show(
-            LocalizationManager.shared.s("ai.undo.restored"),
-            symbol: "arrow.uturn.backward.circle"
-        )
-        switch entry {
-        case .externalApp(let original, _):
-            injectPaletteText(original, sourceApp: sourceApp)
+        switch snapshot.entry {
         case .inAppEditor(_, let undoAction):
+            AIUndoStore.consumeIfMatching(generation: snapshot.generation)
+            refreshStatusItemUI()
+            ToastPanel.show(
+                LocalizationManager.shared.s("ai.undo.restored"),
+                symbol: "arrow.uturn.backward.circle"
+            )
             undoAction()
+        case .externalApp(let original, let transformedText, let expectedSourcePID):
+            // An entry that carries the AI output is undone transactionally: the original is
+            // delivered over an erase plan for that output, and the entry is consumed only after a
+            // confirmed delivery. An entry without it (nothing here can erase what it never
+            // recorded) falls to the host app's own ⌘Z, which runs its own target checks.
+            guard let transformedText, !transformedText.isEmpty else {
+                performExternalAppAIUndo(
+                    stashedSourcePID: expectedSourcePID,
+                    sourceApp: sourceApp,
+                    generation: snapshot.generation
+                )
+                return
+            }
+            if let unavailability = Self.undoTargetUnavailability(
+                expectedSourcePID: expectedSourcePID,
+                targetAppPID: targetAppPID,
+                targetTerminated: targetTerminated
+            ) {
+                reportDeliveryTargetUnavailable(unavailability, path: "aiUndoDelivery")
+                refreshStatusItemUI()
+                return
+            }
+            let erasePlan = ErasePlan(text: transformedText)
+            let generation = snapshot.generation
+            aiUndoDeliverer(
+                original,
+                erasePlan,
+                sourceApp,
+                { [weak self] cause in
+                    self?.reportDeliveryTargetUnavailable(cause, path: "aiUndoDelivery")
+                    self?.refreshStatusItemUI()
+                },
+                { [weak self] outcome in
+                    let finish = {
+                        guard let self else { return }
+                        if outcome.isConfirmedSuccess {
+                            AIUndoStore.consumeIfMatching(generation: generation)
+                            ToastPanel.show(
+                                LocalizationManager.shared.s("ai.undo.restored"),
+                                symbol: "arrow.uturn.backward.circle"
+                            )
+                        } else if case .refused(let reason) = outcome {
+                            ToastPanel.show(
+                                PermissionCoordinator.sanitizedRefusalReason(reason, path: "aiUndoDelivery"),
+                                symbol: "exclamationmark.triangle.fill",
+                                preempt: true
+                            )
+                        }
+                        self.refreshStatusItemUI()
+                    }
+                    if Thread.isMainThread {
+                        finish()
+                    } else {
+                        DispatchQueue.main.async(execute: finish)
+                    }
+                }
+            )
         }
+    }
+
+    private func performExternalAppAIUndo(
+        stashedSourcePID: pid_t?,
+        sourceApp: NSRunningApplication?,
+        generation: UInt64
+    ) {
+        guard !isPerformingExternalAIUndo else { return }
+        let env = externalAIUndoEnvironment
+        let ownPID = env.ownPID()
+
+        guard let expectedPID = stashedSourcePID, expectedPID > 0 else {
+            reportDeliveryTargetUnavailable(.noSourceApp, path: "aiUndoDelivery")
+            refreshStatusItemUI()
+            return
+        }
+        guard expectedPID != ownPID else {
+            reportDeliveryTargetUnavailable(.ownProcess, path: "aiUndoDelivery")
+            refreshStatusItemUI()
+            return
+        }
+
+        let resolved = env.resolveTarget(sourceApp, expectedPID, ownPID)
+        guard let target = resolved.target, !target.isTerminated else {
+            reportDeliveryTargetUnavailable(.sourceTerminated, path: "aiUndoDelivery")
+            refreshStatusItemUI()
+            return
+        }
+        guard target.pid != ownPID else {
+            reportDeliveryTargetUnavailable(.ownProcess, path: "aiUndoDelivery")
+            refreshStatusItemUI()
+            return
+        }
+        guard target.pid == expectedPID else {
+            reportDeliveryTargetUnavailable(.replacedByAnotherApp, path: "aiUndoDelivery")
+            refreshStatusItemUI()
+            return
+        }
+
+        isPerformingExternalAIUndo = true
+        env.performSourceDelivery(
+            resolved.app,
+            expectedPID,
+            { [weak self] cause in
+                guard let self else { return }
+                self.isPerformingExternalAIUndo = false
+                self.reportDeliveryTargetUnavailable(cause, path: "aiUndoDelivery")
+                self.refreshStatusItemUI()
+            },
+            { [weak self] shouldContinue in
+                guard let self else { return }
+                guard !env.isSecureInputActive() else {
+                    self.isPerformingExternalAIUndo = false
+                    self.reportDeliveryPlanRefusal(
+                        reason: "Secure Input is active — undo blocked",
+                        path: "entryGate_secureInput"
+                    )
+                    self.refreshStatusItemUI()
+                    return
+                }
+                guard env.canPostEvents() else {
+                    self.isPerformingExternalAIUndo = false
+                    self.reportDeliveryPlanRefusal(
+                        reason: "Post Events permission is required to undo",
+                        path: "aiUndoPlanRefused"
+                    )
+                    self.refreshStatusItemUI()
+                    return
+                }
+                guard shouldContinue() else {
+                    self.isPerformingExternalAIUndo = false
+                    self.reportDeliveryTargetUnavailable(.replacedByAnotherApp, path: "aiUndoDelivery")
+                    self.refreshStatusItemUI()
+                    return
+                }
+
+                let canContinueUndo: () -> Bool = {
+                    shouldContinue() && !env.isSecureInputActive() && env.canPostEvents()
+                }
+                env.postCmdZ(canContinueUndo) { [weak self] posted in
+                    guard let self else { return }
+                    self.isPerformingExternalAIUndo = false
+                    guard posted else {
+                        if env.isSecureInputActive() {
+                            self.reportDeliveryPlanRefusal(
+                                reason: "Secure Input is active — undo blocked",
+                                path: "entryGate_secureInput"
+                            )
+                        } else if !env.canPostEvents() {
+                            self.reportDeliveryPlanRefusal(
+                                reason: "Post Events permission is required to undo",
+                                path: "aiUndoPlanRefused"
+                            )
+                        } else {
+                            self.reportDeliveryTargetUnavailable(.replacedByAnotherApp, path: "aiUndoDelivery")
+                        }
+                        self.refreshStatusItemUI()
+                        return
+                    }
+                    AIUndoStore.consumeIfMatching(generation: generation)
+                    self.refreshStatusItemUI()
+                    ToastPanel.show(
+                        LocalizationManager.shared.s("ai.undo.restored"),
+                        symbol: "arrow.uturn.backward.circle"
+                    )
+                }
+            }
+        )
     }
 
     func presentAIPalette() {

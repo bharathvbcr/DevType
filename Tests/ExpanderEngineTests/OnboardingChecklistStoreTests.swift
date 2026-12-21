@@ -35,6 +35,9 @@ final class OnboardingChecklistStoreTests: XCTestCase {
         XCTAssertFalse(store.isSecretVaultConfigured)
         XCTAssertEqual(OnboardingChecklistStore.totalMilestoneCount, 5)
         XCTAssertEqual(store.completedCount, 0)
+        XCTAssertFalse(store.isComplete)
+        XCTAssertNotEqual(store.presentationState, .completedSummary)
+        XCTAssertEqual(store.presentationState, .inProgress)
     }
 
     func testMilestonesAndDismissalPersistAcrossStoreInstances() {
@@ -56,6 +59,10 @@ final class OnboardingChecklistStoreTests: XCTestCase {
         store.markAITransformCompleted() // idempotent
         store.markSecretVaultConfigured()
         store.markSecretVaultConfigured() // idempotent
+        XCTAssertTrue(store.isComplete)
+        XCTAssertEqual(store.presentationState, .completedSummary)
+        XCTAssertNotEqual(store.presentationState, .inProgress)
+        XCTAssertNotEqual(store.presentationState, .hidden)
         store.dismiss()
 
         XCTAssertEqual(notifications, 6)
@@ -69,12 +76,18 @@ final class OnboardingChecklistStoreTests: XCTestCase {
         XCTAssertTrue(reloaded.isSecretVaultConfigured)
         XCTAssertEqual(reloaded.completedCount, OnboardingChecklistStore.totalMilestoneCount)
         XCTAssertEqual(reloaded.completedCount, 5)
+        XCTAssertTrue(reloaded.isComplete)
         XCTAssertTrue(reloaded.isDismissed)
         XCTAssertFalse(reloaded.shouldShowChecklist)
+        XCTAssertNotEqual(reloaded.presentationState, .completedSummary)
+        XCTAssertEqual(reloaded.presentationState, .hidden)
 
         reloaded.reset()
         XCTAssertFalse(reloaded.isDismissed)
         XCTAssertTrue(reloaded.shouldShowChecklist)
+        XCTAssertFalse(reloaded.isComplete)
+        XCTAssertNotEqual(reloaded.presentationState, .completedSummary)
+        XCTAssertEqual(reloaded.presentationState, .inProgress)
         XCTAssertFalse(reloaded.isLiveExpansionCompleted)
         XCTAssertFalse(reloaded.isCustomSnippetCreated)
         XCTAssertFalse(reloaded.isSearchPaletteOpened)

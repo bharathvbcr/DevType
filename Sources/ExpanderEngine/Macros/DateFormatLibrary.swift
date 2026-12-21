@@ -205,6 +205,41 @@ public enum DateFormatLibrary {
     /// Preset used when a date macro carries only modifiers (`{{date:+1d}}`, `{{date:tz=UTC}}`, `%@+1D%`).
     private static let bareOffsetPresetID = "medium"
 
+    /// Canonical TextExpander strftime date/time tokens mapped to UTS #35 `DateFormatter` patterns.
+    ///
+    /// Shared by `MacroParser`, `MacroPreview`, `SpeechMacroRenderer`, `RTFDRichTextCompiler`,
+    /// and `TEImporter` so expansion, preview, speech, rich text, and import diagnostics all agree
+    /// on the exact supported token set.
+    public static let textExpanderDateTokenPatterns: [String: String] = [
+        "%Y": "yyyy",
+        "%y": "yy",
+        "%m": "MM",
+        "%1m": "M",
+        "%d": "dd",
+        "%1d": "d",
+        "%e": "d",
+        "%B": "MMMM",
+        "%b": "MMM",
+        "%A": "EEEE",
+        "%a": "EEE",
+        "%H": "HH",
+        "%1H": "H",
+        "%I": "hh",
+        "%1I": "h",
+        "%M": "mm",
+        "%S": "ss",
+        "%p": "a",
+        "%Z": "zzz",
+        "%z": "Z",
+        "%j": "DDD"
+    ]
+
+    /// Returns the UTS #35 `DateFormatter` pattern for a canonical TextExpander strftime token
+    /// (including its leading `%`, e.g. `"%Y"` → `"yyyy"`, `"%1m"` → `"M"`), or `nil` if unsupported.
+    public static func textExpanderDatePattern(for token: String) -> String? {
+        textExpanderDateTokenPatterns[token]
+    }
+
     public static func preset(named name: String) -> DatePreset? {
         presetsByID[name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
     }

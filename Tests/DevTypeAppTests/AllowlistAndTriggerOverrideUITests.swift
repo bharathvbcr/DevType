@@ -77,33 +77,36 @@ final class AllowlistAndTriggerOverrideUITests: XCTestCase {
         let dir = try makeTempDirectory(prefix: "DevTypeGeneralFilterModeUI")
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let muteStore = AppMuteStore(fileURL: dir.appendingPathComponent("muted-apps.json"))
-        let policyStore = AppInjectionPolicyStore(fileURL: dir.appendingPathComponent("policies.json"))
+        let ruleStore = AppRuleStore(
+            fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName),
+            selfBundleIdentifierProvider: { "com.devtype.DevType" }
+        )
+        let muteStore = AppMuteStore(ruleStore: ruleStore)
         let timingStore = InjectTimingStore(fileURL: dir.appendingPathComponent("timing.json"))
 
         let vc = GeneralPreferencesViewController(
-            appMuteStore: muteStore,
-            policyStore: policyStore,
+            ruleStore: ruleStore,
             timingStore: timingStore
         )
         vc.loadView()
         vc.reload()
 
-        XCTAssertEqual(vc.appFilterModeControl.selectedSegment, 0)
+        XCTAssertEqual(vc.appRulesEditor.filterModePopup.indexOfSelectedItem, 0)
         XCTAssertEqual(muteStore.mode, .denylist)
 
-        vc.appFilterModeControl.selectedSegment = 1
-        vc.appFilterModeChanged()
+        vc.appRulesEditor.filterModePopup.selectItem(at: 1)
+        vc.appRulesEditor.filterModeChanged()
+        XCTAssertEqual(ruleStore.filterMode(), .onlyListed)
         XCTAssertEqual(muteStore.mode, .allowlist)
 
-        vc.mutedAppsEditor.onAdd?(["com.microsoft.VSCode"])
+        muteStore.addListed("com.microsoft.VSCode")
         XCTAssertFalse(muteStore.isMuted("com.microsoft.VSCode"))
         XCTAssertTrue(muteStore.isMuted("com.apple.Safari"))
 
-        vc.appFilterModeControl.selectedSegment = 0
-        vc.appFilterModeChanged()
+        vc.appRulesEditor.filterModePopup.selectItem(at: 0)
+        vc.appRulesEditor.filterModeChanged()
+        XCTAssertEqual(ruleStore.filterMode(), .allExcept)
         XCTAssertEqual(muteStore.mode, .denylist)
-        XCTAssertTrue(muteStore.isMuted("com.microsoft.VSCode"))
     }
 
     func testAppDelegateMenuFrontmostToggleMatchesAllowlistAndDenylistModes() throws {

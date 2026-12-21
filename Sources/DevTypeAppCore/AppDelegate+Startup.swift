@@ -349,11 +349,12 @@ extension AppDelegate {
             cdHashLoadFinished: identity.hasResolvedIdentityForCurrentPath
         ) {
             DevTypeLog.permission.info(
-                "[Permission] deferred onboarding promoted to completed (Accessibility granted)"
+                "[Permission] deferred onboarding promoted to completed (Accessibility and Input Monitoring granted)"
             )
             if PreferencesWindowController.shared.window?.isVisible == true {
                 PreferencesWindowController.shared.refreshPermissionState()
             }
+            refreshStatusItemUI()
         }
         ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: snapshot.canListenTap)
 

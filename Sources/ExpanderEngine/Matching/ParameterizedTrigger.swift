@@ -271,6 +271,7 @@ public struct ParameterizedTriggerMatcher {
     private let compiledScopeRules: [UUID: CompiledScopeRules]
     private let hasCustomDelimiterSets: Bool
     public let count: Int
+    // swiftlint:disable:next empty_count - `count` is a stored Int here, not a collection with `isEmpty`.
     public var isEmpty: Bool { count == 0 }
 
     public static let empty = ParameterizedTriggerMatcher(snippets: [])
@@ -286,9 +287,8 @@ public struct ParameterizedTriggerMatcher {
         var overBudget: [String] = []
 
         for (index, snippet) in snippets.enumerated()
-        where snippet.enabled
-            && !snippet.isSecret
-            && !snippet.triggerKeyword.isEmpty
+            where snippet.enabled
+            && snippet.isTypedTriggerExpandable
             && snippet.isParameterizedTrigger
             && snippet.resolvedDelimiterMode.requiresDelimiter {
             guard case .success(let template) = ParameterizedTriggerParser.parse(snippet.triggerKeyword) else {
@@ -371,8 +371,10 @@ public struct ParameterizedTriggerMatcher {
 
         let trailingChar = chars[n - 1]
         let overridePolicy = scopeContext.expansionPolicyOverride
+        let compiledOverrideDelimiterSet = scopeContext.compiledDelimiterSetOverride
+            ?? overridePolicy.map { CompiledDelimiterSet($0.delimiterSet) }
         let overrideHasCustomDelimiters: Bool
-        if case .custom = overridePolicy?.delimiterSet {
+        if case .custom? = overridePolicy?.delimiterSet {
             overrideHasCustomDelimiters = true
         } else {
             overrideHasCustomDelimiters = false
@@ -403,11 +405,13 @@ public struct ParameterizedTriggerMatcher {
                             context: scopeContext,
                             compiledScope: compiledScopeRules[compiled.snippet.id]
                         ) else { continue }
-                        if let compiledOverride = scopeContext.compiledDelimiterSetOverride {
-                            guard compiledOverride.contains(trailingChar) else { continue }
+                        let delimiterOK: Bool
+                        if let compiledOverrideDelimiterSet {
+                            delimiterOK = compiledOverrideDelimiterSet.contains(trailingChar)
                         } else {
-                            guard Self.isDelimiter(trailingChar, for: compiled) else { continue }
+                            delimiterOK = Self.isDelimiter(trailingChar, for: compiled)
                         }
+                        guard delimiterOK else { continue }
                         if let captured = Self.evaluate(compiled, in: chars, start: start, end: abbrevEnd) {
                             let matchedText = String(chars[start..<abbrevEnd])
                             let terminator = String(trailingChar)
@@ -472,10 +476,8 @@ public struct ParameterizedTriggerMatcher {
         let slots = compiled.template.slots
         if slots.count == 1 {
             let slot = slots[0]
-            for index in slotRegionStart..<slotRegionEnd {
-                if !slot.kind.matches(chars[index]) {
-                    return nil
-                }
+            for index in slotRegionStart..<slotRegionEnd where !slot.kind.matches(chars[index]) {
+                return nil
             }
             return [slot.name: String(chars[slotRegionStart..<slotRegionEnd])]
         }

@@ -44,6 +44,7 @@ public struct MarkdownExtensionCase: Codable, Equatable, Sendable {
     public let expectedHTML: String
     public let forbiddenHTMLSubstrings: [String]?
     public let requiredPlainSubstrings: [String]?
+    public let expectMermaidFallback: Bool?
 
     public init(
         id: String,
@@ -52,7 +53,8 @@ public struct MarkdownExtensionCase: Codable, Equatable, Sendable {
         markdown: String,
         expectedHTML: String,
         forbiddenHTMLSubstrings: [String]? = nil,
-        requiredPlainSubstrings: [String]? = nil
+        requiredPlainSubstrings: [String]? = nil,
+        expectMermaidFallback: Bool? = nil
     ) {
         self.id = id
         self.category = category
@@ -61,6 +63,7 @@ public struct MarkdownExtensionCase: Codable, Equatable, Sendable {
         self.expectedHTML = expectedHTML
         self.forbiddenHTMLSubstrings = forbiddenHTMLSubstrings
         self.requiredPlainSubstrings = requiredPlainSubstrings
+        self.expectMermaidFallback = expectMermaidFallback
     }
 }
 

@@ -421,29 +421,30 @@ enum SecretVaultFlow {
             destructive: true,
             style: .warning,
             window: window,
-            onCancel: { onFinished?() }
-        ) {
-            DispatchQueue.global(qos: .userInitiated).async {
-                let succeeded = secretStore.resetVault()
-                DispatchQueue.main.async {
-                    if succeeded {
-                        onReset()
-                        onFinished?()
-                        ToastPanel.show(
-                            loc.s("secrets.vault.reset.success"),
-                            symbol: "checkmark.shield.fill"
-                        )
-                    } else {
-                        onFinished?()
-                        DevTypeAlert.warn(
-                            title: loc.s("secrets.vault.reset.title"),
-                            message: loc.s("secrets.vault.reset.failed"),
-                            window: window
-                        )
+            onCancel: { onFinished?() },
+            onConfirm: {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let succeeded = secretStore.resetVault()
+                    DispatchQueue.main.async {
+                        if succeeded {
+                            onReset()
+                            onFinished?()
+                            ToastPanel.show(
+                                loc.s("secrets.vault.reset.success"),
+                                symbol: "checkmark.shield.fill"
+                            )
+                        } else {
+                            onFinished?()
+                            DevTypeAlert.warn(
+                                title: loc.s("secrets.vault.reset.title"),
+                                message: loc.s("secrets.vault.reset.failed"),
+                                window: window
+                            )
+                        }
                     }
                 }
             }
-        }
+        )
     }
 
     // MARK: - Passphrase Sheets

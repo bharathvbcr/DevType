@@ -75,16 +75,40 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+      - name: Check calibration GitHub App credentials
+        id: app-auth-check
+        if: ${{ github.event_name == 'schedule' || inputs.open_pr }}
+        env:
+          APP_ID: ${{ vars.BENCHMARK_CALIBRATION_APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.BENCHMARK_CALIBRATION_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${APP_ID}" && -n "${APP_PRIVATE_KEY}" ]]; then
+            echo "configured=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Mint scoped GitHub App token for calibration pull request
+        id: app-token
+        if: ${{ (github.event_name == 'schedule' || inputs.open_pr) && steps.app-auth-check.outputs.configured == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.BENCHMARK_CALIBRATION_APP_ID }}
+          private-key: ${{ secrets.BENCHMARK_CALIBRATION_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Open reviewable calibration pull request
         # Never push directly to main and never auto-merge: every baseline update must pass
         # human review so regressions are never silently accepted.
-        # GITHUB_TOKEN opens this PR, so (1) the repository must allow GitHub Actions to create
-        # pull requests (Settings -> Actions -> General -> Workflow permissions), and (2) GitHub
-        # does not trigger pull_request workflows for it: close and reopen the PR, or push a
-        # commit to its branch, to run CI before merging.
+        # Prefers a scoped GitHub App token (vars.BENCHMARK_CALIBRATION_APP_ID +
+        # secrets.BENCHMARK_CALIBRATION_APP_PRIVATE_KEY) so pull_request CI checks start
+        # automatically. Falls back to secrets.GITHUB_TOKEN with a warning if unconfigured.
         if: ${{ github.event_name == 'schedule' || inputs.open_pr }}
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          USED_APP_TOKEN: ${{ steps.app-token.outputs.token != '' }}
           GH_REPO: ${{ github.repository }}
           SAMPLES: ${{ inputs.samples || '5' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -93,6 +117,10 @@ jobs:
           if git diff --quiet -- docs/benchmarks/hosted-macos-26-baseline.json; then
             echo "No baseline changes to open a PR for."
             exit 0
+          fi
+
+          if [[ "${USED_APP_TOKEN}" != "true" ]]; then
+            echo "::warning::BENCHMARK_CALIBRATION_APP_ID / BENCHMARK_CALIBRATION_APP_PRIVATE_KEY not configured; falling back to GITHUB_TOKEN. Pull requests opened with GITHUB_TOKEN do not trigger pull_request CI workflows automatically."
           fi
 
           PR_BRANCH="chore/calibrate-hosted-benchmarks"
@@ -124,10 +152,14 @@ jobs:
           if [[ -n "${EXISTING_PR}" ]]; then
             echo "Updated existing calibration pull request: ${EXISTING_PR}"
           else
+            CI_NOTE="CI checks trigger automatically via the calibration GitHub App token."
+            if [[ "${USED_APP_TOKEN}" != "true" ]]; then
+              CI_NOTE="Opened with fallback GITHUB_TOKEN because BENCHMARK_CALIBRATION_APP_ID / BENCHMARK_CALIBRATION_APP_PRIVATE_KEY are not configured: close and reopen this PR (or push to its branch) to run CI checks."
+            fi
             gh pr create \
               --repo "${GH_REPO}" \
               --base main \
               --head "${PR_BRANCH}" \
               --title "${COMMIT_MSG}" \
-              --body "Automated \`macos-26\` baseline calibration from ${SAMPLES} clean pure-release sample(s) ([workflow run](${RUN_URL})). Review all median and noise-floor deltas before merging — calibration PRs are never auto-merged. CI does not start for pull requests opened by GITHUB_TOKEN: close and reopen this PR (or push to its branch) to run checks."
+              --body "Automated \`macos-26\` baseline calibration from ${SAMPLES} clean pure-release sample(s) ([workflow run](${RUN_URL})). Review all median and noise-floor deltas before merging — calibration PRs are never auto-merged. ${CI_NOTE}"
           fi

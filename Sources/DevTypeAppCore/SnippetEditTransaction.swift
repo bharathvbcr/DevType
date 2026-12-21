@@ -210,7 +210,7 @@ struct SnippetEditorPersistenceReceipt {
                 finalize: { finalize(before, after) },
                 cleanupImage: { path, deleteImage in
                     store.deleteImageIfUnreferenced(path, deleteImage: deleteImage)
-                }            )
+                })
 
         case .unchanged(let current):
             return Self(

@@ -13,7 +13,7 @@ public struct ScopeMatchContext: Equatable, Hashable, Sendable {
     /// permission has not been denied, allowing a URL-scoped candidate to defer verification
     /// to `processingQueue`.
     public var allowPendingURLVerification: Bool
-    /// Optional per-app trigger delimiter policy override cached from `AppInjectionPolicyStore`.
+    /// Optional per-app trigger/delimiter policy override cached from `AppRuleStore`.
     public var expansionPolicyOverride: ExpansionPolicy?
     /// Precompiled delimiter set for `expansionPolicyOverride`, cached off the `CGEventTap` thread.
     public var compiledDelimiterSetOverride: CompiledDelimiterSet?

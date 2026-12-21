@@ -45,14 +45,14 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         (SnippetModel, @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void) -> Void
     typealias AccessibilityAnnouncer = (String, NSAccessibilityPriorityLevel) -> Void
 
-    let nameField = NSTextField()
+    let nameField = ThemedTextField()
     /// Owns the concealed (`NSSecureTextField`) and revealed (`NSTextField`) twins so exactly one
     /// is installed in the view hierarchy at any moment and swaps never hijack focus from other
     /// fields.
     let valueFieldPair = ConcealableFieldPair()
     var valueField: NSSecureTextField { valueFieldPair.concealedField }
     var revealedField: NSTextField { valueFieldPair.revealedField }
-    let tagsField = NSTextField()
+    let tagsField = ThemedTextField()
     private let revealButton = CapsuleButton(title: "", symbol: "eye", style: .secondary, target: nil, action: nil)
     private let authSpinner = NSProgressIndicator()
     private var isRevealed: Bool { valueFieldPair.isRevealed }
