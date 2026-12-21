@@ -33,17 +33,31 @@ struct LiveKeyboardLayoutProvider: KeyboardLayoutProviding {
     static let chordModifiers: UInt32 = UInt32((cmdKey >> 8) & 0xFF)
 
     func keyCode(for targetChar: Character) -> CGKeyCode? {
-        if let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
-           let code = Self.keyCode(for: targetChar, in: source, modifiers: Self.chordModifiers) {
-            return code
-        }
-        if let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
-           let code = Self.keyCode(for: targetChar, in: source, modifiers: Self.chordModifiers) {
-            return code
-        }
-        if let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
-           let code = Self.keyCode(for: targetChar, in: source, modifiers: Self.chordModifiers) {
-            return code
+        Self.keyCode(
+            for: targetChar,
+            from: [
+                { TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() },
+                { TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() },
+                { TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue() }
+            ],
+            modifiers: Self.chordModifiers
+        )
+    }
+
+    /// Resolves `targetChar` from the first candidate input source whose `uchr` layout maps it.
+    /// CJK input methods often have no `uchr` layout data on the input source itself, so querying
+    /// the underlying keyboard layout input source first (and falling back to the current /
+    /// ASCII-capable sources) keeps ⌘C/⌘V on the active hardware layout.
+    static func keyCode(
+        for targetChar: Character,
+        from candidateSources: [() -> TISInputSource?],
+        modifiers: UInt32 = chordModifiers
+    ) -> CGKeyCode? {
+        for nextSource in candidateSources {
+            if let source = nextSource(),
+               let code = keyCode(for: targetChar, in: source, modifiers: modifiers) {
+                return code
+            }
         }
         return nil
     }
