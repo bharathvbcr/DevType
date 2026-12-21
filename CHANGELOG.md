@@ -33,7 +33,6 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 ### Expansion
 
 - **At most 128 parameterized triggers fire per library.** Parameterized triggers (`:pr{num:digits}`-style) now compile into the matcher only up to `ParameterizedTriggerMatcher.maxCompiledParameterizedTriggers` (128), in library order, because each one is scanned on the event-tap thread after every literal miss. This is a behaviour change: the 129th and later enabled parameterized triggers no longer fire. They are not shown in the editor; they are named only in `silentNoExpandDiagnostics` (reason `parameterized-trigger-budget`, hashed). Invalid parameterized triggers are still skipped as invalid and do not count against the cap.
-- **Inline `%key:` macros are refused instead of pressed at the end.** A snippet with a `%key:` macro before its text, caret or another macro (form-fill style such as `Jane%key:tab%Doe`) used to type all of its text and then press the keys at the end. It is now refused with a localized message, and nothing is typed or erased. Only `%key:` macros at the very end of a snippet are pressed. Every importer (TextExpander, Espanso, DevType JSON, Raycast, CSV, Alfred) flags such snippets, and keys DevType cannot press, as "Downgraded" in the import preview. Move the keys to the end, or split the snippet, to keep using it.
 
 ## [1.6.1]
 

@@ -85,6 +85,22 @@ RETIRED_DOC_CLAIMS: list[tuple[re.Pattern[str], str]] = [
         re.compile(r"\bopt-in update check\b", re.IGNORECASE),
         "Contradicted by UpdatePreferences.swift: automatic update checks are on by default (opt-out)",
     ),
+    (
+        re.compile(
+            r"Inline\s+`?%key:`?\s+macros\s+are\s+refused\s+instead\s+of\s+pressed\s+at\s+the\s+end"
+            r"|Only\s+`?%key:`?\s+macros\s+at\s+the\s+very\s+end\s+of\s+a\s+snippet\s+are\s+pressed",
+            re.IGNORECASE,
+        ),
+        "Contradicted by TextInjectionPipeline and MACRO_REFERENCE.md: typed expansions run inline %key: macros in order; only secrets and secure clipboard paste refuse inline keys",
+    ),
+    (
+        re.compile(
+            r"moving\s+the\s+library\s+is\s+not\s+a\s+portable\s+secret\s+backup"
+            r"|Secret\s+keys\s+are\s+device-only;\s+moving\s+the\s+library",
+            re.IGNORECASE,
+        ),
+        "Contradicted by SecretSyncVault.swift and SnippetStore+Relocation.swift: opt-in passphrase-encrypted secrets.syncvault sync is supported and preserved when moving a .devtype package",
+    ),
 ]
 
 
