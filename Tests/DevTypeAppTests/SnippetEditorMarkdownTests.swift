@@ -306,6 +306,151 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         XCTAssertTrue(bodyText?.contains("After diagram.") == true)
     }
 
+    func testSandboxedWebViewRendersAllSixMermaidDiagramTypesWithDOMPurifySafety() throws {
+        let controller = MarkdownPreviewWebController()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        controller.containerView.isHidden = false
+        controller.containerView.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        window.contentView = controller.containerView
+        defer {
+            controller.tearDown()
+            window.close()
+        }
+
+        let validDiagrams: [(name: String, markdown: String)] = [
+            (
+                "flowchart",
+                """
+                ```mermaid
+                flowchart TD
+                    A[Start] --> B[Parse AST]
+                    B --> C[Render WKWebView]
+                ```
+                """
+            ),
+            (
+                "sequenceDiagram",
+                """
+                ```mermaid
+                sequenceDiagram
+                    Editor->>Compiler: compilePreviewHTML(source)
+                    Compiler-->>Editor: PreviewHTMLOutput
+                ```
+                """
+            ),
+            (
+                "stateDiagram-v2",
+                """
+                ```mermaid
+                stateDiagram-v2
+                    [*] --> Idle
+                    Idle --> Parsing
+                    Parsing --> Patched
+                ```
+                """
+            ),
+            (
+                "gantt",
+                """
+                ```mermaid
+                gantt
+                    title Conformance Roadmap
+                    section Phase 1
+                    Harness :done, 2026-10-01, 5d
+                ```
+                """
+            ),
+            (
+                "classDiagram",
+                """
+                ```mermaid
+                classDiagram
+                    MarkdownRichTextCompiler --> PreviewHTMLOutput
+                ```
+                """
+            ),
+            (
+                "erDiagram",
+                """
+                ```mermaid
+                erDiagram
+                    SNIPPET ||--o{ TAG : has
+                ```
+                """
+            )
+        ]
+
+        for diagram in validDiagrams {
+            if let existing = controller.webView {
+                _ = try evaluateJS("document.documentElement.dataset.renderState = 'pending';", in: existing)
+            }
+            let preview = MarkdownRichTextCompiler.compilePreviewHTML(diagram.markdown)
+            controller.update(html: preview.html, plainText: preview.plainText, isDarkMode: true, fontSize: 13)
+            let webView = try XCTUnwrap(controller.webView)
+            try waitForPreviewRender(in: webView)
+
+            let svgCount = try evaluateJS("document.querySelectorAll('#preview-root .mermaid-diagram svg').length", in: webView) as? Int
+            let fallbackCount = try evaluateJS("document.querySelectorAll('#preview-root .mermaid-fallback').length", in: webView) as? Int
+            let renderedCount = try evaluateJS("document.documentElement.dataset.mermaidRenderedCount", in: webView) as? String
+            let errorCount = try evaluateJS("document.documentElement.dataset.mermaidErrorCount", in: webView) as? String
+            let forbiddenTags = try evaluateJS(
+                "document.querySelectorAll('#preview-root script, #preview-root foreignObject, #preview-root iframe, #preview-root object, #preview-root embed').length",
+                in: webView
+            ) as? Int
+
+            XCTAssertEqual(svgCount, 1, "Expected SVG for Mermaid \(diagram.name)")
+            XCTAssertEqual(fallbackCount, 0, "Expected no fallback for Mermaid \(diagram.name)")
+            XCTAssertEqual(renderedCount, "1", "Expected mermaidRenderedCount=1 for \(diagram.name)")
+            XCTAssertEqual(errorCount, "0", "Expected mermaidErrorCount=0 for \(diagram.name)")
+            XCTAssertEqual(forbiddenTags, 0, "Expected DOMPurify-clean SVG for \(diagram.name)")
+        }
+
+        let malformedDiagrams: [(name: String, markdown: String)] = [
+            (
+                "malformed_syntax",
+                """
+                ```mermaid
+                graph TD
+                    A --> --> -->
+                ```
+                """
+            ),
+            (
+                "malformed_empty",
+                """
+                ```mermaid
+                ```
+                """
+            )
+        ]
+
+        for diagram in malformedDiagrams {
+            if let existing = controller.webView {
+                _ = try evaluateJS("document.documentElement.dataset.renderState = 'pending';", in: existing)
+            }
+            let preview = MarkdownRichTextCompiler.compilePreviewHTML(diagram.markdown)
+            controller.update(html: preview.html, plainText: preview.plainText, isDarkMode: false, fontSize: 13)
+            let webView = try XCTUnwrap(controller.webView)
+            try waitForPreviewRender(in: webView)
+
+            let svgCount = try evaluateJS("document.querySelectorAll('#preview-root .mermaid-diagram svg').length", in: webView) as? Int
+            let fallbackCount = try evaluateJS("document.querySelectorAll('#preview-root .mermaid-fallback').length", in: webView) as? Int
+            let renderedCount = try evaluateJS("document.documentElement.dataset.mermaidRenderedCount", in: webView) as? String
+            let errorCount = try evaluateJS("document.documentElement.dataset.mermaidErrorCount", in: webView) as? String
+
+            XCTAssertEqual(svgCount, 0, "Expected 0 SVGs for \(diagram.name)")
+            XCTAssertEqual(fallbackCount, 1, "Expected 1 fallback for \(diagram.name)")
+            XCTAssertEqual(renderedCount, "0", "Expected mermaidRenderedCount=0 for \(diagram.name)")
+            XCTAssertEqual(errorCount, "1", "Expected mermaidErrorCount=1 for \(diagram.name)")
+        }
+    }
+
     func testClosingSnippetEditorReleasesWKWebView() throws {
         let group = SnippetGroup(name: "General")
         weak var weakWebView: WKWebView?
@@ -361,7 +506,7 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         XCTAssertNil(weakWebView, "Closing the snippet editor sheet must tear down and release WKWebView")
     }
 
-    func testTextDidChangeIsScopedToReplacementEditor() throws {
+    func testTextDidChangeIsScopedToReplacementEditor() {
         let group = SnippetGroup(name: "General")
         let controller = SnippetEditorController(
             existing: nil,
@@ -390,5 +535,210 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         XCTAssertNotNil(controller.previewRefreshWorkItem)
         controller.previewRefreshWorkItem?.cancel()
         controller.previewRefreshWorkItem = nil
+    }
+
+    private final class ThreadSafeBox<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: Value
+
+        init(_ value: Value) {
+            storage = value
+        }
+
+        var value: Value {
+            get {
+                lock.lock()
+                defer { lock.unlock() }
+                return storage
+            }
+            set {
+                lock.lock()
+                storage = newValue
+                lock.unlock()
+            }
+        }
+    }
+
+    func testRefreshPreviewCompilesHTMLOffMainThreadAndAppliesOnMainActor() {
+        let group = SnippetGroup(name: "General")
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            persist: { _, _ in .refused(.failed("test host")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+        defer { controller.tearDownMarkdownPreview() }
+
+        // The stage speaks its preview only as "<trigger> expands to <preview>"; with no trigger
+        // it says "No trigger yet" and nothing else. Give the snippet a trigger so the stage's
+        // accessibility value can show whether the compiled preview reached it.
+        controller.triggerField.stringValue = ":async"
+        controller.triggerDidChange()
+        controller.plainChip.isOn = false
+        controller.updateMarkdownBarVisibility()
+        controller.isMarkdownPreviewActive = true
+        controller.replacementView.string = "## Async **Preview**"
+
+        let compilerRanOnMainThread = ThreadSafeBox<Bool?>(nil)
+        var appliedOnMainThread: Bool?
+        let appliedExpectation = expectation(description: "async markdown preview applied on MainActor")
+
+        controller.compilePreviewHTML = { markdown, literalRanges in
+            compilerRanOnMainThread.value = Thread.isMainThread
+            return MarkdownRichTextCompiler.compilePreviewHTML(markdown, literalRanges: literalRanges)
+        }
+        controller.onMarkdownPreviewApplied = { _ in
+            appliedOnMainThread = Thread.isMainThread
+            appliedExpectation.fulfill()
+        }
+
+        controller.refreshPreview()
+        wait(for: [appliedExpectation], timeout: 5.0)
+
+        XCTAssertEqual(compilerRanOnMainThread.value, false, "compilePreviewHTML must execute off the main thread")
+        XCTAssertEqual(appliedOnMainThread, true, "markdownPreviewController.update and stage.updatePreview must run on @MainActor")
+        XCTAssertTrue(controller.markdownPreviewController.lastRenderedHTML.contains("<strong>Preview</strong>"))
+        XCTAssertEqual(controller.markdownPreviewController.lastRenderedPlainText, "Async Preview")
+        let stageAX = controller.stage.accessibilityValue() as? String ?? ""
+        XCTAssertTrue(stageAX.contains(":async"), "Expected the stage to name its trigger, got: \(stageAX)")
+        XCTAssertTrue(stageAX.contains("Async Preview"), "Expected stage preview to reflect compiled text, got: \(stageAX)")
+    }
+
+    func testRapidSequentialEditsDiscardStaleBackgroundCompilationAndApplyFinalEditOnly() {
+        let group = SnippetGroup(name: "General")
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            persist: { _, _ in .refused(.failed("test host")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+        defer { controller.tearDownMarkdownPreview() }
+
+        controller.plainChip.isOn = false
+        controller.updateMarkdownBarVisibility()
+        controller.isMarkdownPreviewActive = true
+
+        let firstStarted = DispatchSemaphore(value: 0)
+        let releaseFirst = DispatchSemaphore(value: 0)
+        let finalApplied = expectation(description: "final edit applied")
+        var appliedPlainTexts: [String] = []
+
+        controller.compilePreviewHTML = { markdown, literalRanges in
+            if markdown.contains("First Edit") {
+                firstStarted.signal()
+                _ = releaseFirst.wait(timeout: .now() + 5.0)
+            }
+            return MarkdownRichTextCompiler.compilePreviewHTML(markdown, literalRanges: literalRanges)
+        }
+        controller.onMarkdownPreviewApplied = { [weak controller] _ in
+            guard let controller else { return }
+            appliedPlainTexts.append(controller.markdownPreviewController.lastRenderedPlainText)
+            if controller.markdownPreviewController.lastRenderedPlainText == "Final Edit" {
+                finalApplied.fulfill()
+            }
+        }
+
+        controller.replacementView.string = "**First Edit**"
+        controller.refreshPreview()
+        XCTAssertEqual(
+            firstStarted.wait(timeout: .now() + 5.0),
+            .success,
+            "Expected first background compilation to start on worker queue"
+        )
+
+        // Queue rapid sequential edits while the first compilation is still in flight.
+        controller.replacementView.string = "**Second Edit**"
+        controller.refreshPreview()
+        controller.replacementView.string = "**Final Edit**"
+        controller.refreshPreview()
+
+        // Allow the stale first compilation to finish; its revision token is now invalid.
+        releaseFirst.signal()
+
+        wait(for: [finalApplied], timeout: 5.0)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(appliedPlainTexts, ["Final Edit"], "Stale background results must be discarded")
+        XCTAssertEqual(controller.markdownPreviewController.lastRenderedPlainText, "Final Edit")
+        XCTAssertTrue(controller.markdownPreviewController.lastRenderedHTML.contains("<strong>Final Edit</strong>"))
+    }
+
+    func testClearingTextSwitchingAwayFromMarkdownAndClosingInvalidatePendingPreview() {
+        let group = SnippetGroup(name: "General")
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            persist: { _, _ in .refused(.failed("test host")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+        defer { controller.tearDownMarkdownPreview() }
+
+        func verifyCancellation(
+            markdown: String,
+            action: () -> Void
+        ) {
+            controller.plainChip.isOn = false
+            controller.updateMarkdownBarVisibility()
+            controller.isMarkdownPreviewActive = true
+            controller.markdownPreviewController.clear()
+
+            let started = DispatchSemaphore(value: 0)
+            let release = DispatchSemaphore(value: 0)
+            var appliedCount = 0
+
+            controller.compilePreviewHTML = { text, literalRanges in
+                started.signal()
+                _ = release.wait(timeout: .now() + 5.0)
+                return MarkdownRichTextCompiler.compilePreviewHTML(text, literalRanges: literalRanges)
+            }
+            controller.onMarkdownPreviewApplied = { _ in
+                appliedCount += 1
+            }
+
+            controller.replacementView.string = markdown
+            controller.refreshPreview()
+            XCTAssertEqual(started.wait(timeout: .now() + 5.0), .success)
+
+            let revisionBefore = controller.previewRevision
+            action()
+            XCTAssertNotEqual(controller.previewRevision, revisionBefore, "Expected active revision token to be invalidated")
+
+            release.signal()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+            XCTAssertEqual(appliedCount, 0, "Invalidated background preview must never apply")
+            XCTAssertTrue(controller.markdownPreviewController.lastRenderedHTML.isEmpty)
+        }
+
+        // 1. Clearing text cancels pending compilation and invalidates the revision token.
+        verifyCancellation(markdown: "**Before Clear**") {
+            controller.replacementView.string = ""
+            controller.refreshPreview()
+        }
+
+        // 2. Switching away from Markdown mode cancels pending compilation and tears down preview.
+        verifyCancellation(markdown: "**Before Plain Mode**") {
+            controller.plainChip.isOn = true
+            controller.updateMarkdownBarVisibility()
+        }
+        XCTAssertNil(controller.markdownPreviewController.webView)
+
+        // 3. Closing / tearing down cancels pending compilation and releases WKWebView.
+        verifyCancellation(markdown: "**Before Close**") {
+            controller.tearDownMarkdownPreview()
+        }
+        XCTAssertNil(controller.markdownPreviewController.webView)
     }
 }

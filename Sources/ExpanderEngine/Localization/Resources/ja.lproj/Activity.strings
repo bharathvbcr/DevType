@@ -73,10 +73,13 @@
 "status.speaking.stopHelp" = "DevType が読み上げ中です。%@ をクリックするとすぐに再生を停止します。右クリック、Control-クリック、または VoiceOver の「DevType メニューを開く」アクションで DevType メニューが開きます。";
 "status.speaking.pausedStopHelp" = "音声の読み上げは一時停止中です。%@ をクリックするとすぐに再生を停止します。右クリック、Control-クリック、または VoiceOver の「DevType メニューを開く」アクションで DevType メニューが開きます。";
 "status.needsPermissions" = "権限が必要";
+"status.setupIncomplete" = "セットアップ未完了";
 "status.tapFailed" = "タップ失敗";
 "status.injectIssue" = "挿入の問題";
 "status.tooltip.needsPermissions.generic" = "入力監視を開始するには、権限の復旧（⌘⇧P）で入力監視とアクセシビリティを許可してください。";
 "status.tooltip.needsPermissions" = "%@。権限の復旧（⌘⇧P）を開いてください。";
+"status.tooltip.setupIncomplete.generic" = "セットアップが未完了です。DevType メニューから「セットアップを完了…」を開き、入力監視とアクセシビリティの許可を完了してください。";
+"status.tooltip.setupIncomplete" = "セットアップが未完了です — %@。DevType メニューから「セットアップを完了…」を開いてください。";
 "status.tooltip.eventTapRequirements" = "入力監視には、入力監視とアクセシビリティの両方が必要です。";
 "status.tooltip.paused" = "DevType は一時停止中です。";
 "status.tooltip.muted" = "最前面のアプリで DevType はミュートされています。";
@@ -190,6 +193,12 @@
 "home.try.placeholder.single" = "ここに %@ と入力してライブ展開をテスト…";
 "home.try.placeholder.inactive" = "ライブ入力を試すにはキーボード監視を有効にしてください…";
 "home.try.action.enableListening" = "監視を有効にする";
+"home.try.chip.fillIn" = "このスタータースニペットには入力項目が必要です。トリガーを入力するか別のスターターチップを選んでください。";
+"home.try.chip.macroFailed" = "マクロの処理に失敗したため、このスタータースニペットを展開できませんでした。";
+"home.try.chip.empty" = "このスタータースニペットの展開結果が空でした。別のスターターチップを試してください。";
+"home.try.chip.refused" = "macOS の権限によりテキスト置換が拒否されました。下の「監視を有効にする」から権限を復旧してもう一度お試しください。";
+"home.try.chip.unverified" = "展開を自動で確認できませんでした。下の入力欄を確認するか、トリガーを直接入力してみてください。";
+"home.try.chip.missingText" = "展開後のテキストがスクラッチパッドに表示されませんでした。入力欄をクリックしてもう一度お試しください。";
 "home.try.aiAction" = "テキストに AI を試す";
 "home.try.aiSample" = "**DevType** はスニペットとオンデバイス文章作成ツールを高速・プライベートにローカルで実行します。";
 "home.aiSandbox.title" = "AI 変換サンドボックス";
@@ -208,6 +217,9 @@
 "home.checklist.dismiss" = "閉じる";
 "home.checklist.step.expand" = "ライブ展開を試す";
 "home.checklist.completedInSetup" = "（セットアップで完了）";
+"home.checklist.completed.summary" = "すべてのセットアップステップが完了しました。DevType を使う準備が整いました。";
+"home.checklist.action.showSteps" = "手順を表示";
+"home.checklist.action.hideSteps" = "手順を隠す";
 "home.checklist.action.tryNow" = "今すぐ試す";
 "home.checklist.action.setUp" = "設定";
 "home.checklist.action.openAIPreferences" = "AI 設定";
@@ -371,6 +383,7 @@
 "toast.recentSnippet.none" = "編集できる最近展開したスニペットはまだありません。";
 "toast.clipboard.private" = "クリップボードにパスワードなどの非公開項目が含まれているため、スニペットとして保存しません。";
 "home.hotkeys.cancelActiveTask" = "実行中のタスクをキャンセル";
+"home.hotkeys.focusActivityHUD" = "アクティビティ HUD にフォーカス";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "実行中のタスク";
@@ -399,6 +412,10 @@
 "menu.checkForUpdates.available" = "アップデート利用可能 (v%@)…";
 "prefs.general.updates.checking" = "確認中…";
 "ax.activity.hud.title" = "実行中のタスク";
+"ax.activity.hud.startHint.focusAndCancel" = "%1$@ でフォーカス、または %2$@ でキャンセルできます。";
+"ax.activity.hud.startHint.focus" = "%@ でアクティビティ HUD にフォーカスできます。";
+"ax.activity.hud.startHint.cancel" = "%@ でキャンセルできます。";
+"ax.activity.hud.startHint.menu" = "フォーカスまたはキャンセルするには DevType メニューバーを開いてください。";
 "ax.activity.cancel" = "%@をキャンセル";
 "ax.toast.panel.title" = "通知";
 "menu.transcriptionStudio" = "文字起こしスタジオ…";
@@ -446,3 +463,4 @@
 "diagnostics.crashes.export" = "バンドルを書き出す…";
 "diagnostics.crashes.inspect" = "詳細確認と報告…";
 "menu.focusVoiceHUD" = "音声HUDにフォーカス";
+"menu.focusActivityHUD" = "アクティビティ HUD にフォーカス";

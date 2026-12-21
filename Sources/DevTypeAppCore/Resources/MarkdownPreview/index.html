@@ -123,12 +123,12 @@
       margin: 2px 0;
     }
 
-    li.task-list-item {
+    li:has(> input[type="checkbox"]) {
       list-style: none;
       margin-left: -18px;
     }
 
-    li.task-list-item input[type="checkbox"] {
+    li > input[type="checkbox"] {
       margin-right: 6px;
       vertical-align: middle;
     }

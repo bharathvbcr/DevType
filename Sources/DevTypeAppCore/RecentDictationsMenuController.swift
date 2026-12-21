@@ -6,7 +6,7 @@ import ExpanderEngine
 /// Produces bounded, single-line menu titles containing timestamp, delivery state, and either a
 /// safely truncated transcript preview or a privacy-preserving character-count label so long
 /// transcripts never break menu layout.
-struct RecentDictationMenuFormatter {
+enum RecentDictationMenuFormatter {
     static let defaultMaxPreviewLength = 42
 
     static func title(

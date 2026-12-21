@@ -150,7 +150,7 @@ public struct VoiceModifierTriggerStateMachine: Sendable {
 
         let isPressed = flags.contains(bound.cgEventFlag)
         let otherModifiers = Self.allTrackedModifierFlags.subtracting(bound.cgEventFlag)
-        let hasOtherModifiers = !flags.intersection(otherModifiers).isEmpty
+        let hasOtherModifiers = !flags.isDisjoint(with: otherModifiers)
 
         if isPressed {
             if hasOtherModifiers {

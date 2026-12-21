@@ -249,7 +249,7 @@ extension InjectRefusalKind {
                                  sentence: "Insertion context changed before insertion")
         // Panel-driven delivery (AI result, palette value, inline search expansion): the payload
         // was already generated, so each of these is lost work, not a declined expansion.
-        case "aiResultDelivery", "paletteTextDelivery", "searchExpansionDelivery":
+        case "aiResultDelivery", "paletteTextDelivery", "searchExpansionDelivery", "aiUndoDelivery":
             // `SelectionReader.SourceUnavailability` owns this vocabulary and already speaks the
             // report's register, so it passes through intact. Flattening every cause to one
             // sentence here is what made a refusal with DevType itself frontmost read as "the

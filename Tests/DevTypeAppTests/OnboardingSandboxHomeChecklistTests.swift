@@ -183,12 +183,23 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(AISandboxSheet.isOpen)
         let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
         XCTAssertEqual(sheet.editorTextView.string, loc.s("home.try.aiSample"))
+        XCTAssertEqual(sheet.statusSymbolNameForTesting, "exclamationmark.triangle.fill")
+
+        let sheetViews = descendants(of: sheet.view)
+        let openPrefsBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.openPreferences")
+            }
+        )
+        XCTAssertFalse(openPrefsBtn.isHidden)
+        XCTAssertTrue(openPrefsBtn.isEnabled)
 
         let transformBtn = try XCTUnwrap(
-            descendants(of: sheet.view).compactMap { $0 as? NSButton }.first {
+            sheetViews.compactMap { $0 as? NSButton }.first {
                 $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
             }
         )
+        XCTAssertTrue(transformBtn.isEnabled)
         transformBtn.performClick(nil)
 
         XCTAssertEqual(capturedInputs, [loc.s("home.try.aiSample")])
@@ -572,7 +583,17 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertEqual(openAIPreferencesCalls, 1)
         XCTAssertFalse(AISandboxSheet.isOpen)
 
-        // Active Shortcuts AI pill is muted with textTertiary while AI is disabled.
+        // Scratchpad Try AI button also routes directly to Preferences -> AI while AI is off.
+        let tryAIButton = try XCTUnwrap(
+            initialViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.try.aiAction")
+            }
+        )
+        tryAIButton.performClick(nil)
+        XCTAssertEqual(openAIPreferencesCalls, 2)
+        XCTAssertFalse(AISandboxSheet.isOpen)
+
+        // Active Shortcuts AI pill is muted with textTertiary while AI is disabled and routes to Preferences -> AI.
         let shortcutLauncher = try XCTUnwrap(
             initialViews.compactMap { $0 as? HomeShortcutPillButton }.first {
                 $0.identifier == NSUserInterfaceItemIdentifier("home.hotkeys.ai.launcher")
@@ -583,8 +604,23 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         )
         XCTAssertTrue(aiPillLabel.textColor === DevTypeTheme.textTertiary)
 
-        // Opening AISandboxSheet while AI is off disables Try AI Transform and offers Preferences recovery.
         shortcutLauncher.performClick(nil)
+        XCTAssertEqual(openAIPreferencesCalls, 3)
+        XCTAssertFalse(AISandboxSheet.isOpen)
+
+        // Presenting AISandboxSheet directly while AI is disabled disables Try AI Transform and offers Preferences recovery.
+        AISandboxSheet.present(
+            from: nil,
+            initialText: loc.s("home.try.aiSample"),
+            aiReadiness: .disabled,
+            loc: loc,
+            checklistStore: checklistStore,
+            launchTransform: { _, _, onComplete, _ in
+                launchTransformCalls += 1
+                onComplete("should not run")
+            },
+            onOpenAIPreferences: { openAIPreferencesCalls += 1 }
+        )
         XCTAssertTrue(AISandboxSheet.isOpen)
         let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
         XCTAssertEqual(sheet.statusSymbolNameForTesting, "exclamationmark.triangle.fill")
@@ -633,15 +669,26 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
 
         openPrefsBtn.performClick(nil)
         XCTAssertFalse(AISandboxSheet.isOpen)
-        XCTAssertEqual(openAIPreferencesCalls, 2)
+        XCTAssertEqual(openAIPreferencesCalls, 4)
 
-        // Completed AI milestone stays checked when AI is disabled while still showing the disabled subtitle.
+        // Completed AI milestone stays checked when AI is disabled, shows disabled subtitle,
+        // and still routes directly to Preferences -> AI instead of opening the sandbox.
         checklistStore.markAITransformCompleted()
         controller.refresh()
-        let completedLabels = descendants(of: controller.view).compactMap { $0 as? NSTextField }.map(\.stringValue)
+        let completedViews = descendants(of: controller.view)
+        let completedLabels = completedViews.compactMap { $0 as? NSTextField }.map(\.stringValue)
         XCTAssertTrue(checklistStore.isAITransformCompleted)
         XCTAssertTrue(completedLabels.contains(loc.s("home.checklist.progress", 1, 5)))
         XCTAssertTrue(completedLabels.contains(loc.s("home.checklist.ai.status.disabled")))
+
+        let completedAIRow = try XCTUnwrap(
+            completedViews.compactMap { $0 as? HomeChecklistRowButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
+            }
+        )
+        completedAIRow.performClick(nil)
+        XCTAssertEqual(openAIPreferencesCalls, 5)
+        XCTAssertFalse(AISandboxSheet.isOpen)
 
         // Preference change notification immediately refreshes Home when AI is re-enabled.
         isAIEnabled = true
@@ -805,6 +852,17 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
             checklistStore.isSecretVaultConfigured,
             "Enabling Touch ID protection with an existing secret must complete the vault milestone"
         )
+
+        let completedVaultButton = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.secretVault")
+            }
+        )
+        // #466 keeps routing the completed row through the setup opener; the Secret Manager itself
+        // keeps the setup banner hidden once the vault is configured (SecretManagementTests).
+        completedVaultButton.performClick(nil)
+        XCTAssertEqual(quickOpenCount, 1)
+        XCTAssertEqual(setupOpenCount, 2)
     }
 
     func testAITransformFlowRunMarksChecklistCompleteOnLocalTransform() throws {
@@ -1059,7 +1117,8 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         let editor = MarkedTextStubView()
         editor.simulatedHasMarkedText = false
 
-        // Return in sandboxField is consumed so Finish is not activated while verifying expansions.
+        // Non-empty unverified text in sandboxField consumes Return without finishing.
+        sandboxField.stringValue = ":em"
         XCTAssertTrue(
             controller.control(
                 sandboxField,
@@ -1154,6 +1213,67 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertEqual(finishedCount, 1)
     }
 
+    func testOnboardingSandboxEmptyFieldReturnFinishesWhenEnabled() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-onboarding-empty-return-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        let suiteName = "com.devtype.tests.onboardingSandboxEmptyReturn.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var finishedCount = 0
+        var snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: true)
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        let controller = PermissionOnboardingController(
+            store: store,
+            checklistStore: checklistStore,
+            defaults: defaults,
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { true },
+            onFinished: { _ in finishedCount += 1 }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+        window.contentView?.layoutSubtreeIfNeeded()
+        controller.view.layoutSubtreeIfNeeded()
+
+        let sandboxField = controller.sandboxFieldForTesting
+        let editor = MarkedTextStubView()
+        editor.simulatedHasMarkedText = false
+
+        // Empty unverified sandboxField with disabled Finish consumes Return without finishing.
+        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, false)
+        sandboxField.stringValue = ""
+        XCTAssertTrue(
+            controller.control(
+                sandboxField,
+                textView: editor,
+                doCommandBy: #selector(NSResponder.insertNewline(_:))
+            )
+        )
+        XCTAssertEqual(finishedCount, 0)
+
+        // Enabling Finish lets Return on an empty/whitespace-only unverified sandboxField invoke onFinished.
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        controller.renderForTesting()
+        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, true)
+        sandboxField.stringValue = "   "
+        XCTAssertTrue(
+            controller.control(
+                sandboxField,
+                textView: editor,
+                doCommandBy: #selector(NSResponder.insertNewline(_:))
+            )
+        )
+        XCTAssertEqual(finishedCount, 1)
+    }
+
     func testOnboardingSandboxChipTapExpandsSnippetAndVerifiesOnlyOnConfirmedOutcome() throws {
         _ = NSApplication.shared
         let tempDir = FileManager.default.temporaryDirectory
@@ -1165,6 +1285,12 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         let suiteName = "com.devtype.tests.onboardingChipExpand.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var announcements: [String] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, _ in
+            announcements.append(message)
+        }
+        defer { DevTypeAccessibility.announcementObserverForTesting = nil }
 
         let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
         var nextOutcome: PermissionCoordinator.InjectOutcome = .postedUnverified
@@ -1199,10 +1325,11 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         window.contentView?.layoutSubtreeIfNeeded()
         controller.view.layoutSubtreeIfNeeded()
 
+        let loc = LocalizationManager.shared
         let chip = try XCTUnwrap(controller.sandboxChipsForTesting.first)
         let sandboxField = controller.sandboxFieldForTesting
 
-        // Unconfirmed outcome updates the field but does not mark verification.
+        // Unconfirmed outcome that wrote text keeps landed text, shows orange hint, and does not verify.
         sandboxField.stringValue = "stale text"
         nextOutcome = .postedUnverified
         shouldWriteExpandedText = true
@@ -1210,24 +1337,56 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertEqual(handlerCalls, 1)
         XCTAssertTrue(sawClearedFieldBeforeWrite)
         XCTAssertEqual(sandboxField.stringValue, lastResolvedText)
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.chip.unverified"))
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+        XCTAssertEqual(announcements.last, loc.s("onboarding.sandbox.chip.unverified"))
+        XCTAssertTrue(controller.sandboxActionsStackForTesting.isHidden)
         XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
         XCTAssertTrue(controller.sandboxVerifiedBadgeForTesting.isHidden)
 
-        // Confirmed outcome without expanded text present in the field must not mark verification.
-        nextOutcome = .succeeded
+        // Active chip feedback survives render() while permissions are unchanged.
+        controller.renderForTesting()
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.chip.unverified"))
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+
+        // Refused outcome that leaves sandboxField empty restores prior text and reveals recovery actions.
+        nextOutcome = .refused("Accessibility refused")
         shouldWriteExpandedText = false
         chip.performClick(nil)
         XCTAssertEqual(handlerCalls, 2)
-        XCTAssertEqual(sandboxField.stringValue, "")
+        XCTAssertEqual(sandboxField.stringValue, lastResolvedText)
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.chip.refused"))
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+        XCTAssertEqual(announcements.last, loc.s("onboarding.sandbox.chip.refused"))
+        XCTAssertFalse(controller.sandboxActionsStackForTesting.isHidden)
+        XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
+
+        // Confirmed outcome without expanded text restores prior text, shows missing-text hint, and does not verify.
+        nextOutcome = .succeeded
+        shouldWriteExpandedText = false
+        chip.performClick(nil)
+        XCTAssertEqual(handlerCalls, 3)
+        XCTAssertEqual(sandboxField.stringValue, lastResolvedText)
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.chip.missingText"))
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+        XCTAssertEqual(announcements.last, loc.s("onboarding.sandbox.chip.missingText"))
+        XCTAssertTrue(controller.sandboxActionsStackForTesting.isHidden)
         XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
         XCTAssertTrue(controller.sandboxVerifiedBadgeForTesting.isHidden)
+
+        // Editing sandboxField clears transient chip error feedback.
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: sandboxField)
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.hint"))
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.textColor, DevTypeTheme.textSecondary)
 
         // Confirmed outcome (.degradedAXOnly) with expanded text marks setup verification complete.
         nextOutcome = .degradedAXOnly
         shouldWriteExpandedText = true
         chip.performClick(nil)
-        XCTAssertEqual(handlerCalls, 3)
+        XCTAssertEqual(handlerCalls, 4)
         XCTAssertEqual(sandboxField.stringValue, lastResolvedText)
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.hint"))
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.textColor, DevTypeTheme.textSecondary)
         XCTAssertTrue(checklistStore.isLiveExpansionCompleted)
         XCTAssertTrue(checklistStore.isLiveExpansionCompletedInSetup)
         XCTAssertFalse(controller.sandboxVerifiedBadgeForTesting.isHidden)
@@ -1244,12 +1403,19 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         _ = store.saveSnippets([
             SnippetModel(title: "Fill", triggerKeyword: ":fill", replacementText: "Hello %filltext:name=Name%"),
             SnippetModel(title: "Bad", triggerKeyword: ":bad", replacementText: "{{upper:abc%case:lower%}}def%caseend%"),
+            SnippetModel(title: "Empty", triggerKeyword: ":empty", replacementText: "   "),
             SnippetModel(title: "OK", triggerKeyword: ":ok", replacementText: "Expanded ok")
         ])
 
         let suiteName = "com.devtype.tests.onboardingChipEdges.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var announcements: [String] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, _ in
+            announcements.append(message)
+        }
+        defer { DevTypeAccessibility.announcementObserverForTesting = nil }
 
         let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
         var snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
@@ -1283,6 +1449,10 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(fillChip.isChipSelected)
         XCTAssertEqual(sandboxField.placeholderString, loc.s("onboarding.sandbox.placeholder.single", ":fill"))
         XCTAssertEqual(sandboxField.stringValue, "keep prior text")
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.chip.fillIn"))
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+        XCTAssertEqual(announcements.last, loc.s("onboarding.sandbox.chip.fillIn"))
+        XCTAssertTrue(controller.sandboxActionsStackForTesting.isHidden)
         XCTAssertEqual(handlerCalls, 0)
         XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
         XCTAssertTrue(controller.sandboxVerifiedBadgeForTesting.isHidden)
@@ -1292,6 +1462,22 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(badChip.isChipSelected)
         XCTAssertEqual(sandboxField.placeholderString, loc.s("onboarding.sandbox.placeholder.single", ":bad"))
         XCTAssertEqual(sandboxField.stringValue, "keep prior text")
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.chip.macroFailed"))
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+        XCTAssertEqual(announcements.last, loc.s("onboarding.sandbox.chip.macroFailed"))
+        XCTAssertTrue(controller.sandboxActionsStackForTesting.isHidden)
+        XCTAssertEqual(handlerCalls, 0)
+        XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
+
+        let emptyChip = try XCTUnwrap(controller.sandboxChipsForTesting.first { $0.snippet.triggerKeyword == ":empty" })
+        emptyChip.performClick(nil)
+        XCTAssertTrue(emptyChip.isChipSelected)
+        XCTAssertEqual(sandboxField.placeholderString, loc.s("onboarding.sandbox.placeholder.single", ":empty"))
+        XCTAssertEqual(sandboxField.stringValue, "keep prior text")
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.chip.empty"))
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+        XCTAssertEqual(announcements.last, loc.s("onboarding.sandbox.chip.empty"))
+        XCTAssertTrue(controller.sandboxActionsStackForTesting.isHidden)
         XCTAssertEqual(handlerCalls, 0)
         XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
 
@@ -1302,6 +1488,10 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(okChip.isChipSelected)
         XCTAssertEqual(sandboxField.placeholderString, loc.s("onboarding.sandbox.placeholder.single", ":ok"))
         XCTAssertEqual(sandboxField.stringValue, "keep prior text")
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.chip.refused"))
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+        XCTAssertEqual(announcements.last, loc.s("onboarding.sandbox.chip.refused"))
+        XCTAssertFalse(controller.sandboxActionsStackForTesting.isHidden)
         XCTAssertEqual(handlerCalls, 0)
         XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
     }
@@ -1317,6 +1507,12 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         let suiteName = "com.devtype.tests.homeChipExpand.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var announcements: [String] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, _ in
+            announcements.append(message)
+        }
+        defer { DevTypeAccessibility.announcementObserverForTesting = nil }
 
         let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
         var nextOutcome: PermissionCoordinator.InjectOutcome = .postedUnverified
@@ -1345,13 +1541,14 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
             isTapRunningProvider: { true },
             openPermissionRecovery: {}
         )
+        let loc = LocalizationManager.shared
         let views = descendants(of: controller.view)
         let chip = try XCTUnwrap(views.compactMap { $0 as? StarterTriggerChipButton }.first)
         let scratchField = try XCTUnwrap(
             views.compactMap { $0 as? NSTextField }.first(where: \.isEditable)
         )
 
-        // Unconfirmed outcome updates the field but does not mark checklist completion.
+        // Unconfirmed outcome that wrote text keeps landed text, shows orange hint, and does not mark completion.
         scratchField.stringValue = "prior scratch"
         nextOutcome = .postedUnverified
         shouldWriteExpandedText = true
@@ -1359,22 +1556,61 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertEqual(handlerCalls, 1)
         XCTAssertTrue(sawClearedFieldBeforeWrite)
         XCTAssertEqual(scratchField.stringValue, lastResolvedText)
+        XCTAssertEqual(controller.scratchHintLabelForTesting.stringValue, loc.s("home.try.chip.unverified"))
+        XCTAssertEqual(controller.scratchHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+        XCTAssertEqual(announcements.last, loc.s("home.try.chip.unverified"))
+        XCTAssertTrue(controller.scratchRecoveryButtonForTesting.isHidden)
         XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
 
-        // Confirmed outcome without expanded text in scratchField must not mark completion.
+        // Active chip feedback persists across refresh() while permissions are unchanged.
+        controller.refresh()
+        XCTAssertEqual(controller.scratchHintLabelForTesting.stringValue, loc.s("home.try.chip.unverified"))
+        XCTAssertEqual(controller.scratchHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+
+        // Refused outcome that leaves scratchField empty restores prior text and reveals recovery button.
+        let refreshedChip = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? StarterTriggerChipButton }.first
+        )
+        nextOutcome = .refused("Accessibility refused")
+        shouldWriteExpandedText = false
+        refreshedChip.performClick(nil)
+        XCTAssertEqual(handlerCalls, 2)
+        XCTAssertEqual(scratchField.stringValue, lastResolvedText)
+        XCTAssertEqual(controller.scratchHintLabelForTesting.stringValue, loc.s("home.try.chip.refused"))
+        XCTAssertEqual(controller.scratchHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+        XCTAssertEqual(announcements.last, loc.s("home.try.chip.refused"))
+        XCTAssertFalse(controller.scratchRecoveryButtonForTesting.isHidden)
+        XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
+
+        // Confirmed outcome without expanded text restores prior text, shows missing-text hint, and does not complete.
         nextOutcome = .succeeded
         shouldWriteExpandedText = false
-        chip.performClick(nil)
-        XCTAssertEqual(handlerCalls, 2)
-        XCTAssertEqual(scratchField.stringValue, "")
-        XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
-
-        // Confirmed outcome with expanded text marks live expansion completed outside setup.
-        nextOutcome = .succeeded
-        shouldWriteExpandedText = true
-        chip.performClick(nil)
+        refreshedChip.performClick(nil)
         XCTAssertEqual(handlerCalls, 3)
         XCTAssertEqual(scratchField.stringValue, lastResolvedText)
+        XCTAssertEqual(controller.scratchHintLabelForTesting.stringValue, loc.s("home.try.chip.missingText"))
+        XCTAssertEqual(controller.scratchHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+        XCTAssertEqual(announcements.last, loc.s("home.try.chip.missingText"))
+        XCTAssertTrue(controller.scratchRecoveryButtonForTesting.isHidden)
+        XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
+
+        // Editing scratchField clears transient chip error feedback.
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: scratchField)
+        XCTAssertEqual(controller.scratchHintLabelForTesting.stringValue, loc.s("home.try.hint.dynamic"))
+        XCTAssertEqual(controller.scratchHintLabelForTesting.textColor, DevTypeTheme.textSecondary)
+
+        // Confirmed outcome with expanded text marks live expansion completed outside setup.
+        let finalChip = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? StarterTriggerChipButton }.first
+        )
+        nextOutcome = .succeeded
+        shouldWriteExpandedText = true
+        finalChip.performClick(nil)
+        XCTAssertEqual(handlerCalls, 4)
+        XCTAssertEqual(scratchField.stringValue, lastResolvedText)
+        XCTAssertEqual(controller.scratchHintLabelForTesting.stringValue, loc.s("home.try.hint.dynamic"))
+        XCTAssertEqual(controller.scratchHintLabelForTesting.textColor, DevTypeTheme.textSecondary)
+        XCTAssertTrue(controller.scratchRecoveryButtonForTesting.isHidden)
         XCTAssertTrue(checklistStore.isLiveExpansionCompleted)
         XCTAssertFalse(checklistStore.isLiveExpansionCompletedInSetup)
     }
@@ -1390,12 +1626,19 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         _ = store.saveSnippets([
             SnippetModel(title: "Fill", triggerKeyword: ":fill", replacementText: "Hello %filltext:name=Name%"),
             SnippetModel(title: "Bad", triggerKeyword: ":bad", replacementText: "{{upper:abc%case:lower%}}def%caseend%"),
+            SnippetModel(title: "Empty", triggerKeyword: ":empty", replacementText: "   "),
             SnippetModel(title: "OK", triggerKeyword: ":ok", replacementText: "Expanded ok")
         ])
 
         let suiteName = "com.devtype.tests.homeChipEdges.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var announcements: [String] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, _ in
+            announcements.append(message)
+        }
+        defer { DevTypeAccessibility.announcementObserverForTesting = nil }
 
         let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
         var snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
@@ -1427,6 +1670,10 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(fillChip.isChipSelected)
         XCTAssertEqual(scratchField.placeholderString, loc.s("home.try.placeholder.single", ":fill"))
         XCTAssertEqual(scratchField.stringValue, "keep scratch")
+        XCTAssertEqual(controller.scratchHintLabelForTesting.stringValue, loc.s("home.try.chip.fillIn"))
+        XCTAssertEqual(controller.scratchHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+        XCTAssertEqual(announcements.last, loc.s("home.try.chip.fillIn"))
+        XCTAssertTrue(controller.scratchRecoveryButtonForTesting.isHidden)
         XCTAssertEqual(handlerCalls, 0)
         XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
 
@@ -1435,6 +1682,22 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(badChip.isChipSelected)
         XCTAssertEqual(scratchField.placeholderString, loc.s("home.try.placeholder.single", ":bad"))
         XCTAssertEqual(scratchField.stringValue, "keep scratch")
+        XCTAssertEqual(controller.scratchHintLabelForTesting.stringValue, loc.s("home.try.chip.macroFailed"))
+        XCTAssertEqual(controller.scratchHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+        XCTAssertEqual(announcements.last, loc.s("home.try.chip.macroFailed"))
+        XCTAssertTrue(controller.scratchRecoveryButtonForTesting.isHidden)
+        XCTAssertEqual(handlerCalls, 0)
+        XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
+
+        let emptyChip = try XCTUnwrap(chips.first { $0.snippet.triggerKeyword == ":empty" })
+        emptyChip.performClick(nil)
+        XCTAssertTrue(emptyChip.isChipSelected)
+        XCTAssertEqual(scratchField.placeholderString, loc.s("home.try.placeholder.single", ":empty"))
+        XCTAssertEqual(scratchField.stringValue, "keep scratch")
+        XCTAssertEqual(controller.scratchHintLabelForTesting.stringValue, loc.s("home.try.chip.empty"))
+        XCTAssertEqual(controller.scratchHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+        XCTAssertEqual(announcements.last, loc.s("home.try.chip.empty"))
+        XCTAssertTrue(controller.scratchRecoveryButtonForTesting.isHidden)
         XCTAssertEqual(handlerCalls, 0)
         XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
 
@@ -1445,6 +1708,10 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(okChip.isChipSelected)
         XCTAssertEqual(scratchField.placeholderString, loc.s("home.try.placeholder.single", ":ok"))
         XCTAssertEqual(scratchField.stringValue, "keep scratch")
+        XCTAssertEqual(controller.scratchHintLabelForTesting.stringValue, loc.s("home.try.chip.refused"))
+        XCTAssertEqual(controller.scratchHintLabelForTesting.textColor, DevTypeTheme.statusOrange)
+        XCTAssertEqual(announcements.last, loc.s("home.try.chip.refused"))
+        XCTAssertFalse(controller.scratchRecoveryButtonForTesting.isHidden)
         XCTAssertEqual(handlerCalls, 0)
         XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
     }
@@ -1457,6 +1724,7 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(windowsSource.contains("onDeferred:"))
         XCTAssertTrue(onboardingSource.contains("ProcessIdentity.markOnboardingDeferred("))
         XCTAssertTrue(startupSource.contains("ProcessIdentity.isOnboardingDeferred()"))
+        // #475 promotes `.deferred` only once both Accessibility and Input Monitoring are granted.
         XCTAssertTrue(startupSource.contains("ProcessIdentity.promoteDeferredOnboardingIfReady("))
     }
 
@@ -1809,6 +2077,215 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         controller.view.isHidden = false
         drainMainQueue()
         XCTAssertEqual(controller.refreshCount, hidden + 1, "revealing Home must catch it up")
+    }
+
+    func testAISandboxSheetLocalOnlyShowsWarningIconPreferencesAndAllowsLocalTransforms() throws {
+        _ = NSApplication.shared
+        AISandboxSheet.dismiss()
+        defer { AISandboxSheet.dismiss() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-ai-localonly-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeChecklist.localOnly.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        var capturedInputs: [String] = []
+        var openPreferencesCalls = 0
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: EventTapEngine(),
+            resumeTap: {},
+            aiAvailabilityProvider: { .unavailable(.unsupportedOS) },
+            aiEnabledProvider: { true },
+            launchAISandbox: { input, _, onComplete, _ in
+                capturedInputs.append(input)
+                onComplete("Local output: \(input)")
+            },
+            openAIPreferences: { openPreferencesCalls += 1 }
+        )
+
+        let views = descendants(of: controller.view)
+        let aiRow = try XCTUnwrap(
+            views.compactMap { $0 as? HomeChecklistRowButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
+            }
+        )
+        aiRow.performClick(nil)
+
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        XCTAssertEqual(sheet.statusSymbolNameForTesting, "exclamationmark.triangle.fill")
+
+        let sheetViews = descendants(of: sheet.view)
+        let openPrefsBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.openPreferences")
+            }
+        )
+        let transformBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
+            }
+        )
+        XCTAssertFalse(openPrefsBtn.isHidden, "Local-only AI readiness must keep Open AI Preferences visible")
+        XCTAssertTrue(transformBtn.isEnabled, "Local-only AI readiness must still allow local sandbox transforms")
+
+        transformBtn.performClick(nil)
+        XCTAssertEqual(capturedInputs.count, 1)
+        XCTAssertTrue(checklistStore.isAITransformCompleted)
+
+        openPrefsBtn.performClick(nil)
+        XCTAssertFalse(AISandboxSheet.isOpen)
+        XCTAssertEqual(openPreferencesCalls, 1)
+    }
+
+    func testHomeChecklistCollapsesToCompletionSummaryAtFiveOfFiveWithShowStepsAndDismiss() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-checklist-complete-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeChecklist.complete.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let center = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
+        checklistStore.markLiveExpansionCompleted()
+        checklistStore.markCustomSnippetCreated()
+        checklistStore.markSearchPaletteOpened()
+        checklistStore.markAITransformCompleted()
+        checklistStore.markSecretVaultConfigured()
+        XCTAssertEqual(checklistStore.presentationState, .completedSummary)
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: EventTapEngine(),
+            resumeTap: {},
+            notificationCenter: center
+        )
+        let loc = LocalizationManager.shared
+        let collapsedViews = descendants(of: controller.view)
+        let collapsedLabels = collapsedViews.compactMap { $0 as? NSTextField }.map(\.stringValue)
+
+        XCTAssertTrue(collapsedLabels.contains(loc.s("home.checklist.progress", 5, 5)))
+        XCTAssertTrue(collapsedLabels.contains(loc.s("home.checklist.completed.summary")))
+        XCTAssertTrue(
+            collapsedViews.compactMap { $0 as? HomeChecklistRowButton }.isEmpty,
+            "At 5 of 5 complete, checklist rows must collapse behind the completion summary"
+        )
+
+        let toggleStepsButton = try XCTUnwrap(
+            collapsedViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.toggleSteps")
+            }
+        )
+        XCTAssertEqual(toggleStepsButton.title, loc.s("home.checklist.action.showSteps"))
+
+        // Clicking Show Steps expands all 5 completed milestone rows.
+        toggleStepsButton.performClick(nil)
+        let expandedViews = descendants(of: controller.view)
+        XCTAssertEqual(
+            expandedViews.compactMap { $0 as? HomeChecklistRowButton }.count,
+            OnboardingChecklistStore.totalMilestoneCount
+        )
+        XCTAssertEqual(toggleStepsButton.title, loc.s("home.checklist.action.hideSteps"))
+
+        // Clicking Hide Steps collapses the rows again.
+        toggleStepsButton.performClick(nil)
+        XCTAssertTrue(descendants(of: controller.view).compactMap { $0 as? HomeChecklistRowButton }.isEmpty)
+        XCTAssertEqual(toggleStepsButton.title, loc.s("home.checklist.action.showSteps"))
+
+        // Dismiss hides the entire card permanently.
+        let dismissButton = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSButton }.first {
+                $0.action == NSSelectorFromString("dismissChecklistTapped")
+            }
+        )
+        dismissButton.performClick(nil)
+        XCTAssertEqual(checklistStore.presentationState, .hidden)
+        XCTAssertEqual(dismissButton.superview?.superview?.superview?.isHidden, true)
+    }
+
+    func testHomeChecklistCollapsesAtAllMilestonesCompleteWithShowStepsAndDismiss() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-checklist-complete-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeChecklist.complete.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        checklistStore.markLiveExpansionCompleted(inSetup: true)
+        checklistStore.markCustomSnippetCreated()
+        checklistStore.markSearchPaletteOpened()
+        checklistStore.markAITransformCompleted()
+        checklistStore.markSecretVaultConfigured()
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: EventTapEngine(),
+            resumeTap: {}
+        )
+        let loc = LocalizationManager.shared
+        let collapsedViews = descendants(of: controller.view)
+        let collapsedLabels = collapsedViews.compactMap { $0 as? NSTextField }.map(\.stringValue)
+
+        XCTAssertTrue(collapsedLabels.contains(loc.s("home.checklist.progress", 5, 5)))
+        XCTAssertTrue(collapsedLabels.contains(loc.s("home.checklist.completed.summary")))
+        XCTAssertTrue(collapsedViews.compactMap { $0 as? HomeChecklistRowButton }.isEmpty)
+
+        let toggleButton = try XCTUnwrap(
+            collapsedViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.toggleSteps")
+            }
+        )
+        XCTAssertEqual(toggleButton.title, loc.s("home.checklist.action.showSteps"))
+
+        // Clicking Show Steps reveals all five completed checklist rows.
+        toggleButton.performClick(nil)
+        let expandedViews = descendants(of: controller.view)
+        XCTAssertEqual(
+            expandedViews.compactMap { $0 as? HomeChecklistRowButton }.count,
+            OnboardingChecklistStore.totalMilestoneCount
+        )
+        let hideButton = try XCTUnwrap(
+            expandedViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.toggleSteps")
+            }
+        )
+        XCTAssertEqual(hideButton.title, loc.s("home.checklist.action.hideSteps"))
+
+        // Clicking Hide Steps collapses the rows back into the compact summary.
+        hideButton.performClick(nil)
+        let recollapsedViews = descendants(of: controller.view)
+        XCTAssertTrue(recollapsedViews.compactMap { $0 as? HomeChecklistRowButton }.isEmpty)
+
+        // Dismiss hides the Getting Started card permanently.
+        let dismissButton = try XCTUnwrap(
+            recollapsedViews.compactMap { $0 as? NSButton }.first {
+                $0.action == NSSelectorFromString("dismissChecklistTapped")
+            }
+        )
+        dismissButton.performClick(nil)
+        XCTAssertTrue(checklistStore.isDismissed)
+        XCTAssertEqual(dismissButton.superview?.superview?.superview?.isHidden, true)
     }
 
     private func drainMainQueue() {

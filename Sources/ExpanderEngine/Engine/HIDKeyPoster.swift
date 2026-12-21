@@ -16,12 +16,27 @@ import Foundation
 public final class HIDKeyPoster: BackspacePosting {
     public static let shared = HIDKeyPoster()
 
-    /// Command-chord I/O is injectable so permission changes can be reproduced without
-    /// sending keyboard input to another application.
+    /// Command-chord and paced-typing I/O is injectable so permission changes and pacing delays
+    /// can be reproduced deterministically without sending keyboard input to another application.
     struct CommandEventIO {
         let canPost: () -> Bool
         let post: (CGEvent) -> Void
         let pause: () -> Void
+        let scheduleAfter: (TimeInterval, @escaping () -> Void) -> Void
+
+        init(
+            canPost: @escaping () -> Bool,
+            post: @escaping (CGEvent) -> Void,
+            pause: @escaping () -> Void,
+            scheduleAfter: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            }
+        ) {
+            self.canPost = canPost
+            self.post = post
+            self.pause = pause
+            self.scheduleAfter = scheduleAfter
+        }
 
         static var live: Self {
             Self(canPost: { CGPreflightPostEventAccess() },
@@ -167,6 +182,65 @@ public final class HIDKeyPoster: BackspacePosting {
         }) { event in
             Self.postInsertEvent(event, source: source, post: io.post)
         }
+    }
+
+    /// Non-blocking async form of `postUnicodeInsert` with optional per-keystroke pacing.
+    ///
+    /// When `keystrokeDelayMs == 0`, runs the exact synchronous zero-delay path and invokes
+    /// `completion` immediately with zero scheduling overhead. When `keystrokeDelayMs > 0`,
+    /// spaces consecutive key pairs asynchronously via `scheduleAfter` and rechecks both
+    /// `canPost()` and `shouldContinue()` before every pair.
+    public func postUnicodeInsertAsync(
+        _ events: [UnicodeInsertEvent],
+        keystrokeDelayMs: Int = 0,
+        shouldContinue: @escaping () -> Bool = { true },
+        completion: @escaping (Int) -> Void
+    ) {
+        let clampedMs = InjectTiming.clampedKeystrokeDelayMs(keystrokeDelayMs)
+        let io = commandEventIO
+        guard !events.isEmpty, io.canPost() else {
+            completion(0)
+            return
+        }
+        guard clampedMs > 0 else {
+            completion(postUnicodeInsert(events, shouldContinue: shouldContinue))
+            return
+        }
+
+        let delay = Double(clampedMs) / 1_000.0
+        let source = makeTaggedEventSource()
+        var totalPosted = 0
+
+        func runBurst(startingAt startIndex: Int) {
+            let remaining = events.count - startIndex
+            guard remaining > 0 else {
+                completion(totalPosted)
+                return
+            }
+            let burst = min(Self.maxKeyPairsPerBurst, remaining)
+            Self.postKeyPairsAsync(
+                count: burst,
+                delay: delay,
+                shouldContinue: { io.canPost() && shouldContinue() },
+                postPair: { offset in
+                    Self.postInsertEvent(events[startIndex + offset], source: source, post: io.post)
+                },
+                scheduleAfter: io.scheduleAfter,
+                completion: { postedInBurst in
+                    totalPosted += postedInBurst
+                    let nextIndex = startIndex + postedInBurst
+                    if postedInBurst < burst || nextIndex >= events.count {
+                        completion(totalPosted)
+                        return
+                    }
+                    io.scheduleAfter(delay) {
+                        runBurst(startingAt: nextIndex)
+                    }
+                }
+            )
+        }
+
+        runBurst(startingAt: 0)
     }
 
     private static func postInsertEvent(
@@ -460,6 +534,29 @@ public final class HIDKeyPoster: BackspacePosting {
         postPasteChordAsync(shortcut: nil, shouldContinue: shouldContinue, completion: completion)
     }
 
+    // MARK: - Cmd+Z
+
+    /// Physical ⌘Z: Command down → Z → Command up, using the active keyboard layout's keycode
+    /// for `"z"` (falling back to `kVK_ANSI_Z`). Used by external-app AI undo so the host app's
+    /// native undo stack reverts the AI paste without touching the user's clipboard.
+    /// Every posted event carries `SyntheticEventMarker.magicUserData`, and any cancellation or
+    /// permission revocation mid-chord releases Command before completing with `false`.
+    public func postCmdZKeyEventsAsync(
+        shouldContinue: @escaping () -> Bool = { true },
+        completion: @escaping (Bool) -> Void
+    ) {
+        let keyCode = virtualKeyCode(for: "z") ?? CGKeyCode(kVK_ANSI_Z)
+        postKeyChord(
+            modifiers: [(CGKeyCode(kVK_Command), .maskCommand)],
+            keyCode: keyCode,
+            shouldContinue: shouldContinue,
+            schedule: { action in
+                DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.cmdVModifierGap, execute: action)
+            },
+            completion: completion
+        )
+    }
+
     /// Posts either a custom paste shortcut or the default layout-aware Command+V chord.
     /// Every posted event carries `SyntheticEventMarker.magicUserData`, and any cancellation
     /// mid-chord releases all pressed modifiers in reverse order before completing with `false`.
@@ -652,6 +749,43 @@ public final class HIDKeyPoster: BackspacePosting {
         return posted
     }
 
+    /// Non-blocking paced version of `postKeyPairs`. When `delay <= 0`, delegates directly to the
+    /// synchronous zero-delay loop so local apps incur zero scheduling overhead.
+    static func postKeyPairsAsync(
+        count: Int,
+        delay: TimeInterval,
+        shouldContinue: @escaping () -> Bool,
+        postPair: @escaping (Int) -> Bool,
+        scheduleAfter: @escaping (TimeInterval, @escaping () -> Void) -> Void,
+        completion: @escaping (Int) -> Void
+    ) {
+        guard count > 0, count <= maxKeyPairsPerBurst else {
+            completion(0)
+            return
+        }
+        guard delay > 0 else {
+            completion(postKeyPairs(count: count, shouldContinue: shouldContinue, postPair: postPair))
+            return
+        }
+
+        var posted = 0
+        func step(_ index: Int) {
+            guard shouldContinue(), postPair(index) else {
+                completion(posted)
+                return
+            }
+            posted += 1
+            if posted >= count {
+                completion(posted)
+                return
+            }
+            scheduleAfter(delay) {
+                step(posted)
+            }
+        }
+        step(0)
+    }
+
     // MARK: - Backspaces
 
     /// Posts `count` delete key pairs. Returns the number of **pairs actually posted** — zero
@@ -704,17 +838,77 @@ public final class HIDKeyPoster: BackspacePosting {
     }
 
     public func sendBackspacesAsync(count: Int, shouldContinue: @escaping () -> Bool, completion: @escaping (Bool) -> Void) {
+        sendBackspacesAsync(
+            count: count,
+            backspaceDelayMs: 0,
+            shouldContinue: shouldContinue,
+            completion: completion
+        )
+    }
+
+    public func sendBackspacesAsync(
+        count: Int,
+        backspaceDelayMs: Int,
+        shouldContinue: @escaping () -> Bool,
+        completion: @escaping (Bool) -> Void
+    ) {
         guard count > 0 else {
             completion(true)
             return
         }
-        let posted = sendBackspaces(count: count, shouldContinue: shouldContinue)
-        let settle = Double(posted) * InjectTiming.backspacePerKeyDelay + InjectTiming.backspaceTrailingDelay
-        DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
-            // `shouldContinue` already gated each pair. A completed post means the trigger is
-            // gone; a later combo-box retarget must not report that as an incomplete erase.
-            completion(Self.erasePostCompleted(requested: count, posted: posted))
+        let clampedMs = InjectTiming.clampedBackspaceDelayMs(backspaceDelayMs)
+        let io = commandEventIO
+        guard clampedMs > 0 else {
+            let posted = sendBackspaces(count: count, shouldContinue: shouldContinue)
+            let settle = Double(posted) * InjectTiming.backspacePerKeyDelay + InjectTiming.backspaceTrailingDelay
+            io.scheduleAfter(settle) {
+                // `shouldContinue` already gated each pair. A completed post means the trigger is
+                // gone; a later combo-box retarget must not report that as an incomplete erase.
+                completion(Self.erasePostCompleted(requested: count, posted: posted))
+            }
+            return
         }
+
+        guard io.canPost() else {
+            DevTypeLog.inject.error(
+                "[Inject] backspace refused — CGPreflightPostEventAccess false at post time count=\(count, privacy: .public)"
+            )
+            completion(false)
+            return
+        }
+
+        let source = makeTaggedEventSource()
+        let delay = Double(clampedMs) / 1_000.0
+        Self.postKeyPairsAsync(
+            count: count,
+            delay: delay,
+            shouldContinue: { io.canPost() && shouldContinue() },
+            postPair: { _ in
+                if let bDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Delete), keyDown: true),
+                   let bUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Delete), keyDown: false) {
+                    io.post(bDown)
+                    io.post(bUp)
+                    return true
+                }
+                return false
+            },
+            scheduleAfter: io.scheduleAfter,
+            completion: { posted in
+                if posted == 0 {
+                    DevTypeLog.inject.error(
+                        "[Inject] backspace CGEvent create failed count=\(count, privacy: .public) — Post Events may be revoked"
+                    )
+                } else if posted < count {
+                    DevTypeLog.inject.notice(
+                        "[Inject] backspace CGEvent partial posted=\(posted, privacy: .public)/\(count, privacy: .public)"
+                    )
+                }
+                // Paced backspaces already spaced each pair; only wait the trailing settle delay.
+                io.scheduleAfter(InjectTiming.backspaceTrailingDelay) {
+                    completion(Self.erasePostCompleted(requested: count, posted: posted))
+                }
+            }
+        )
     }
 
     /// True when every requested backspace was handed to the HID tap. Pure for tests.

@@ -446,4 +446,36 @@ final class SnippetStoreReadBoundHostileTests: XCTestCase {
         XCTAssertEqual(try SnippetStore.coordinatedRead(at: empty.library, maximumBytes: 0), Data())
         try assertNoSafetyCopy(under: empty.root, library: empty.library, largerThan: 0)
     }
+
+    /// The store is handed one library `URL` and shares its `NSURL` object with the caller.
+    /// A bounded read must size the file it opens, not a size cached on that object by an
+    /// earlier read: after the library changes size, the next read through the same `URL`
+    /// must neither refuse a library that is back under the ceiling nor leave the caller's
+    /// `URL` reporting the size from before the change.
+    func testBoundedReadsSizeTheOpenedFileNotASizeCachedOnTheSharedURL() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let production = LibraryConflictRecovery.maximumCandidateBytes
+        let shared = fixture.library
+        let otherHandle = URL(fileURLWithPath: fixture.library.path)
+
+        // Over the ceiling: refused, through the shared URL object.
+        try plantSparse(at: otherHandle, prefix: Data("{".utf8), bytes: production + 1)
+        XCTAssertThrowsError(try SnippetStore.uncoordinatedBoundedRead(at: shared))
+        XCTAssertEqual(SnippetStore.currentFileDigest(at: shared), .unreadable)
+
+        // Back under the ceiling, written through a different URL object.
+        let valid = try JSONEncoder().encode(SnippetDocument(groups: [keptGroup()]))
+        try valid.write(to: otherHandle)
+
+        XCTAssertEqual(try SnippetStore.uncoordinatedBoundedRead(at: shared), valid)
+        XCTAssertEqual(try SnippetStore.coordinatedRead(at: shared), valid)
+        XCTAssertEqual(try shared.resourceValues(forKeys: [.fileSizeKey]).fileSize, valid.count)
+
+        // Grown past the ceiling again: refused by the opened file's size.
+        try plantSparse(at: otherHandle, prefix: Data("{".utf8), bytes: production + 1)
+        XCTAssertThrowsError(try SnippetStore.coordinatedRead(at: shared)) { error in
+            XCTAssertEqual((error as? SnippetStore.OversizedLibraryRead)?.byteCount, production + 1)
+        }
+    }
 }

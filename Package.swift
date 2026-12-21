@@ -116,6 +116,7 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("Carbon"),
+                .linkedFramework("IOKit"),
                 .linkedFramework("Metal"),
                 .linkedFramework("Security"),
                 .linkedLibrary("sqlite3")
@@ -241,11 +242,15 @@ let package = Package(
                 .copy("Resources")
             ]
         ),
-        // Headless CLI harness for Markdown spec conformance and docs corpus evaluation in CI.
-        // Not part of the shipped DevType.app bundle.
+        // Headless CLI harness for Markdown spec conformance, docs corpus, and optional
+        // WKWebView Mermaid verification in CI. Not part of the shipped DevType.app bundle.
         .executableTarget(
             name: "MarkdownEvalHarness",
-            dependencies: ["MarkdownEvalCore", "ExpanderEngine"]
+            dependencies: ["MarkdownEvalCore", "ExpanderEngine", "DevTypeAppCore"],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("WebKit")
+            ]
         ),
         // Developer and release-gate tooling, not shipped in DevType.app: pure models, CLI
         // parsing, linear leak-slope math, and proc_pid_rusage child sampling for the multi-minute

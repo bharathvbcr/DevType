@@ -4,7 +4,7 @@ import XCTest
 
 final class VoiceOverlayLayoutMetricsTests: XCTestCase {
     private let scales: [CGFloat] = [0.85, 1.0, 1.25, 1.5]
-    private let desktopScreen = CGSize(width: 1440, height: 900)
+    private let desktopScreen = CGSize(width: 1_440, height: 900)
 
     func testDefaultScalePreservesBaselineHUDAndPopoverGeometry() {
         let metrics = VoiceOverlayLayoutMetrics(textScale: 1.0, visibleScreenSize: desktopScreen)

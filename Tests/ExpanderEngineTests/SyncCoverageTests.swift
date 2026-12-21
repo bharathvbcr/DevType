@@ -101,10 +101,13 @@ final class SyncCoverageTests: XCTestCase {
     func testSnippetExporterPropertiesAndErrors() {
         XCTAssertEqual(SnippetExporter.Format.espansoYAML.fileExtension, "yml")
         XCTAssertEqual(SnippetExporter.Format.csv.fileExtension, "csv")
+        XCTAssertEqual(SnippetExporter.Format.macOSTextReplacement.fileExtension, "plist")
         XCTAssertEqual(SnippetExporter.Format.espansoYAML.displayName, "Espanso YAML")
         XCTAssertEqual(SnippetExporter.Format.csv.displayName, "CSV")
+        XCTAssertEqual(SnippetExporter.Format.macOSTextReplacement.displayName, "macOS Text Replacements")
         XCTAssertEqual(SnippetExporter.Format.espansoYAML.suggestedFileName, "devtype-espanso.yml")
         XCTAssertEqual(SnippetExporter.Format.csv.suggestedFileName, "devtype-snippets.csv")
+        XCTAssertEqual(SnippetExporter.Format.macOSTextReplacement.suggestedFileName, "Text Substitutions.plist")
 
         let yamlErr = SnippetExporter.ExportError.yamlSerializationFailed("syntax error")
         XCTAssertTrue(yamlErr.errorDescription?.contains("syntax error") == true)
@@ -156,5 +159,108 @@ final class SyncCoverageTests: XCTestCase {
 
         let data = try SnippetExporter.data(from: [activeGroup], format: .csv, options: options)
         XCTAssertFalse(data.isEmpty)
+    }
+
+    func testSnippetExporterMacOSTextReplacementRoundTripAndFiltering() throws {
+        let workGroup = SnippetGroup(
+            name: "Work",
+            enabled: true,
+            snippets: [
+                SnippetModel(
+                    title: "Signature",
+                    triggerKeyword: "sig",
+                    triggerAliases: ["sign"],
+                    replacementText: "Best regards,\nAlex"
+                ),
+                SnippetModel(
+                    title: "Duplicate",
+                    triggerKeyword: "sig",
+                    replacementText: "Should be deduplicated"
+                ),
+                SnippetModel(
+                    title: "OptOut",
+                    triggerKeyword: "omw",
+                    replacementText: "On my way!",
+                    ignoreGroupAffixes: true
+                ),
+                SnippetModel(
+                    title: "Secret",
+                    triggerKeyword: "pw",
+                    replacementText: "top-secret",
+                    isSecret: true
+                ),
+                SnippetModel(
+                    title: "ImageOnly",
+                    triggerKeyword: "logo",
+                    replacementText: "",
+                    imagePath: "logo.png"
+                ),
+                SnippetModel(
+                    title: "EmptyTrigger",
+                    triggerKeyword: "",
+                    replacementText: "No trigger"
+                ),
+                SnippetModel(
+                    title: "DisabledSnippet",
+                    triggerKeyword: "dis",
+                    replacementText: "Disabled body",
+                    enabled: false
+                )
+            ],
+            triggerPrefix: ":",
+            triggerSuffix: ";"
+        )
+        let disabledGroup = SnippetGroup(
+            name: "Disabled",
+            enabled: false,
+            snippets: [
+                SnippetModel(
+                    title: "DisabledGroupSnippet",
+                    triggerKeyword: "dgrp",
+                    replacementText: "From disabled group"
+                )
+            ]
+        )
+
+        let enabledOnlyData = try SnippetExporter.data(
+            from: [workGroup, disabledGroup],
+            format: .macOSTextReplacement,
+            options: SnippetExporter.Options(includeDisabled: false, imageStore: nil)
+        )
+
+        var plistFormat: PropertyListSerialization.PropertyListFormat = .binary
+        let parsed = try PropertyListSerialization.propertyList(
+            from: enabledOnlyData,
+            options: [],
+            format: &plistFormat
+        )
+        XCTAssertEqual(plistFormat, .xml)
+
+        let entries = try XCTUnwrap(parsed as? [[String: String]])
+        XCTAssertEqual(entries.map { $0["shortcut"] }, [":sig;", ":sign;", "omw"])
+        XCTAssertEqual(entries.map { $0["phrase"] }, ["Best regards,\nAlex", "Best regards,\nAlex", "On my way!"])
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-plist-export-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let plistURL = tempDir.appendingPathComponent("Text Substitutions.plist")
+        try enabledOnlyData.write(to: plistURL, options: .atomic)
+
+        let imported = try MacOSTextReplacementImporter.importFile(plistURL)
+        XCTAssertEqual(imported.snippetCount, 3)
+        let importedSnippets = imported.groups.flatMap(\.snippets)
+        XCTAssertEqual(importedSnippets.map(\.triggerKeyword), [":sig;", ":sign;", "omw"])
+        XCTAssertEqual(importedSnippets.map(\.replacementText), ["Best regards,\nAlex", "Best regards,\nAlex", "On my way!"])
+
+        let includeDisabledData = try SnippetExporter.macOSTextReplacementData(
+            from: [workGroup, disabledGroup],
+            options: SnippetExporter.Options(includeDisabled: true, imageStore: nil)
+        )
+        let allEntries = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: includeDisabledData, options: [], format: nil) as? [[String: String]]
+        )
+        XCTAssertEqual(allEntries.map { $0["shortcut"] }, [":sig;", ":sign;", "omw", ":dis;", "dgrp"])
     }
 }

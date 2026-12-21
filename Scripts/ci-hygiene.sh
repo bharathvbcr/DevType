@@ -86,9 +86,15 @@ echo "==> Release, installer, and publication fixtures"
 ./Scripts/ci-release-fixtures.sh
 
 echo "==> Doc claims, benchmark CI parity, and capability contract"
-python3 "${ROOT}/Scripts/verify-doc-claims.py"
-echo "==> Release documentation and capability manifest"
-./Scripts/verify-release-docs.sh
+if [[ "${GITHUB_REF_TYPE:-}" == "tag" && "${GITHUB_REF_NAME:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  python3 "${ROOT}/Scripts/verify-doc-claims.py" --release-tag "${GITHUB_REF_NAME}"
+  echo "==> Release documentation, capability manifest, and Homebrew Cask parity"
+  ./Scripts/verify-release-docs.sh --tag "${GITHUB_REF_NAME}" --check-cask-parity
+else
+  python3 "${ROOT}/Scripts/verify-doc-claims.py"
+  echo "==> Release documentation, capability manifest, and Homebrew Cask parity"
+  ./Scripts/verify-release-docs.sh --check-cask-parity
+fi
 
 echo "==> Localization table parity"
 # LocalizationParityTests is the real assertion. This fails the hygiene job

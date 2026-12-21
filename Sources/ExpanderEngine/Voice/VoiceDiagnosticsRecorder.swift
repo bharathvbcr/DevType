@@ -21,6 +21,7 @@ public final class VoiceDiagnosticsRecorder: @unchecked Sendable {
     /// smaller than the opt-in transcript trace.
     public static let maxTerminalEntries = 64
     public static let maxTerminalBytes = 64 * 1024
+    public static let maxFinishLatencyTraces = 64
 
     /// Serializes the point at which a record is accepted with destructive operations. Once
     /// `record` returns `.accepted`, its append is already ahead of a subsequent clear/delete.
@@ -54,6 +55,7 @@ public final class VoiceDiagnosticsRecorder: @unchecked Sendable {
     private var terminalSkippedEntries = 0
     private var terminalEncodedByteCount = 0
     private var didLoadTerminalManifest = false
+    private var finishLatencyTraces: [VoiceFinishLatencyTrace] = []
 
     private init() {
         fileURL = Self.traceURL
@@ -1033,5 +1035,54 @@ public final class VoiceDiagnosticsRecorder: @unchecked Sendable {
             "session.begin",
             note: "engine=\(engine) liveDelivery=\(liveDeliveryMode)"
         )
+    }
+
+    // MARK: - Content-free finish latency traces
+
+    /// Records a content-free stop-to-insert latency trace in memory. Always-on because
+    /// `VoiceFinishLatencyTrace` carries only finite provider enums and numeric durations.
+    public func recordFinishLatency(_ trace: VoiceFinishLatencyTrace) {
+        queue.sync {
+            if let existingIndex = finishLatencyTraces.firstIndex(where: { $0.id == trace.id }) {
+                finishLatencyTraces[existingIndex] = trace
+                return
+            }
+            finishLatencyTraces.append(trace)
+            if finishLatencyTraces.count > Self.maxFinishLatencyTraces {
+                finishLatencyTraces.removeFirst(finishLatencyTraces.count - Self.maxFinishLatencyTraces)
+            }
+        }
+    }
+
+    /// Attaches an asynchronous post-delivery `diffMs` measurement to an existing trace.
+    @discardableResult
+    public func updateFinishLatencyDiffMs(
+        _ diffMs: Double,
+        forTraceID traceID: UUID
+    ) -> VoiceFinishLatencyTrace? {
+        queue.sync {
+            guard let index = finishLatencyTraces.firstIndex(where: { $0.id == traceID }) else {
+                return nil
+            }
+            let updated = finishLatencyTraces[index].withDiffMs(diffMs)
+            finishLatencyTraces[index] = updated
+            return updated
+        }
+    }
+
+    /// Returns the most recent content-free stop-to-insert latency traces in chronological order.
+    public func recentFinishLatencyTraces(
+        limit: Int = VoiceDiagnosticsRecorder.maxFinishLatencyTraces
+    ) -> [VoiceFinishLatencyTrace] {
+        queue.sync {
+            Array(finishLatencyTraces.suffix(max(0, limit)))
+        }
+    }
+
+    /// Clears retained in-memory finish latency traces.
+    public func clearFinishLatencyTraces() {
+        queue.sync {
+            finishLatencyTraces.removeAll(keepingCapacity: false)
+        }
     }
 }

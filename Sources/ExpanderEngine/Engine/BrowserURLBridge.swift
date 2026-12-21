@@ -13,32 +13,52 @@ public struct BrowserURLCacheKey: Hashable, Sendable {
     }
 }
 
-/// Local-first Apple Events bridge for querying active tab URLs in supported macOS browsers.
+/// Local-first two-tier browser URL resolver for supported macOS browsers and installed web apps.
+///
+/// Tier 1 uses macOS Apple Events for scriptable browsers (Safari, Chrome, Arc, Brave, Edge,
+/// Vivaldi, Opera, Orion). Tier 2 uses a bounded off-tap Accessibility (`AXURL` / address-bar)
+/// lookup for non-scriptable browsers (Firefox, Zen) and standalone installed web apps (Chromium
+/// PWAs and Safari Web Apps) so PWAs query their own process rather than the parent browser's
+/// front window.
 ///
 /// Guardrails:
-/// - Never called from the `CGEventTap` thread.
-/// - Never executes Apple Events unless the active snippet snapshot contains at least one enabled
-///   URL-scoped snippet applicable to the frontmost browser.
-/// - Enforces a strict timeout on every query so a stalled browser cannot block `processingQueue`.
-/// - Degrades cleanly on Automation permission denial or unsupported browsers (e.g. Firefox).
+/// - Never executes Apple Events or Accessibility tree traversal on the `CGEventTap` thread.
+/// - Never queries unless the active snippet snapshot contains at least one enabled URL-scoped
+///   snippet applicable to the frontmost browser.
+/// - Enforces a strict timeout, depth limit, and node visit cap on every query.
+/// - Expires cache entries after `defaultCacheTTL` so SPA route changes do not serve stale URLs.
 public final class BrowserURLBridge {
     public static let shared = BrowserURLBridge()
 
     /// Default timeout for blocking cold-miss URL verification on `processingQueue`.
     public static let defaultQueryTimeout: TimeInterval = 0.25
+    /// Short TTL for cached `(processID, windowTitle) -> URL` entries so SPA navigations that
+    /// keep the same window title expire promptly.
+    public static let defaultCacheTTL: TimeInterval = 5.0
     /// Maximum cached `(processID, windowTitle) -> URL` entries retained in memory.
     public static let maxCacheEntries = 128
     /// Scripts allowed in flight at once: the one running plus one waiting. A caller past that
     /// bound gets `.timedOut` at once instead of queueing another script behind a stalled browser.
     public static let maxOutstandingScripts = 2
+    /// Maximum BFS depth when traversing a browser window's Accessibility tree for `AXURL`.
+    public static let maxAXSearchDepth = 8
+    /// Maximum Accessibility nodes inspected during one bounded off-tap fallback lookup.
+    public static let maxAXVisitedNodes = 80
+    /// Maximum children inspected per Accessibility container during bounded BFS.
+    private static let maxAXChildrenPerNode = 48
 
-    /// Browsers with native macOS Apple Events active-tab URL scripting dictionaries.
+    /// Browsers supported for URL-scoped snippets across Tier 1 (Apple Events) and Tier 2 (AX).
     public enum SupportedBrowser: String, CaseIterable, Hashable, Sendable {
         case safari = "com.apple.Safari"
         case chrome = "com.google.Chrome"
         case arc = "company.thebrowser.Browser"
         case brave = "com.brave.Browser"
         case edge = "com.microsoft.edgemac"
+        case vivaldi = "com.vivaldi.Vivaldi"
+        case opera = "com.operasoftware.Opera"
+        case orion = "com.kagi.orion"
+        case firefox = "org.mozilla.firefox"
+        case zen = "app.zen-browser.zen"
 
         public var bundleID: String { rawValue }
 
@@ -49,26 +69,37 @@ public final class BrowserURLBridge {
             case .arc: return "Arc"
             case .brave: return "Brave Browser"
             case .edge: return "Microsoft Edge"
+            case .vivaldi: return "Vivaldi"
+            case .opera: return "Opera"
+            case .orion: return "Orion"
+            case .firefox: return "Firefox"
+            case .zen: return "Zen Browser"
+            }
+        }
+
+        /// True when this browser exposes a native macOS Apple Events tab-URL dictionary.
+        public var usesAppleEvents: Bool {
+            switch self {
+            case .safari, .chrome, .arc, .brave, .edge, .vivaldi, .opera, .orion:
+                return true
+            case .firefox, .zen:
+                return false
             }
         }
 
         public init?(bundleID: String?) {
-            guard let bundleID, !bundleID.isEmpty else { return nil }
-            let canonical = AXWriteCapabilityStore.canonicalBundleID(bundleID)
-            guard let match = Self.allCases.first(where: {
-                $0.rawValue.caseInsensitiveCompare(canonical) == .orderedSame
-            }) else {
+            guard let profile = HostCompatibilityRegistry.browserProfile(for: bundleID) else {
                 return nil
             }
-            self = match
+            self = profile.browser
         }
 
-        var appleScriptSource: String {
+        var appleScriptSource: String? {
             switch self {
-            case .safari:
+            case .safari, .orion:
                 return """
                 with timeout of 1 seconds
-                    tell application id "com.apple.Safari"
+                    tell application id "\(rawValue)"
                         if (count of windows) > 0 then
                             return URL of current tab of front window
                         end if
@@ -76,7 +107,7 @@ public final class BrowserURLBridge {
                 end timeout
                 return ""
                 """
-            case .chrome, .arc, .brave, .edge:
+            case .chrome, .arc, .brave, .edge, .vivaldi, .opera:
                 return """
                 with timeout of 1 seconds
                     tell application id "\(rawValue)"
@@ -87,8 +118,17 @@ public final class BrowserURLBridge {
                 end timeout
                 return ""
                 """
+            case .firefox, .zen:
+                return nil
             }
         }
+    }
+
+    /// Resolution tier chosen for a given frontmost bundle ID.
+    public enum ResolutionStrategy: Equatable, Sendable {
+        case appleEvents(SupportedBrowser)
+        case accessibilityFallback(SupportedBrowser)
+        case unsupported
     }
 
     public enum AutomationPermissionStatus: Equatable, Sendable {
@@ -113,43 +153,80 @@ public final class BrowserURLBridge {
         }
     }
 
+    private struct CacheEntry {
+        let url: String
+        let storedAt: Date
+    }
+
     private let lock = UnfairLock()
-    private var cache: [BrowserURLCacheKey: String] = [:]
+    private var cache: [BrowserURLCacheKey: CacheEntry] = [:]
     private var cacheOrder: [BrowserURLCacheKey] = []
     private var deniedBrowsers: Set<SupportedBrowser> = []
     private var inFlightKeys: Set<BrowserURLCacheKey> = []
     private var outstandingScripts = 0
+    private var outstandingAXQueries = 0
 
-    /// Concurrent queue for the callers that wait on a script, so `refreshAsync` never blocks
-    /// its caller. The scripts themselves run on `scriptQueue`.
+    /// Concurrent queue for the callers that wait on a script or AX lookup, so `refreshAsync`
+    /// never blocks its caller.
     private let queryQueue = DispatchQueue(
         label: "com.devtype.browser-url-bridge",
         qos: .userInitiated,
         attributes: .concurrent
     )
-    /// One serial queue for every script. `NSAppleScript` is not safe to run concurrently, and a
-    /// timed-out wait does not stop a script that is still running (AppleScript's own limit is 1 s),
-    /// so a concurrent queue would add a thread for every keystroke that hits a stalled browser.
+    /// One serial queue for every AppleScript. `NSAppleScript` is not safe to run concurrently,
+    /// and a timed-out wait does not stop a script that is still running (AppleScript's own limit
+    /// is 1 s), so a concurrent queue would add a thread for every keystroke that hits a stalled
+    /// browser.
     private let scriptQueue = DispatchQueue(
         label: "com.devtype.browser-url-bridge.script",
+        qos: .userInitiated
+    )
+    /// Dedicated serial off-tap queue for bounded Accessibility URL lookups.
+    private let axQueue = DispatchQueue(
+        label: "com.devtype.browser-url-bridge.ax",
         qos: .userInitiated
     )
 
     private let queryExecutor: (SupportedBrowser) -> QueryResult
     private let permissionProbe: (SupportedBrowser) -> AutomationPermissionStatus
+    private let axURLResolver: (pid_t, TimeInterval) -> QueryResult
+    private let cacheTTL: TimeInterval
+    private let now: () -> Date
 
     public init(
         queryExecutor: @escaping (SupportedBrowser) -> QueryResult = BrowserURLBridge.liveQueryActiveTabURL,
-        permissionProbe: @escaping (SupportedBrowser) -> AutomationPermissionStatus = BrowserURLBridge.liveAutomationStatus
+        permissionProbe: @escaping (SupportedBrowser) -> AutomationPermissionStatus = BrowserURLBridge.liveAutomationStatus,
+        axURLResolver: @escaping (pid_t, TimeInterval) -> QueryResult = BrowserURLBridge.liveAXQueryActiveURL,
+        cacheTTL: TimeInterval = BrowserURLBridge.defaultCacheTTL,
+        now: @escaping () -> Date = Date.init
     ) {
         self.queryExecutor = queryExecutor
         self.permissionProbe = permissionProbe
+        self.axURLResolver = axURLResolver
+        self.cacheTTL = max(0, cacheTTL)
+        self.now = now
     }
 
-    // MARK: - Permission status (non-prompting)
+    // MARK: - Strategy & Permission status (non-prompting)
+
+    /// Returns the URL resolution tier for `bundleID` using `HostCompatibilityRegistry`.
+    /// Installed web apps (Chromium PWAs, Safari Web Apps) always use `.accessibilityFallback`
+    /// so DevType queries the PWA's own window instead of the parent browser's front window.
+    public static func resolutionStrategy(for bundleID: String?) -> ResolutionStrategy {
+        guard let profile = HostCompatibilityRegistry.browserProfile(for: bundleID) else {
+            return .unsupported
+        }
+        switch profile.urlStrategy {
+        case .appleEvents:
+            return .appleEvents(profile.browser)
+        case .accessibilityFallback:
+            return .accessibilityFallback(profile.browser)
+        }
+    }
 
     /// Returns the macOS Automation TCC status for `browser` without prompting the user.
     public func automationStatus(for browser: SupportedBrowser) -> AutomationPermissionStatus {
+        guard browser.usesAppleEvents else { return .unsupported }
         let probed = permissionProbe(browser)
         lock.withLock {
             if probed == .denied {
@@ -161,11 +238,18 @@ public final class BrowserURLBridge {
         return probed
     }
 
-    /// True when `bundleID` names a supported browser whose Automation permission has not been denied.
+    /// True when `bundleID` names a supported browser or installed web app whose URL can be
+    /// resolved (and whose Automation permission has not been denied when using Apple Events).
     /// Fast, lock-only check safe to call on the `CGEventTap` thread.
     public func canResolveURL(for bundleID: String?) -> Bool {
-        guard let browser = SupportedBrowser(bundleID: bundleID) else { return false }
-        return lock.withLock { !deniedBrowsers.contains(browser) }
+        switch Self.resolutionStrategy(for: bundleID) {
+        case .appleEvents(let browser):
+            return lock.withLock { !deniedBrowsers.contains(browser) }
+        case .accessibilityFallback:
+            return true
+        case .unsupported:
+            return false
+        }
     }
 
     /// Clears a cached permission-denied flag (e.g. after the user updates System Settings).
@@ -181,13 +265,24 @@ public final class BrowserURLBridge {
 
     // MARK: - Cache operations
 
-    /// Fast O(1) memory cache read safe for the `CGEventTap` thread.
+    /// Fast O(1) memory cache read safe for the `CGEventTap` thread. Evicts and returns `nil`
+    /// when the entry has exceeded `cacheTTL`.
     public func cachedURL(for key: BrowserURLCacheKey?) -> String? {
         guard let key else { return nil }
-        return lock.withLock { cache[key] }
+        let currentNow = now()
+        return lock.withLock {
+            guard let entry = cache[key] else { return nil }
+            if currentNow.timeIntervalSince(entry.storedAt) > cacheTTL {
+                cache.removeValue(forKey: key)
+                cacheOrder.removeAll { $0 == key }
+                return nil
+            }
+            return entry.url
+        }
     }
 
     public func storeURL(_ url: String?, for key: BrowserURLCacheKey) {
+        let currentNow = now()
         lock.withLock {
             if let url, !url.isEmpty {
                 if cache[key] == nil {
@@ -197,7 +292,7 @@ public final class BrowserURLBridge {
                         cache.removeValue(forKey: evicted)
                     }
                 }
-                cache[key] = url
+                cache[key] = CacheEntry(url: url, storedAt: currentNow)
             } else {
                 cache.removeValue(forKey: key)
                 cacheOrder.removeAll { $0 == key }
@@ -229,29 +324,49 @@ public final class BrowserURLBridge {
         timeout: TimeInterval = defaultQueryTimeout,
         completion: @escaping (QueryResult) -> Void
     ) {
-        guard let browser = SupportedBrowser(bundleID: bundleID) else {
+        let strategy = Self.resolutionStrategy(for: bundleID)
+        switch strategy {
+        case .unsupported:
             completion(.unsupported)
             return
-        }
-        let shouldStart: Bool = lock.withLock {
-            guard !deniedBrowsers.contains(browser) else { return false }
-            guard !inFlightKeys.contains(key) else { return false }
-            inFlightKeys.insert(key)
-            return true
-        }
-        guard shouldStart else {
-            if lock.withLock({ deniedBrowsers.contains(browser) }) {
-                completion(.permissionDenied)
+        case .appleEvents(let browser):
+            let shouldStart: Bool = lock.withLock {
+                guard !deniedBrowsers.contains(browser) else { return false }
+                guard !inFlightKeys.contains(key) else { return false }
+                inFlightKeys.insert(key)
+                return true
             }
-            return
-        }
-
-        queryQueue.async { [weak self] in
-            guard let self else { return }
-            let result = self.executeWithTimeout(browser: browser, timeout: timeout)
-            self.recordQueryOutcome(result, browser: browser, key: key)
-            self.lock.withLock { _ = self.inFlightKeys.remove(key) }
-            completion(result)
+            guard shouldStart else {
+                if lock.withLock({ deniedBrowsers.contains(browser) }) {
+                    completion(.permissionDenied)
+                }
+                return
+            }
+            queryQueue.async { [weak self] in
+                guard let self else { return }
+                let result = self.executeWithTimeout(browser: browser, timeout: timeout)
+                self.recordQueryOutcome(result, browser: browser, key: key)
+                self.lock.withLock { _ = self.inFlightKeys.remove(key) }
+                completion(result)
+            }
+        case .accessibilityFallback:
+            guard key.processID > 0 else {
+                completion(.noActiveTab)
+                return
+            }
+            let shouldStart: Bool = lock.withLock {
+                guard !inFlightKeys.contains(key) else { return false }
+                inFlightKeys.insert(key)
+                return true
+            }
+            guard shouldStart else { return }
+            queryQueue.async { [weak self] in
+                guard let self else { return }
+                let result = self.executeAXWithTimeout(processID: key.processID, timeout: timeout)
+                self.recordQueryOutcome(result, browser: nil, key: key)
+                self.lock.withLock { _ = self.inFlightKeys.remove(key) }
+                completion(result)
+            }
         }
     }
 
@@ -265,15 +380,24 @@ public final class BrowserURLBridge {
         if let cached = cachedURL(for: key) {
             return .url(cached)
         }
-        guard let browser = SupportedBrowser(bundleID: bundleID) else {
+        switch Self.resolutionStrategy(for: bundleID) {
+        case .unsupported:
             return .unsupported
+        case .appleEvents(let browser):
+            if lock.withLock({ deniedBrowsers.contains(browser) }) {
+                return .permissionDenied
+            }
+            let result = executeWithTimeout(browser: browser, timeout: timeout)
+            recordQueryOutcome(result, browser: browser, key: key)
+            return result
+        case .accessibilityFallback:
+            guard let pid = key?.processID, pid > 0 else {
+                return .noActiveTab
+            }
+            let result = executeAXWithTimeout(processID: pid, timeout: timeout)
+            recordQueryOutcome(result, browser: nil, key: key)
+            return result
         }
-        if lock.withLock({ deniedBrowsers.contains(browser) }) {
-            return .permissionDenied
-        }
-        let result = executeWithTimeout(browser: browser, timeout: timeout)
-        recordQueryOutcome(result, browser: browser, key: key)
-        return result
     }
 
     private func executeWithTimeout(browser: SupportedBrowser, timeout: TimeInterval) -> QueryResult {
@@ -305,15 +429,48 @@ public final class BrowserURLBridge {
         return resultLock.withLock { captured }
     }
 
-    private func recordQueryOutcome(_ result: QueryResult, browser: SupportedBrowser, key: BrowserURLCacheKey?) {
+    private func executeAXWithTimeout(processID: pid_t, timeout: TimeInterval) -> QueryResult {
+        let admitted: Bool = lock.withLock {
+            guard outstandingAXQueries < Self.maxOutstandingScripts else { return false }
+            outstandingAXQueries += 1
+            return true
+        }
+        guard admitted else { return .timedOut }
+
+        let boundedTimeout = max(0.01, timeout)
+        let semaphore = DispatchSemaphore(value: 0)
+        let resultLock = UnfairLock()
+        var captured: QueryResult = .timedOut
+
+        axQueue.async { [weak self, axURLResolver] in
+            let outcome = axURLResolver(processID, boundedTimeout)
+            resultLock.withLock { captured = outcome }
+            if let self {
+                self.lock.withLock { self.outstandingAXQueries -= 1 }
+            }
+            semaphore.signal()
+        }
+
+        let waitResult = semaphore.wait(timeout: .now() + boundedTimeout)
+        if waitResult == .timedOut {
+            return .timedOut
+        }
+        return resultLock.withLock { captured }
+    }
+
+    private func recordQueryOutcome(_ result: QueryResult, browser: SupportedBrowser?, key: BrowserURLCacheKey?) {
         switch result {
         case .url(let resolved):
-            lock.withLock { _ = deniedBrowsers.remove(browser) }
+            if let browser {
+                lock.withLock { _ = deniedBrowsers.remove(browser) }
+            }
             if let key {
                 storeURL(resolved, for: key)
             }
         case .permissionDenied:
-            lock.withLock { _ = deniedBrowsers.insert(browser) }
+            if let browser {
+                lock.withLock { _ = deniedBrowsers.insert(browser) }
+            }
             if let key {
                 storeURL(nil, for: key)
             }
@@ -325,6 +482,7 @@ public final class BrowserURLBridge {
     // MARK: - Live Apple Events / TCC probes
 
     public static func liveAutomationStatus(for browser: SupportedBrowser) -> AutomationPermissionStatus {
+        guard browser.usesAppleEvents else { return .unsupported }
         guard let target = NSAppleEventDescriptor(bundleIdentifier: browser.bundleID).aeDesc else {
             return .unsupported
         }
@@ -350,7 +508,10 @@ public final class BrowserURLBridge {
     }
 
     public static func liveQueryActiveTabURL(for browser: SupportedBrowser) -> QueryResult {
-        guard let script = NSAppleScript(source: browser.appleScriptSource) else {
+        guard let source = browser.appleScriptSource else {
+            return .unsupported
+        }
+        guard let script = NSAppleScript(source: source) else {
             return .failed("Unable to compile AppleScript")
         }
         var errorDict: NSDictionary?
@@ -371,5 +532,194 @@ public final class BrowserURLBridge {
             return .noActiveTab
         }
         return .url(raw)
+    }
+
+    // MARK: - Live Accessibility URL fallback (Tier 2)
+
+    /// Pure URL normalizer for values read from `AXURL`, `AXDocument`, or browser address bars.
+    /// Accepts explicit `http`/`https`/`file` URLs as well as scheme-less host/path values from
+    /// address bars (e.g. `mail.google.com/mail/u/0`), normalizing them to `https://…`.
+    public static func normalizeAXURLCandidate(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              !trimmed.contains(where: \.isWhitespace) else {
+            return nil
+        }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("https://") || lower.hasPrefix("http://") || lower.hasPrefix("file://") {
+            guard let url = URL(string: trimmed),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "file" || (url.host?.isEmpty == false) else {
+                return nil
+            }
+            return trimmed
+        }
+        // Address bars often omit the scheme (e.g. "github.com/org/repo" or "localhost:3000/app").
+        if lower.contains("://") {
+            return nil
+        }
+        let candidate = "https://\(trimmed)"
+        guard let url = URL(string: candidate),
+              let host = url.host,
+              !host.isEmpty,
+              host.contains(".") || host.lowercased() == "localhost" else {
+            return nil
+        }
+        return candidate
+    }
+
+    /// Bounded off-tap Accessibility lookup for the active URL of `processID`.
+    /// Checks `AXURL` / `AXDocument` on the focused window and focused element first, then runs a
+    /// depth- and node-capped BFS for an `AXWebArea` `AXURL` or address-bar text field.
+    public static func liveAXQueryActiveURL(processID: pid_t, timeout: TimeInterval) -> QueryResult {
+        guard processID > 0 else { return .noActiveTab }
+        guard AXIsProcessTrusted() else { return .permissionDenied }
+
+        let boundedTimeout = max(0.01, timeout)
+        let deadline = CFAbsoluteTimeGetCurrent() + boundedTimeout
+        let axTimeout = Float(min(boundedTimeout, 0.1))
+
+        let appElement = AXUIElementCreateApplication(processID)
+        AXUIElementSetMessagingTimeout(appElement, axTimeout)
+
+        // Fast path: check focused element directly if it already exposes AXURL / AXDocument.
+        if let focusedElement = copyAXElement(from: appElement, attribute: kAXFocusedUIElementAttribute as CFString, timeout: axTimeout),
+           let directURL = readAXURLAttribute(of: focusedElement, timeout: axTimeout) {
+            return .url(directURL)
+        }
+
+        let windowElement = copyAXElement(from: appElement, attribute: kAXFocusedWindowAttribute as CFString, timeout: axTimeout)
+            ?? copyAXElement(from: appElement, attribute: kAXMainWindowAttribute as CFString, timeout: axTimeout)
+        guard let windowElement else {
+            return .noActiveTab
+        }
+
+        if let windowURL = readAXURLAttribute(of: windowElement, timeout: axTimeout) {
+            return .url(windowURL)
+        }
+
+        var queue: [(element: AXUIElement, depth: Int)] = [(windowElement, 0)]
+        var head = 0
+        var visited = 0
+        var addressBarCandidate: String?
+
+        while head < queue.count, visited < maxAXVisitedNodes {
+            if CFAbsoluteTimeGetCurrent() >= deadline {
+                return addressBarCandidate.map { .url($0) } ?? .timedOut
+            }
+            let current = queue[head]
+            head += 1
+            visited += 1
+
+            let role = copyAXString(from: current.element, attribute: kAXRoleAttribute as CFString, timeout: axTimeout)
+            if role == "AXWebArea" {
+                if let webURL = readAXURLAttribute(of: current.element, timeout: axTimeout) {
+                    return .url(webURL)
+                }
+            } else if role == "AXTextField" || role == "AXComboBox" {
+                if let fieldURL = readAXURLAttribute(of: current.element, timeout: axTimeout) {
+                    return .url(fieldURL)
+                }
+                if addressBarCandidate == nil,
+                   isAddressBarElement(current.element, timeout: axTimeout),
+                   let value = copyAXString(from: current.element, attribute: kAXValueAttribute as CFString, timeout: axTimeout),
+                   let normalized = normalizeAXURLCandidate(value) {
+                    addressBarCandidate = normalized
+                }
+            }
+
+            guard current.depth < maxAXSearchDepth else { continue }
+            for child in copyAXChildren(of: current.element, timeout: axTimeout) {
+                queue.append((child, current.depth + 1))
+            }
+        }
+
+        if let addressBarCandidate {
+            return .url(addressBarCandidate)
+        }
+        return .noActiveTab
+    }
+
+    private static func copyAXElement(
+        from element: AXUIElement,
+        attribute: CFString,
+        timeout: Float
+    ) -> AXUIElement? {
+        AXUIElementSetMessagingTimeout(element, timeout)
+        var ref: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, attribute, &ref)
+        guard status == .success, let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        // swiftlint:disable:next force_cast
+        return ref as! AXUIElement
+    }
+
+    private static func copyAXString(
+        from element: AXUIElement,
+        attribute: CFString,
+        timeout: Float
+    ) -> String? {
+        AXUIElementSetMessagingTimeout(element, timeout)
+        var ref: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, attribute, &ref)
+        guard status == .success else { return nil }
+        return ref as? String
+    }
+
+    private static func readAXURLAttribute(of element: AXUIElement, timeout: Float) -> String? {
+        AXUIElementSetMessagingTimeout(element, timeout)
+        for attribute in ["AXURL" as CFString, kAXDocumentAttribute as CFString] {
+            var ref: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(element, attribute, &ref)
+            guard status == .success, let ref else { continue }
+            if let url = ref as? URL, let normalized = normalizeAXURLCandidate(url.absoluteString) {
+                return normalized
+            }
+            if let str = ref as? String, let normalized = normalizeAXURLCandidate(str) {
+                return normalized
+            }
+        }
+        return nil
+    }
+
+    private static func isAddressBarElement(_ element: AXUIElement, timeout: Float) -> Bool {
+        let attributes: [CFString] = [
+            kAXDescriptionAttribute as CFString,
+            kAXTitleAttribute as CFString,
+            kAXPlaceholderValueAttribute as CFString,
+            "AXDOMIdentifier" as CFString,
+            "AXIdentifier" as CFString
+        ]
+        for attribute in attributes {
+            guard let text = copyAXString(from: element, attribute: attribute, timeout: timeout)?.lowercased(),
+                  !text.isEmpty else {
+                continue
+            }
+            if text.contains("address")
+                || text.contains("url")
+                || text.contains("location")
+                || text.contains("search with") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func copyAXChildren(of element: AXUIElement, timeout: Float) -> [AXUIElement] {
+        AXUIElementSetMessagingTimeout(element, timeout)
+        var ref: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &ref)
+        guard status == .success, let array = ref as? [AnyObject] else {
+            return []
+        }
+        var children: [AXUIElement] = []
+        children.reserveCapacity(min(array.count, maxAXChildrenPerNode))
+        for item in array.prefix(maxAXChildrenPerNode) {
+            guard CFGetTypeID(item) == AXUIElementGetTypeID() else { continue }
+            // swiftlint:disable:next force_cast
+            children.append(item as! AXUIElement)
+        }
+        return children
     }
 }

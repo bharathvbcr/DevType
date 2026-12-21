@@ -146,6 +146,8 @@ public final class LibraryBackupStore {
     private static let stampLength = 20
     private static let prefix = "library-"
     private static let suffix = ".bak.json"
+    private static let secretSyncVaultPrefix = "secrets-syncvault-"
+    private static let secretSyncVaultSuffix = ".bak"
 
     init(directory: URL, now: @escaping () -> Date = Date.init, calendar: Calendar = .current) {
         self.directory = directory
@@ -296,6 +298,56 @@ public final class LibraryBackupStore {
             return
         }
         if newest?.entry.url == url { newest = nil; newestSeeded = false }
+    }
+
+    /// Saves a device-local backup of an overwritten `secrets.syncvault` inside `<support>/Backups`
+    /// under a distinct `secrets-syncvault-<kind>-<stamp>.bak` name so library JSON listing,
+    /// restore, and attachment-GC scans never attempt to decode it as a snippet library.
+    func backUpSecretSyncVault(at url: URL, bytes: Data?, kind: Kind) throws -> URL {
+        lock.lock()
+        defer { lock.unlock() }
+        try createDirectoryLocked()
+        let destination = try uniqueSecretSyncVaultBackupURLLocked(kind: kind, at: now())
+        if let bytes {
+            try FilePermissions.atomicWrite(bytes, to: destination)
+            DevTypeLog.store.notice(
+                "[Backup] Wrote secret sync vault backup \(destination.lastPathComponent, privacy: .public)"
+            )
+            return destination
+        }
+        do {
+            try fileManager.copyItem(at: url, to: destination)
+            makeOwnerReadable(destination)
+            DevTypeLog.store.notice(
+                "[Backup] Copied unreadable secret sync vault as \(destination.lastPathComponent, privacy: .public)"
+            )
+            return destination
+        } catch let copyError {
+            do {
+                try fileManager.linkItem(at: url, to: destination)
+                DevTypeLog.store.notice(
+                    "[Backup] Linked unreadable secret sync vault as \(destination.lastPathComponent, privacy: .public) copy=\(DevTypeLog.errorMetadata(copyError), privacy: .public)"
+                )
+                return destination
+            } catch {
+                DevTypeLog.store.error(
+                    "[Backup] Could not preserve secret sync vault before replacing it kind=\(kind.rawValue, privacy: .public) copy=\(DevTypeLog.errorMetadata(copyError), privacy: .public) \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
+                throw error
+            }
+        }
+    }
+
+    private func uniqueSecretSyncVaultBackupURLLocked(kind: Kind, at date: Date) throws -> URL {
+        let base = Self.secretSyncVaultPrefix + kind.rawValue + "-" + Self.stampFormatter.string(from: date)
+        var candidate = directory.appendingPathComponent(base + Self.secretSyncVaultSuffix)
+        var counter = 1
+        while fileManager.fileExists(atPath: candidate.path) {
+            guard counter <= 1_000 else { throw CocoaError(.fileWriteFileExists) }
+            candidate = directory.appendingPathComponent("\(base)-\(counter)\(Self.secretSyncVaultSuffix)")
+            counter += 1
+        }
+        return candidate
     }
 
     private func writeLocked(_ data: Data, kind: Kind, digest: String) throws -> URL {

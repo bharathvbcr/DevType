@@ -28,60 +28,31 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     private var checkNowButton: CapsuleButton?
     private var installUpdateButton: CapsuleButton?
     private var releaseNotesButton: CapsuleButton?
+    private var updatesButtonsBar: AdaptiveButtonBar?
     private var rollbackButton: CapsuleButton?
     private var rollbackRow: NSStackView?
     private var verifiedBackup: PreviousBackupInfo?
     private var backupRefreshTask: Task<Void, Never>?
     private let operationCenter: AsyncOperationCenter
     private let languagePopup = DevTypeTheme.makePopUpButton()
-    let mutedAppsEditor: AppListEditorView
-    let deliveryRulesEditor: DeliveryRulesEditorView
+    let appRulesEditor: AppRulesEditorView
 
-    var mutedAppsField: NSTextField { mutedAppsEditor.bundleIDField }
+    var deliveryRulesEditor: AppRulesEditorView { appRulesEditor }
+    var mutedAppsField: NSTextField { appRulesEditor.bundleIDField }
 
     init(
         operationCenter: AsyncOperationCenter = .shared,
-        policyStore: AppInjectionPolicyStore = .shared,
+        ruleStore: AppRuleStore = .shared,
+        policyStore: AppInjectionPolicyStore? = nil,
         timingStore: InjectTimingStore = .shared
     ) {
         self.operationCenter = operationCenter
-        let loc = LocalizationManager.shared
-        deliveryRulesEditor = DeliveryRulesEditorView(
-            policyStore: policyStore,
+        appRulesEditor = AppRulesEditorView(
+            ruleStore: ruleStore,
+            legacyPolicyStore: policyStore,
             timingStore: timingStore
         )
-        mutedAppsEditor = AppListEditorView(
-            configuration: AppListEditorConfiguration(
-                columnIdentifier: "muted",
-                tableAccessibilityLabel: loc.s("prefs.general.mutedApps"),
-                emptyMessage: loc.s("prefs.general.mutedApps.empty"),
-                bundleIDPlaceholder: loc.s("prefs.general.mutedApps.bundleID"),
-                quickActionSymbol: "speaker.slash",
-                quickActionTitleFormat: { loc.s("prefs.general.muteRecent", $0) },
-                noRecentAppTitle: loc.s("applist.noRecentApp"),
-                chooseAppTitle: loc.s("appscope.chooseApp"),
-                addTitle: loc.s("common.add"),
-                removeTitle: loc.s("common.remove"),
-                duplicateMessage: loc.s("appscope.bundleID.duplicate"),
-                selfExcludedMessage: loc.s("applist.error.selfExcluded")
-            )
-        )
         super.init()
-        mutedAppsEditor.onAdd = { [weak self] bundleIDs in
-            for bundleID in bundleIDs {
-                AppMuteStore.shared.mute(bundleID)
-                DevTypeLog.app.info(
-                    "[Prefs] muted \(DevTypeLog.boundedPublicIdentifier(bundleID, label: "bundleID"), privacy: .public)"
-                )
-            }
-            self?.reload()
-        }
-        mutedAppsEditor.onRemove = { [weak self] bundleIDs in
-            for bundleID in bundleIDs {
-                AppMuteStore.shared.unmute(bundleID)
-            }
-            self?.reload()
-        }
         updateStatusObserver = NotificationCenter.default.addObserver(
             forName: UpdatePreferences.didChangeNotification,
             object: nil,
@@ -178,31 +149,19 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         languageNote.translatesAutoresizingMaskIntoConstraints = false
         stackInCard(languageCard, views: [languagePopup, languageNote])
 
-        // Muted apps (§4.8: replaces the index-arithmetic alert)
-        let mutedCard = makeCard(title: loc.s("prefs.general.mutedApps"), symbol: "speaker.slash.fill")
-        let mutedHint = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.mutedApps.hint"),
-            style: .micro,
-            color: DevTypeTheme.textTertiary,
-            wrapping: true
-        )
-        mutedHint.translatesAutoresizingMaskIntoConstraints = false
-
-        stackInCard(mutedCard, views: [mutedHint, mutedAppsEditor])
-
-        // Per-app injection delivery rules (backend + custom paste shortcut)
-        let deliveryRulesCard = makeCard(
-            title: loc.s("prefs.general.deliveryRules"),
+        // Unified per-app rules (global filter mode, enablement, trigger overrides, delivery rules)
+        let appRulesCard = makeCard(
+            title: loc.s("prefs.general.appRules"),
             symbol: "slider.horizontal.3"
         )
-        let deliveryRulesHint = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.deliveryRules.hint"),
+        let appRulesHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.appRules.hint"),
             style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
-        deliveryRulesHint.translatesAutoresizingMaskIntoConstraints = false
-        stackInCard(deliveryRulesCard, views: [deliveryRulesHint, deliveryRulesEditor])
+        appRulesHint.translatesAutoresizingMaskIntoConstraints = false
+        stackInCard(appRulesCard, views: [appRulesHint, appRulesEditor])
 
         // Updates (§7.5). On by default (opt-out) — the toggle governs only whether DevType
         // checks on its own; the menu bar's "Check for Updates…" works regardless.
@@ -267,11 +226,13 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         rollbackRow.isHidden = true
         self.rollbackRow = rollbackRow
 
+        let updatesButtons = AdaptiveButtonBar(
+            buttons: [installUpdateButton, checkNowButton, releaseNotesButton],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        updatesButtonsBar = updatesButtons
         refreshUpdateCheckButton()
-        let updatesButtons = NSStackView(views: [installUpdateButton, checkNowButton, releaseNotesButton])
-        updatesButtons.orientation = .horizontal
-        updatesButtons.spacing = 8
-        updatesButtons.translatesAutoresizingMaskIntoConstraints = false
         stackInCard(
             updatesCard,
             views: [updatesRow, updatesNote, updateStatusLabel, updateAlertLabel, updatesButtons, rollbackRow]
@@ -281,10 +242,9 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         stack.addArrangedSubview(undoCard)
         stack.addArrangedSubview(languageCard)
         stack.addArrangedSubview(updatesCard)
-        stack.addArrangedSubview(mutedCard)
-        stack.addArrangedSubview(deliveryRulesCard)
+        stack.addArrangedSubview(appRulesCard)
         pinWidth(
-            of: [startupCard, undoCard, languageCard, updatesCard, mutedCard, deliveryRulesCard],
+            of: [startupCard, undoCard, languageCard, updatesCard, appRulesCard],
             to: stack
         )
     }
@@ -316,9 +276,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         where language.rawValue == current {
             languagePopup.selectItem(at: index)
         }
-        mutedAppsEditor.setItems(AppMuteStore.shared.allMuted().sorted())
-        mutedAppsEditor.refreshQuickAction()
-        deliveryRulesEditor.reload()
+        appRulesEditor.reload()
     }
 
     override var refreshesOnSelect: Bool { true }
@@ -392,11 +350,13 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             }
         }
         rollbackButton?.isEnabled = !busy
+        updatesButtonsBar?.invalidateLayout()
     }
 
     var checkNowButtonForTesting: CapsuleButton? { checkNowButton }
     var installUpdateButtonForTesting: CapsuleButton? { installUpdateButton }
     var releaseNotesButtonForTesting: CapsuleButton? { releaseNotesButton }
+    var updatesButtonsBarForTesting: AdaptiveButtonBar? { updatesButtonsBar }
     var rollbackButtonForTesting: CapsuleButton? { rollbackButton }
     var updateStatusLabelForTesting: NSTextField { updateStatusLabel }
     var updateAlertLabelForTesting: NSTextField { updateAlertLabel }

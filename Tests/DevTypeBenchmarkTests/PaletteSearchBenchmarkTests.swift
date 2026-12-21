@@ -23,6 +23,24 @@ final class PaletteSearchBenchmarkTests: XCTestCase {
         return [SnippetGroup(name: "All", snippets: snippets)]
     }
 
+    private func aliasDenseLibrary(_ count: Int) -> [SnippetGroup] {
+        let snippets = (0..<count).map { index in
+            SnippetModel(
+                title: "Alias snippet \(index) about topic \(index % 37)",
+                triggerKeyword: ";w\(index % 97)x\(index)",
+                triggerAliases: [
+                    ";a\(index % 97)x\(index)p",
+                    ";a\(index % 97)x\(index)q",
+                    ";b\(index % 53)y\(index)",
+                    ";c\(index % 29)z\(index)"
+                ],
+                replacementText: String(repeating: "Lorem ipsum dolor sit amet \(index). ", count: 12),
+                tags: ["tag\(index % 11)"]
+            )
+        }
+        return [SnippetGroup(name: "All", snippets: snippets)]
+    }
+
     private let source = ObjectIdentifier(PaletteSearchBenchmarkTests.self)
 
     private func report(_ label: String, _ result: (a: Double, b: Double)) {
@@ -323,5 +341,49 @@ final class PaletteSearchBenchmarkTests: XCTestCase {
         )
         XCTAssertLessThan(result.b, result.a)
         XCTAssertLessThan(result.b, 500)
+    }
+
+    /// Alias-dense 2,000-snippet library (5 effective triggers per snippet): narrowing search
+    /// over trigger aliases vs full rescan.
+    func testQ7AliasDenseSearch2000() throws {
+        try BenchmarkGate.requireBenchMode()
+        let groups = aliasDenseLibrary(2_000)
+        let typed = ["a1", "a12", "a12x", "a12x1", "a12x12"]
+        let indexA = SnippetSearch.makeIndex(for: groups, includeDisabled: true)
+        let indexB = SnippetSearch.makeIndex(for: groups, includeDisabled: true)
+        let result = BenchmarkGate.interleaved(
+            warmup: 0,
+            rounds: 7,
+            reset: { SnippetSearch.invalidateIndexCache() },
+            {
+                for query in typed {
+                    _ = SnippetSearch.run(query: query + "z", index: indexB)
+                    _ = SnippetSearch.run(query: query, index: indexA)
+                }
+            },
+            {
+                for query in typed { _ = SnippetSearch.run(query: query, index: indexB) }
+            }
+        )
+        var pureA = Double.infinity
+        for _ in 0..<7 {
+            var total = 0.0
+            for query in typed {
+                SnippetSearch.invalidateIndexCache()
+                total += BenchmarkGate.measure(warmup: 0, runs: 1) {
+                    _ = SnippetSearch.run(query: query, index: indexA)
+                }
+            }
+            pureA = min(pureA, total)
+        }
+        report("Q7 5-key alias-dense typing @2000, full scan vs narrowing", (pureA, result.b))
+        BenchmarkGate.recordMetric(
+            id: "palette.q7_alias_dense_search_2000",
+            suite: "PaletteSearchBenchmarkTests",
+            measuredMs: result.b,
+            ceilingMs: 2_000
+        )
+        XCTAssertLessThan(result.b, pureA, "alias-dense narrowing must not be slower than rescanning")
+        XCTAssertLessThan(result.b, 2_000, "ceiling for five alias-dense keystrokes at 2,000 snippets")
     }
 }

@@ -3,15 +3,16 @@ import Foundation
 
 /// Typed undo target stored by `AIUndoStore`.
 public enum AIUndoEntry {
-    /// Restores the original text in an external macOS application via paste delivery.
-    case externalApp(originalText: String, sourcePID: pid_t?)
+    /// Restores the original text in an external macOS application by replacing/erasing
+    /// `transformedText` when the target app still matches `sourcePID`.
+    case externalApp(originalText: String, transformedText: String?, sourcePID: pid_t?)
     /// Restores the original text inside an in-app DevType editor (such as `AISandboxSheet`)
     /// via a weak-capturing closure so `SourceAppDelivery` is never invoked for `.ownProcess`.
     case inAppEditor(originalText: String, undoAction: () -> Void)
 
     public var originalText: String {
         switch self {
-        case .externalApp(let text, _), .inAppEditor(let text, _):
+        case .externalApp(let text, _, _), .inAppEditor(let text, _):
             return text
         }
     }
@@ -31,6 +32,7 @@ public enum AIUndoStore {
 
     private static let lock = NSLock()
     private static var originalText: String?
+    private static var transformedText: String?
     private static var stashedAt: Date?
     private static var sourcePID: pid_t?
     private static var inAppUndoAction: (() -> Void)?
@@ -100,7 +102,11 @@ public enum AIUndoStore {
         return flat.count > 80 ? String(flat.prefix(77)) + "…" : flat
     }
 
-    public static func stash(_ text: String, sourcePID: pid_t? = nil) {
+    public static func stash(
+        _ text: String,
+        transformedText: String? = nil,
+        sourcePID: pid_t? = nil
+    ) {
         // Force the workspace observers to exist before the first value lands,
         // so there is no window where a stash can outlive its clear hooks.
         _ = lifecycleTokens
@@ -113,6 +119,7 @@ public enum AIUndoStore {
         stashGeneration &+= 1
         let generation = stashGeneration
         originalText = trimmed
+        Self.transformedText = transformedText
         stashedAt = now
         Self.sourcePID = sourcePID
         inAppUndoAction = nil
@@ -139,6 +146,7 @@ public enum AIUndoStore {
         stashGeneration &+= 1
         let generation = stashGeneration
         originalText = trimmed
+        transformedText = nil
         stashedAt = now
         sourcePID = nil
         inAppUndoAction = undoAction
@@ -149,6 +157,46 @@ public enum AIUndoStore {
         lock.unlock()
 
         DispatchQueue.main.asyncAfter(deadline: .now() + ttl, execute: workItem)
+    }
+
+    /// Non-consuming snapshot of the typed undo entry and its generation token,
+    /// or `nil` when empty or expired. Call `consumeIfMatching(generation:)` after
+    /// delivery confirms success so failed or refused undos keep the entry intact.
+    public static func peekEntry() -> (entry: AIUndoEntry, generation: UInt64)? {
+        let now = currentDate()
+        lock.lock()
+        defer { lock.unlock() }
+        clearIfExpiredLocked(now: now)
+        guard let value = originalText else {
+            clearLocked()
+            return nil
+        }
+        let entry: AIUndoEntry
+        if let undoAction = inAppUndoAction {
+            entry = .inAppEditor(originalText: value, undoAction: undoAction)
+        } else {
+            entry = .externalApp(
+                originalText: value,
+                transformedText: transformedText,
+                sourcePID: sourcePID
+            )
+        }
+        return (entry, stashGeneration)
+    }
+
+    /// Consumes the current undo entry only if its generation still matches `generation`.
+    /// Prevents a late undo completion from clearing a newer transform's stash.
+    @discardableResult
+    public static func consumeIfMatching(generation: UInt64) -> Bool {
+        let now = currentDate()
+        lock.lock()
+        defer { lock.unlock() }
+        clearIfExpiredLocked(now: now)
+        guard originalText != nil, stashGeneration == generation else {
+            return false
+        }
+        clearLocked()
+        return true
     }
 
     /// Returns and clears the typed undo entry, or `nil` when empty or expired.
@@ -165,7 +213,11 @@ public enum AIUndoStore {
         if let undoAction = inAppUndoAction {
             entry = .inAppEditor(originalText: value, undoAction: undoAction)
         } else {
-            entry = .externalApp(originalText: value, sourcePID: sourcePID)
+            entry = .externalApp(
+                originalText: value,
+                transformedText: transformedText,
+                sourcePID: sourcePID
+            )
         }
         clearLocked()
         return entry
@@ -251,6 +303,7 @@ public enum AIUndoStore {
 
     private static func clearLocked() {
         originalText = nil
+        transformedText = nil
         stashedAt = nil
         sourcePID = nil
         inAppUndoAction = nil

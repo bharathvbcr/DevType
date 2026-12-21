@@ -277,6 +277,371 @@ final class SnippetEditorRTFDTests: XCTestCase {
             .stageNew
         )
     }
+
+    // MARK: - Read-only load banner, strip confirmation, and stateful toolbar
+
+    private func makeTempRTFDDir(_ name: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-rtfd-tests-\(name)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @MainActor
+    func testUnloadedRTFDSnippetLocksBodyShowsBannerAndIncludesRetryInKeyViewLoop() throws {
+        _ = NSApplication.shared
+        let tempDir = try makeTempRTFDDir("load-fail-lock")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = RichTextDocumentStore(directory: tempDir)
+        let snippet = makeRTFDSnippet(rtfdPath: "missing-package.rtfd", replacement: "Stand-in fallback")
+
+        let controller = SnippetEditorController(
+            existing: snippet,
+            draft: nil,
+            groups: [SnippetGroup(name: "General", snippets: [snippet])],
+            currentGroupID: nil,
+            loc: .shared,
+            richTextStore: store,
+            persist: { _, _ in .refused(.failed("unused")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        XCTAssertTrue(controller.rtfdLoadFailed)
+        XCTAssertTrue(controller.isRTFDBodyLocked)
+        XCTAssertFalse(controller.replacementView.isEditable)
+        XCTAssertEqual(controller.rtfdLoadBanner?.isHidden, false)
+        XCTAssertGreaterThan(controller.rtfdLoadBannerHeightConstraint?.constant ?? 0, 0)
+        XCTAssertEqual(controller.rtfdLoadRetryButton?.isEnabled, true)
+        XCTAssertEqual(controller.richTextStyleControl?.isEnabled, false)
+        for button in controller.richTextFormatButtons {
+            XCTAssertFalse(button.isEnabled)
+        }
+        XCTAssertFalse(controller.macroButton.isEnabled)
+        XCTAssertFalse(controller.fillInButton.isEnabled)
+
+        let retryButton = try XCTUnwrap(controller.rtfdLoadRetryButton)
+        let flatLoop = controller.keyViewLoopSections.flatMap { $0 }
+        XCTAssertTrue(flatLoop.contains { $0 === retryButton })
+    }
+
+    @MainActor
+    func testSavingMetadataOnUnloadedRTFDSnippetPreservesExistingPackageAndFallback() throws {
+        _ = NSApplication.shared
+        let tempDir = try makeTempRTFDDir("metadata-save")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = RichTextDocumentStore(directory: tempDir)
+        let snippet = makeRTFDSnippet(rtfdPath: "evicted.rtfd", replacement: "Original fallback")
+
+        var persisted: SnippetModel?
+        let dismissedExpectation = expectation(description: "sheet dismissed after metadata save")
+        let controller = SnippetEditorController(
+            existing: snippet,
+            draft: nil,
+            groups: [SnippetGroup(name: "General", snippets: [snippet])],
+            currentGroupID: nil,
+            loc: .shared,
+            richTextStore: store,
+            persist: { candidate, _ in
+                persisted = candidate
+                return SnippetEditorPersistenceReceipt(
+                    outcome: .saved,
+                    rollback: { .saved },
+                    finalize: {}
+                )
+            },
+            onDismiss: {
+                dismissedExpectation.fulfill()
+            }
+        )
+        _ = controller.view
+
+        XCTAssertTrue(controller.rtfdLoadFailed)
+        XCTAssertFalse(controller.replacementView.isEditable)
+
+        controller.titleField.stringValue = "Updated Title"
+        controller.triggerField.stringValue = ";rich2"
+        controller.triggerDidChange()
+        controller.saveTapped()
+
+        wait(for: [dismissedExpectation], timeout: 3.0)
+        XCTAssertEqual(persisted?.title, "Updated Title")
+        XCTAssertEqual(persisted?.triggerKeyword, ";rich2")
+        XCTAssertEqual(persisted?.rtfdPath, "evicted.rtfd")
+        XCTAssertEqual(persisted?.replacementText, "Original fallback")
+        XCTAssertEqual(persisted?.contentFormat, .rtfd)
+    }
+
+    @MainActor
+    func testRetryAndLateMaterializationUnlockBodyEvenAfterMetadataEdits() throws {
+        _ = NSApplication.shared
+        let tempDir = try makeTempRTFDDir("materialize-recover")
+        let stagingDir = try makeTempRTFDDir("materialize-stage")
+        defer {
+            try? FileManager.default.removeItem(at: tempDir)
+            try? FileManager.default.removeItem(at: stagingDir)
+        }
+
+        let stagingStore = RichTextDocumentStore(directory: stagingDir)
+        let boldFont = NSFontManager.shared.convert(DevTypeTheme.font(.body), toHaveTrait: .boldFontMask)
+        let richDoc = NSAttributedString(
+            string: "Materialized rich body",
+            attributes: [.font: boldFont, .foregroundColor: DevTypeTheme.textPrimary]
+        )
+        let packagePath = try stagingStore.save(attributedString: richDoc)
+        let stagedPackageURL = stagingDir.appendingPathComponent(packagePath)
+        let livePackageURL = tempDir.appendingPathComponent(packagePath)
+
+        // 1. Late iCloud materialization recovers even after the user edited metadata fields.
+        let store = RichTextDocumentStore(directory: tempDir)
+        let snippet = makeRTFDSnippet(rtfdPath: packagePath, replacement: "Fallback")
+        let controller = SnippetEditorController(
+            existing: snippet,
+            draft: nil,
+            groups: [SnippetGroup(name: "General", snippets: [snippet])],
+            currentGroupID: nil,
+            loc: .shared,
+            richTextStore: store,
+            persist: { _, _ in .refused(.failed("unused")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        XCTAssertTrue(controller.rtfdLoadFailed)
+        controller.titleField.stringValue = "Edited Before Materialize"
+        XCTAssertTrue(controller.hasUnsavedChanges)
+
+        try FileManager.default.copyItem(at: stagedPackageURL, to: livePackageURL)
+        NotificationCenter.default.post(
+            name: RichTextDocumentStore.didMaterializePackageNotification,
+            object: nil,
+            userInfo: ["path": packagePath, "url": livePackageURL]
+        )
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertFalse(controller.rtfdLoadFailed)
+        XCTAssertFalse(controller.isRTFDBodyLocked)
+        XCTAssertTrue(controller.replacementView.isEditable)
+        XCTAssertEqual(controller.rtfdLoadBanner?.isHidden, true)
+        XCTAssertEqual(controller.replacementView.string, "Materialized rich body")
+        XCTAssertTrue(controller.hasUnsavedChanges, "Metadata edit must remain tracked as unsaved")
+        XCTAssertTrue(controller.macroButton.isEnabled)
+        XCTAssertEqual(controller.richTextStyleControl?.isEnabled, true)
+        for button in controller.richTextFormatButtons {
+            XCTAssertTrue(button.isEnabled)
+        }
+
+        // 2. Clicking Retry also recovers when the package becomes readable.
+        try FileManager.default.removeItem(at: livePackageURL)
+        let retryController = SnippetEditorController(
+            existing: snippet,
+            draft: nil,
+            groups: [SnippetGroup(name: "General", snippets: [snippet])],
+            currentGroupID: nil,
+            loc: .shared,
+            richTextStore: store,
+            persist: { _, _ in .refused(.failed("unused")) },
+            onDismiss: {}
+        )
+        _ = retryController.view
+        XCTAssertTrue(retryController.rtfdLoadFailed)
+        XCTAssertFalse(retryController.replacementView.isEditable)
+
+        try FileManager.default.copyItem(at: stagedPackageURL, to: livePackageURL)
+        retryController.retryRTFDLoad(nil)
+
+        XCTAssertFalse(retryController.rtfdLoadFailed)
+        XCTAssertTrue(retryController.replacementView.isEditable)
+        XCTAssertEqual(retryController.rtfdLoadBanner?.isHidden, true)
+        XCTAssertEqual(retryController.replacementView.string, "Materialized rich body")
+    }
+
+    @MainActor
+    func testLeavingRichTextModeConfirmsOnlyWhenFormattingAttachmentsOrLoadFailurePresent() {
+        _ = NSApplication.shared
+        let baseFont = DevTypeTheme.font(.body)
+        let boldFont = NSFontManager.shared.convert(baseFont, toHaveTrait: .boldFontMask)
+
+        XCTAssertFalse(SnippetEditorController.hasRichFormattingOrAttachments(in: NSAttributedString(string: "")))
+        XCTAssertFalse(
+            SnippetEditorController.hasRichFormattingOrAttachments(
+                in: NSAttributedString(
+                    string: "Plain unstyled",
+                    attributes: [.font: baseFont, .foregroundColor: DevTypeTheme.textPrimary]
+                )
+            )
+        )
+        XCTAssertTrue(
+            SnippetEditorController.hasRichFormattingOrAttachments(
+                in: NSAttributedString(
+                    string: "Bold text",
+                    attributes: [.font: boldFont, .foregroundColor: DevTypeTheme.textPrimary]
+                )
+            )
+        )
+        XCTAssertTrue(
+            SnippetEditorController.hasRichFormattingOrAttachments(
+                in: NSAttributedString(
+                    string: "Underlined",
+                    attributes: [
+                        .font: baseFont,
+                        .foregroundColor: DevTypeTheme.textPrimary,
+                        .underlineStyle: NSUnderlineStyle.single.rawValue
+                    ]
+                )
+            )
+        )
+        XCTAssertTrue(
+            SnippetEditorController.hasRichFormattingOrAttachments(
+                in: NSAttributedString(attachment: NSTextAttachment())
+            )
+        )
+
+        #if DEBUG
+        let previousOverride = DevTypeAlert.presenterOverride
+        defer { DevTypeAlert.presenterOverride = previousOverride }
+
+        var alertCount = 0
+        var nextButtonIndex = 1 // Cancel by default
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            alertCount += 1
+            handler?(nextButtonIndex)
+        }
+
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            persist: { _, _ in .refused(.failed("unused")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        // Switch into Rich Text mode with empty body, then leave: no alert should appear.
+        controller.chipTapped(controller.richTextChip)
+        XCTAssertTrue(controller.isRichTextMode)
+        controller.chipTapped(controller.plainChip)
+        XCTAssertEqual(alertCount, 0)
+        XCTAssertFalse(controller.isRichTextMode)
+        XCTAssertTrue(controller.plainChip.isOn)
+
+        // Enter Rich Text mode again and add bold formatting.
+        controller.chipTapped(controller.richTextChip)
+        XCTAssertTrue(controller.isRichTextMode)
+        let styled = NSAttributedString(
+            string: "Important",
+            attributes: [.font: boldFont, .foregroundColor: DevTypeTheme.textPrimary]
+        )
+        controller.replacementView.textStorage?.setAttributedString(styled)
+
+        // Loaded rich text stashes seamlessly without a modal prompt on exploratory switch.
+        controller.chipTapped(controller.plainChip)
+        XCTAssertEqual(alertCount, 0)
+        XCTAssertFalse(controller.isRichTextMode)
+        XCTAssertTrue(controller.plainChip.isOn)
+        XCTAssertNotNil(controller.stashedRichTextSnapshot)
+
+        // Switching back restores rich text; an unloaded package requires confirmation before leaving.
+        controller.chipTapped(controller.richTextChip)
+        XCTAssertTrue(controller.isRichTextMode)
+        controller.rtfdLoadFailed = true
+
+        nextButtonIndex = 1
+        controller.chipTapped(controller.plainChip)
+        XCTAssertEqual(alertCount, 1)
+        XCTAssertTrue(controller.isRichTextMode)
+        XCTAssertFalse(controller.plainChip.isOn)
+
+        nextButtonIndex = 0
+        controller.chipTapped(controller.richTextChip)
+        XCTAssertEqual(alertCount, 2)
+        XCTAssertFalse(controller.isRichTextMode)
+        XCTAssertTrue(controller.plainChip.isOn)
+        XCTAssertEqual(controller.replacementView.string, "Important")
+        #endif
+    }
+
+    @MainActor
+    func testRichTextToolbarButtonsSyncActiveTraitsAndDisplayOptions() throws {
+        _ = NSApplication.shared
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            persist: { _, _ in .refused(.failed("unused")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        controller.chipTapped(controller.richTextChip)
+        XCTAssertTrue(controller.isRichTextMode)
+
+        // Bold, Italic and Underline are the segments of the native style control (#431).
+        let styleControl = try XCTUnwrap(controller.richTextStyleControl)
+        func isOn(_ segment: RichTextStyleSegment) -> Bool {
+            styleControl.isSelected(forSegment: segment.rawValue)
+        }
+
+        let baseFont = DevTypeTheme.font(.body)
+        let boldFont = NSFontManager.shared.convert(baseFont, toHaveTrait: .boldFontMask)
+        let italicFont = NSFontManager.shared.convert(baseFont, toHaveTrait: .italicFontMask)
+        let doc = NSMutableAttributedString()
+        doc.append(NSAttributedString(string: "Bold", attributes: [.font: boldFont]))
+        doc.append(NSAttributedString(string: "Ital", attributes: [.font: italicFont]))
+        doc.append(
+            NSAttributedString(
+                string: "Undr",
+                attributes: [.font: baseFont, .underlineStyle: NSUnderlineStyle.single.rawValue]
+            )
+        )
+        controller.replacementView.textStorage?.setAttributedString(doc)
+
+        // Select Bold run.
+        controller.replacementView.setSelectedRange(NSRange(location: 0, length: 4))
+        controller.textViewDidChangeSelection(
+            Notification(name: NSTextView.didChangeSelectionNotification, object: controller.replacementView)
+        )
+        XCTAssertTrue(isOn(.bold))
+        XCTAssertFalse(isOn(.italic))
+        XCTAssertFalse(isOn(.underline))
+
+        // Select Italic run.
+        controller.replacementView.setSelectedRange(NSRange(location: 4, length: 4))
+        controller.textViewDidChangeSelection(
+            Notification(name: NSTextView.didChangeSelectionNotification, object: controller.replacementView)
+        )
+        XCTAssertFalse(isOn(.bold))
+        XCTAssertTrue(isOn(.italic))
+        XCTAssertFalse(isOn(.underline))
+
+        // Select Underlined run and toggle underline off via button action.
+        controller.replacementView.setSelectedRange(NSRange(location: 8, length: 4))
+        controller.textViewDidChangeSelection(
+            Notification(name: NSTextView.didChangeSelectionNotification, object: controller.replacementView)
+        )
+        XCTAssertTrue(isOn(.underline))
+
+        controller.applyRichTextUnderline(nil)
+        XCTAssertFalse(isOn(.underline))
+
+        // A locked (unloaded) RTFD body shows no active traits and refuses trait toggles.
+        controller.replacementView.setSelectedRange(NSRange(location: 0, length: 4))
+        controller.rtfdLoadFailed = true
+        controller.updateRTFDLoadStateUI()
+        XCTAssertFalse(isOn(.bold))
+        XCTAssertFalse(styleControl.isEnabled)
+        styleControl.selectedSegment = RichTextStyleSegment.italic.rawValue
+        controller.richTextStyleSegmentChanged(styleControl)
+        XCTAssertFalse(isOn(.italic), "A refused toggle must resync the segment, not leave it selected")
+        let lockedFont = try XCTUnwrap(
+            controller.replacementView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        )
+        XCTAssertFalse(NSFontManager.shared.traits(of: lockedFont).contains(.italicFontMask))
+    }
 }
 
 @MainActor
@@ -406,7 +771,7 @@ final class SnippetEditorRichTextSessionTests: XCTestCase {
         XCTAssertTrue(controller.plainChip.isOn)
         XCTAssertNotNil(controller.stashedRichTextSnapshot)
         XCTAssertEqual(controller.richTextBanner?.isHidden, false)
-        XCTAssertEqual(controller.rtfdRecoveryRetryButton?.isHidden, true)
+        XCTAssertEqual(controller.rtfdLoadBanner?.isHidden, true)
         XCTAssertEqual(controller.replacementView.string, "Hello  world")
         XCTAssertTrue(controller.hasUnsavedChanges)
         XCTAssertEqual(alertCount, 0)
@@ -550,15 +915,15 @@ final class SnippetEditorRichTextSessionTests: XCTestCase {
 
         let controller = makeController(existing: existing)
         XCTAssertTrue(controller.rtfdLoadFailed)
-        XCTAssertTrue(controller.isRichTextBodyLocked)
+        XCTAssertTrue(controller.isRTFDBodyLocked)
         XCTAssertFalse(controller.replacementView.isEditable)
-        XCTAssertEqual(controller.richTextBanner?.isHidden, false)
-        XCTAssertEqual(controller.rtfdRecoveryRetryButton?.isHidden, false)
+        XCTAssertEqual(controller.rtfdLoadBanner?.isHidden, false)
+        XCTAssertEqual(controller.rtfdLoadRetryButton?.isEnabled, true)
         for button in controller.richTextFormatButtons {
             XCTAssertFalse(button.isEnabled)
         }
         let flattenedKeyLoop = controller.keyViewLoopSections.flatMap { $0 }
-        XCTAssertTrue(flattenedKeyLoop.contains(where: { $0 === controller.rtfdRecoveryRetryButton }))
+        XCTAssertTrue(flattenedKeyLoop.contains(where: { $0 === controller.rtfdLoadRetryButton }))
 
         // Edit metadata while body is locked.
         controller.titleField.stringValue = "Renamed Rich"
@@ -581,9 +946,9 @@ final class SnippetEditorRichTextSessionTests: XCTestCase {
         )
 
         XCTAssertFalse(controller.rtfdLoadFailed)
-        XCTAssertFalse(controller.isRichTextBodyLocked)
+        XCTAssertFalse(controller.isRTFDBodyLocked)
         XCTAssertTrue(controller.replacementView.isEditable)
-        XCTAssertEqual(controller.richTextBanner?.isHidden, true)
+        XCTAssertEqual(controller.rtfdLoadBanner?.isHidden, true)
         XCTAssertEqual(controller.replacementView.string, "Materialized rich text")
         for button in controller.richTextFormatButtons {
             XCTAssertTrue(button.isEnabled)
@@ -606,7 +971,7 @@ final class SnippetEditorRichTextSessionTests: XCTestCase {
         let controller = makeController(existing: existing, announcement: { announcements.append($0) })
         XCTAssertTrue(controller.rtfdLoadFailed)
 
-        controller.retryLoadInitialRTFD(nil)
+        controller.retryRTFDLoad(nil)
         XCTAssertTrue(controller.rtfdLoadFailed)
         XCTAssertFalse(announcements.isEmpty)
 
@@ -617,10 +982,10 @@ final class SnippetEditorRichTextSessionTests: XCTestCase {
             to: tempDir.appendingPathComponent(missingPath)
         )
 
-        controller.retryLoadInitialRTFD(nil)
+        controller.retryRTFDLoad(nil)
         XCTAssertFalse(controller.rtfdLoadFailed)
         XCTAssertTrue(controller.replacementView.isEditable)
-        XCTAssertEqual(controller.richTextBanner?.isHidden, true)
+        XCTAssertEqual(controller.rtfdLoadBanner?.isHidden, true)
         XCTAssertEqual(controller.replacementView.string, "Recovered via retry")
     }
 
@@ -645,72 +1010,29 @@ final class SnippetEditorRichTextSessionTests: XCTestCase {
         XCTAssertNil(controller.stashedRichTextPlainFallback)
     }
 
-    func testRichTextToolbarButtonsSyncOnSelectionClicksAndKeyEquivalents() throws {
+    func testRichTextFormattingKeyEquivalentsSyncStyleControl() throws {
         let controller = makeController(existing: nil)
         controller.chipTapped(controller.richTextChip)
         XCTAssertTrue(controller.isRichTextMode)
 
-        let boldBtn = try XCTUnwrap(controller.richTextBoldButton)
-        let italicBtn = try XCTUnwrap(controller.richTextItalicButton)
-        let underlineBtn = try XCTUnwrap(controller.richTextUnderlineButton)
+        let styleControl = try XCTUnwrap(controller.richTextStyleControl)
+        func isOn(_ segment: RichTextStyleSegment) -> Bool {
+            styleControl.isSelected(forSegment: segment.rawValue)
+        }
 
-        // Initially off.
-        XCTAssertFalse(boldBtn.isOn)
-        XCTAssertEqual(boldBtn.accessibilityValue() as? Int, 0)
-        XCTAssertFalse(italicBtn.isOn)
-        XCTAssertFalse(underlineBtn.isOn)
-
-        // Clicking toolbar buttons updates active state and accessibility value.
-        controller.applyRichTextBold(nil)
-        XCTAssertTrue(boldBtn.isOn)
-        XCTAssertEqual(boldBtn.accessibilityValue() as? Int, 1)
-
-        controller.applyRichTextItalic(nil)
-        XCTAssertTrue(italicBtn.isOn)
-        XCTAssertEqual(italicBtn.accessibilityValue() as? Int, 1)
-
-        controller.applyRichTextUnderline(nil)
-        XCTAssertTrue(underlineBtn.isOn)
-        XCTAssertEqual(underlineBtn.accessibilityValue() as? Int, 1)
-
-        // Differentiate Without Color shows non-color indicator when active.
-        let defaultWidth = boldBtn.intrinsicContentSize.width
-        boldBtn.applyTheme(
-            ThemeSnapshot(
-                textScale: 1.0,
-                increaseContrast: false,
-                reduceTransparency: false,
-                reduceMotion: false,
-                differentiateWithoutColor: true
-            )
-        )
-        XCTAssertTrue(boldBtn.isShowingNonColorIndicator)
-        XCTAssertGreaterThan(boldBtn.intrinsicContentSize.width, defaultWidth)
-
-        // Selection change syncs toolbar states across styled and plain ranges.
         let baseFont = DevTypeTheme.font(.body)
-        let boldFont = NSFontManager.shared.convert(baseFont, toHaveTrait: .boldFontMask)
-        let text = NSMutableAttributedString(string: "Bold", attributes: [.font: boldFont])
-        text.append(NSAttributedString(string: "Plain", attributes: [.font: baseFont]))
-        controller.replacementView.textStorage?.setAttributedString(text)
-
-        controller.replacementView.setSelectedRange(NSRange(location: 0, length: 4))
+        controller.replacementView.textStorage?.setAttributedString(
+            NSAttributedString(string: "Plain", attributes: [.font: baseFont])
+        )
+        controller.replacementView.setSelectedRange(NSRange(location: 0, length: 5))
         controller.textViewDidChangeSelection(
             Notification(name: NSTextView.didChangeSelectionNotification, object: controller.replacementView)
         )
-        XCTAssertTrue(boldBtn.isOn)
-        XCTAssertFalse(italicBtn.isOn)
-        XCTAssertFalse(underlineBtn.isOn)
+        XCTAssertFalse(isOn(.bold))
+        XCTAssertFalse(isOn(.italic))
+        XCTAssertFalse(isOn(.underline))
 
-        controller.replacementView.setSelectedRange(NSRange(location: 4, length: 5))
-        controller.textViewDidChangeSelection(
-            Notification(name: NSTextView.didChangeSelectionNotification, object: controller.replacementView)
-        )
-        XCTAssertFalse(boldBtn.isOn)
-        XCTAssertFalse(italicBtn.isOn)
-        XCTAssertFalse(underlineBtn.isOn)
-
-        // Formatting key equivalents (⌘B, ⌘I, ⌘U) toggle traits and sync buttons.
+        // Formatting key equivalents (⌘B, ⌘I, ⌘U) toggle traits and sync the style control.
         let cmdB = try XCTUnwrap(
             NSEvent.keyEvent(
                 with: .keyDown,
@@ -726,7 +1048,7 @@ final class SnippetEditorRichTextSessionTests: XCTestCase {
             )
         )
         XCTAssertTrue(controller.replacementView.performKeyEquivalent(with: cmdB))
-        XCTAssertTrue(boldBtn.isOn)
+        XCTAssertTrue(isOn(.bold))
 
         let cmdI = try XCTUnwrap(
             NSEvent.keyEvent(
@@ -743,7 +1065,7 @@ final class SnippetEditorRichTextSessionTests: XCTestCase {
             )
         )
         XCTAssertTrue(controller.replacementView.performKeyEquivalent(with: cmdI))
-        XCTAssertTrue(italicBtn.isOn)
+        XCTAssertTrue(isOn(.italic))
 
         let cmdU = try XCTUnwrap(
             NSEvent.keyEvent(
@@ -760,6 +1082,6 @@ final class SnippetEditorRichTextSessionTests: XCTestCase {
             )
         )
         XCTAssertTrue(controller.replacementView.performKeyEquivalent(with: cmdU))
-        XCTAssertTrue(underlineBtn.isOn)
+        XCTAssertTrue(isOn(.underline))
     }
 }

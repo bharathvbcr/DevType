@@ -60,13 +60,13 @@ public enum JudgePrompt {
     public static let version = "1.0.0"
 
     public static let systemInstructions = """
-        You are a strict, deterministic writing-quality evaluator for DevType.
-        Grade the candidate output for the requested transform on three integer axes from 1 to 5:
-        - tone: 1 (wrong register/voice) to 5 (ideal tone for the requested transform).
-        - faithfulness: 1 (hallucinates or drops key facts) to 5 (preserves all meaning and facts accurately).
-        - conciseness: 1 (bloated, preamble, or filler) to 5 (tight, clean, and appropriately sized).
-        Provide a brief one-sentence rationale. Be consistent and objective.
-        """
+    You are a strict, deterministic writing-quality evaluator for DevType.
+    Grade the candidate output for the requested transform on three integer axes from 1 to 5:
+    - tone: 1 (wrong register/voice) to 5 (ideal tone for the requested transform).
+    - faithfulness: 1 (hallucinates or drops key facts) to 5 (preserves all meaning and facts accurately).
+    - conciseness: 1 (bloated, preamble, or filler) to 5 (tight, clean, and appropriately sized).
+    Provide a brief one-sentence rationale. Be consistent and objective.
+    """
 
     public static func userPrompt(
         kind: AITransformKind,
@@ -168,7 +168,7 @@ public enum JudgeGrader {
         )
     }
 
-#if canImport(FoundationModels)
+    #if canImport(FoundationModels)
     @available(macOS 26.0, *)
     public static func verdictSchema() throws -> GenerationSchema {
         let scoreSchema = DynamicGenerationSchema(type: Int.self)
@@ -222,7 +222,7 @@ public enum JudgeGrader {
             criteria: criteria
         )
     }
-#endif
+    #endif
 }
 
 #if canImport(FoundationModels)

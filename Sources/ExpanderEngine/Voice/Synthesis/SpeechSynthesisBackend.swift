@@ -43,7 +43,7 @@ public final class AVSpeechSynthesizerBackend: NSObject, SpeechSynthesizingBacke
     private var utteranceGenerations: [ObjectIdentifier: SessionGeneration] = [:]
     private var generationSequences: [SessionGeneration: UInt64] = [:]
 
-    public override init() {
+    override public init() {
         super.init()
         synthesizer.delegate = self
     }

@@ -4,7 +4,7 @@ import XCTest
 final class AIPreferencesCoverageTests: XCTestCase {
     // MARK: - AIPreferences
 
-    func testAIPreferencesMasterEnableDefaultsOnAndTypedTriggersDefaultsOff() {
+    func testAIPreferencesIsEnabledDefaultsOnAndTypedTriggersDefaultsOff() {
         let savedEnabled = UserDefaults.standard.object(forKey: AIPreferences.enabledKey)
         let savedTypedTriggers = UserDefaults.standard.object(forKey: AIPreferences.typedTriggersEnabledKey)
         defer {

@@ -218,14 +218,12 @@ public enum MarkdownImportConverter {
                 var formatted = core
                 if isCode {
                     formatted = "`\(formatted)`"
-                } else {
-                    if isBold && isItalic {
-                        formatted = "***\(formatted)***"
-                    } else if isBold {
-                        formatted = "**\(formatted)**"
-                    } else if isItalic {
-                        formatted = "*\(formatted)*"
-                    }
+                } else if isBold && isItalic {
+                    formatted = "***\(formatted)***"
+                } else if isBold {
+                    formatted = "**\(formatted)**"
+                } else if isItalic {
+                    formatted = "*\(formatted)*"
                 }
                 if let linkString {
                     formatted = "[\(formatted)](\(linkString))"

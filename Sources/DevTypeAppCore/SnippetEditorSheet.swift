@@ -153,11 +153,12 @@ enum SnippetEditorSheet {
 
 // MARK: - Controller
 
-final class SnippetEditorController: AccessiblePanelController, NSTextViewDelegate, NSTextFieldDelegate, ModalSheetDirtyStateChecking, ThemeReactive {
+final class SnippetEditorController: AccessiblePanelController, NSTextViewDelegate, NSTokenFieldDelegate, ModalSheetDirtyStateChecking, ThemeReactive {
     private struct DraftSnapshot: Equatable {
         let title: String
         let trigger: String
         let triggerAliases: [String]
+        let pendingAliasInput: String
         let groupID: UUID?
         let body: String
         let enabled: Bool
@@ -165,39 +166,17 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let propagateCase: Bool
         let isRegexTrigger: Bool
         let ignoreGroupAffixes: Bool
+        let invocationMode: SnippetModel.InvocationMode
         let isPlainText: Bool
         let isRichText: Bool
         let rtfdData: Data?
         let aiTransform: String
         let delimiterModeOverride: ExpansionDelimiterMode?
         let tags: [String]
+        let pendingTagInput: String
         let appScope: SnippetAppScope
         let attachedImagePath: String
         let pickedImageURL: URL?
-
-        func withLoadedRTFD(body: String, rtfdData: Data?) -> DraftSnapshot {
-            DraftSnapshot(
-                title: title,
-                trigger: trigger,
-                triggerAliases: triggerAliases,
-                groupID: groupID,
-                body: body,
-                enabled: enabled,
-                isCaseSensitive: isCaseSensitive,
-                propagateCase: propagateCase,
-                isRegexTrigger: isRegexTrigger,
-                ignoreGroupAffixes: ignoreGroupAffixes,
-                isPlainText: isPlainText,
-                isRichText: isRichText,
-                rtfdData: rtfdData,
-                aiTransform: aiTransform,
-                delimiterModeOverride: delimiterModeOverride,
-                tags: tags,
-                appScope: appScope,
-                attachedImagePath: attachedImagePath,
-                pickedImageURL: pickedImageURL
-            )
-        }
     }
 
     let existing: SnippetModel?
@@ -211,6 +190,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     let announcement: (String) -> Void
     let speechController: SpeechPlaybackControlling
     let speechSnippetLookup: ((String) -> String?)?
+    let richTextStore: RichTextDocumentStore
     let resourceTransaction = SnippetEditTransaction()
     private var initialSnapshot: DraftSnapshot?
 
@@ -233,30 +213,35 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     var propagateCaseChip: ToggleChip!
     var regexChip: ToggleChip!
     var ignoreGroupAffixesChip: ToggleChip!
+    var searchOnlyChip: ToggleChip!
+    var switchToSearchOnlyButton: NSButton?
     var plainChip: ToggleChip!
     var richTextChip: ToggleChip!
     /// The replacement text view's scroller, hidden while the secure field or Markdown preview has the slot.
     weak var replacementScroll: NSScrollView?
     /// Slim Markdown helper bar + hairline shown inside `editorContainer` while `plainChip` is off.
-    var markdownBar: NSView?
+    var markdownBar: ComposerToolbarView?
     var markdownBarRule: NSView?
     var markdownBarHeightConstraint: NSLayoutConstraint?
-    var markdownFormatButtons: [MarkdownIconButton] = []
+    var markdownFormatButtons: [NSButton] = []
     /// Slim WYSIWYG Rich Text formatting bar + hairline shown inside `editorContainer` while `richTextChip` is on.
-    var richTextBar: NSView?
+    var richTextBar: ComposerToolbarView?
     var richTextBarRule: NSView?
     var richTextBarHeightConstraint: NSLayoutConstraint?
+    var richTextStyleControl: NSSegmentedControl?
     var richTextFormatButtons: [NSButton] = []
-    weak var richTextBoldButton: RichTextToggleIconButton?
-    weak var richTextItalicButton: RichTextToggleIconButton?
-    weak var richTextUnderlineButton: RichTextToggleIconButton?
-    /// Inline status/recovery banner inside `editorContainer` (load failure recovery or stashed-formatting notice).
+    /// Inline warning banner shown inside `editorContainer` when an existing `.rtfd` package fails to load.
+    var rtfdLoadBanner: NSView?
+    let rtfdLoadBannerLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
+    weak var rtfdLoadRetryButton: ThemedButton?
+    var rtfdLoadBannerHeightConstraint: NSLayoutConstraint?
+    var rtfdLoadBannerTopConstraint: NSLayoutConstraint?
+    /// Inline stashed-formatting notice shown inside `editorContainer` while outside Rich Text mode.
     var richTextBanner: ThemedSurfaceView?
     var richTextBannerRule: NSView?
     var richTextBannerHeightConstraint: NSLayoutConstraint?
     weak var richTextBannerIconView: NSImageView?
     weak var richTextBannerLabel: NSTextField?
-    weak var rtfdRecoveryRetryButton: ThemedButton?
     weak var markdownPreviewToggle: MarkdownPreviewToggleButton?
     let markdownPreviewController = MarkdownPreviewWebController()
     var markdownPreviewView: NSView { markdownPreviewController.containerView }
@@ -392,17 +377,35 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     /// In-flight suggestion. Cancelled on every keystroke and when the sheet closes, so a
     /// result for a body the user has since rewritten can never land.
     var suggestionTask: Task<Void, Never>?
+    typealias PreviewHTMLCompiler = @Sendable (String, [NSRange]) -> MarkdownRichTextCompiler.PreviewHTMLOutput
+    typealias PreviewPlainTextCompiler = @Sendable (String) -> String
+
     /// Pending debounced preview refresh scheduled while typing in `replacementView`.
     /// Cancelled whenever a newer edit arrives, an immediate refresh runs, or the sheet closes.
     var previewRefreshWorkItem: DispatchWorkItem?
+    /// Serial background queue for Markdown preview HTML and plain-text compilation so live typing
+    /// never blocks `@MainActor`.
+    let previewCompilationQueue = DispatchQueue(
+        label: "com.devtype.snippet-editor.markdown-preview",
+        qos: .userInitiated
+    )
+    /// In-flight or queued background Markdown preview compilation work item.
+    var previewCompilationWorkItem: DispatchWorkItem?
+    /// Monotonically increasing revision token invalidated on every edit, clear, mode switch, or close.
+    var previewRevision: UInt64 = 0
+    /// Injectable compilers so tests can verify off-main execution and stale-edit supersession.
+    var compilePreviewHTML: PreviewHTMLCompiler = { markdown, literalRanges in
+        MarkdownRichTextCompiler.compilePreviewHTML(markdown, literalRanges: literalRanges)
+    }
+    var compilePreviewPlainText: PreviewPlainTextCompiler = { markdown in
+        MarkdownRichTextCompiler.compilePlainText(markdown)
+    }
+    /// Optional observer invoked on `@MainActor` after a compiled Markdown preview revision is applied.
+    var onMarkdownPreviewApplied: ((UInt64) -> Void)?
     static let previewDebounceInterval: TimeInterval = 0.06
     /// The chips currently offering the suggestion, so a new suggestion can replace them
     /// without disturbing the permanent option chips they sit beside.
     var suggestionChips: [ToggleChip] = []
-    /// One chip per tag the snippet already carries, each switched on. Switching one off
-    /// removes that tag at save — until now a tag could be written (by an Espanso import, or
-    /// by a suggestion) but never seen or taken back.
-    var existingTagChips: [ToggleChip] = []
     /// The chip offering the suggested group, if one was offered.
     weak var groupSuggestionChip: ToggleChip?
     /// Per-app scope, edited in `SnippetAppScopeSheet` and written at save. Seeded from the
@@ -410,18 +413,16 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     var appScope: SnippetAppScope = .unscoped
     weak var appScopeChip: ActionChip?
 
-    /// Free-form tag entry. Lives at the end of the chip row, so it costs no vertical space in
-    /// a panel whose height is fixed — the row already scrolls horizontally when it overflows.
-    let newTagField = FocusRingTextField()
-    /// Inline trigger alias chips (ordered, excluding the primary trigger).
-    var aliasChips: [ToggleChip] = []
-    weak var aliasChipsRow: NSStackView?
+    /// Custom tags token field. Lives at the trailing end of the chip row, so it costs no
+    /// vertical space in a panel whose height is fixed — the row already scrolls horizontally.
+    let tagTokenField = GlassTokenField(style: .caption2, weight: .medium)
+    /// Inline trigger aliases token field (ordered, excluding the primary trigger).
+    let aliasTokenField = GlassTokenField(style: .caption2, weight: .medium, family: .monospaced)
+    var lastKnownAliases: [String] = []
     weak var aliasScrollView: NSScrollView?
-    var aliasRowHeightConstraint: NSLayoutConstraint?
+    var aliasExpandedHeight: CGFloat = SnippetEditorSheet.chipRowHeight
     var aliasScrollHeightConstraint: NSLayoutConstraint?
     var aliasTopConstraint: NSLayoutConstraint?
-    /// Free-form trigger alias entry sitting at the trailing end of the inline alias strip.
-    let newAliasField = FocusRingTextField()
     /// The group selected before the group chip was switched on, restored if it is switched
     /// back off — accepting a suggestion and then changing your mind must not strand you on it.
     var groupSelectionBeforeSuggestion: UUID?
@@ -436,6 +437,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         loc: LocalizationManager,
         speechController: SpeechPlaybackControlling = VoiceSpeechController.shared,
         speechSnippetLookup: ((String) -> String?)? = nil,
+        richTextStore: RichTextDocumentStore = .shared,
         announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
         scriptApprovalHandler: @escaping ScriptApprovalHandler = SnippetEditorController.gatedScriptApproval,
         persist: @escaping (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt,
@@ -447,6 +449,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         self.loc = loc
         self.speechController = speechController
         self.speechSnippetLookup = speechSnippetLookup
+        self.richTextStore = richTextStore
         self.announcement = announcement
         self.scriptApprovalHandler = scriptApprovalHandler
         self.persist = persist
@@ -497,6 +500,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         // request whose answer nothing will read from holding the adapter warm.
         suggestionTask?.cancel()
         previewRefreshWorkItem?.cancel()
+        previewCompilationWorkItem?.cancel()
         stashedRichTextSnapshot = nil
         stashedRichTextPlainFallback = nil
         // Normally Cancel drains this before dismissal. This final best-effort pass covers app
@@ -614,6 +618,20 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         triggerRuleLabel.setAccessibilityLabel(loc.s("ax.editor.triggerStatus"))
         root.addSubview(triggerCaption)
         root.addSubview(triggerStatusLabel)
+        let switchButton = NSButton(
+            title: loc.s("editor.searchOnly.switchAction"),
+            target: self,
+            action: #selector(switchToSearchOnlyTapped)
+        )
+        switchButton.translatesAutoresizingMaskIntoConstraints = false
+        switchButton.isBordered = false
+        switchButton.bezelStyle = .inline
+        switchButton.dtBindFont(style: .tiny, weight: .semibold)
+        switchButton.contentTintColor = DevTypeTheme.accentBright
+        switchButton.isHidden = true
+        switchButton.setAccessibilityLabel(loc.s("editor.searchOnly.switchAction"))
+        switchToSearchOnlyButton = switchButton
+        root.addSubview(switchButton)
         root.addSubview(triggerField)
         root.addSubview(triggerRuleLabel)
 
@@ -623,12 +641,6 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         root.addSubview(groupPopup)
 
         // Inline trigger aliases strip (literal triggers only; collapses on regex/parameterized)
-        let aliasChipsRow = NSStackView()
-        aliasChipsRow.orientation = .horizontal
-        aliasChipsRow.alignment = .centerY
-        aliasChipsRow.spacing = 6
-        aliasChipsRow.translatesAutoresizingMaskIntoConstraints = false
-        self.aliasChipsRow = aliasChipsRow
         configureAliasSection()
 
         let aliasScroll = NSScrollView()
@@ -642,17 +654,16 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         aliasScroll.horizontalScrollElasticity = .allowed
         aliasScroll.verticalScrollElasticity = .none
         aliasScroll.automaticallyAdjustsContentInsets = false
-        aliasScroll.documentView = aliasChipsRow
+        aliasScroll.documentView = aliasTokenField
         aliasScroll.setAccessibilityLabel(loc.s("ax.editor.aliases"))
         self.aliasScrollView = aliasScroll
         root.addSubview(aliasScroll)
 
-        let aliasRowHeight = aliasChipsRow.heightAnchor.constraint(equalToConstant: SnippetEditorSheet.chipRowHeight)
-        aliasRowHeightConstraint = aliasRowHeight
         NSLayoutConstraint.activate([
-            aliasChipsRow.leadingAnchor.constraint(equalTo: aliasScroll.contentView.leadingAnchor),
-            aliasChipsRow.topAnchor.constraint(equalTo: aliasScroll.contentView.topAnchor),
-            aliasRowHeight
+            aliasTokenField.leadingAnchor.constraint(equalTo: aliasScroll.contentView.leadingAnchor),
+            aliasTokenField.topAnchor.constraint(equalTo: aliasScroll.contentView.topAnchor),
+            aliasTokenField.widthAnchor.constraint(equalTo: aliasScroll.contentView.widthAnchor),
+            aliasTokenField.heightAnchor.constraint(equalTo: aliasScroll.contentView.heightAnchor)
         ])
 
         // Replacement — the macro palette and image picker live in the
@@ -738,6 +749,12 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             help: loc.s("editor.ignoreGroupAffixes.help"),
             target: self, action: #selector(chipTapped(_:))
         )
+        searchOnlyChip = ToggleChip(
+            title: loc.s("editor.searchOnly"), symbol: "magnifyingglass",
+            isOn: seed?.invocationMode == .searchOnly,
+            help: loc.s("editor.searchOnly.help"),
+            target: self, action: #selector(chipTapped(_:))
+        )
         plainChip = ToggleChip(
             title: loc.s("editor.plainText"), symbol: "doc.plaintext",
             // Seeded from the format the snippet actually expands with, so a pre-Markdown snippet
@@ -754,15 +771,11 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             target: self, action: #selector(chipTapped(_:))
         )
         let chipsRow = NSStackView(views: [
-            enabledChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip
+            enabledChip, searchOnlyChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip
         ])
         // Suggestion chips are appended to this same row rather than given a row of their own:
         // the panel is a fixed 690pt and this one already scrolls horizontally when it overflows.
         self.chipsRow = chipsRow
-        for tag in seed?.tags ?? [] {
-            existingTagChips.append(makeExistingTagChip(tag))
-        }
-        for chip in existingTagChips { chipsRow.addArrangedSubview(chip) }
         appScope = SnippetAppScope(
             includeApps: seed?.includeApps ?? [],
             excludeApps: seed?.excludeApps ?? [],
@@ -781,8 +794,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         )
         appScopeChip = scopeChip
         chipsRow.addArrangedSubview(scopeChip)
-        configureNewTagField()
-        chipsRow.addArrangedSubview(newTagField)
+        configureTagTokenField()
+        chipsRow.addArrangedSubview(tagTokenField)
         chipsRow.orientation = .horizontal
         chipsRow.alignment = .centerY
         chipsRow.spacing = 8
@@ -1038,6 +1051,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             triggerStatusLabel.centerYAnchor.constraint(equalTo: triggerCaption.centerYAnchor),
             triggerStatusLabel.leadingAnchor.constraint(equalTo: triggerCaption.trailingAnchor, constant: 8),
             triggerStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: triggerField.trailingAnchor),
+            switchButton.centerYAnchor.constraint(equalTo: triggerCaption.centerYAnchor),
+            switchButton.leadingAnchor.constraint(greaterThanOrEqualTo: triggerCaption.trailingAnchor, constant: 8),
+            switchButton.trailingAnchor.constraint(equalTo: triggerField.trailingAnchor),
             triggerField.topAnchor.constraint(equalTo: triggerCaption.bottomAnchor, constant: 4),
             triggerField.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             triggerField.trailingAnchor.constraint(equalTo: root.centerXAnchor, constant: -columnGap / 2),
@@ -1146,20 +1162,19 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let rowHeight = max(SnippetEditorSheet.chipRowHeight, chipLineHeight + 12)
         chipsRowHeightConstraint?.constant = rowHeight
         chipsScrollHeightConstraint?.constant = rowHeight + SnippetEditorSheet.chipScrollerBand
-        aliasRowHeightConstraint?.constant = rowHeight
+        aliasExpandedHeight = rowHeight
         if aliasScrollView?.isHidden == false {
             aliasScrollHeightConstraint?.constant = rowHeight
         }
-        if isRichTextMode {
-            richTextBarHeightConstraint?.constant = max(28, snapshot.scaled(28))
-        } else if !(plainChip?.isOn ?? true) {
-            markdownBarHeightConstraint?.constant = max(28, snapshot.scaled(28))
-            if isMarkdownPreviewActive {
-                markdownPreviewController.updateAppearance(
-                    isDarkMode: isDarkPreviewAppearance,
-                    fontSize: snapshot.font(for: .callout).pointSize
-                )
-            }
+        updateRichTextStyleControlSymbols(for: snapshot)
+        if isRTFDBodyLocked {
+            rtfdLoadBannerHeightConstraint?.constant = measuredRTFDLoadBannerHeight(snapshot: snapshot)
+        }
+        if !isRichTextMode && !(plainChip?.isOn ?? true) && isMarkdownPreviewActive {
+            markdownPreviewController.updateAppearance(
+                isDarkMode: isDarkPreviewAppearance,
+                fontSize: snapshot.font(for: .callout).pointSize
+            )
         }
         updateRichTextBannerUI()
     }
@@ -1185,8 +1200,11 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             guideSection.append(contentsOf: guideView.starterButtons)
         }
         var formTopSection: [NSView] = [titleField, triggerField]
-        if aliasScrollView?.isHidden == false, let aliasViews = aliasChipsRow?.arrangedSubviews {
-            formTopSection.append(contentsOf: aliasViews)
+        if let switchToSearchOnlyButton, !switchToSearchOnlyButton.isHidden {
+            formTopSection.append(switchToSearchOnlyButton)
+        }
+        if aliasScrollView?.isHidden == false {
+            formTopSection.append(aliasTokenField)
         }
         formTopSection.append(contentsOf: [groupPopup, aiTransformPopup])
         var composerSection: [NSView] = []
@@ -1194,8 +1212,11 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         if let markdownPreviewToggle {
             composerSection.append(markdownPreviewToggle)
         }
+        if let richTextStyleControl {
+            composerSection.append(richTextStyleControl)
+        }
         composerSection.append(contentsOf: richTextFormatButtons)
-        if let rtfdRecoveryRetryButton { composerSection.append(rtfdRecoveryRetryButton) }
+        if let rtfdLoadRetryButton { composerSection.append(rtfdLoadRetryButton) }
         composerSection.append(replacementView)
         composerSection.append(markdownPreviewView)
         if let macroButton { composerSection.append(macroButton) }
@@ -1207,7 +1228,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
 
         let delimiterSection: [NSView] = [delimiterModePopup]
         let chipsSection: [NSView] = chipsRow?.arrangedSubviews ?? [
-            enabledChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip
+            enabledChip, searchOnlyChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip, tagTokenField
         ].compactMap { $0 }
         let footerSection: [NSView] = [cancelButton, saveButton].compactMap { $0 }
 
@@ -1251,8 +1272,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
                       !expectedPath.isEmpty,
                       let path = notification.userInfo?["path"] as? String,
                       path == expectedPath,
-                      let loaded = RichTextDocumentStore.shared.loadAttributedString(path: path) else { return }
-                self.handleLoadedRTFDDocument(loaded)
+                      let loaded = self.richTextStore.loadAttributedString(path: path) else { return }
+                self.applyMaterializedRTFDDocument(loaded)
             }
         }
         triggerDidChange()
@@ -1295,7 +1316,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
 
     func textViewDidChangeSelection(_ notification: Notification) {
         guard (notification.object as? NSTextView) === replacementView else { return }
-        syncRichTextToolbarStates()
+        syncRichTextToolbarSelection()
     }
 
     /// Delegates Tab / Shift-Tab / Option-Tab handling (including `beforeTabTraversal`
@@ -1308,8 +1329,28 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     func controlTextDidChange(_ notification: Notification) {
-        guard notification.object as? NSTextField === triggerField else { return }
-        triggerDidChange()
+        if notification.object as? NSTextField === triggerField {
+            triggerDidChange()
+            return
+        }
+        if notification.object as? NSTokenField === aliasTokenField {
+            syncAliasTokensChange()
+        }
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        if notification.object as? NSTokenField === aliasTokenField {
+            syncAliasTokensChange()
+        } else if notification.object as? NSTokenField === tagTokenField {
+            normalizeCommittedTagTokens()
+        }
+    }
+
+    func control(_ control: NSControl, textShouldEndEditing fieldEditor: NSText) -> Bool {
+        if control === tagTokenField {
+            return validateUncommittedTags(in: fieldEditor.string)
+        }
+        return true
     }
     // MARK: Actions
 
@@ -1399,6 +1440,31 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     @objc func chipTapped(_ sender: ToggleChip) {
+        let isLeavingRichText = isRichTextMode && (
+            (sender === plainChip && !plainChip.isOn) ||
+                sender === richTextChip
+        )
+        if isLeavingRichText, rtfdLoadFailed {
+            DevTypeAlert.present(
+                title: loc.s("editor.richtext.leaveConfirm.title"),
+                message: loc.s("editor.richtext.leaveConfirm.unloadedMessage"),
+                style: .warning,
+                buttons: [
+                    loc.s("editor.richtext.leaveConfirm.confirm"),
+                    loc.s("common.cancel")
+                ],
+                destructiveFirstButton: true,
+                window: view.window
+            ) { [weak self] buttonIndex in
+                guard let self, buttonIndex == 0 else { return }
+                self.completeChipToggle(sender)
+            }
+            return
+        }
+        completeChipToggle(sender)
+    }
+
+    private func completeChipToggle(_ sender: ToggleChip) {
         let wasRichText = isRichTextMode
         sender.isOn.toggle()
         if sender === caseChip { setViewVisibility(propagateCaseChip, isHidden: caseChip.isOn) }
@@ -1439,12 +1505,47 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             updateMarkdownBarVisibility()
             refreshPreview()
         }
-        // Case sensitivity, regex mode, group affix opt-out, and enabled state change validation
-        // and conflicts — re-run live. The delimiter mode popup re-runs it through its own action.
-        if sender === caseChip || sender === enabledChip || sender === regexChip || sender === ignoreGroupAffixesChip {
+        // Case sensitivity, regex mode, group affix opt-out, search-only mode, and enabled state
+        // change validation and conflicts — re-run live. The delimiter mode popup re-runs it through its own action.
+        if sender === caseChip || sender === enabledChip || sender === regexChip
+            || sender === ignoreGroupAffixesChip || sender === searchOnlyChip {
             triggerDidChange()
         }
         rebuildKeyViewLoop()
+    }
+
+    func updateInitialSnapshotAfterRTFDLoad() {
+        guard let previous = initialSnapshot else { return }
+        initialSnapshot = DraftSnapshot(
+            title: previous.title,
+            trigger: previous.trigger,
+            triggerAliases: previous.triggerAliases,
+            pendingAliasInput: previous.pendingAliasInput,
+            groupID: previous.groupID,
+            body: replacementView.string,
+            enabled: previous.enabled,
+            isCaseSensitive: previous.isCaseSensitive,
+            propagateCase: previous.propagateCase,
+            isRegexTrigger: previous.isRegexTrigger,
+            ignoreGroupAffixes: previous.ignoreGroupAffixes,
+            invocationMode: previous.invocationMode,
+            isPlainText: previous.isPlainText,
+            isRichText: previous.isRichText,
+            rtfdData: loadedRTFDData,
+            aiTransform: previous.aiTransform,
+            delimiterModeOverride: previous.delimiterModeOverride,
+            tags: previous.tags,
+            pendingTagInput: previous.pendingTagInput,
+            appScope: previous.appScope,
+            attachedImagePath: previous.attachedImagePath,
+            pickedImageURL: previous.pickedImageURL
+        )
+    }
+
+    @objc func switchToSearchOnlyTapped() {
+        guard !isSaving, let searchOnlyChip else { return }
+        searchOnlyChip.isOn = true
+        triggerDidChange()
     }
 
     func focusInitialField() {
@@ -1460,6 +1561,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             title: titleField.stringValue,
             trigger: triggerField.stringValue,
             triggerAliases: currentTriggerAliases,
+            pendingAliasInput: aliasTokenField.uncommittedEditorText.trimmingCharacters(in: .whitespacesAndNewlines),
             groupID: selectedGroupID,
             body: replacementView.string,
             enabled: enabledChip.isOn,
@@ -1467,6 +1569,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             propagateCase: !caseChip.isOn && propagateCaseChip.isOn,
             isRegexTrigger: regexChip.isOn,
             ignoreGroupAffixes: ignoreGroupAffixesChip.isOn,
+            invocationMode: currentInvocationMode,
             isPlainText: plainChip.isOn,
             isRichText: isRichTextMode,
             rtfdData: currentRTFDDataForDirtyCheck(),
@@ -1476,18 +1579,11 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
                 kept: keptExistingTags,
                 accepted: acceptance?.tagsToApply ?? []
             ),
+            pendingTagInput: tagTokenField.uncommittedEditorText.trimmingCharacters(in: .whitespacesAndNewlines),
             appScope: appScope,
             attachedImagePath: attachedImagePath,
             pickedImageURL: pickedImageURL
         )
-    }
-
-    func updateInitialSnapshotForLoadedRTFD(body: String, rtfdData: Data?) {
-        if let previous = initialSnapshot {
-            initialSnapshot = previous.withLoadedRTFD(body: body, rtfdData: rtfdData)
-        } else {
-            initialSnapshot = currentSnapshot()
-        }
     }
 
     var hasUnsavedChanges: Bool {

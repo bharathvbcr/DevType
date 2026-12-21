@@ -129,4 +129,33 @@ final class InjectionCapabilityPlannerTests: XCTestCase {
             .axPlusHID
         )
     }
+
+    func testInsertAfterEraseRoutesEmptyRichPasteToClipboardAndEmptyPlainToNothing() {
+        for policy in [InjectionBackendMode.auto, .unicode, .clipboard] {
+            for shellLike in [false, true] {
+                XCTAssertEqual(
+                    InjectionPlanner.insertAfterErase(
+                        bundleID: "com.apple.TextEdit",
+                        text: "",
+                        shellLike: shellLike,
+                        isRichPaste: true,
+                        policy: policy
+                    ),
+                    .clipboard,
+                    "empty plain-text fallback with isRichPaste must paste rich payload via clipboard"
+                )
+                XCTAssertEqual(
+                    InjectionPlanner.insertAfterErase(
+                        bundleID: "com.apple.TextEdit",
+                        text: "",
+                        shellLike: shellLike,
+                        isRichPaste: false,
+                        policy: policy
+                    ),
+                    .nothing,
+                    "empty plain-text snippet without rich payload must remain erase-only"
+                )
+            }
+        }
+    }
 }

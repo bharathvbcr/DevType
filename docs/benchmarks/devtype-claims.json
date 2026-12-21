@@ -1,7 +1,8 @@
 {
   "schemaVersion": 2,
-  "version": "1.6.1",
-  "tag": "v1.6.1",
+  "publishedVersion": "1.2.0",
+  "nextVersion": "1.6.1",
+  "tag": "v1.2.0",
   "commit": "a24ac6e1628e3da2427a56f9b1947bc09b7a6fdb",
   "generatedAt": "2026-12-16T01:37:07Z",
   "minMacOS": "14.0",
@@ -90,7 +91,7 @@
     "dictationLatency": {
       "measured": false,
       "source": null,
-      "notes": "No verified end-to-end voice dictation latency measurement is recorded in this contract."
+      "notes": "Headless stop-to-insert voice finish benchmarks (voice_finish.*) are not yet recorded in this contract; live microphone capture and external cloud ASR network latency remain excluded."
     }
   },
   "retiredClaimPatterns": [

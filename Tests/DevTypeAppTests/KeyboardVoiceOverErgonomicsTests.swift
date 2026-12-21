@@ -449,7 +449,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertTrue(controller.view.performKeyEquivalent(with: cmdF))
         XCTAssertTrue(
             window.firstResponder === controller.filterField ||
-            window.firstResponder === controller.filterField.currentEditor()
+                window.firstResponder === controller.filterField.currentEditor()
         )
 
         // Typing a debounced query and pressing Down/Return flushes the filter and selects row 0.
@@ -492,9 +492,9 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         controller.clearFilter()
         controller.tableView.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
         let deleted = expectation(description: "delete mutation completed")
-        controller.mutate("Delete", completion: { _ in deleted.fulfill() }) { groups in
+        controller.mutate("Delete", completion: { _ in deleted.fulfill() }, { groups in
             groups[0].snippets.removeAll { $0.id == third.id }
-        }
+        })
         wait(for: [deleted], timeout: 5)
         XCTAssertEqual(controller.snippets.count, 2)
         XCTAssertEqual(controller.tableView.selectedRow, 1)
@@ -599,7 +599,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertTrue(manager.view.performKeyEquivalent(with: cmdF))
         XCTAssertTrue(
             window.firstResponder === search ||
-            window.firstResponder === search.currentEditor()
+                window.firstResponder === search.currentEditor()
         )
 
         // Select enabled secret, but keep search focused: responder copy(_:) must not copy secret.
@@ -745,7 +745,22 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
     }
 
     func testShortcutReferenceInitialFocusCommandFHandoffEscapeAndRowLabels() throws {
-        let controller = ShortcutReferenceViewController(localization: .shared)
+        var announced: [(String, NSAccessibilityPriorityLevel)] = []
+        var scheduled: [() -> Void] = []
+        let coordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, priority, _ in
+                announced.append((message, priority))
+            },
+            schedule: { _, block in
+                scheduled.append(block)
+                return {}
+            }
+        )
+        let controller = ShortcutReferenceViewController(
+            localization: .shared,
+            announcementCoordinator: coordinator
+        )
         let window = CloseSpyWindow(
             contentRect: NSRect(x: 0, y: 0, width: 580, height: 480),
             styleMask: [.titled, .closable],
@@ -756,8 +771,22 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         // released by AppKit on close, or the autorelease pool over-releases it after the test.
         window.isReleasedWhenClosed = false
         window.contentViewController = controller
-        window.initialFirstResponder = controller.searchField
         _ = controller.view
+        controller.viewWillAppear()
+        controller.viewDidAppear()
+        defer { controller.viewWillDisappear() }
+
+        // Initial appearance and localization refresh must not emit unsolicited search announcements.
+        XCTAssertTrue(scheduled.isEmpty)
+        XCTAssertTrue(announced.isEmpty)
+        XCTAssertTrue(controller.focusManager.isAttached)
+        XCTAssertTrue(window.initialFirstResponder === controller.searchField)
+
+        // Table uses regular selection highlight with RoundedSelectionRowView dequeuing.
+        XCTAssertEqual(controller.tableView.selectionHighlightStyle, .regular)
+        let rowView = try XCTUnwrap(controller.tableView(controller.tableView, rowViewForRow: 0))
+        XCTAssertTrue(rowView is RoundedSelectionRowView)
+        XCTAssertEqual(rowView.identifier, RoundedSelectionRowView.reuseIdentifier)
 
         // Shared window controller configures initialFirstResponder on searchField.
         if let sharedWindow = ShortcutReferenceWindowController.shared.window,
@@ -781,7 +810,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertTrue(controller.view.performKeyEquivalent(with: cmdF))
         XCTAssertTrue(
             window.firstResponder === controller.searchField ||
-            window.firstResponder === controller.searchField.currentEditor()
+                window.firstResponder === controller.searchField.currentEditor()
         )
 
         // Handoff moves focus from searchField to tableView and selects row 0.
@@ -790,12 +819,67 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === controller.tableView)
         XCTAssertEqual(controller.tableView.selectedRow, 0)
 
-        // First Escape clears non-empty search text without closing the window.
+        // Live search announces coalesced result count, and refreshLocalization stays silent.
         controller.searchField.stringValue = "Duplicate"
         _ = controller.searchField.sendAction(controller.searchField.action, to: controller.searchField.target)
+        let matchedCount = controller.numberOfRows(in: controller.tableView)
+        XCTAssertGreaterThan(matchedCount, 0)
+        XCTAssertEqual(scheduled.count, 1)
+        scheduled.last?()
+        XCTAssertEqual(
+            announced.last?.0,
+            VoiceOverAnnouncementCoordinator.resultsCountMessage(matchedCount, localization: .shared)
+        )
+
+        let scheduledBeforeRefresh = scheduled.count
+        controller.refreshLocalization()
+        XCTAssertEqual(scheduled.count, scheduledBeforeRefresh)
+
+        // Unmatched query excludes empty tableView from Tab loop and announces empty-state title + hint.
+        controller.searchField.stringValue = "no-such-shortcut-xyz-9876"
+        _ = controller.searchField.sendAction(controller.searchField.action, to: controller.searchField.target)
+        XCTAssertEqual(controller.numberOfRows(in: controller.tableView), 0)
+        let emptyLoop = walkKeyViewLoop(startingAt: controller.searchField)
+        XCTAssertEqual(emptyLoop.count, 2)
+        XCTAssertTrue(emptyLoop[0] === controller.searchField)
+        XCTAssertFalse(emptyLoop.contains(where: { $0 === controller.tableView }))
+        XCTAssertTrue(emptyLoop.last?.nextKeyView === controller.searchField)
+        XCTAssertNil(controller.tableView.nextKeyView)
+
+        scheduled.last?()
+        let expectedEmptyAnnouncement =
+            "\(LocalizationManager.shared.s("shortcuts.empty")). \(LocalizationManager.shared.s("shortcuts.emptyHint"))"
+        XCTAssertEqual(announced.last?.0, expectedEmptyAnnouncement)
+
+        // First Escape clears non-empty search text without closing the window, re-inserts tableView
+        // into the Tab loop, and announces the restored result count.
         XCTAssertTrue(handoff.handleEscape())
         XCTAssertTrue(controller.searchField.stringValue.isEmpty)
         XCTAssertFalse(window.didClose)
+        let restoredLoop = walkKeyViewLoop(startingAt: controller.searchField)
+        XCTAssertEqual(restoredLoop.count, 3)
+        XCTAssertTrue(restoredLoop[0] === controller.searchField)
+        XCTAssertTrue(restoredLoop[1] === controller.tableView)
+        XCTAssertTrue(restoredLoop.last?.nextKeyView === controller.searchField)
+
+        let fullCount = controller.numberOfRows(in: controller.tableView)
+        XCTAssertGreaterThan(fullCount, 0)
+        scheduled.last?()
+        XCTAssertEqual(
+            announced.last?.0,
+            VoiceOverAnnouncementCoordinator.resultsCountMessage(fullCount, localization: .shared)
+        )
+
+        // Disappearing clears announcement history so reopening does not suppress repeated counts.
+        let announcedCountBeforeDisappear = announced.count
+        controller.viewWillDisappear()
+        _ = controller.searchField.sendAction(controller.searchField.action, to: controller.searchField.target)
+        scheduled.last?()
+        XCTAssertEqual(announced.count, announcedCountBeforeDisappear + 1)
+        XCTAssertEqual(
+            announced.last?.0,
+            VoiceOverAnnouncementCoordinator.resultsCountMessage(fullCount, localization: .shared)
+        )
 
         // Second Escape with empty search text closes the window.
         XCTAssertTrue(handoff.handleEscape())
@@ -1493,8 +1577,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
             onDismiss: {}
         )
         _ = editor.view
-        editor.newTagField.stringValue = "   "
-        editor.newTagEntered()
+        XCTAssertFalse(editor.addTag("   "))
         XCTAssertEqual(editorAnnouncements.last, loc.s("ax.announce.editor.tagRejected"))
 
         // 6. InlineSearchController announces arrow selection.
@@ -1737,7 +1820,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         SnippetManagerViewController.libraryOverride = store
         let controller = SnippetManagerViewController(restorationState: nil)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
+            contentRect: NSRect(x: 0, y: 0, width: 1_180, height: 740),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -1749,7 +1832,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         // Assigning contentViewController sizes the window to the controller's fitting
         // size; restore the 1180pt this helper asks for so the inspector stays docked
         // (below 940pt it moves into the compact popover).
-        window.setContentSize(NSSize(width: 1180, height: 740))
+        window.setContentSize(NSSize(width: 1_180, height: 740))
         window.layoutIfNeeded()
         controller.attachFocusManager(to: window)
         controller.reloadGroups()
@@ -1807,7 +1890,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
     }
 
     @MainActor
-    func testInspectorExternalConflictBannerConformsToAccessibleAlertBannerAndJoinsKeyViewLoop() throws {
+    func testInspectorExternalConflictBannerConformsToAccessibleAlertBannerAndJoinsKeyViewLoop() {
         defer { DevTypeAccessibility.announcementObserverForTesting = nil }
 
         let coordinator = SnippetManagerAccessibilityCoordinator()
@@ -1942,7 +2025,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
     }
 
     @MainActor
-    func testInspectorInvalidCmdSAnnouncesErrorAndFocusesFirstInvalidField() throws {
+    func testInspectorInvalidCmdSAnnouncesErrorAndFocusesFirstInvalidField() {
         defer { DevTypeAccessibility.announcementObserverForTesting = nil }
 
         let coordinator = SnippetManagerAccessibilityCoordinator()

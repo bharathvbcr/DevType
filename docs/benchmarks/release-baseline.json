@@ -19,6 +19,13 @@
       "noise_floor_ms": 0.14,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=0.14 ms, noise_floor=0.14 ms)"
     },
+    "audit.b1_directory_save_to_snapshot_2000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 25.0,
+      "ceiling_ms": 3000.0,
+      "provenance": "Calibrated initial release baseline for per-group LibraryDirectoryFormat save-to-snapshot (2,000 snippets / 10 groups) pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "audit.b1_save_to_snapshot_2000": {
       "suite": "AuditBenchmarkTests",
       "baseline_ms": 29.04,
@@ -174,6 +181,27 @@
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=4.0 ms, noise_floor=0.5 ms)"
     },
+    "audit.repeated_phrase_lookup_2000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 100.0,
+      "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "audit.repetition_detector_eviction_500": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 60.0,
+      "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "audit.tap_callback_repetition_1000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 20.0,
+      "ceiling_ms": 100.0,
+      "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "audit.tap_callback_scoped_1000": {
       "suite": "AuditBenchmarkTests",
       "baseline_ms": 15.0,
@@ -223,6 +251,27 @@
       "provenance": "Calibrated from deterministic erase, prePasteSettleDelay, cmdVModifierGap, and imageDeliveryHoldTimeout (500 ms) waits pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
       "provisional": true
     },
+    "expansion.s7_multi_segment_key": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 300.0,
+      "ceiling_ms": 650.0,
+      "provenance": "Calibrated initial release baseline for multi-segment %key:tab% expansion pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "expansion.s8_rtfd_with_image": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 350.0,
+      "ceiling_ms": 950.0,
+      "provenance": "Calibrated initial release baseline for native RTFD with embedded image respecting PasteboardBroker binary-attachment timing floors pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "expansion.s9_alias_dense_library_2000": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 145.0,
+      "ceiling_ms": 320.0,
+      "provenance": "Calibrated initial release baseline for alias-dense 2,000-snippet library expansion pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "follow_through.b4_folded_macro_rank_40": {
       "suite": "FollowThroughBenchmarkTests",
       "baseline_ms": 25.32,
@@ -236,6 +285,27 @@
       "ceiling_ms": 30.0,
       "noise_floor_ms": 0.01,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=0.01 ms, noise_floor=0.01 ms)"
+    },
+    "library_dir.read_full_2000": {
+      "suite": "LibraryDirectoryBenchmarkTests",
+      "baseline_ms": 80.0,
+      "ceiling_ms": 400.0,
+      "provenance": "Calibrated initial release baseline for reading 2,000 snippets across 20 group files pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "library_dir.write_diff_1_of_20": {
+      "suite": "LibraryDirectoryBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial release baseline for differential single-group write across 20 groups pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "library_dir.write_full_2000": {
+      "suite": "LibraryDirectoryBenchmarkTests",
+      "baseline_ms": 100.0,
+      "ceiling_ms": 500.0,
+      "provenance": "Calibrated initial release baseline for full write of 2,000 snippets across 20 group files pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
     },
     "local_ai.healthy_probe_roundtrip": {
       "suite": "LocalAITransformBenchmarkTests",
@@ -272,6 +342,13 @@
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=59.0 ms, noise_floor=0.5 ms)"
     },
+    "markdown.docs_corpus_preview_html_42": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 50.0,
+      "ceiling_ms": 2000.0,
+      "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "markdown.large_doc_preview": {
       "suite": "MarkdownCompilerBenchmarkTests",
       "baseline_ms": 12.2,
@@ -279,12 +356,40 @@
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=12.2 ms, noise_floor=0.5 ms)"
     },
+    "markdown.large_doc_preview_html": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 250.0,
+      "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "markdown.single_doc_compile": {
       "suite": "MarkdownCompilerBenchmarkTests",
       "baseline_ms": 0.52,
       "ceiling_ms": 25.0,
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=0.52 ms, noise_floor=0.5 ms)"
+    },
+    "markdown.webview_mermaid_preview_render": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 300.0,
+      "ceiling_ms": 2000.0,
+      "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "multi_segment.key_sequence_8_segments": {
+      "suite": "MultiSegmentExpansionBenchmarkTests",
+      "baseline_ms": 750.0,
+      "ceiling_ms": 1500.0,
+      "provenance": "Calibrated initial release baseline for 8-segment multi-key expansion sequence pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "multi_segment.tab_form_3_fields": {
+      "suite": "MultiSegmentExpansionBenchmarkTests",
+      "baseline_ms": 320.0,
+      "ceiling_ms": 800.0,
+      "provenance": "Calibrated initial release baseline for 3-field tab-separated form expansion pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
     },
     "palette.q1_narrowing_2000": {
       "suite": "PaletteSearchBenchmarkTests",
@@ -328,11 +433,67 @@
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=5.0 ms, noise_floor=0.5 ms)"
     },
+    "palette.q7_alias_dense_search_2000": {
+      "suite": "PaletteSearchBenchmarkTests",
+      "baseline_ms": 35.0,
+      "ceiling_ms": 2000.0,
+      "provenance": "Calibrated initial release baseline for alias-dense 2,000-snippet palette narrowing search pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "pasteboard.e2e_populated_near_cap_expansion": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 180.0,
+      "ceiling_ms": 500.0,
+      "provenance": "Calibrated initial release baseline for end-to-end expansion on a near-cap 4 MiB / 8-item clipboard pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "pasteboard.e2e_populated_rich_text_expansion": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 140.0,
+      "ceiling_ms": 320.0,
+      "provenance": "Calibrated initial release baseline for end-to-end expansion on a populated rich-text clipboard pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "pasteboard.snapshot_over_cap_filtered": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 20.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial release baseline for over-cap and promised-type snapshot filtering pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "pasteboard.snapshot_restore_near_cap_4mib": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 35.0,
+      "ceiling_ms": 250.0,
+      "provenance": "Calibrated initial release baseline for near-cap 4 MiB / 8-item PasteboardBroker snapshot and restore cycle pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "pasteboard.snapshot_restore_rich_text": {
+      "suite": "PasteboardSnapshotBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 120.0,
+      "provenance": "Calibrated initial release baseline for 10 rich-text PasteboardBroker snapshot and restore cycles pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "post_paste.coordinator_dispatch_1000": {
       "suite": "PostPasteActionCoordinatorTests",
       "baseline_ms": 5.0,
       "ceiling_ms": 50.0,
       "provenance": "Calibrated initial release baseline for 1,000 deterministic ScheduledWorkQueue dispatches pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "rtfd.compile_attachments_4": {
+      "suite": "RTFDCompilerBenchmarkTests",
+      "baseline_ms": 25.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial release baseline for compiling an RTFD document with 4 inline image attachments pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "rtfd.e2e_expansion": {
+      "suite": "RTFDCompilerBenchmarkTests",
+      "baseline_ms": 650.0,
+      "ceiling_ms": 950.0,
+      "provenance": "Calibrated initial release baseline for end-to-end RTFD expansion with rtfdLoad and image delivery hold pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
       "provisional": true
     },
     "selection_monitor.hop_ms": {
@@ -349,12 +510,82 @@
       "noise_floor_ms": 0.1,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=0.1 ms, noise_floor=0.1 ms)"
     },
+    "snippet_store.async_dispatch_directory_2000": {
+      "suite": "SnippetStoreAsyncMutationTests",
+      "baseline_ms": 0.15,
+      "ceiling_ms": 1.0,
+      "provenance": "Calibrated initial release baseline for per-group LibraryDirectoryFormat async dispatch (2,000 snippets / 10 groups) pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "trigger_alias.conflicts_500x16": {
+      "suite": "TriggerAliasScalingBenchmarkTests",
+      "baseline_ms": 8.0,
+      "ceiling_ms": 100.0,
+      "provenance": "Calibrated initial release baseline for conflict detection across 500 snippets x 16 triggers (8,000 entries) pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "trigger_alias.matcher_20k_500x16": {
+      "suite": "TriggerAliasScalingBenchmarkTests",
+      "baseline_ms": 3.0,
+      "ceiling_ms": 60.0,
+      "provenance": "Calibrated initial release baseline for 20,000-keystroke TriggerMatcher throughput over 500 snippets x 16 triggers pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "trigger_alias.prefix_index_500x16": {
+      "suite": "TriggerAliasScalingBenchmarkTests",
+      "baseline_ms": 3.0,
+      "ceiling_ms": 50.0,
+      "provenance": "Calibrated initial release baseline for TriggerPrefixIndex build over 500 snippets x 16 triggers (8,000 entries) pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "trigger_alias.search_500x16": {
+      "suite": "TriggerAliasScalingBenchmarkTests",
+      "baseline_ms": 6.0,
+      "ceiling_ms": 80.0,
+      "provenance": "Calibrated initial release baseline for cached alias-heavy search across 500 snippets x 16 triggers pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "trigger_conflict.single_candidate_2000": {
       "suite": "TriggerConflictTests",
       "baseline_ms": 0.5,
       "ceiling_ms": 25.0,
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=0.5 ms, noise_floor=0.5 ms)"
+    },
+    "voice_finish.deterministic_corrector_dict_100": {
+      "suite": "VoiceDictationFinishBenchmarkTests",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 100.0,
+      "provenance": "Calibrated initial release baseline for cached DeterministicCorrector x20 with 100-entry dictionary pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "voice_finish.flac_encode_5s_48k": {
+      "suite": "VoiceDictationFinishBenchmarkTests",
+      "baseline_ms": 25.0,
+      "ceiling_ms": 250.0,
+      "provenance": "Calibrated initial release baseline for 5s 48kHz to 16kHz FLACEncoder resample+encode pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "voice_finish.stop_to_insert_pipeline": {
+      "suite": "VoiceDictationFinishBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial release baseline for headless stop-to-insert dictation pipeline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "voice_finish.transcript_diff_500_tokens": {
+      "suite": "VoiceDictationFinishBenchmarkTests",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 120.0,
+      "provenance": "Calibrated initial release baseline for 500-token TranscriptDiffEngine LCS diff pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "trigger_conflict.single_candidate_alias_dense_2000": {
+      "suite": "TriggerConflictTests",
+      "baseline_ms": 1.5,
+      "ceiling_ms": 40.0,
+      "provenance": "Calibrated initial release baseline for alias-dense 2,000-snippet single-candidate trigger conflict check pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
     },
     "voice_streaming.reconciler_500x3": {
       "suite": "VoiceStreamingBenchmarkTests",
