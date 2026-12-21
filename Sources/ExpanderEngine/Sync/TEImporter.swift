@@ -45,6 +45,14 @@ public enum TEImporter {
         }
 
         public var isCaseSensitive: Bool { self == .caseSensitive }
+
+        public var caseMatchingMode: CaseMatchingMode {
+            switch self {
+            case .caseSensitive: return .caseSensitive
+            case .adaptToCase: return .adaptToCase
+            case .ignoreCase: return .ignoreCase
+            }
+        }
     }
 
     /// Group-level "Expand Abbreviations" setting.
@@ -95,6 +103,8 @@ public enum TEImporter {
 
     /// Keys TextExpander has used across versions for the group-level delimiter setting.
     private static let expandAfterKeys = ["expandAfterMode", "expansionMode", "delimiterMode"]
+    /// Keys TextExpander has used across versions for the group-level case-matching setting.
+    private static let abbreviationModeKeys = ["abbreviationMode", "caseMode", "caseSensitivity"]
     /// Keys TextExpander has used for group enablement. Absent ⇒ enabled.
     private static let groupEnabledKeys = ["enabled", "groupEnabled", "isEnabled"]
     private static let groupDisabledKeys = ["disabled", "groupDisabled", "isDisabled"]
@@ -492,10 +502,13 @@ public enum TEImporter {
                 delimiterSet: .allNonWord
             )
             let requireWordBoundary = expandAfter.requiresWordBoundary
+            let explicitGroupCaseMode = intValue(in: plist, keys: abbreviationModeKeys)
+                .map { TEAbbreviationMode(rawPlistValue: $0).caseMatchingMode }
             let groupPrefix = groupPrefixKeys.compactMap { plist[$0] as? String }.first ?? ""
             let groupSuffix = groupSuffixKeys.compactMap { plist[$0] as? String }.first ?? ""
 
             var snippets: [SnippetModel] = []
+            var observedCaseModes: Set<CaseMatchingMode> = []
             let rawSnippetEntries = rawSnippetEntries(in: plist)
             try budget.consumeSnippets(rawSnippetEntries.count)
 
@@ -511,7 +524,14 @@ public enum TEImporter {
                     ?? (raw["stringValue"] as? String)
                     ?? ""
                 let snippetType = TESnippetType(rawPlistValue: raw["snippetType"] as? Int ?? 0)
-                let mode = TEAbbreviationMode(rawPlistValue: raw["abbreviationMode"] as? Int ?? 0)
+                let snippetCaseMode: CaseMatchingMode
+                if let rawAbbreviationMode = raw["abbreviationMode"] as? Int {
+                    snippetCaseMode = TEAbbreviationMode(rawPlistValue: rawAbbreviationMode).caseMatchingMode
+                } else if let explicitGroupCaseMode {
+                    snippetCaseMode = explicitGroupCaseMode
+                } else {
+                    snippetCaseMode = TEAbbreviationMode.caseSensitive.caseMatchingMode
+                }
                 let created = raw["creationDate"] as? Date ?? Date()
                 let modified = raw["modificationDate"] as? Date ?? created
                 _ = (raw["uuidString"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
@@ -695,8 +715,8 @@ public enum TEImporter {
                     triggerKeyword: abbreviation,
                     replacementText: replacementText,
                     // §3.8: was `mode == 0` with no explanation — see `TEAbbreviationMode`.
-                    isCaseSensitive: mode.isCaseSensitive,
-                    propagateCase: mode == .adaptToCase,
+                    isCaseSensitive: snippetCaseMode.isCaseSensitive,
+                    propagateCase: snippetCaseMode.propagateCase,
                     requireWordBoundary: snippetExpandAfter,
                     delimiterModeOverride: snippetModeOverride,
                     isPlainText: isPlainText,
@@ -749,7 +769,7 @@ public enum TEImporter {
                     }
                 }
 
-                if mode == .adaptToCase {
+                if snippetCaseMode == .adaptToCase {
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
                         trigger: abbreviation,
                         title: title,
@@ -794,8 +814,17 @@ public enum TEImporter {
                     groupName: name
                 ))
 
+                observedCaseModes.insert(snippetCaseMode)
                 snippets.append(snippet)
                 snippetCount += 1
+            }
+            let groupCaseMode: CaseMatchingMode? = explicitGroupCaseMode
+                ?? (observedCaseModes.count == 1 ? observedCaseModes.first : nil)
+            if let groupCaseMode {
+                for index in snippets.indices {
+                    let mode = snippets[index].legacyCaseMode
+                    snippets[index].caseModeOverride = mode == groupCaseMode ? nil : mode
+                }
             }
             groups.append(SnippetGroup(
                 id: groupID,
@@ -804,6 +833,7 @@ public enum TEImporter {
                 includeApps: includeApps,
                 excludeApps: excludeApps,
                 expansionPolicy: groupPolicy,
+                caseMode: groupCaseMode,
                 snippets: snippets,
                 triggerPrefix: groupPrefix,
                 triggerSuffix: groupSuffix

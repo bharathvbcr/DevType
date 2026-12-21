@@ -278,6 +278,10 @@
 "groupeditor.delimiterSet.help.allNonWord" = "Expands after any whitespace, punctuation, Return, or Tab.";
 "groupeditor.delimiterSet.help.whitespaceOnly" = "Ignores dots and slashes so method chains do not trigger expansion.";
 "groupeditor.delimiterSet.help.custom" = "Expands only when followed by one of the characters above.";
+"groupeditor.caseMode" = "Default Case Matching";
+"groupeditor.caseMode.caseSensitive" = "Case Sensitive";
+"groupeditor.caseMode.ignoreCase" = "Ignore Case";
+"groupeditor.caseMode.adaptToCase" = "Adapt to Case";
 "groupeditor.save" = "Save Group";
 "groupeditor.error.emptyName" = "Enter a name for this group.";
 "groupeditor.error.duplicate" = "A group named “%@” already exists.";
@@ -291,6 +295,9 @@
 "editor.delimiterMode" = "Delimiter Mode";
 "editor.delimiterMode.inherit" = "Group Default (%@)";
 "editor.delimiterMode.inherited" = "Inherited";
+"editor.caseMode" = "Case Matching";
+"editor.caseMode.inherit" = "Group Default (%@)";
+"editor.caseMode.inherited" = "Inherited";
 "editor.trigger.inherits" = "Inherits %@ from %@";
 "editor.trigger.inheritsWithSet" = "Inherits %@ (%@) from %@";
 "editor.stage.delimiter.space" = "Space";

@@ -539,10 +539,11 @@ enum LibraryExporter {
         let hasImages = snippets.contains(where: \.isImageSnippet)
         let hasRichText = snippets.contains(where: \.isRTFDFormatted)
         let hasDevTypeOnlyFields = groups.contains(where: {
-            $0.expansionPolicy != nil || !$0.includeInQuickSearch
+            $0.expansionPolicy != nil || $0.caseMode != nil || !$0.includeInQuickSearch
                 || !$0.triggerPrefix.isEmpty || !$0.triggerSuffix.isEmpty
         }) || snippets.contains(where: {
-            !$0.aiTransform.isEmpty || $0.delimiterModeOverride != nil || $0.ignoreGroupAffixes
+            !$0.aiTransform.isEmpty || $0.delimiterModeOverride != nil
+                || $0.caseModeOverride != nil || $0.ignoreGroupAffixes
         })
         // CSV has one trigger column: aliases (which Espanso's `triggers:` list carries) are lost.
         let hasCSVOnlyOmissions = snippets.contains(where: {

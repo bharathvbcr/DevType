@@ -102,6 +102,7 @@ extension SnippetStore {
                 if !group.enabled { copy.enabled = false }
                 foldGroupScope(of: group, into: &copy)
                 foldGroupPolicy(of: group, into: &copy)
+                foldGroupCaseMode(of: group, into: &copy)
                 if hasAffixes,
                    !copy.triggerKeyword.isEmpty,
                    copy.isTypedTriggerExpandable,
@@ -138,6 +139,20 @@ extension SnippetStore {
         snippet.foldedExpansionPolicy = policy
         if snippet.delimiterModeOverride == nil {
             snippet.requireWordBoundary = policy.delimiterMode.requiresDelimiter
+        }
+    }
+
+    /// Folds the parent group's `caseMode` into the runtime copy of each snippet.
+    ///
+    /// A snippet's own `caseModeOverride` takes precedence over `group.caseMode`. When
+    /// `group.caseMode` is `nil`, the snippet keeps its legacy `isCaseSensitive` and
+    /// `propagateCase` flags untouched.
+    private static func foldGroupCaseMode(of group: SnippetGroup, into snippet: inout SnippetModel) {
+        guard let groupCaseMode = group.caseMode else { return }
+        snippet.foldedGroupCaseMode = groupCaseMode
+        if snippet.caseModeOverride == nil {
+            snippet.isCaseSensitive = groupCaseMode.isCaseSensitive
+            snippet.propagateCase = groupCaseMode.propagateCase
         }
     }
 

@@ -136,12 +136,14 @@ extension SnippetEditorController {
     /// `SnippetTriggerAuthoringEvaluator` without mutating any views.
     func evaluateTriggerAuthoring() -> SnippetTriggerAuthoringEvaluator.Result {
         let effectiveMode = effectiveDelimiterModeForDraft()
+        let effectiveCaseMode = effectiveCaseModeForDraft()
         let rawTrigger = triggerField.stringValue
         let hasTrigger = !rawTrigger.trimmingCharacters(in: .whitespaces).isEmpty
         return SnippetTriggerAuthoringEvaluator.evaluate(
             rawTrigger: rawTrigger,
             triggerAliases: hasTrigger ? currentTriggerAliases : [],
-            isCaseSensitive: caseChip?.isOn ?? false,
+            isCaseSensitive: effectiveCaseMode.isCaseSensitive,
+            caseModeOverride: selectedCaseModeOverride,
             requireWordBoundary: effectiveMode.requiresDelimiter,
             delimiterModeOverride: selectedDelimiterModeOverride,
             isRegexTrigger: regexChip?.isOn ?? false,
@@ -261,7 +263,7 @@ extension SnippetEditorController {
         if regexChip?.isOn == true {
             if case .success(let compiled) = LinearRegex.compile(
                 pattern: trigger,
-                caseInsensitive: !(caseChip?.isOn ?? false)
+                caseInsensitive: !effectiveCaseModeForDraft().isCaseSensitive
             ) {
                 let tokens = regexCapturePreviewTokens(for: compiled)
                 if !tokens.isEmpty {
@@ -357,6 +359,7 @@ extension SnippetEditorController {
         setControlEnabled(groupPopup, isEnabled: editable)
         setControlEnabled(aiTransformPopup, isEnabled: editable)
         setControlEnabled(delimiterModePopup, isEnabled: editable)
+        setControlEnabled(caseModePopup, isEnabled: editable)
         replacementView.isEditable = bodyEditable
         for button in richTextFormatButtons { setControlEnabled(button, isEnabled: bodyEditable) }
         if let rtfdLoadRetryButton { setControlEnabled(rtfdLoadRetryButton, isEnabled: editable) }
@@ -368,8 +371,6 @@ extension SnippetEditorController {
         if let enabledChip { setControlEnabled(enabledChip, isEnabled: editable) }
         if let searchOnlyChip { setControlEnabled(searchOnlyChip, isEnabled: editable) }
         if let switchToSearchOnlyButton { setControlEnabled(switchToSearchOnlyButton, isEnabled: editable) }
-        if let caseChip { setControlEnabled(caseChip, isEnabled: editable) }
-        if let propagateCaseChip { setControlEnabled(propagateCaseChip, isEnabled: editable) }
         if let regexChip { setControlEnabled(regexChip, isEnabled: editable) }
         if let ignoreGroupAffixesChip { setControlEnabled(ignoreGroupAffixesChip, isEnabled: editable) }
         if let plainChip { setControlEnabled(plainChip, isEnabled: editable) }

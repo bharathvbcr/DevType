@@ -238,10 +238,12 @@ enum SnippetInspectorValidator {
     ) -> SnippetInspectorValidationResult {
         let group = groupID.flatMap { id in groups.first { $0.id == id } }
         let effectiveMode = baseline.resolvedDelimiterMode(in: group)
+        let effectiveCaseMode = baseline.resolvedCaseMode(in: group)
         let evaluation = SnippetTriggerAuthoringEvaluator.evaluate(
             rawTrigger: draft.triggerKeyword,
             triggerAliases: draft.trimmedTrigger().isEmpty ? [] : baseline.triggerAliases,
-            isCaseSensitive: baseline.isCaseSensitive,
+            isCaseSensitive: effectiveCaseMode.isCaseSensitive,
+            caseModeOverride: baseline.caseModeOverride,
             requireWordBoundary: effectiveMode.requiresDelimiter,
             delimiterModeOverride: baseline.delimiterModeOverride,
             isRegexTrigger: false,

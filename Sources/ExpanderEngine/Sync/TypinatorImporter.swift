@@ -639,6 +639,10 @@ public enum TypinatorImporter {
         let triggerSuffix = firstString(in: dict, keys: suffixKeys) ?? ""
 
         let setCase = resolveCaseSettings(in: dict, fallbackCaseSensitive: false, fallbackPropagateCase: false)
+        let groupCaseMode = CaseMatchingMode(
+            isCaseSensitive: setCase.isCaseSensitive,
+            propagateCase: setCase.propagateCase
+        )
         let setDelimiterMode = resolveDelimiterMode(in: dict) ?? .immediate
         let setDelimiterSet = resolveDelimiterSet(in: dict)
         let groupPolicy = ExpansionPolicy(
@@ -672,6 +676,11 @@ public enum TypinatorImporter {
                 fallbackCaseSensitive: setCase.isCaseSensitive,
                 fallbackPropagateCase: setCase.propagateCase
             )
+            let itemCaseMode = CaseMatchingMode(
+                isCaseSensitive: itemCase.isCaseSensitive,
+                propagateCase: itemCase.propagateCase
+            )
+            let snippetCaseModeOverride: CaseMatchingMode? = itemCaseMode == groupCaseMode ? nil : itemCaseMode
             let snippetDelimiterOverride = resolveDelimiterMode(in: raw)
             let requireWordBoundary = snippetDelimiterOverride?.requiresDelimiter ?? setDelimiterMode.requiresDelimiter
             let created = (raw["creationDate"] as? Date) ?? (raw["createdAt"] as? Date) ?? Date()
@@ -770,8 +779,9 @@ public enum TypinatorImporter {
                 label: label,
                 triggerKeyword: abbreviation,
                 replacementText: replacementText,
-                isCaseSensitive: itemCase.isCaseSensitive,
-                propagateCase: itemCase.isCaseSensitive ? false : itemCase.propagateCase,
+                isCaseSensitive: itemCaseMode.isCaseSensitive,
+                propagateCase: itemCaseMode.propagateCase,
+                caseModeOverride: snippetCaseModeOverride,
                 requireWordBoundary: requireWordBoundary,
                 delimiterModeOverride: snippetDelimiterOverride,
                 isPlainText: isPlainText,
@@ -877,6 +887,7 @@ public enum TypinatorImporter {
             includeApps: appRules.includeApps,
             excludeApps: appRules.excludeApps,
             expansionPolicy: groupPolicy,
+            caseMode: groupCaseMode,
             snippets: snippets,
             parentID: parentID,
             triggerPrefix: triggerPrefix,

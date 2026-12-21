@@ -399,14 +399,14 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertEqual(panel.frame.width, SnippetEditorSheet.panelWidth, accuracy: 0.5)
         XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight, accuracy: 0.5)
 
-        // Plain Text ON, Case Sensitive ON (propagateCaseChip hidden), empty body (listenButton disabled).
+        // Plain Text ON, caseModePopup in loop, empty body (listenButton disabled).
         let plainLoop = walkLoop(from: controller.titleField)
         XCTAssertEqual(plainLoop.count, controller.keyViewLoopCoordinator.activeViews.count)
         assertClosedLoop(plainLoop)
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.replacementView }))
         XCTAssertFalse(plainLoop.contains(where: { $0 === controller.markdownPreviewView }))
         XCTAssertFalse(plainLoop.contains(where: { $0 === controller.markdownPreviewToggle }))
-        XCTAssertFalse(plainLoop.contains(where: { $0 === controller.propagateCaseChip }))
+        XCTAssertTrue(plainLoop.contains(where: { $0 === controller.caseModePopup }))
         XCTAssertFalse(plainLoop.contains(where: { $0 === controller.removeImageButton }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.aliasTokenField }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.appScopeChip }))
@@ -414,12 +414,6 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.macroButton }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.fillInButton }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.imageButton }))
-
-        // Toggle Case Sensitive OFF -> propagateCaseChip enters the loop.
-        controller.chipTapped(controller.caseChip)
-        let caseLoop = walkLoop(from: controller.titleField)
-        assertClosedLoop(caseLoop)
-        XCTAssertTrue(caseLoop.contains(where: { $0 === controller.propagateCaseChip }))
 
         // Toggle Plain Text OFF -> Markdown toolbar buttons and Preview toggle enter the loop before replacementView.
         controller.chipTapped(controller.plainChip)

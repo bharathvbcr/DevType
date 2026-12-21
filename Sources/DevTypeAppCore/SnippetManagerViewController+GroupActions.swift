@@ -118,6 +118,7 @@ extension SnippetManagerViewController {
                     includeURLs: draft.scope.includeURLs,
                     excludeURLs: draft.scope.excludeURLs,
                     expansionPolicy: draft.expansionPolicy,
+                    caseMode: draft.caseMode,
                     snippets: [],
                     parentID: targetParentID,
                     includeInQuickSearch: draft.includeInQuickSearch,
@@ -213,6 +214,7 @@ extension SnippetManagerViewController {
                         groups[index].includeURLs = draft.scope.includeURLs
                         groups[index].excludeURLs = draft.scope.excludeURLs
                         groups[index].expansionPolicy = draft.expansionPolicy
+                        groups[index].caseMode = draft.caseMode
                         groups[index].triggerPrefix = draft.triggerPrefix
                         groups[index].triggerSuffix = draft.triggerSuffix
                         let updatedTree = SnippetGroupTree(groups: groups)

@@ -54,6 +54,7 @@ extension SnippetEditorController {
         groupSuggestionChip?.isOn = false
         groupSelectionBeforeSuggestion = nil
         refreshDelimiterModePopup()
+        refreshCaseModePopup()
         triggerDidChange()
     }
 
@@ -182,6 +183,100 @@ extension SnippetEditorController {
             return loc.s("groupeditor.delimiterSet.whitespaceOnly")
         case .custom:
             return loc.s("groupeditor.delimiterSet.custom")
+        }
+    }
+
+    func configureCaseModePopup(selectedOverride: CaseMatchingMode?) {
+        caseModePopup.translatesAutoresizingMaskIntoConstraints = false
+        caseModePopup.pullsDown = false
+        caseModePopup.controlSize = .small
+        caseModePopup.dtBindFont(style: .footnote, weight: .medium)
+        caseModePopup.lineBreakMode = .byTruncatingTail
+        caseModePopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        caseModePopup.setAccessibilityLabel(loc.s("ax.editor.caseMode"))
+        caseModePopup.target = self
+        caseModePopup.action = #selector(caseModePopupChanged)
+
+        rebuildCaseModeMenu(selecting: selectedOverride)
+        refreshCaseModeInheritedBadge()
+    }
+
+    func refreshCaseModePopup() {
+        rebuildCaseModeMenu(selecting: selectedCaseModeOverride)
+        refreshCaseModeInheritedBadge()
+    }
+
+    private func rebuildCaseModeMenu(selecting override: CaseMatchingMode?) {
+        let inheritedLabel = localizedCaseModeName(inheritedGroupCaseMode())
+        let menu = NSMenu()
+
+        let inheritItem = NSMenuItem(
+            title: loc.s("editor.caseMode.inherit", inheritedLabel),
+            action: nil,
+            keyEquivalent: ""
+        )
+        inheritItem.representedObject = ""
+        menu.addItem(inheritItem)
+
+        let modes: [CaseMatchingMode] = [.caseSensitive, .ignoreCase, .adaptToCase]
+        for mode in modes {
+            let item = NSMenuItem(
+                title: localizedCaseModeName(mode),
+                action: nil,
+                keyEquivalent: ""
+            )
+            item.representedObject = mode.rawValue
+            menu.addItem(item)
+        }
+        caseModePopup.menu = menu
+
+        if let override, let index = modes.firstIndex(of: override) {
+            caseModePopup.selectItem(at: index + 1)
+        } else {
+            caseModePopup.selectItem(at: 0)
+        }
+    }
+
+    @objc private func caseModePopupChanged() {
+        refreshCaseModeInheritedBadge()
+        triggerDidChange()
+    }
+
+    func refreshCaseModeInheritedBadge() {
+        caseModeInheritedBadge.isHidden = selectedCaseModeOverride != nil
+    }
+
+    var selectedCaseModeOverride: CaseMatchingMode? {
+        guard let raw = caseModePopup.selectedItem?.representedObject as? String,
+              !raw.isEmpty else {
+            return nil
+        }
+        return CaseMatchingMode(rawValue: raw)
+    }
+
+    func inheritedGroupCaseMode() -> CaseMatchingMode {
+        if let group = selectedGroup, let groupMode = group.caseMode {
+            return groupMode
+        }
+        if let seed {
+            return seed.legacyCaseMode
+        }
+        // §5: default Case Sensitive for new snippets in groups without a group case mode.
+        return .caseSensitive
+    }
+
+    func effectiveCaseModeForDraft() -> CaseMatchingMode {
+        selectedCaseModeOverride ?? inheritedGroupCaseMode()
+    }
+
+    func localizedCaseModeName(_ mode: CaseMatchingMode) -> String {
+        switch mode {
+        case .caseSensitive:
+            return loc.s("groupeditor.caseMode.caseSensitive")
+        case .ignoreCase:
+            return loc.s("groupeditor.caseMode.ignoreCase")
+        case .adaptToCase:
+            return loc.s("groupeditor.caseMode.adaptToCase")
         }
     }
 

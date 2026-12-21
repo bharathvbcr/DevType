@@ -164,6 +164,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let enabled: Bool
         let isCaseSensitive: Bool
         let propagateCase: Bool
+        let caseModeOverride: CaseMatchingMode?
         let isRegexTrigger: Bool
         let ignoreGroupAffixes: Bool
         let invocationMode: SnippetModel.InvocationMode
@@ -203,15 +204,13 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     let aiTransformPopup = DevTypeTheme.makePopUpButton()
     let delimiterModePopup = DevTypeTheme.makePopUpButton()
     let delimiterInheritedBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
+    let caseModePopup = DevTypeTheme.makePopUpButton()
+    let caseModeInheritedBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     let scriptStatusBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange, showsDot: true)
     let replacementView = FormMultilineTextView()
     var activePillPopover: NSPopover?
     let stage = ExpansionStageView()
     var enabledChip: ToggleChip!
-    var caseChip: ToggleChip!
-    /// Enhancement plan 1.4. Shown only while Case Sensitive is off: a case-sensitive trigger
-    /// matches one spelling, so how it was typed carries no request for the output.
-    var propagateCaseChip: ToggleChip!
     var regexChip: ToggleChip!
     var ignoreGroupAffixesChip: ToggleChip!
     var searchOnlyChip: ToggleChip!
@@ -714,6 +713,20 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         delimiterModeRow.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(delimiterModeRow)
 
+        // Case Matching row (group-inherited default or explicit per-snippet override)
+        let caseModeCaption = caption(loc.s("editor.caseMode"))
+        caseModeCaption.setContentCompressionResistancePriority(.required, for: .horizontal)
+        configureCaseModePopup(selectedOverride: seed?.caseModeOverride)
+        caseModeInheritedBadge.update(text: loc.s("editor.caseMode.inherited"), tint: DevTypeTheme.statusBlue)
+        caseModeInheritedBadge.translatesAutoresizingMaskIntoConstraints = false
+        caseModeInheritedBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let caseModeRow = NSStackView(views: [caseModeCaption, caseModePopup, caseModeInheritedBadge])
+        caseModeRow.orientation = .horizontal
+        caseModeRow.alignment = .centerY
+        caseModeRow.spacing = 8
+        caseModeRow.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(caseModeRow)
+
         // Behavior toggle chips
         let behaviorCaption = caption(loc.s("editor.behavior"))
         root.addSubview(behaviorCaption)
@@ -724,21 +737,6 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             help: loc.s("editor.enabled.help"),
             target: self, action: #selector(chipTapped(_:))
         )
-        caseChip = ToggleChip(
-            title: loc.s("editor.caseSensitive"), symbol: "textformat",
-            // §5: default ON for new snippets — ":Hi" silently swallowing ":hi"
-            // was the most confusing matching behaviour a new user could hit.
-            isOn: seed?.isCaseSensitive ?? true,
-            help: loc.s("editor.caseSensitive.help"),
-            target: self, action: #selector(chipTapped(_:))
-        )
-        propagateCaseChip = ToggleChip(
-            title: loc.s("editor.propagateCase"), symbol: "textformat.size",
-            isOn: seed?.propagateCase ?? false,
-            help: loc.s("editor.propagateCase.help"),
-            target: self, action: #selector(chipTapped(_:))
-        )
-        propagateCaseChip.isHidden = caseChip.isOn
         regexChip = ToggleChip(
             title: loc.s("editor.regex"), symbol: "asterisk",
             isOn: seed?.isRegexTrigger ?? false,
@@ -773,7 +771,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             target: self, action: #selector(chipTapped(_:))
         )
         let chipsRow = NSStackView(views: [
-            enabledChip, searchOnlyChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip
+            enabledChip, searchOnlyChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip
         ])
         // Suggestion chips are appended to this same row rather than given a row of their own:
         // the panel is a fixed 690pt and this one already scrolls horizontally when it overflows.
@@ -1111,7 +1109,10 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             scriptTrustCard.bottomAnchor.constraint(equalTo: delimiterModeRow.topAnchor, constant: -8),
             delimiterModeRow.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             delimiterModeRow.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
-            delimiterModeRow.bottomAnchor.constraint(equalTo: behaviorCaption.topAnchor, constant: -8),
+            delimiterModeRow.bottomAnchor.constraint(equalTo: caseModeRow.topAnchor, constant: -6),
+            caseModeRow.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            caseModeRow.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
+            caseModeRow.bottomAnchor.constraint(equalTo: behaviorCaption.topAnchor, constant: -8),
             behaviorCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
             behaviorCaption.bottomAnchor.constraint(equalTo: chipsScroll.topAnchor, constant: -6),
             chipsScroll.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
@@ -1228,9 +1229,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         if let removeImageButton { composerSection.append(removeImageButton) }
         if let scriptTrustActionButton { composerSection.append(scriptTrustActionButton) }
 
-        let delimiterSection: [NSView] = [delimiterModePopup]
+        let delimiterSection: [NSView] = [delimiterModePopup, caseModePopup]
         let chipsSection: [NSView] = chipsRow?.arrangedSubviews ?? [
-            enabledChip, searchOnlyChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip, tagTokenField
+            enabledChip, searchOnlyChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip, tagTokenField
         ].compactMap { $0 }
         let footerSection: [NSView] = [cancelButton, saveButton].compactMap { $0 }
 
@@ -1469,7 +1470,6 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     private func completeChipToggle(_ sender: ToggleChip) {
         let wasRichText = isRichTextMode
         sender.isOn.toggle()
-        if sender === caseChip { setViewVisibility(propagateCaseChip, isHidden: caseChip.isOn) }
         if sender === plainChip {
             if plainChip.isOn, richTextChip?.isOn == true {
                 if wasRichText {
@@ -1507,9 +1507,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             updateMarkdownBarVisibility()
             refreshPreview()
         }
-        // Case sensitivity, regex mode, group affix opt-out, search-only mode, and enabled state
-        // change validation and conflicts — re-run live. The delimiter mode popup re-runs it through its own action.
-        if sender === caseChip || sender === enabledChip || sender === regexChip
+        // Regex mode, group affix opt-out, search-only mode, and enabled state change validation
+        // and conflicts — re-run live. Delimiter and case mode popups re-run through their own actions.
+        if sender === enabledChip || sender === regexChip
             || sender === ignoreGroupAffixesChip || sender === searchOnlyChip {
             triggerDidChange()
         }
@@ -1528,6 +1528,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             enabled: previous.enabled,
             isCaseSensitive: previous.isCaseSensitive,
             propagateCase: previous.propagateCase,
+            caseModeOverride: previous.caseModeOverride,
             isRegexTrigger: previous.isRegexTrigger,
             ignoreGroupAffixes: previous.ignoreGroupAffixes,
             invocationMode: previous.invocationMode,
@@ -1559,7 +1560,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     private func currentSnapshot() -> DraftSnapshot {
-        DraftSnapshot(
+        let effectiveCaseMode = effectiveCaseModeForDraft()
+        return DraftSnapshot(
             title: titleField.stringValue,
             trigger: triggerField.stringValue,
             triggerAliases: currentTriggerAliases,
@@ -1567,8 +1569,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             groupID: selectedGroupID,
             body: replacementView.string,
             enabled: enabledChip.isOn,
-            isCaseSensitive: caseChip.isOn,
-            propagateCase: !caseChip.isOn && propagateCaseChip.isOn,
+            isCaseSensitive: effectiveCaseMode.isCaseSensitive,
+            propagateCase: effectiveCaseMode.propagateCase,
+            caseModeOverride: selectedCaseModeOverride,
             isRegexTrigger: regexChip.isOn,
             ignoreGroupAffixes: ignoreGroupAffixesChip.isOn,
             invocationMode: currentInvocationMode,

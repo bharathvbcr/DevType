@@ -277,6 +277,10 @@
 "groupeditor.delimiterSet.help.allNonWord" = "공백, 문장 부호, Return 또는 Tab 뒤에 확장합니다.";
 "groupeditor.delimiterSet.help.whitespaceOnly" = "마침표와 슬래시를 무시하여 메서드 체인에서 잘못 확장되지 않습니다.";
 "groupeditor.delimiterSet.help.custom" = "위에 지정한 문자 중 하나가 뒤따를 때만 확장합니다.";
+"groupeditor.caseMode" = "기본 대소문자 일치";
+"groupeditor.caseMode.caseSensitive" = "대소문자 구분";
+"groupeditor.caseMode.ignoreCase" = "대소문자 무시";
+"groupeditor.caseMode.adaptToCase" = "트리거에 맞추기";
 "groupeditor.save" = "그룹 저장";
 "groupeditor.error.emptyName" = "그룹 이름을 입력하세요.";
 "groupeditor.error.duplicate" = "“%@” 그룹이 이미 있습니다.";
@@ -290,6 +294,9 @@
 "editor.delimiterMode" = "구분자 모드";
 "editor.delimiterMode.inherit" = "그룹 기본값 (%@)";
 "editor.delimiterMode.inherited" = "상속됨";
+"editor.caseMode" = "대소문자 일치";
+"editor.caseMode.inherit" = "그룹 기본값 (%@)";
+"editor.caseMode.inherited" = "상속됨";
 "editor.trigger.inherits" = "%2$@에서 %1$@ 상속";
 "editor.trigger.inheritsWithSet" = "%3$@에서 %1$@ (%2$@) 상속";
 "editor.stage.delimiter.space" = "Space";
