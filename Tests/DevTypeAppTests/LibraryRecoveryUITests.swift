@@ -25,6 +25,7 @@ final class LibraryRecoveryUITests: XCTestCase {
 
     override func tearDownWithError() throws {
         DevTypeAlert.presenterOverride = nil
+        LibraryHealthPresenter.checkForUpdatesOverride = nil
         if let walker = FileManager.default.enumerator(atPath: root.path) {
             for case let relative as String in walker {
                 try? FilePermissions.setPOSIX(root.appendingPathComponent(relative), 0o700)
@@ -182,16 +183,120 @@ final class LibraryRecoveryUITests: XCTestCase {
             localSupportDirectory: root,
             watcherFactory: { _ in nil }
         )
+        XCTAssertEqual(store.lastSaveFailure, .blockedByNewerSchema)
         XCTAssertEqual(store.saveGroups([]), .blockedByNewerSchema)
 
-        // Save-failure alert → "Reload From Disk" (index 0).
-        let shown = script([0])
-        LibraryHealthPresenter.present(.saveFailed(.blockedByNewerSchema), window: nil, store: store)
-
-        XCTAssertEqual(shown().count, 1)
+        guard case .reloaded(let reloadedGroups) = store.reloadLibraryFromDisk() else {
+            return XCTFail("Expected reloadLibraryFromDisk() to re-read the readable newer-schema library")
+        }
+        XCTAssertEqual(reloadedGroups.flatMap(\.snippets).map(\.triggerKeyword), [":future"])
         XCTAssertEqual(store.lastSaveFailure, .blockedByNewerSchema)
         XCTAssertEqual(store.saveGroups([]), .blockedByNewerSchema)
         XCTAssertEqual(try Data(contentsOf: file), futureBytes)
+    }
+
+    func testNewerSchemaMonolithicLibrarySurfacesReadOnlyBannerAtLaunch() throws {
+        let file = root.appendingPathComponent("future-monolithic.json")
+        let baseline = [
+            SnippetGroup(name: "General", snippets: [
+                SnippetModel(title: "Protected", triggerKeyword: ":future", replacementText: "keep")
+            ])
+        ]
+        let futureBytes = try JSONEncoder().encode(
+            SnippetDocument(schemaVersion: SnippetDocument.currentSchemaVersion + 1, groups: baseline)
+        )
+        try futureBytes.write(to: file)
+        let store = SnippetStore(
+            location: .init(fileURL: file, expectsExistingLibrary: true),
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil }
+        )
+
+        XCTAssertEqual(store.lastSaveFailure, .blockedByNewerSchema)
+
+        let monitor = LibraryHealthMonitor(store: store)
+        monitor.start()
+
+        guard case .saveFailed(.blockedByNewerSchema) = monitor.condition else {
+            return XCTFail("Expected .saveFailed(.blockedByNewerSchema) at launch, got \(String(describing: monitor.condition))")
+        }
+        XCTAssertTrue(monitor.condition?.isBlocking ?? false)
+        XCTAssertEqual(monitor.condition?.bannerText, loc.s("library.save.blockedSchema.banner"))
+    }
+
+    func testNewerSchemaDirectoryLibrarySurfacesReadOnlyBannerAtLaunch() throws {
+        let dir = root.appendingPathComponent("FutureLibrary", isDirectory: true)
+        let baseline = [
+            SnippetGroup(name: "General", snippets: [
+                SnippetModel(title: "Protected", triggerKeyword: ":future-dir", replacementText: "keep")
+            ])
+        ]
+        let futureDocument = SnippetDocument(
+            schemaVersion: SnippetDocument.currentSchemaVersion + 1,
+            groups: baseline
+        )
+        _ = try LibraryDirectoryFormat.writeDirectory(at: dir, document: futureDocument)
+
+        let store = SnippetStore(
+            location: .init(fileURL: dir, expectsExistingLibrary: true),
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil }
+        )
+
+        XCTAssertEqual(store.lastSaveFailure, .blockedByNewerSchema)
+
+        let monitor = LibraryHealthMonitor(store: store)
+        monitor.start()
+
+        guard case .saveFailed(.blockedByNewerSchema) = monitor.condition else {
+            return XCTFail("Expected .saveFailed(.blockedByNewerSchema) at launch for directory library, got \(String(describing: monitor.condition))")
+        }
+        XCTAssertTrue(monitor.condition?.isBlocking ?? false)
+        XCTAssertEqual(monitor.condition?.bannerText, loc.s("library.save.blockedSchema.banner"))
+    }
+
+    func testNewerSchemaAlertOffersCheckForUpdatesAndKeepsSaveGuardLatched() throws {
+        let file = root.appendingPathComponent("future-alert.json")
+        let baseline = [
+            SnippetGroup(name: "General", snippets: [
+                SnippetModel(title: "Protected", triggerKeyword: ":future", replacementText: "keep")
+            ])
+        ]
+        let futureBytes = try JSONEncoder().encode(
+            SnippetDocument(schemaVersion: SnippetDocument.currentSchemaVersion + 1, groups: baseline)
+        )
+        try futureBytes.write(to: file)
+        let store = SnippetStore(
+            location: .init(fileURL: file, expectsExistingLibrary: true),
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil }
+        )
+
+        var updateCheckCount = 0
+        LibraryHealthPresenter.checkForUpdatesOverride = { _ in
+            updateCheckCount += 1
+        }
+
+        // Newer-schema alert → "Check for Updates…" (index 0).
+        let shownCheck = script([0])
+        LibraryHealthPresenter.present(.saveFailed(.blockedByNewerSchema), window: nil, store: store)
+
+        let checkAlerts = shownCheck()
+        XCTAssertEqual(checkAlerts.count, 1)
+        XCTAssertEqual(checkAlerts[0].title, loc.s("library.save.title"))
+        XCTAssertEqual(checkAlerts[0].message, loc.s("library.save.blockedSchema"))
+        XCTAssertEqual(checkAlerts[0].buttons, [loc.s("menu.checkForUpdates"), loc.s("common.ok")])
+        XCTAssertEqual(updateCheckCount, 1)
+        XCTAssertEqual(store.lastSaveFailure, .blockedByNewerSchema)
+        XCTAssertEqual(store.saveGroups([]), .blockedByNewerSchema)
+        XCTAssertEqual(try Data(contentsOf: file), futureBytes)
+
+        // Newer-schema alert → "OK" (index 1) must not trigger an update check.
+        let shownOK = script([1])
+        LibraryHealthPresenter.present(.saveFailed(.blockedByNewerSchema), window: nil, store: store)
+        XCTAssertEqual(shownOK().count, 1)
+        XCTAssertEqual(updateCheckCount, 1)
+        XCTAssertEqual(store.lastSaveFailure, .blockedByNewerSchema)
     }
 
     func testReloadFromDiskPreservesCorruptionGuard() throws {
@@ -231,6 +336,7 @@ final class LibraryRecoveryUITests: XCTestCase {
             "library.overwrite.done.noBackup",
             "library.overwrite.failed.title",
             "library.overwrite.failed.body",
+            "library.save.blockedSchema.banner",
             "prefs.snippets.restore",
             "prefs.snippets.restore.message",
             "prefs.snippets.restore.none",
