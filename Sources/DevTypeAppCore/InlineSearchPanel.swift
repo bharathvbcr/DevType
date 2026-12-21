@@ -870,6 +870,7 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
     private let scopeContext: ScopeMatchContext?
     private let isSourceAppMuted: Bool
     private let speechController: SpeechPlaybackControlling
+    private let pasteboardBroker: PasteboardBroker
     private let onPick: (InlineSearchPanel.Pick) -> Void
     private let onCancel: () -> Void
 
@@ -885,9 +886,12 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
     private var listenerToken: UUID?
     private var speechObserverToken: UUID?
     private var speechEnabledObserver: NSObjectProtocol?
-    /// Clipboard text + changeCount — refreshed on open / when changeCount moves (not every keystroke).
+    /// Clipboard text + changeCount + broker ownership — refreshed on open / when state moves (not every keystroke).
     private var cachedClipboard: String?
     private var cachedClipboardChangeCount: Int = -1
+    private var cachedClipboardBrokerOwned = false
+
+    var cachedClipboardPreview: String? { cachedClipboard }
     private var semanticBoostIDs: [String] = []
     private var routedResult: PaletteToolRouter.Routed?
     private var routingTask: Task<Void, Never>?
@@ -927,6 +931,7 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         scopeContext: ScopeMatchContext? = nil,
         isSourceAppMuted: Bool = false,
         speechController: SpeechPlaybackControlling = VoiceSpeechController.shared,
+        pasteboardBroker: PasteboardBroker = .shared,
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onPick: @escaping (InlineSearchPanel.Pick) -> Void,
         onCancel: @escaping () -> Void
@@ -938,6 +943,7 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         self.scopeContext = scopeContext
         self.isSourceAppMuted = isSourceAppMuted
         self.speechController = speechController
+        self.pasteboardBroker = pasteboardBroker
         self.onPick = onPick
         self.onCancel = onCancel
         super.init(announcementCoordinator: announcementCoordinator)
@@ -1372,11 +1378,15 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         scheduleRouting()
     }
 
-    private func refreshClipboardCache(force: Bool = false) {
-        let count = NSPasteboard.general.changeCount
-        guard force || count != cachedClipboardChangeCount else { return }
-        cachedClipboardChangeCount = count
-        cachedClipboard = GuardedClipboardReader.readString()
+    func refreshClipboardCache(force: Bool = false) {
+        let state = pasteboardBroker.currentUserClipboardState()
+        guard force
+            || state.changeCount != cachedClipboardChangeCount
+            || state.holdsPublishedPayload != cachedClipboardBrokerOwned
+        else { return }
+        cachedClipboardChangeCount = state.changeCount
+        cachedClipboardBrokerOwned = state.holdsPublishedPayload
+        cachedClipboard = GuardedClipboardReader.readString(from: pasteboardBroker, rejectTransient: true)
     }
 
     /// Hands a phrase the offline ranking could not match to the on-device model, which

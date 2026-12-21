@@ -57,5 +57,11 @@ extension EventTapEngine {
         }
 
         static let live = ExpansionEnvironment()
+
+        static func live(pasteboardBroker: PasteboardBroker) -> ExpansionEnvironment {
+            var environment = ExpansionEnvironment()
+            environment.clipboardString = { GuardedClipboardReader.readString(from: pasteboardBroker) }
+            return environment
+        }
     }
 }

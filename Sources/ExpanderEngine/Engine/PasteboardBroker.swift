@@ -2767,4 +2767,97 @@ public final class PasteboardBroker {
         }
         clearPendingTicket(generation: ticket.generation)
     }
+
+    // MARK: - User Clipboard Read
+
+    /// Snapshot of clipboard ownership state used by caches (such as inline search) so they
+    /// invalidate when either the pasteboard change count or broker ownership changes.
+    public struct UserClipboardReadState: Equatable, Sendable {
+        public let changeCount: Int
+        public let holdsPublishedPayload: Bool
+
+        public init(changeCount: Int, holdsPublishedPayload: Bool) {
+            self.changeCount = changeCount
+            self.holdsPublishedPayload = holdsPublishedPayload
+        }
+    }
+
+    /// Returns the pasteboard's current `changeCount` and whether an active `PasteboardBroker`
+    /// ticket currently owns it.
+    public func currentUserClipboardState() -> UserClipboardReadState {
+        let pasteboard = environment.pasteboard()
+        restoreLock.lock()
+        let pending = pendingTicket
+        restoreLock.unlock()
+        let changeCount = pasteboard.changeCount
+        let owned = pending.map { $0.targetChangeCount == changeCount } ?? false
+        return UserClipboardReadState(changeCount: changeCount, holdsPublishedPayload: owned)
+    }
+
+    /// Returns nspasteboard.org privacy markers for the user's clipboard without materializing
+    /// payload bytes. When an active ticket owns the pasteboard, inspects the saved `oldItems`
+    /// types rather than DevType's in-flight expansion payload.
+    public func userClipboardPrivacyMarkers() -> ClipboardPrivacyMarkers {
+        let pasteboard = environment.pasteboard()
+        restoreLock.lock()
+        let pending = pendingTicket
+        restoreLock.unlock()
+        if let pending, pending.targetChangeCount == pasteboard.changeCount {
+            return ClipboardPrivacyMarkers.from(types: pending.oldItems?.flatMap(\.keys))
+        }
+        return ClipboardPrivacyMarkers.from(types: Self.declaredTypes(on: pasteboard))
+    }
+
+    /// Reads the user's plain-text clipboard through the broker with privacy filtering.
+    ///
+    /// - When an active `pendingTicket` still owns the pasteboard (`targetChangeCount ==
+    ///   pasteboard.changeCount`), decodes the UTF-8 `.string` representation from
+    ///   `pendingTicket.oldItems` in memory without reading the live pasteboard or waiting on
+    ///   `BoardHoldOff`.
+    /// - Otherwise, inspects `ClipboardPrivacyMarkers` from declared pasteboard types before
+    ///   reading string bytes, returning `nil` when concealed (or transient when
+    ///   `rejectTransient` is `true`).
+    public func readUserClipboardString(rejectTransient: Bool = false) -> String? {
+        let pasteboard = environment.pasteboard()
+        restoreLock.lock()
+        let pending = pendingTicket
+        restoreLock.unlock()
+
+        if let pending, pending.targetChangeCount == pasteboard.changeCount {
+            return Self.stringFromSnapshot(pending.oldItems, rejectTransient: rejectTransient)
+        }
+
+        let markersBefore = ClipboardPrivacyMarkers.from(types: Self.declaredTypes(on: pasteboard))
+        if markersBefore.isConcealed || (rejectTransient && markersBefore.isTransient) {
+            return nil
+        }
+        let text = pasteboard.string(forType: .string)
+        let markersAfter = ClipboardPrivacyMarkers.from(types: Self.declaredTypes(on: pasteboard))
+        if markersAfter.isConcealed || (rejectTransient && markersAfter.isTransient) {
+            return nil
+        }
+        return text
+    }
+
+    private static func declaredTypes(on pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] {
+        (pasteboard.types ?? []) + (pasteboard.pasteboardItems?.flatMap(\.types) ?? [])
+    }
+
+    private static func stringFromSnapshot(
+        _ snapshot: PasteboardSnapshot?,
+        rejectTransient: Bool
+    ) -> String? {
+        guard let snapshot, !snapshot.isEmpty else { return nil }
+        let markers = ClipboardPrivacyMarkers.from(types: snapshot.flatMap(\.keys))
+        if markers.isConcealed || (rejectTransient && markers.isTransient) {
+            return nil
+        }
+        for item in snapshot {
+            if let data = item[.string],
+               let text = String(data: data, encoding: .utf8) {
+                return text
+            }
+        }
+        return nil
+    }
 }
