@@ -330,14 +330,14 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let cards = [
             permCard,
             modelsCard,
-            localTTSCard,
             optionsCard,
             historyCard,
             perAppToneCard,
             hotkeyCard,
             dictCard,
             triggersCard,
-            speechOutputCard
+            speechOutputCard,
+            localTTSCard
         ]
         for card in cards {
             stack.addArrangedSubview(card)
@@ -400,13 +400,13 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         }
         refreshLocalLLMModelsPopup()
 
-        if localTTSEndpointField.stringValue.isEmpty {
+        if localTTSEndpointField.currentEditor() == nil {
             localTTSEndpointField.stringValue = VoicePreferences.localTTSEndpoint.absoluteString
         }
-        if localTTSModelField.stringValue.isEmpty {
+        if localTTSModelField.currentEditor() == nil {
             localTTSModelField.stringValue = VoicePreferences.localTTSModel
         }
-        if localTTSVoiceField.stringValue.isEmpty {
+        if localTTSVoiceField.currentEditor() == nil {
             localTTSVoiceField.stringValue = VoicePreferences.localTTSVoice
         }
         applyLocalTTSReadinessPresentation()
@@ -496,6 +496,17 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
             invalidateLocalModelScan(resetPresentation: true)
         } else if field === localTTSEndpointField {
             invalidateLocalTTSReadiness(resetPresentation: true)
+        }
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField else { return }
+        if field === localTTSEndpointField {
+            _ = commitLocalTTSEndpointField()
+        } else if field === localTTSModelField {
+            commitLocalTTSModelField()
+        } else if field === localTTSVoiceField {
+            commitLocalTTSVoiceField()
         }
     }
 

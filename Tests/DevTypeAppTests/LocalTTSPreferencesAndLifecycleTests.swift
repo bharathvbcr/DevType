@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 import ExpanderEngine
@@ -5,6 +6,7 @@ import ExpanderEngine
 
 final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
     override func tearDown() {
+        DevTypeAlert.presenterOverride = nil
         VoicePreferences.resetAllForTesting()
         super.tearDown()
     }
@@ -120,6 +122,190 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
         await fulfillment(of: [cancelled], timeout: 2.0)
         await readTask.value
         controller.cancelDictation()
+    }
+
+    @MainActor
+    func testLocalTTSFieldsWireDelegateAndPersistOnFocusLoss() throws {
+        let controller = VoicePreferencesViewController()
+        defer { controller.retireLiveOperations() }
+        _ = controller.view
+        controller.reload()
+
+        XCTAssertTrue(controller.localTTSEndpointField.delegate === controller)
+        XCTAssertTrue(controller.localTTSModelField.delegate === controller)
+        XCTAssertTrue(controller.localTTSVoiceField.delegate === controller)
+
+        let updatedEndpoint = "http://127.0.0.1:9911/v1/audio/speech"
+        controller.localTTSEndpointField.stringValue = "  \(updatedEndpoint)  "
+        controller.controlTextDidEndEditing(
+            Notification(
+                name: NSControl.textDidEndEditingNotification,
+                object: controller.localTTSEndpointField
+            )
+        )
+        XCTAssertEqual(VoicePreferences.localTTSEndpoint.absoluteString, updatedEndpoint)
+        XCTAssertEqual(controller.localTTSEndpointField.stringValue, updatedEndpoint)
+
+        controller.localTTSModelField.stringValue = "  piper  "
+        controller.controlTextDidEndEditing(
+            Notification(
+                name: NSControl.textDidEndEditingNotification,
+                object: controller.localTTSModelField
+            )
+        )
+        XCTAssertEqual(VoicePreferences.localTTSModel, "piper")
+        XCTAssertEqual(controller.localTTSModelField.stringValue, "piper")
+
+        controller.localTTSVoiceField.stringValue = "  en_US-lessac-medium  "
+        controller.controlTextDidEndEditing(
+            Notification(
+                name: NSControl.textDidEndEditingNotification,
+                object: controller.localTTSVoiceField
+            )
+        )
+        XCTAssertEqual(VoicePreferences.localTTSVoice, "en_US-lessac-medium")
+        XCTAssertEqual(controller.localTTSVoiceField.stringValue, "en_US-lessac-medium")
+
+        // Clearing model or voice to whitespace restores defaults on focus loss.
+        controller.localTTSModelField.stringValue = "   "
+        controller.controlTextDidEndEditing(
+            Notification(
+                name: NSControl.textDidEndEditingNotification,
+                object: controller.localTTSModelField
+            )
+        )
+        XCTAssertEqual(VoicePreferences.localTTSModel, VoicePreferences.defaultLocalTTSModel)
+        XCTAssertEqual(controller.localTTSModelField.stringValue, VoicePreferences.defaultLocalTTSModel)
+
+        controller.localTTSVoiceField.stringValue = "   "
+        controller.controlTextDidEndEditing(
+            Notification(
+                name: NSControl.textDidEndEditingNotification,
+                object: controller.localTTSVoiceField
+            )
+        )
+        XCTAssertEqual(VoicePreferences.localTTSVoice, VoicePreferences.defaultLocalTTSVoice)
+        XCTAssertEqual(controller.localTTSVoiceField.stringValue, VoicePreferences.defaultLocalTTSVoice)
+
+        // Invalid endpoint followed by back-to-back action and end-editing shows only one alert.
+        var alertCount = 0
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
+            alertCount += 1
+        }
+        controller.localTTSEndpointField.stringValue = "https://api.openai.com/v1/audio/speech"
+        controller.controlTextDidEndEditing(
+            Notification(
+                name: NSControl.textDidEndEditingNotification,
+                object: controller.localTTSEndpointField
+            )
+        )
+        let action = try XCTUnwrap(controller.localTTSEndpointField.action)
+        XCTAssertTrue(
+            controller.localTTSEndpointField.sendAction(
+                action,
+                to: controller.localTTSEndpointField.target
+            )
+        )
+        XCTAssertEqual(alertCount, 1)
+        XCTAssertEqual(VoicePreferences.localTTSEndpoint.absoluteString, updatedEndpoint)
+        XCTAssertEqual(controller.localTTSEndpointField.stringValue, updatedEndpoint)
+        XCTAssertEqual(controller.localTTSReadinessDisplayState, .invalidEndpoint)
+    }
+
+    @MainActor
+    func testCheckLocalTTSReadinessCommitsAllThreeFields() throws {
+        let controller = VoicePreferencesViewController()
+        defer { controller.retireLiveOperations() }
+        _ = controller.view
+        controller.reload()
+
+        let endpoint = "http://127.0.0.1:9922/v1/audio/speech"
+        controller.localTTSEndpointField.stringValue = endpoint
+        controller.localTTSModelField.stringValue = "piper"
+        controller.localTTSVoiceField.stringValue = "en_US-amy-medium"
+
+        let probeButton = try XCTUnwrap(controller.localTTSProbeButton)
+        probeButton.performClick(nil)
+
+        XCTAssertEqual(VoicePreferences.localTTSEndpoint.absoluteString, endpoint)
+        XCTAssertEqual(VoicePreferences.localTTSModel, "piper")
+        XCTAssertEqual(VoicePreferences.localTTSVoice, "en_US-amy-medium")
+        XCTAssertEqual(controller.localTTSEndpointField.stringValue, endpoint)
+        XCTAssertEqual(controller.localTTSModelField.stringValue, "piper")
+        XCTAssertEqual(controller.localTTSVoiceField.stringValue, "en_US-amy-medium")
+    }
+
+    @MainActor
+    func testReloadRefreshesNonEmptyIdleLocalTTSFieldsAndSkipsActiveEditor() throws {
+        let controller = VoicePreferencesViewController()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 640),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        defer {
+            controller.retireLiveOperations()
+            window.contentViewController = nil
+            window.close()
+        }
+
+        _ = controller.view
+        controller.reload()
+
+        XCTAssertFalse(controller.localTTSEndpointField.stringValue.isEmpty)
+        XCTAssertFalse(controller.localTTSModelField.stringValue.isEmpty)
+        XCTAssertFalse(controller.localTTSVoiceField.stringValue.isEmpty)
+
+        let updatedEndpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:9933/v1/audio/speech"))
+        XCTAssertTrue(VoicePreferences.setLocalTTSEndpoint(updatedEndpoint))
+        VoicePreferences.localTTSModel = "piper"
+        VoicePreferences.localTTSVoice = "en_US-lessac-high"
+
+        controller.reload()
+
+        XCTAssertEqual(controller.localTTSEndpointField.stringValue, updatedEndpoint.absoluteString)
+        XCTAssertEqual(controller.localTTSModelField.stringValue, "piper")
+        XCTAssertEqual(controller.localTTSVoiceField.stringValue, "en_US-lessac-high")
+
+        // When a field has an active field editor, reload() must not overwrite in-progress typing.
+        XCTAssertTrue(window.makeFirstResponder(controller.localTTSModelField))
+        let editor = try XCTUnwrap(controller.localTTSModelField.currentEditor())
+        editor.string = "in-progress-model"
+
+        let nextEndpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:9944/v1/audio/speech"))
+        XCTAssertTrue(VoicePreferences.setLocalTTSEndpoint(nextEndpoint))
+        VoicePreferences.localTTSModel = "kokoro-v2"
+        VoicePreferences.localTTSVoice = "af_sky"
+
+        controller.reload()
+
+        XCTAssertEqual(controller.localTTSModelField.currentEditor()?.string, "in-progress-model")
+        XCTAssertEqual(controller.localTTSEndpointField.stringValue, nextEndpoint.absoluteString)
+        XCTAssertEqual(controller.localTTSVoiceField.stringValue, "af_sky")
+    }
+
+    @MainActor
+    func testLocalTTSCardIsGroupedAdjacentToSpeechOutputCard() throws {
+        let controller = VoicePreferencesViewController()
+        defer { controller.retireLiveOperations() }
+        _ = controller.view
+
+        let scrollView = try XCTUnwrap(controller.view as? NSScrollView)
+        let documentView = try XCTUnwrap(scrollView.documentView)
+        let cardStack = try XCTUnwrap(documentView.subviews.compactMap { $0 as? NSStackView }.first)
+        let cardLabels = cardStack.arrangedSubviews
+            .compactMap { ($0 as? GlassCardView)?.accessibilityLabel() }
+
+        let speechIndex = try XCTUnwrap(
+            cardLabels.firstIndex(of: LocalizationManager.shared.s("prefs.voice.speech.card"))
+        )
+        let localTTSIndex = try XCTUnwrap(
+            cardLabels.firstIndex(of: LocalizationManager.shared.s("prefs.voice.localTTS.card"))
+        )
+        XCTAssertEqual(abs(localTTSIndex - speechIndex), 1)
     }
 }
 

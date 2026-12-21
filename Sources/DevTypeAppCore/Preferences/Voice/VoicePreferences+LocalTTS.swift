@@ -65,6 +65,7 @@ extension VoicePreferencesViewController {
         localTTSModelField.placeholderString = VoicePreferences.defaultLocalTTSModel
         localTTSModelField.target = self
         localTTSModelField.action = #selector(localTTSModelChanged)
+        localTTSModelField.delegate = self
         localTTSModelField.widthAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
         localTTSModelField.setAccessibilityLabel(loc.s("prefs.voice.localTTS.modelLabel"))
 
@@ -73,6 +74,7 @@ extension VoicePreferencesViewController {
         localTTSVoiceField.placeholderString = VoicePreferences.defaultLocalTTSVoice
         localTTSVoiceField.target = self
         localTTSVoiceField.action = #selector(localTTSVoiceChanged)
+        localTTSVoiceField.delegate = self
         localTTSVoiceField.widthAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
         localTTSVoiceField.setAccessibilityLabel(loc.s("prefs.voice.localTTS.voiceLabel"))
 
@@ -117,14 +119,20 @@ extension VoicePreferencesViewController {
     }
 
     @objc private func localTTSEndpointChanged() {
-        invalidateLocalTTSReadiness(resetPresentation: true)
         _ = commitLocalTTSEndpointField()
     }
 
     @discardableResult
     func commitLocalTTSEndpointField() -> Bool {
-        guard let url = Self.validateAndSaveLocalTTSEndpoint(localTTSEndpointField.stringValue) else {
-            localTTSEndpointField.stringValue = VoicePreferences.localTTSEndpoint.absoluteString
+        let trimmed = localTTSEndpointField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentSaved = VoicePreferences.localTTSEndpoint.absoluteString
+        if trimmed == currentSaved {
+            localTTSEndpointField.stringValue = currentSaved
+            return true
+        }
+        invalidateLocalTTSReadiness(resetPresentation: true)
+        guard let url = Self.validateAndSaveLocalTTSEndpoint(trimmed) else {
+            localTTSEndpointField.stringValue = currentSaved
             localTTSReadinessDisplayState = .invalidEndpoint
             applyLocalTTSReadinessPresentation()
             DevTypeAlert.warn(
@@ -141,18 +149,28 @@ extension VoicePreferencesViewController {
     }
 
     @objc private func localTTSModelChanged() {
+        commitLocalTTSModelField()
+    }
+
+    func commitLocalTTSModelField() {
         let text = localTTSModelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         VoicePreferences.localTTSModel = text
         localTTSModelField.stringValue = VoicePreferences.localTTSModel
     }
 
     @objc private func localTTSVoiceChanged() {
+        commitLocalTTSVoiceField()
+    }
+
+    func commitLocalTTSVoiceField() {
         let text = localTTSVoiceField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         VoicePreferences.localTTSVoice = text
         localTTSVoiceField.stringValue = VoicePreferences.localTTSVoice
     }
 
     @objc private func checkLocalTTSReadinessClicked() {
+        commitLocalTTSModelField()
+        commitLocalTTSVoiceField()
         guard commitLocalTTSEndpointField() else { return }
         refreshLocalTTSReadiness()
     }
