@@ -12,61 +12,64 @@ final class AllowlistAndTriggerOverrideUITests: XCTestCase {
         return dir
     }
 
-    func testDeliveryRulesEditorSavesReloadsAndValidatesPerAppExpansionPolicy() throws {
+    func testAppRulesEditorSavesReloadsAndValidatesPerAppExpansionPolicy() throws {
         _ = NSApplication.shared
-        let dir = try makeTempDirectory(prefix: "DevTypeDeliveryTriggerUI")
+        let dir = try makeTempDirectory(prefix: "DevTypeAppRulesTriggerUI")
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let policyStore = AppInjectionPolicyStore(fileURL: dir.appendingPathComponent("policies.json"))
+        let ruleStore = AppRuleStore(
+            fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName),
+            selfBundleIdentifierProvider: { "com.devtype.DevType" }
+        )
         let timingStore = InjectTimingStore(fileURL: dir.appendingPathComponent("timing.json"))
-        let editor = DeliveryRulesEditorView(
-            policyStore: policyStore,
+        let editor = AppRulesEditorView(
+            ruleStore: ruleStore,
             timingStore: timingStore,
             excludedSelfBundleID: { "com.devtype.DevType" },
             announcement: { _ in },
             feedbackSound: {}
         )
 
-        // Default is inherit (index 0); delimiter set and custom field are hidden.
-        XCTAssertEqual(editor.appDelimiterModePopup.indexOfSelectedItem, 0)
-        XCTAssertTrue(editor.appDelimiterSetPopup.isHidden)
+        // Default is inherit (index 0); delimiter row and custom field are hidden.
+        XCTAssertEqual(editor.appTriggerModePopup.indexOfSelectedItem, 0)
+        XCTAssertTrue(editor.appDelimiterRowForTesting?.isHidden ?? false)
         XCTAssertTrue(editor.appCustomDelimitersField.isHidden)
 
         // Selecting keepDelimiter + custom with empty text is rejected with validation feedback.
         editor.bundleIDField.stringValue = "com.apple.Terminal"
-        editor.appDelimiterModePopup.selectItem(at: 2) // .keepDelimiter
-        editor.appTriggerControlsChanged()
-        XCTAssertFalse(editor.appDelimiterSetPopup.isHidden)
+        editor.appTriggerModePopup.selectItem(at: 2) // .keepDelimiter
+        editor.appTriggerModeChanged()
+        XCTAssertFalse(editor.appDelimiterRowForTesting?.isHidden ?? true)
 
         editor.appDelimiterSetPopup.selectItem(at: 2) // custom
-        editor.appTriggerControlsChanged()
+        editor.appDelimiterSetChanged()
         XCTAssertFalse(editor.appCustomDelimitersField.isHidden)
 
         editor.appCustomDelimitersField.stringValue = ""
         editor.saveRuleTapped()
         XCTAssertEqual(
             editor.validationFeedback,
-            LocalizationManager.shared.s("prefs.general.deliveryRules.error.emptyCustomDelimiters")
+            LocalizationManager.shared.s("prefs.general.appRules.error.emptyCustomDelimiters")
         )
-        XCTAssertNil(policyStore.policy(for: "com.apple.Terminal"))
+        XCTAssertNil(ruleStore.rule(for: "com.apple.Terminal"))
 
         // Providing custom delimiters saves cleanly and round-trips on row selection.
         editor.appCustomDelimitersField.stringValue = ",;"
         editor.saveRuleTapped()
         XCTAssertNil(editor.validationFeedback)
         XCTAssertEqual(
-            policyStore.policy(for: "com.apple.Terminal")?.expansionPolicy,
+            ruleStore.rule(for: "com.apple.Terminal")?.expansionPolicy,
             ExpansionPolicy(delimiterMode: .keepDelimiter, delimiterSet: .custom(",;"))
         )
 
         // After save, controls reset to inherit.
-        XCTAssertEqual(editor.appDelimiterModePopup.indexOfSelectedItem, 0)
-        XCTAssertTrue(editor.appDelimiterSetPopup.isHidden)
+        XCTAssertEqual(editor.appTriggerModePopup.indexOfSelectedItem, 0)
+        XCTAssertTrue(editor.appDelimiterRowForTesting?.isHidden ?? false)
 
         // Selecting the saved row repopulates the trigger override controls.
         editor.rulesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         editor.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification))
-        XCTAssertEqual(editor.appDelimiterModePopup.indexOfSelectedItem, 2)
+        XCTAssertEqual(editor.appTriggerModePopup.indexOfSelectedItem, 2)
         XCTAssertEqual(editor.appDelimiterSetPopup.indexOfSelectedItem, 2)
         XCTAssertEqual(editor.appCustomDelimitersField.stringValue, ",;")
         XCTAssertFalse(editor.appCustomDelimitersField.isHidden)

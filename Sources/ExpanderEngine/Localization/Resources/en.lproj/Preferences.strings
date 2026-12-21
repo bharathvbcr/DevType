@@ -641,6 +641,8 @@
 "prefs.general.appRules.customDelimiters.placeholder" = "e.g. .,:;";
 "prefs.general.appRules.error.emptyCustomDelimiters" = "Enter at least one custom delimiter character.";
 "prefs.general.appRules.saveRule" = "Save Rule";
+"prefs.general.appRules.announced.saved" = "Saved rule for %@.";
+"prefs.general.appRules.announced.removed" = "Removed rule for %@.";
 "prefs.general.deliveryRules.error.emptyBundleID" = "Enter a bundle ID before saving a delivery rule.";
 "prefs.general.deliveryRules.postPasteActions" = "Post-Paste Actions";
 "prefs.general.deliveryRules.globalPostPasteActions" = "Global post-paste actions";

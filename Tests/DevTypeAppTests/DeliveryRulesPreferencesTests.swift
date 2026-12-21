@@ -6,20 +6,26 @@ import XCTest
 
 final class DeliveryRulesPreferencesTests: XCTestCase {
 
-    private func makeTempStore() throws -> (dir: URL, store: AppInjectionPolicyStore) {
+    private func makeTempStore() throws -> (dir: URL, ruleStore: AppRuleStore, store: AppInjectionPolicyStore) {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("DevTypeDeliveryPrefs-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return (dir, AppInjectionPolicyStore(fileURL: dir.appendingPathComponent("policies.json")))
+        let ruleStore = AppRuleStore(
+            fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName),
+            selfBundleIdentifierProvider: { "com.devtype.DevType" }
+        )
+        let policyStore = AppInjectionPolicyStore(fileURL: dir.appendingPathComponent("policies.json"))
+        return (dir, ruleStore, policyStore)
     }
 
     func testAddEditAndRemovePerAppDeliveryRules() throws {
         _ = NSApplication.shared
-        let (dir, store) = try makeTempStore()
+        let (dir, ruleStore, store) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let editor = DeliveryRulesEditorView(
-            policyStore: store,
+        let editor = AppRulesEditorView(
+            ruleStore: ruleStore,
+            legacyPolicyStore: store,
             excludedSelfBundleID: { "com.devtype.DevType" },
             announcement: { _ in },
             feedbackSound: {}
@@ -68,13 +74,14 @@ final class DeliveryRulesPreferencesTests: XCTestCase {
 
     func testGlobalAndPerAppPostPasteActionsAndSettleDelayPersistence() throws {
         _ = NSApplication.shared
-        let (dir, store) = try makeTempStore()
+        let (dir, ruleStore, store) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let timingURL = dir.appendingPathComponent("inject-timing.json")
         let timingStore = InjectTimingStore(fileURL: timingURL)
-        let editor = DeliveryRulesEditorView(
-            policyStore: store,
+        let editor = AppRulesEditorView(
+            ruleStore: ruleStore,
+            legacyPolicyStore: store,
             timingStore: timingStore,
             excludedSelfBundleID: { "com.devtype.DevType" },
             announcement: { _ in },
@@ -155,11 +162,12 @@ final class DeliveryRulesPreferencesTests: XCTestCase {
 
     func testGlobalAndPerAppForcePlainTextPersistenceAndSummary() throws {
         _ = NSApplication.shared
-        let (dir, store) = try makeTempStore()
+        let (dir, ruleStore, store) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let editor = DeliveryRulesEditorView(
-            policyStore: store,
+        let editor = AppRulesEditorView(
+            ruleStore: ruleStore,
+            legacyPolicyStore: store,
             excludedSelfBundleID: { "com.devtype.DevType" },
             announcement: { _ in },
             feedbackSound: {}
@@ -232,7 +240,7 @@ final class DeliveryRulesPreferencesTests: XCTestCase {
 
     func testGeneralPreferencesBuildsAndReloadsWithInjectedPolicyStore() throws {
         _ = NSApplication.shared
-        let (dir, store) = try makeTempStore()
+        let (dir, _, store) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         store.setGlobalPolicy(AppInjectionPolicy(backend: .unicode))
@@ -246,101 +254,59 @@ final class DeliveryRulesPreferencesTests: XCTestCase {
         )
     }
 
-    func testPerAppKeystrokeAndBackspaceDelayValidationPresetsAndPersistence() throws {
+    func testPerAppPacingPreservationAndVoiceOverAnnouncements() throws {
         _ = NSApplication.shared
-        let (dir, store) = try makeTempStore()
+        let (dir, ruleStore, store) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        ruleStore.setInjectionPolicy(
+            AppInjectionPolicy(backend: .unicode, keystrokeDelayMs: 8, backspaceDelayMs: 12),
+            for: "com.microsoft.rdc.macos"
+        )
+
         var announcements: [String] = []
-        let editor = DeliveryRulesEditorView(
-            policyStore: store,
+        let editor = AppRulesEditorView(
+            ruleStore: ruleStore,
+            legacyPolicyStore: store,
             excludedSelfBundleID: { "com.devtype.DevType" },
             announcement: { announcements.append($0) },
             feedbackSound: {}
         )
 
-        // Default placeholder reflects Auto (0–50) for non-preset bundle IDs.
-        XCTAssertEqual(
-            editor.appKeystrokeDelayField.placeholderString,
-            LocalizationManager.shared.s("prefs.general.deliveryRules.delayDefaultPlaceholder")
-        )
-        XCTAssertEqual(
-            editor.appBackspaceDelayField.placeholderString,
-            LocalizationManager.shared.s("prefs.general.deliveryRules.delayDefaultPlaceholder")
-        )
-
-        // Entering a remote preset bundle ID updates placeholders to show active preset values.
-        editor.bundleIDField.stringValue = "com.microsoft.rdc.macos"
-        editor.controlTextDidChange(
-            Notification(name: NSControl.textDidChangeNotification, object: editor.bundleIDField)
-        )
-        XCTAssertEqual(
-            editor.appKeystrokeDelayField.placeholderString,
-            LocalizationManager.shared.s("prefs.general.deliveryRules.delayPresetPlaceholder", 8)
-        )
-        XCTAssertEqual(
-            editor.appBackspaceDelayField.placeholderString,
-            LocalizationManager.shared.s("prefs.general.deliveryRules.delayPresetPlaceholder", 12)
-        )
-
-        // Invalid keystroke delay (> 50 or non-numeric) is rejected and announced.
-        editor.appKeystrokeDelayField.stringValue = "99"
-        editor.saveRuleTapped()
-        let expectedKeystrokeError = LocalizationManager.shared.s(
-            "prefs.general.deliveryRules.error.invalidKeystrokeDelay"
-        )
-        XCTAssertEqual(editor.validationFeedback, expectedKeystrokeError)
-        XCTAssertEqual(announcements.last, expectedKeystrokeError)
-        XCTAssertNil(store.policy(for: "com.microsoft.rdc.macos"))
-
-        // Invalid backspace delay (< 0) is rejected and announced.
-        editor.appKeystrokeDelayField.stringValue = "10"
-        editor.appBackspaceDelayField.stringValue = "-5"
-        editor.saveRuleTapped()
-        let expectedBackspaceError = LocalizationManager.shared.s(
-            "prefs.general.deliveryRules.error.invalidBackspaceDelay"
-        )
-        XCTAssertEqual(editor.validationFeedback, expectedBackspaceError)
-        XCTAssertEqual(announcements.last, expectedBackspaceError)
-        XCTAssertNil(store.policy(for: "com.microsoft.rdc.macos"))
-
-        // Valid explicit delays (including 0 ms override) save, show in summary, and reload on selection.
-        editor.appKeystrokeDelayField.stringValue = "0"
-        editor.appBackspaceDelayField.stringValue = "14"
-        editor.saveRuleTapped()
-        XCTAssertNil(editor.validationFeedback)
-        XCTAssertEqual(store.policy(for: "com.microsoft.rdc.macos")?.keystrokeDelayMs, 0)
-        XCTAssertEqual(store.policy(for: "com.microsoft.rdc.macos")?.backspaceDelayMs, 14)
-        XCTAssertEqual(store.resolvedPolicy(for: "com.microsoft.rdc.macos").keystrokeDelayMs, 0)
-        XCTAssertEqual(store.resolvedPolicy(for: "com.microsoft.rdc.macos").backspaceDelayMs, 14)
-
-        let rowLabel = try XCTUnwrap(
-            editor.tableView(editor.rulesTableView, viewFor: nil, row: 0) as? NSTextField
-        )
-        XCTAssertTrue(
-            rowLabel.stringValue.contains(
-                LocalizationManager.shared.s("prefs.general.deliveryRules.keystrokeDelayValue", 0)
-            )
-        )
-        XCTAssertTrue(
-            rowLabel.stringValue.contains(
-                LocalizationManager.shared.s("prefs.general.deliveryRules.backspaceDelayValue", 14)
-            )
-        )
-
+        // Invalid settle delay is rejected, announced, and does not overwrite existing pacing.
         editor.rulesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         editor.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification))
-        XCTAssertEqual(editor.appKeystrokeDelayField.stringValue, "0")
-        XCTAssertEqual(editor.appBackspaceDelayField.stringValue, "14")
-
-        // Clearing both fields removes explicit overrides and restores built-in preset resolution.
-        editor.appKeystrokeDelayField.stringValue = ""
-        editor.appBackspaceDelayField.stringValue = ""
+        editor.appSettleDelayField.stringValue = "not-a-number"
         editor.saveRuleTapped()
-        XCTAssertNil(store.policy(for: "com.microsoft.rdc.macos")?.keystrokeDelayMs)
-        XCTAssertNil(store.policy(for: "com.microsoft.rdc.macos")?.backspaceDelayMs)
-        XCTAssertEqual(store.resolvedPolicy(for: "com.microsoft.rdc.macos").keystrokeDelayMs, 8)
-        XCTAssertEqual(store.resolvedPolicy(for: "com.microsoft.rdc.macos").backspaceDelayMs, 12)
+        let expectedSettleError = LocalizationManager.shared.s(
+            "prefs.general.deliveryRules.error.invalidSettleDelay"
+        )
+        XCTAssertEqual(editor.validationFeedback, expectedSettleError)
+        XCTAssertEqual(announcements.last, expectedSettleError)
+
+        // Saving preserves existing keystroke/backspace pacing and announces confirmation.
+        editor.appSettleDelayField.stringValue = ""
+        editor.appForcePlainTextPopup.selectItem(at: 2) // true
+        editor.saveRuleTapped()
+        XCTAssertNil(editor.validationFeedback)
+        XCTAssertEqual(ruleStore.injectionPolicy(for: "com.microsoft.rdc.macos")?.keystrokeDelayMs, 8)
+        XCTAssertEqual(ruleStore.injectionPolicy(for: "com.microsoft.rdc.macos")?.backspaceDelayMs, 12)
+        XCTAssertEqual(store.policy(for: "com.microsoft.rdc.macos")?.keystrokeDelayMs, 8)
+        XCTAssertEqual(store.policy(for: "com.microsoft.rdc.macos")?.backspaceDelayMs, 12)
+        XCTAssertEqual(
+            announcements.last,
+            LocalizationManager.shared.s("prefs.general.appRules.announced.saved", "com.microsoft.rdc.macos")
+        )
+
+        // Removing the rule clears both stores and announces confirmation.
+        editor.rulesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        editor.removeSelectedRuleTapped()
+        XCTAssertNil(ruleStore.rule(for: "com.microsoft.rdc.macos"))
+        XCTAssertNil(store.policy(for: "com.microsoft.rdc.macos"))
+        XCTAssertEqual(
+            announcements.last,
+            LocalizationManager.shared.s("prefs.general.appRules.announced.removed", "com.microsoft.rdc.macos")
+        )
     }
 
     func testDeliveryRulesLocalizationKeysResolveInAllLanguages() {

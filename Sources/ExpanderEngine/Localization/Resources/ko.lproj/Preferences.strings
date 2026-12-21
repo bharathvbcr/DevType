@@ -636,6 +636,8 @@
 "prefs.general.appRules.customDelimiters.placeholder" = "예: .,:;";
 "prefs.general.appRules.error.emptyCustomDelimiters" = "사용자 지정 구분자 문자를 하나 이상 입력하세요.";
 "prefs.general.appRules.saveRule" = "규칙 저장";
+"prefs.general.appRules.announced.saved" = "%@의 규칙을 저장했습니다.";
+"prefs.general.appRules.announced.removed" = "%@의 규칙을 제거했습니다.";
 "prefs.general.deliveryRules.error.emptyBundleID" = "전달 규칙을 저장하기 전에 번들 ID를 입력하세요.";
 "prefs.general.deliveryRules.postPasteActions" = "붙여넣기 후 동작";
 "prefs.general.deliveryRules.globalPostPasteActions" = "전역 붙여넣기 후 동작";

@@ -319,7 +319,7 @@ class PreferencesPaneViewController: NSViewController,
                 || subview is PreferenceRowView
                 || subview is PreferenceTableAreaView
                 || subview is AppListEditorView
-                || subview is DeliveryRulesEditorView
+                || subview is AppRulesEditorView
                 || subview is AdaptiveButtonBar
                 || subview is AdaptiveFlowRow
                 || (subview as? NSStackView)?.orientation == .horizontal {
