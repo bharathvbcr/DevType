@@ -596,6 +596,34 @@
       "ceiling_ms": 3000.0,
       "noise_floor_ms": 1.0,
       "provenance": "Measured 2026-12-15 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=120.0 ms, noise_floor=1.0 ms)"
+    },
+    "voice_synthesis.dictation_preemption": {
+      "suite": "VoiceSynthesisBenchmarkTests",
+      "baseline_ms": 25.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for dictation preemption awaiting VoiceSynthesisCoordinator.cancelActiveSynthesis() pending first hosted runner measurement.",
+      "provisional": true
+    },
+    "voice_synthesis.time_to_first_audio": {
+      "suite": "VoiceSynthesisBenchmarkTests",
+      "baseline_ms": 25.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for headless VoiceSynthesisCoordinator.speak(_:) time-to-first-audio pending first hosted runner measurement.",
+      "provisional": true
+    },
+    "voice_synthesis.wav_validate_decode_float32": {
+      "suite": "VoiceSynthesisBenchmarkTests",
+      "baseline_ms": 20.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for 5s 24kHz 32-bit float WAV validation and AVAudioSynthesisPlayer.makePCMBuffer(from:) decode pending first hosted runner measurement.",
+      "provisional": true
+    },
+    "voice_synthesis.wav_validate_decode_pcm16": {
+      "suite": "VoiceSynthesisBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 120.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for 5s 24kHz 16-bit PCM WAV validation and AVAudioSynthesisPlayer.makePCMBuffer(from:) decode pending first hosted runner measurement.",
+      "provisional": true
     }
   },
   "calibration": {

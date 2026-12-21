@@ -481,6 +481,26 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
                     metrics[metric_id]["baseline_ms"],
                 )
 
+    def test_voice_synthesis_metrics_are_baselined(self) -> None:
+        expected = (
+            "voice_synthesis.wav_validate_decode_pcm16",
+            "voice_synthesis.wav_validate_decode_float32",
+            "voice_synthesis.time_to_first_audio",
+            "voice_synthesis.dictation_preemption",
+        )
+        for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            metrics = baseline["metrics"]
+            for metric_id in expected:
+                self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
+                self.assertEqual(metrics[metric_id]["suite"], "VoiceSynthesisBenchmarkTests")
+                self.assertIs(metrics[metric_id].get("provisional"), True, metric_id)
+                self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
+                self.assertGreaterEqual(
+                    metrics[metric_id]["ceiling_ms"],
+                    metrics[metric_id]["baseline_ms"],
+                )
+
     def test_ci_local_enforces_strict_new_against_release_baseline(self) -> None:
         ci_local = (ROOT / "Scripts" / "ci-local.sh").read_text(encoding="utf-8")
         self.assertIn("check-benchmark-baseline.py", ci_local)
@@ -813,6 +833,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
         "TriggerConflictTests",
         "VoiceDictationFinishBenchmarkTests",
         "VoiceStreamingBenchmarkTests",
+        "VoiceSynthesisBenchmarkTests",
     )
 
     def _metric_lines(self, suites: tuple[str, ...] | list[str] | None = None) -> str:
@@ -985,7 +1006,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
         output = f"{self._metric_lines(self.REQUIRED_SUITES[:-1])}\n{self._summary(count=6)}"
         result, _ = self._run_fixture(output)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("VoiceStreamingBenchmarkTests", result.stderr)
+        self.assertIn("VoiceSynthesisBenchmarkTests", result.stderr)
 
     def test_rejects_nonzero_swift_exit(self) -> None:
         output = f"{self._metric_lines()}\n{self._summary(count=7)}"
@@ -1425,9 +1446,9 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
 
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
             baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(baseline["metrics"]), 84, baseline_path.name)
+            self.assertEqual(len(baseline["metrics"]), 88, baseline_path.name)
             emitted_suites = sorted({entry["suite"] for entry in baseline["metrics"].values()})
-            self.assertEqual(len(emitted_suites), 18, baseline_path.name)
+            self.assertEqual(len(emitted_suites), 19, baseline_path.name)
             for suite in emitted_suites:
                 self.assertIn(
                     suite,
@@ -1562,9 +1583,10 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
             # 48 rows from #367's calibration, 3 provisional rows from #364, 3 Markdown
             # preview/Mermaid rows, #427's 7 provisional hot-path rows, #434's 11
-            # feature benchmark rows, #488's 4 voice_finish.* provisional rows, and #504's
-            # 3 typed-repetition provisional rows, and #505's 5 pasteboard.* provisional rows.
-            self.assertEqual(len(baseline["metrics"]), 84)
+            # feature benchmark rows, #488's 4 voice_finish.* provisional rows, #504's
+            # 3 typed-repetition provisional rows, #505's 5 pasteboard.* provisional rows,
+            # and 4 voice_synthesis.* provisional rows.
+            self.assertEqual(len(baseline["metrics"]), 88)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)
@@ -1698,8 +1720,9 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         mapping: dict[str, str] = gate_module.SUITE_TO_TEST_FILTER
         # 12 suites before #434, plus its LibraryDirectory, MultiSegmentExpansion,
         # RTFDCompiler and TriggerAliasScaling benchmark suites, plus #488's
-        # VoiceDictationFinish suite, plus #505's PasteboardSnapshot suite.
-        self.assertEqual(len(mapping), 18)
+        # VoiceDictationFinish suite, plus #505's PasteboardSnapshot suite,
+        # plus VoiceSynthesisBenchmarkTests.
+        self.assertEqual(len(mapping), 19)
         self.assertEqual(
             mapping["PostPasteActionCoordinatorTests"],
             "PostPasteActionCoordinatorBenchmarkTests",
