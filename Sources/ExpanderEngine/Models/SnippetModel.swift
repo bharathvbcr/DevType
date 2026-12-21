@@ -316,6 +316,10 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// equality.
     public var foldedGroupAffixes: FoldedGroupAffixes?
 
+    /// Transient: runtime mount origin metadata propagated from a mounted `SnippetGroup`.
+    /// Never persisted into JSON and excluded from `Equatable`/`Hashable`.
+    public var mountOrigin: SnippetGroup.MountOrigin?
+
     /// This snippet as stored: while `triggerKeyword` (and `triggerAliases`) are still the composed
     /// triggers, the user's own triggers. A trigger edited after folding is kept as edited.
     public var unfoldingGroupAffixes: SnippetModel {
@@ -618,6 +622,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.requireWordBoundary = delimiterModeOverride?.requiresDelimiter ?? requireWordBoundary
         self.foldedExpansionPolicy = nil
         self.foldedGroupAffixes = nil
+        self.mountOrigin = nil
         self.isPlainText = isPlainText
         self.contentFormat = contentFormat
         self.enabled = enabled
@@ -886,6 +891,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         requireWordBoundary = decodedOverride?.requiresDelimiter ?? decodedBoundary
         foldedExpansionPolicy = nil
         foldedGroupAffixes = nil
+        mountOrigin = nil
         isPlainText = try c.decodeIfPresent(Bool.self, forKey: .isPlainText) ?? true
         contentFormat = try c.decodeIfPresent(ContentFormat.self, forKey: .contentFormat)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
@@ -1002,6 +1008,31 @@ public struct SnippetMatch: Equatable {
 // MARK: - SnippetGroup
 
 public struct SnippetGroup: Codable, Identifiable, Hashable {
+    /// Runtime-only origin metadata attached to groups loaded from a secondary mounted folder.
+    /// Never encoded into `SnippetGroup` JSON and excluded from `Equatable`/`Hashable` so
+    /// on-disk verification and sync diffs remain completely unaffected.
+    public struct MountOrigin: Equatable, Hashable, Sendable {
+        public let mountID: UUID
+        public let isReadOnly: Bool
+        public let mountDisplayName: String
+        public let imagesDirectory: URL?
+        public let richTextDirectory: URL?
+
+        public init(
+            mountID: UUID,
+            isReadOnly: Bool,
+            mountDisplayName: String,
+            imagesDirectory: URL? = nil,
+            richTextDirectory: URL? = nil
+        ) {
+            self.mountID = mountID
+            self.isReadOnly = isReadOnly
+            self.mountDisplayName = mountDisplayName
+            self.imagesDirectory = imagesDirectory
+            self.richTextDirectory = richTextDirectory
+        }
+    }
+
     public var id: UUID
     public var name: String
     public var enabled: Bool
@@ -1058,6 +1089,14 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
     /// Dynamic trigger suffix inherited by snippets in this group and its descendant subgroups.
     /// Composed inner-to-outer along the `SnippetGroupTree` ancestor chain.
     public var triggerSuffix: String
+    /// Transient runtime metadata for groups originating from a mounted secondary folder.
+    /// Never persisted to disk and excluded from `Equatable`/`Hashable`.
+    public var mountOrigin: MountOrigin?
+
+    public var mountID: UUID? { mountOrigin?.mountID }
+    public var isReadOnly: Bool { mountOrigin?.isReadOnly ?? false }
+    public var mountDisplayName: String? { mountOrigin?.mountDisplayName }
+    public var isMounted: Bool { mountOrigin != nil }
 
     /// Effective policy shown in editors when `expansionPolicy` has not been customized yet.
     public var effectiveExpansionPolicy: ExpansionPolicy {
@@ -1110,6 +1149,55 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         self.includeInQuickSearch = includeInQuickSearch
         self.triggerPrefix = triggerPrefix
         self.triggerSuffix = triggerSuffix
+        self.mountOrigin = nil
+    }
+
+    public static func == (lhs: SnippetGroup, rhs: SnippetGroup) -> Bool {
+        lhs.id == rhs.id
+            && lhs.name == rhs.name
+            && lhs.enabled == rhs.enabled
+            && lhs.symbol == rhs.symbol
+            && lhs.colorHex == rhs.colorHex
+            && lhs.includeApps == rhs.includeApps
+            && lhs.excludeApps == rhs.excludeApps
+            && lhs.includeWindowTitles == rhs.includeWindowTitles
+            && lhs.excludeWindowTitles == rhs.excludeWindowTitles
+            && lhs.includeWindowTitleRegexes == rhs.includeWindowTitleRegexes
+            && lhs.excludeWindowTitleRegexes == rhs.excludeWindowTitleRegexes
+            && lhs.includeURLs == rhs.includeURLs
+            && lhs.excludeURLs == rhs.excludeURLs
+            && lhs.includeExecPatterns == rhs.includeExecPatterns
+            && lhs.excludeExecPatterns == rhs.excludeExecPatterns
+            && lhs.expansionPolicy == rhs.expansionPolicy
+            && lhs.snippets == rhs.snippets
+            && lhs.parentID == rhs.parentID
+            && lhs.includeInQuickSearch == rhs.includeInQuickSearch
+            && lhs.triggerPrefix == rhs.triggerPrefix
+            && lhs.triggerSuffix == rhs.triggerSuffix
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(name)
+        hasher.combine(enabled)
+        hasher.combine(symbol)
+        hasher.combine(colorHex)
+        hasher.combine(includeApps)
+        hasher.combine(excludeApps)
+        hasher.combine(includeWindowTitles)
+        hasher.combine(excludeWindowTitles)
+        hasher.combine(includeWindowTitleRegexes)
+        hasher.combine(excludeWindowTitleRegexes)
+        hasher.combine(includeURLs)
+        hasher.combine(excludeURLs)
+        hasher.combine(includeExecPatterns)
+        hasher.combine(excludeExecPatterns)
+        hasher.combine(expansionPolicy)
+        hasher.combine(snippets)
+        hasher.combine(parentID)
+        hasher.combine(includeInQuickSearch)
+        hasher.combine(triggerPrefix)
+        hasher.combine(triggerSuffix)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1190,6 +1278,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         includeInQuickSearch = try c.decodeIfPresent(Bool.self, forKey: .includeInQuickSearch) ?? true
         triggerPrefix = try c.decodeIfPresent(String.self, forKey: .triggerPrefix) ?? ""
         triggerSuffix = try c.decodeIfPresent(String.self, forKey: .triggerSuffix) ?? ""
+        mountOrigin = nil
     }
 }
 

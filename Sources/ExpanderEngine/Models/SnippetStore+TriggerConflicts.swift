@@ -130,10 +130,23 @@ extension SnippetStore {
     ) -> TriggerConflictResolutionOutcome {
         withRMWLock {
             lock.lock()
-            var groups = _cachedGroups ?? loadGroupsUnlocked()
+            let primaryGroups = _cachedGroups ?? loadGroupsUnlocked()
             lock.unlock()
+            let mountedGroups = _mountCoordinator?.mountedGroups() ?? []
+            var groups = primaryGroups + mountedGroups
 
             guard let location = locate(groups) else { return (.targetUnavailable, nil) }
+
+            let targetOrigin = groups[location.group].mountOrigin
+            if let origin = targetOrigin, origin.isReadOnly {
+                return (
+                    .refused(.failed(LocalizationManager.shared.s(
+                        "mount.error.readOnly",
+                        origin.displayName
+                    ))),
+                    nil
+                )
+            }
 
             switch action {
             case .disable:
@@ -202,7 +215,25 @@ extension SnippetStore {
                 groups[location.group].snippets[location.snippet].triggerAliases.remove(at: aliasIndex)
             }
 
-            let commit = saveGroupsSerialized(groups)
+            if let origin = targetOrigin {
+                guard let coordinator = _mountCoordinator,
+                      let entry = coordinator.mountEntry(for: origin.mountID),
+                      let mountStore = entry.store else {
+                    return (
+                        .refused(.failed(LocalizationManager.shared.s(
+                            "mount.error.unavailable",
+                            origin.displayName
+                        ))),
+                        nil
+                    )
+                }
+                let updatedMountGroups = groups.filter { $0.mountID == origin.mountID }
+                let outcome = mountStore.saveGroups(updatedMountGroups)
+                return (outcome.didSave ? .persisted : .refused(outcome), nil)
+            }
+
+            let updatedPrimary = groups.filter { $0.mountOrigin == nil }
+            let commit = saveGroupsSerialized(updatedPrimary)
             let result: TriggerConflictResolutionOutcome = commit.write.outcome.didSave
                 ? .persisted
                 : .refused(commit.write.outcome)

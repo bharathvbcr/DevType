@@ -756,3 +756,18 @@
 "prefs.voice.localTTS.endpointInvalid.message" = "로컬 뉴럴 TTS는 자격 증명이 없는 http:// 또는 https:// 루프백 URL(127.0.0.1, localhost 또는 [::1])만 허용합니다.";
 "prefs.voice.localTTS.privacyNote" = "일반 텍스트 스니펫은 127.0.0.1을 통해 이 포트에서 수신 중인 로컬 프로세스로 전송됩니다. 비밀 항목과 암호 입력 필드는 항상 거부됩니다.";
 
+/* MARK: - Shared & Subscribed Folders */
+"prefs.mounts.card" = "공유 및 구독 폴더";
+"prefs.mounts.note" = "로컬, 클라우드 동기화 또는 Git 추적 스니펫 폴더(.devtype 패키지, 그룹별 디렉터리 또는 JSON 파일)를 개인 라이브러리와 함께 마운트합니다. 마운트된 폴더에서는 비밀 항목을 읽거나 쓰지 않습니다.";
+"prefs.mounts.add" = "폴더 마운트…";
+"prefs.mounts.empty" = "마운트된 공유 또는 구독 폴더가 아직 없습니다.";
+"prefs.mounts.counts" = "%d개 그룹 · %d개 스니펫";
+"prefs.mounts.enable.ax" = "마운트된 폴더 %@ 활성화";
+"prefs.mounts.mode.readOnly" = "읽기 전용 (구독)";
+"prefs.mounts.mode.readWrite" = "읽기/쓰기 (공유)";
+"prefs.mounts.retry" = "다시 불러오기";
+"prefs.mounts.panel.title" = "공유 또는 구독 폴더 마운트";
+"prefs.mounts.panel.message" = ".devtype 패키지, 그룹별 라이브러리 디렉터리 또는 단일 스니펫 JSON 파일을 선택하세요.";
+"prefs.mounts.panel.prompt" = "마운트";
+"prefs.mounts.panel.modeLabel" = "접근 모드:";
+

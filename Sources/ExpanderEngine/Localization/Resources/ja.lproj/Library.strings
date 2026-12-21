@@ -1077,3 +1077,31 @@
 "editor.provider.socketVerified" = "%@ (所有者検証済み)";
 "editor.provider.socketUnavailable" = "%@ (未接続)";
 "editor.provider.socketOff" = "%@ (環境設定で無効)";
+
+/* MARK: - Mounted Shared & Subscribed Folders */
+"manager.sidebar.section.mountedFolders" = "共有・購読フォルダ";
+"mount.action.publishGroup" = "グループを共有フォルダに公開…";
+"mount.action.unmount" = "フォルダのマウントを解除";
+"mount.badge.readOnly.tooltip" = "読み取り専用の購読フォルダ: %@";
+"mount.error.readOnly" = "「%@」は読み取り専用でマウントされています。編集するには環境設定で読み書き可能に切り替えてください。";
+"mount.error.secretsNotAllowed" = "シークレットは共有フォルダや購読フォルダに保存できません。個人ライブラリで管理してください。";
+"mount.error.unavailable" = "マウントされたフォルダ「%@」は現在利用できません。";
+"mount.menu.readOnlyBadge" = "読み取り専用購読 (%@)";
+"mount.publish.error.alreadyMounted" = "このグループはすでにマウント済みフォルダに含まれています。";
+"mount.publish.error.backupFailed" = "公開前の安全バックアップを作成できませんでした: %@";
+"mount.publish.error.verifyFailed" = "公開されたフォルダをディスク上で検証できませんでした。";
+"mount.publish.error.writeFailed" = "共有フォルダを書き込めませんでした: %@";
+"mount.publish.message" = "「%@」を共有グループライブラリとして書き出してマウントする保存先フォルダを選択してください。";
+"mount.publish.prompt" = "公開";
+"mount.publish.secretsOmitted.message" = "%d 件のシークレットスニペットは「%@」から除外され、個人ライブラリに残されました。";
+"mount.publish.secretsOmitted.title" = "シークレットを除外しました";
+"mount.publish.title" = "グループを共有フォルダに公開";
+"mount.readOnly.title" = "読み取り専用の購読フォルダ";
+"mount.status.conflicted" = "%d 件の未解決の同期競合";
+"mount.status.disabled" = "無効";
+"mount.status.error" = "エラー";
+"mount.status.live" = "接続中";
+"mount.status.newerSchema" = "新しいバージョンの DevType で保存されています";
+"mount.status.offline" = "オフライン";
+"mount.status.unavailable" = "フォルダがオフラインまたは見つかりません";
+"mount.unmount.title" = "フォルダのマウントを解除";

@@ -15,9 +15,11 @@ extension SnippetStore {
         let token = UUID()
         lock.lock()
         listeners[token] = listener
-        let current = _cachedGroups?.flatMap(\.snippets) ?? loadGroupsUnlocked().flatMap(\.snippets)
+        let primary = _cachedGroups ?? loadGroupsUnlocked()
+        let coordinator = _mountCoordinator
         lock.unlock()
-        listener(current)
+        let merged = primary + (coordinator?.mountedGroups() ?? [])
+        listener(Self.expandableSnippets(in: merged))
         return token
     }
 
@@ -26,9 +28,11 @@ extension SnippetStore {
         let token = UUID()
         lock.lock()
         groupListeners[token] = listener
-        let current = _cachedGroups ?? loadGroupsUnlocked()
+        let primary = _cachedGroups ?? loadGroupsUnlocked()
+        let coordinator = _mountCoordinator
         lock.unlock()
-        listener(current)
+        let merged = primary + (coordinator?.mountedGroups() ?? [])
+        listener(merged)
         return token
     }
 
@@ -99,6 +103,9 @@ extension SnippetStore {
             let hasAffixes = !affixes.prefix.isEmpty || !affixes.suffix.isEmpty
             return group.snippets.map { snippet in
                 var copy = snippet
+                if copy.mountOrigin == nil {
+                    copy.mountOrigin = group.mountOrigin
+                }
                 if !group.enabled { copy.enabled = false }
                 foldGroupScope(of: group, into: &copy)
                 foldGroupPolicy(of: group, into: &copy)
@@ -254,17 +261,42 @@ extension SnippetStore {
     /// with the old groups, and a cache keyed on that would serve the old library forever.
     public func loadGroupsWithRevision() -> (groups: [SnippetGroup], revision: UInt64) {
         lock.lock()
+        let primary: [SnippetGroup]
+        let revision: UInt64
+        let coordinator = _mountCoordinator
+        if let cached = _cachedGroups {
+            primary = cached
+            revision = _libraryRevision
+        } else {
+            let loaded = loadGroupsUnlocked()
+            // Init leaves the cache nil on a hard failure. Caching the `[]` this
+            // returns would publish that empty library on the first read.
+            if hardFailure() == nil {
+                _cachedGroups = loaded
+            }
+            primary = loaded
+            revision = _libraryRevision
+        }
+        lock.unlock()
+
+        guard let coordinator else {
+            return (primary, revision)
+        }
+        return (primary + coordinator.mountedGroups(), revision)
+    }
+
+    /// Returns only the primary store's own groups without any secondary mounted groups.
+    public func loadPrimaryGroups() -> [SnippetGroup] {
+        lock.lock()
         defer { lock.unlock() }
         if let cached = _cachedGroups {
-            return (cached, _libraryRevision)
+            return cached
         }
-        let groups = loadGroupsUnlocked()
-        // Init leaves the cache nil on a hard failure. Caching the `[]` this
-        // returns would publish that empty library on the first read.
+        let loaded = loadGroupsUnlocked()
         if hardFailure() == nil {
-            _cachedGroups = groups
+            _cachedGroups = loaded
         }
-        return (groups, _libraryRevision)
+        return loaded
     }
 
     /// Monotonic counter identifying the in-memory library. Changes on every load, save,
@@ -361,10 +393,11 @@ extension SnippetStore {
         _saveBlocked = loaded.blocked
         if loaded.decodeSucceeded { _hardFailure = nil }
         saveBlockLock.unlock()
+        let resultGroups = isSecondaryMount ? Self.stripSecrets(from: loaded.groups) : loaded.groups
         if loaded.decodeSucceeded && loaded.conflicts.isEmpty && loaded.blocked == nil {
-            baseSnapshots.save(groups: loaded.groups, for: fileURL)
+            baseSnapshots.save(groups: resultGroups, for: fileURL)
         }
-        return (loaded.groups, loaded.decodeSucceeded)
+        return (resultGroups, loaded.decodeSucceeded)
     }
 
     /// Decodes versioned `SnippetDocument`, v1 `snippets` envelope, or legacy bare `[SnippetModel]` arrays.

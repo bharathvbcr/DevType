@@ -689,7 +689,7 @@ public final class ImageAttachmentStore {
     /// duplication, and export paths. An interior backslash is not a separator on macOS: it is
     /// an ordinary character in one file name inside the store, and the exporter writes such a
     /// file under a sanitized name rather than refusing the whole export.
-    public func containedURL(forImagePath path: String) -> URL? {
+    public func containedURL(forImagePath path: String, in directory: URL? = nil) -> URL? {
         guard !path.isEmpty,
               !path.hasPrefix("/"),
               !path.hasPrefix("\\"),
@@ -698,7 +698,7 @@ public final class ImageAttachmentStore {
             return nil
         }
 
-        let storeRoot = resolvedDirectory().standardizedFileURL
+        let storeRoot = (directory ?? resolvedDirectory()).standardizedFileURL
         let candidate = storeRoot.appendingPathComponent(path).standardizedFileURL
         let storeParts = Self.normalizedPathComponents(of: storeRoot)
         let candidateParts = Self.normalizedPathComponents(of: candidate)
@@ -742,7 +742,7 @@ public final class ImageAttachmentStore {
     /// Legacy absolute paths are restricted to existing regular files with supported
     /// image extensions (rejecting symlinks and non-regular files) and must never be
     /// used by deletion, duplication, or export.
-    public func resolvedURL(forImagePath path: String) -> URL? {
+    public func resolvedURL(forImagePath path: String, in directory: URL? = nil) -> URL? {
         guard !path.isEmpty, !path.contains("\0") else { return nil }
         if path.hasPrefix("/") {
             guard !path.contains("\\"),
@@ -759,7 +759,7 @@ public final class ImageAttachmentStore {
             }
             return candidate
         }
-        return containedURL(forImagePath: path)
+        return containedURL(forImagePath: path, in: directory)
     }
 
     /// Resolves a stored `imagePath` (file name) to a file URL.
@@ -781,8 +781,8 @@ public final class ImageAttachmentStore {
         return nil
     }
 
-    public func loadImage(path: String) -> NSImage? {
-        guard !path.isEmpty, let url = resolvedURL(forImagePath: path) else { return nil }
+    public func loadImage(path: String, in directory: URL? = nil) -> NSImage? {
+        guard !path.isEmpty, let url = resolvedURL(forImagePath: path, in: directory) else { return nil }
         if let image = Self.loadBoundedImage(at: url) {
             return image
         }

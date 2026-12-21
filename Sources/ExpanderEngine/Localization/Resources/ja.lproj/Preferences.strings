@@ -756,3 +756,18 @@
 "prefs.voice.localTTS.endpointInvalid.message" = "ローカルニューラル TTS は認証情報を含まない http:// または https:// のループバック URL（127.0.0.1、localhost、[::1]）のみ許可します。";
 "prefs.voice.localTTS.privacyNote" = "スニペットの平文テキストは 127.0.0.1 経由でこのポートで待機中のローカルプロセスに送信されます。シークレットとパスワード欄は常に拒否されます。";
 
+/* MARK: - Shared & Subscribed Folders */
+"prefs.mounts.card" = "共有・購読フォルダ";
+"prefs.mounts.note" = "ローカル、クラウド同期、または Git 管理下のスニペットフォルダ（.devtype パッケージ、グループ別ディレクトリ、または JSON ファイル）を個人ライブラリと並べてマウントします。マウント済みフォルダからはシークレットを読み書きしません。";
+"prefs.mounts.add" = "フォルダをマウント…";
+"prefs.mounts.empty" = "マウントされた共有・購読フォルダはまだありません。";
+"prefs.mounts.counts" = "%d グループ · %d スニペット";
+"prefs.mounts.enable.ax" = "マウント済みフォルダ %@ を有効にする";
+"prefs.mounts.mode.readOnly" = "読み取り専用（購読）";
+"prefs.mounts.mode.readWrite" = "読み書き可能（共有）";
+"prefs.mounts.retry" = "再読み込み";
+"prefs.mounts.panel.title" = "共有または購読フォルダをマウント";
+"prefs.mounts.panel.message" = ".devtype パッケージ、グループ別ライブラリディレクトリ、または単体スニペット JSON ファイルを選択してください。";
+"prefs.mounts.panel.prompt" = "マウント";
+"prefs.mounts.panel.modeLabel" = "アクセスモード:";
+

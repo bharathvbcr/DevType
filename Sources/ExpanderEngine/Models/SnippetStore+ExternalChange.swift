@@ -31,7 +31,7 @@ extension SnippetStore {
             guard isCurrent, !applying else { return }
 
             let packageURL = self.libraryLocation.packageURL
-            if packageURL != nil {
+            if !self.isSecondaryMount, packageURL != nil {
                 AppRuleStore.shared.reloadFromDisk()
                 SyncedPreferencesStore.shared.reloadFromDisk()
             }
@@ -51,7 +51,7 @@ extension SnippetStore {
             // (after any `reloadFromDisk()` completes) so `applyLocalChanges` can call
             // `mutateGroups` without deadlocking, and only when the on-disk vault digest
             // differs from the last written or reconciled digest.
-            if let packageURL, SecretSyncVault.hasExternalVaultChange(in: packageURL) {
+            if !self.isSecondaryMount, let packageURL, SecretSyncVault.hasExternalVaultChange(in: packageURL) {
                 do {
                     _ = try SecretSyncVault.pushLocalChangesIfUnlocked(
                         in: packageURL,
@@ -189,31 +189,34 @@ extension SnippetStore {
         saveBlockLock.unlock()
         let failureNotify = recordSaveFailureNotification(loaded.blocked)
 
+        let reloadedGroups = isSecondaryMount ? Self.stripSecrets(from: loaded.groups) : loaded.groups
+
         lock.lock()
-        _cachedGroups = loaded.groups
+        _cachedGroups = reloadedGroups
         let snippetListeners = listeners
         let groupListenersCopy = groupListeners
         lock.unlock()
         if loaded.blocked == nil {
-            baseSnapshots.save(groups: loaded.groups, for: fileURL)
+            baseSnapshots.save(groups: reloadedGroups, for: fileURL)
         }
         invokeConcurrencyProbe(\.externalReloadDidAdopt)
 
-        if libraryLocation.packageURL != nil {
-            ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
-            RichTextDocumentStore.shared.prefetchReferencedPackages(in: loaded.groups)
+        if !isSecondaryMount, libraryLocation.packageURL != nil {
+            ImageAttachmentStore.shared.prefetchReferencedImages(in: reloadedGroups)
+            RichTextDocumentStore.shared.prefetchReferencedPackages(in: reloadedGroups)
         }
 
-        let flat = Self.expandableSnippets(in: loaded.groups)
+        let merged = _mountCoordinator.map { reloadedGroups + $0.mountedGroups() } ?? reloadedGroups
+        let flat = Self.expandableSnippets(in: merged)
         // `self` is only needed to prove the store is still alive — all listener tables were
         // already copied out above, so nothing here reads through it.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             failureNotify?()
             for listener in snippetListeners.values { listener(flat) }
-            self.notifyGroupListeners(groupListenersCopy, groups: loaded.groups, origin: .externalReload)
+            self.notifyGroupListeners(groupListenersCopy, groups: merged, origin: .externalReload)
         }
-        return .reloaded(groups: loaded.groups)
+        return .reloaded(groups: merged)
     }
 
     /// Fires the conflict listeners with `pendingConflicts()`. Must NOT be called

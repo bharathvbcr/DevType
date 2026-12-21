@@ -353,7 +353,10 @@ extension SnippetEditorController {
 
     func loadInitialRTFDIfNeeded() {
         guard let seed, seed.isRTFDFormatted, !seed.rtfdPath.isEmpty else { return }
-        if let loaded = richTextStore.loadAttributedString(path: seed.rtfdPath) {
+        if let loaded = richTextStore.loadAttributedString(
+            path: seed.rtfdPath,
+            in: seed.mountOrigin?.richTextDirectory
+        ) {
             applyMaterializedRTFDDocument(loaded)
         } else {
             rtfdLoadFailed = true

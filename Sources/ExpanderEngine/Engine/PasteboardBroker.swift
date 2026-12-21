@@ -692,6 +692,7 @@ public final class PasteboardBroker {
     func expansionImageRepresentations(
         image: NSImage,
         imagePath: String?,
+        imagesDirectory: URL? = nil,
         attributes: ((URL) -> NativeImageFileAttributes?)? = nil,
         read: ((URL) -> Data?)? = nil
     ) -> ExpansionImageRepresentations {
@@ -701,7 +702,7 @@ public final class PasteboardBroker {
               let pasteboardType = Self.nativeImagePasteboardType(for: imagePath) else {
             return fallbackExpansionImageRepresentations(image)
         }
-        guard let url = ImageAttachmentStore.shared.resolvedURL(forImagePath: imagePath) else {
+        guard let url = ImageAttachmentStore.shared.resolvedURL(forImagePath: imagePath, in: imagesDirectory) else {
             return fallbackExpansionImageRepresentations(image)
         }
         guard let stat = attributeOf(url),
@@ -1702,6 +1703,7 @@ public final class PasteboardBroker {
     public func pasteImageViaClipboard(
         image: NSImage,
         imagePath: String? = nil,
+        imagesDirectory: URL? = nil,
         bundleID: String? = nil,
         focus: FocusedElementSource,
         publicationGate: PublicationGate = .wait,
@@ -1740,7 +1742,8 @@ public final class PasteboardBroker {
         // still inside its residency makes that host paste the image.
         if deferForPublicationGate(publicationGate, {
             self.pasteImageViaClipboard(
-                image: image, imagePath: imagePath, bundleID: bundleID, focus: focus,
+                image: image, imagePath: imagePath, imagesDirectory: imagesDirectory,
+                bundleID: bundleID, focus: focus,
                 publicationGate: publicationGate, trace: trace,
                 shouldContinue: shouldContinue, completion: completion
             )
@@ -1749,7 +1752,11 @@ public final class PasteboardBroker {
         }
 
         // Prepare before acquiring the board: no partially prepared image may clear it.
-        let prepared = expansionImageRepresentations(image: image, imagePath: imagePath)
+        let prepared = expansionImageRepresentations(
+            image: image,
+            imagePath: imagePath,
+            imagesDirectory: imagesDirectory
+        )
         let representations = prepared.items
         guard !representations.isEmpty else {
             completion(.notPosted)

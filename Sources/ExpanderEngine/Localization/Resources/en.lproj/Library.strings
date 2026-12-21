@@ -1121,3 +1121,31 @@
 "editor.provider.socketVerified" = "%@ (owner-verified)";
 "editor.provider.socketUnavailable" = "%@ (not connected)";
 "editor.provider.socketOff" = "%@ (disabled in Preferences)";
+
+/* MARK: - Mounted Shared & Subscribed Folders */
+"manager.sidebar.section.mountedFolders" = "Shared & Subscribed";
+"mount.action.publishGroup" = "Publish Group to Shared Folder…";
+"mount.action.unmount" = "Unmount Folder";
+"mount.badge.readOnly.tooltip" = "Read-only subscribed folder: %@";
+"mount.error.readOnly" = "\"%@\" is mounted read-only. Switch it to Read-Write in Preferences to make changes.";
+"mount.error.secretsNotAllowed" = "Secrets cannot be stored in shared or subscribed folders. Keep secrets in your private library.";
+"mount.error.unavailable" = "The mounted folder \"%@\" is currently unavailable.";
+"mount.menu.readOnlyBadge" = "Read-Only Subscribed (%@)";
+"mount.publish.error.alreadyMounted" = "This group already belongs to a mounted folder.";
+"mount.publish.error.backupFailed" = "Could not create a safety backup before publishing: %@";
+"mount.publish.error.verifyFailed" = "The published folder could not be verified on disk.";
+"mount.publish.error.writeFailed" = "Could not write the shared folder: %@";
+"mount.publish.message" = "Choose a destination folder to export \"%@\" as a shared per-group library and mount it.";
+"mount.publish.prompt" = "Publish";
+"mount.publish.secretsOmitted.message" = "%d secret snippet(s) were omitted from \"%@\" and kept in your private library.";
+"mount.publish.secretsOmitted.title" = "Secrets Omitted";
+"mount.publish.title" = "Publish Group to Shared Folder";
+"mount.readOnly.title" = "Read-Only Subscribed Folder";
+"mount.status.conflicted" = "%d unresolved sync conflict(s)";
+"mount.status.disabled" = "Disabled";
+"mount.status.error" = "Error";
+"mount.status.live" = "Live";
+"mount.status.newerSchema" = "Saved by a newer version of DevType";
+"mount.status.offline" = "Offline";
+"mount.status.unavailable" = "Folder is offline or missing";
+"mount.unmount.title" = "Unmount Folder";
