@@ -44,6 +44,43 @@ final class SecretAccessAuditTests: XCTestCase {
         guard case .failure = result else { return XCTFail("Disabled secrets must never resolve") }
     }
 
+    func testDisabledSecretCanBeResolvedWhenAllowDisabledIsEnabledAndRejectsConcurrentEdits() throws {
+        let secret = SecretModel(title: "Disabled", enabled: false)
+        let library = try library(secret)
+        let values = SecretStore(backing: InMemorySecretBackingStore(seed: [secret.id.uuidString: "synthetic"]))
+        let auth = Authenticator()
+        let gate = BiometricGate(authenticator: auth)
+        var result: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
+        SecretMenuFlow.resolve(secret.snippetAdapter, secretStore: values, libraryStore: library,
+                               gate: gate, preferenceEnabled: true, allowDisabled: true) { result = $0 }
+        XCTAssertNotNil(auth.reply)
+        XCTAssertNil(result)
+        auth.reply?(.authorized)
+        XCTAssertEqual(result, .success(.secret("synthetic")))
+
+        for operation in 0..<3 {
+            let disabled = SecretModel(title: "Disabled", enabled: false)
+            let concurrentLibrary = try self.library(disabled)
+            let concurrentValues = SecretStore(backing: InMemorySecretBackingStore(seed: [disabled.id.uuidString: "synthetic"]))
+            let concurrentAuth = Authenticator()
+            let concurrentGate = BiometricGate(authenticator: concurrentAuth)
+            var concurrentResult: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
+            SecretMenuFlow.resolve(disabled.snippetAdapter, secretStore: concurrentValues, libraryStore: concurrentLibrary,
+                                   gate: concurrentGate, preferenceEnabled: true, allowDisabled: true) { concurrentResult = $0 }
+            XCTAssertNotNil(concurrentAuth.reply)
+            XCTAssertNil(concurrentResult)
+            var updated = disabled
+            if operation == 1 { updated.enabled = true }
+            if operation == 2 { updated.title = "Changed" }
+            XCTAssertTrue(concurrentLibrary.saveGroups(
+                SnippetDocument(groups: [], secrets: operation == 0 ? [] : [updated]).transactionGroups
+            ).didSave)
+            concurrentAuth.reply?(.authorized)
+            XCTAssertEqual(concurrentResult, .failure(.selectionChanged),
+                           "Operation \(operation) must reject a modified disabled secret")
+        }
+    }
+
     func testDeletingDisablingOrEditingDuringAuthenticationCannotRevealAStaleSecret() throws {
         for operation in 0..<3 {
             let secret = SecretModel(title: "Selected")

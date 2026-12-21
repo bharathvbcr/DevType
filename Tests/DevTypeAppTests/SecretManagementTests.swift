@@ -58,7 +58,11 @@ final class SecretManagementTests: XCTestCase {
         return pkg
     }
 
-    private func store(secrets: [SecretModel] = [], snippets: [SnippetModel] = []) throws -> SnippetStore {
+    private func store(
+        secrets: [SecretModel] = [],
+        snippets: [SnippetModel] = [],
+        secretStore: SecretStore = SecretStore(backing: InMemorySecretBackingStore())
+    ) throws -> SnippetStore {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = directory.appendingPathComponent("library.json")
@@ -72,7 +76,7 @@ final class SecretManagementTests: XCTestCase {
         }
         return SnippetStore(location: .init(fileURL: file, expectsExistingLibrary: true),
                             deviceDefaults: defaults, localSupportDirectory: directory,
-                            secretStore: SecretStore(backing: InMemorySecretBackingStore()))
+                            secretStore: secretStore)
     }
 
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
@@ -367,6 +371,68 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertTrue(descendants(editor.view).compactMap { $0 as? NSButton }
             .contains { $0.title == LocalizationManager.shared.s("secrets.value.hide") },
                       "the button must now offer Hide")
+    }
+
+    func testShowingADisabledStoredSecretUsesDefaultResolverAndRevealsAfterAuthentication() throws {
+        final class StubAuth: BiometricAuthenticating {
+            var evaluateCount = 0
+            func availability() -> BiometricGate.Availability { .biometry("Touch ID") }
+            func evaluate(reason: String, completion: @escaping (BiometricGate.Outcome) -> Void) {
+                evaluateCount += 1
+                completion(.authorized)
+            }
+            func invalidate() {}
+        }
+
+        let secret = SecretModel(title: "Disabled login", enabled: false)
+        let secretStore = SecretStore(
+            backing: InMemorySecretBackingStore(seed: [secret.id.uuidString: "synthetic-disabled-value"])
+        )
+        let library = try store(secrets: [secret], secretStore: secretStore)
+        let suite = "SecretManagementTests.DisabledReveal.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+
+        let auth = StubAuth()
+        let editor = SecretEditorController(
+            existing: secret,
+            store: library,
+            resources: Values().access,
+            biometricGate: BiometricGate(authenticator: auth),
+            defaults: defaults,
+            announce: { _, _ in },
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        try revealButton(editor).performClick(nil)
+
+        XCTAssertEqual(auth.evaluateCount, 1, "disabled editor reveal must still require biometric authentication")
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-disabled-value")
+        XCTAssertEqual(editor.secretValue, "synthetic-disabled-value")
+        XCTAssertEqual(try errorText(editor), "")
+
+        var renamed = secret
+        renamed.title = "Renamed externally"
+        XCTAssertTrue(library.saveGroups(SnippetDocument(groups: [], secrets: [renamed]).transactionGroups).didSave)
+
+        let staleAuth = StubAuth()
+        let staleEditor = SecretEditorController(
+            existing: secret,
+            store: library,
+            resources: Values().access,
+            biometricGate: BiometricGate(authenticator: staleAuth),
+            defaults: defaults,
+            announce: { _, _ in },
+            onDismiss: {}
+        )
+        _ = staleEditor.view
+
+        try revealButton(staleEditor).performClick(nil)
+
+        XCTAssertEqual(staleAuth.evaluateCount, 0, "stale disabled secret must fail before prompting")
+        XCTAssertEqual(staleEditor.secretValue, "")
+        XCTAssertEqual(try errorText(staleEditor), LocalizationManager.shared.s("manager.action.stale.message"))
     }
 
     /// A dismissed prompt is not an empty secret. Nothing may reach the screen, and nothing may
