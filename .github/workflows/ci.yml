@@ -194,13 +194,130 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  benchmark-pr-filter:
+    name: Route extended PR benchmark suites
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.route.outputs.should_run }}
+      suites: ${{ steps.route.outputs.suites }}
+      suite_count: ${{ steps.route.outputs.suite_count }}
+      reason: ${{ steps.route.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Route changed paths to extended benchmark suites
+        id: route
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HAS_BENCH_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-benchmarks') }}
+        run: |
+          set -euo pipefail
+          if [[ "${HAS_BENCH_LABEL}" == "true" ]]; then
+            python3 ./Scripts/route-benchmark-suites.py \
+              --all-suites \
+              --github-output "${GITHUB_OUTPUT}"
+          else
+            python3 ./Scripts/route-benchmark-suites.py \
+              --base-ref "${BASE_SHA}" \
+              --head-ref "${HEAD_SHA}" \
+              --github-output "${GITHUB_OUTPUT}"
+          fi
+
+  benchmark-pr-extended:
+    name: Release benchmarks (macOS 26, PR extended shard)
+    needs: [benchmark-pr-filter]
+    runs-on: macos-26
+    timeout-minutes: 25
+    # Blocking paired base-versus-head release gate for path-routed extended suites
+    # (the 8 full-only suites excluded from benchmark-pr). Runs whenever a PR modifies
+    # a mapped subsystem, a shared core module, or carries the run-benchmarks label.
+    if: >-
+      github.event_name == 'pull_request' &&
+      needs.benchmark-pr-filter.result == 'success' &&
+      needs.benchmark-pr-filter.outputs.should_run == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Toolchain and build cache
+        uses: ./.github/actions/swift-build-cache
+        with:
+          runner: macos-26
+
+      - name: Run paired PR extended release benchmark shard
+        env:
+          ROUTED_SUITES: ${{ needs.benchmark-pr-filter.outputs.suites }}
+        run: >-
+          python3 ./Scripts/run-benchmark-gate.py
+          --tier full
+          --suites "${ROUTED_SUITES}"
+          --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --compare-base-ref "${{ github.event.pull_request.base.sha }}"
+          --output .build/benchmark-report-pr-extended.json
+          --strict-new
+          --max-retries 1
+          --markdown-summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload PR extended benchmark report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-report-macos-26-pr-extended
+          path: .build/benchmark-report-pr-extended.json
+          retention-days: 30
+          if-no-files-found: warn
+
+  benchmark-pr-extended-gate:
+    name: Release benchmarks (PR extended gate)
+    needs: [benchmark-pr-filter, benchmark-pr-extended]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Branch-protection aggregator check so skipped path-routed shards do not block
+    # unrelated pull requests while failures in routing or extended benchmarks fail closed.
+    steps:
+      - name: Verify extended benchmark shard status
+        env:
+          FILTER_RESULT: ${{ needs.benchmark-pr-filter.result }}
+          SHOULD_RUN: ${{ needs.benchmark-pr-filter.outputs.should_run }}
+          ROUTED_SUITES: ${{ needs.benchmark-pr-filter.outputs.suites }}
+          ROUTE_REASON: ${{ needs.benchmark-pr-filter.outputs.reason }}
+          EXTENDED_RESULT: ${{ needs.benchmark-pr-extended.result }}
+        run: |
+          set -euo pipefail
+          if [[ "${FILTER_RESULT}" != "success" ]]; then
+            echo "error: benchmark-pr-filter finished with result '${FILTER_RESULT}'" >&2
+            exit 1
+          fi
+          if [[ "${SHOULD_RUN}" == "true" ]]; then
+            if [[ "${EXTENDED_RESULT}" != "success" ]]; then
+              echo "error: benchmark-pr-extended failed or was cancelled (result=${EXTENDED_RESULT}, suites=${ROUTED_SUITES})" >&2
+              exit 1
+            fi
+            echo "Extended paired PR benchmark shard passed (${ROUTED_SUITES}; reason=${ROUTE_REASON})."
+          else
+            if [[ "${EXTENDED_RESULT}" != "skipped" && "${EXTENDED_RESULT}" != "success" ]]; then
+              echo "error: unexpected benchmark-pr-extended result '${EXTENDED_RESULT}' when should_run=false" >&2
+              exit 1
+            fi
+            echo "Skipped extended paired PR benchmark shard (reason=${ROUTE_REASON})."
+          fi
+
   benchmark:
     name: Release benchmarks (macOS 26, full gate)
     runs-on: macos-26
     timeout-minutes: 30
-    # Full 11-suite release benchmark gate on main pushes, release workflow_call, manual
-    # dispatch, and pull requests carrying the run-benchmarks label. Advisory (like
-    # benchmark-pr) until calibrate-benchmarks.yml has landed recorded hosted measurements;
+    # Full 18-suite release benchmark gate on main pushes, release workflow_call, manual
+    # dispatch, and pull requests carrying the run-benchmarks label. Advisory until
+    # calibrate-benchmarks.yml has landed recorded hosted measurements;
     # release.yml calls this workflow, so failing here would also hold releases. The blocking
     # gate meanwhile is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh against release-baseline.json.
     continue-on-error: true

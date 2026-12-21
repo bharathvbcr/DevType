@@ -1030,6 +1030,97 @@ class DocClaimsTests(unittest.TestCase):
         self.assertIn("unmeasured-zero-latency", retired_ids)
         self.assertIn("unmeasured-realtime-dictation", retired_ids)
 
+    def test_routed_extended_shard_and_count_parity_rejects_drift(self):
+        self.emit_fixture("v1.2.0")
+        self._write_benchmark_parity_fixture(
+            paired_pr_readme=True,
+            pr_uses_compare_base=True,
+            full_continue_on_error=True,
+            full_calibration=False,
+            provisional_metric=True,
+        )
+        readme_path = self.repo / "docs/benchmarks/README.md"
+        readme_path.write_text(
+            "# Benchmarks\n\n"
+            "- **Fast PR gate (blocking, paired base-vs-head on every `pull_request`)**: "
+            "uses `--compare-base-ref` across the 1 deterministic hot-path suites.\n"
+            "- **Path-routed extended PR shard (blocking, paired base-vs-head)**: "
+            "`benchmark-pr-filter` routes the 1 extended suites to `benchmark-pr-extended` "
+            "and `benchmark-pr-extended-gate`.\n"
+            "- **Full `main` & release gate (advisory until calibrated)**: all 2 benchmark suites, "
+            "2 metrics total, clearing 1 provisional rows.\n",
+            encoding="utf-8",
+        )
+        (self.repo / "Scripts").mkdir(parents=True, exist_ok=True)
+        (self.repo / "Scripts/run-benchmarks.sh").write_text(
+            'pr_suites = {"AuditBenchmarkTests"}\n'
+            'full_suites = {"AuditBenchmarkTests"}\n',
+            encoding="utf-8",
+        )
+        (self.repo / "Scripts/route-benchmark-suites.py").write_text(
+            'EXTENDED_SUITES = ("VoiceStreamingBenchmarkTests",)\n',
+            encoding="utf-8",
+        )
+        hosted_path = self.repo / "docs/benchmarks/hosted-macos-26-baseline.json"
+        hosted_doc = json.loads(hosted_path.read_text(encoding="utf-8"))
+        hosted_doc["metrics"]["voice.streaming_partial"] = {
+            "suite": "VoiceStreamingBenchmarkTests",
+            "baseline_ms": 1.0,
+            "ceiling_ms": 10.0,
+            "noise_floor_ms": 0.1,
+            "provenance": "Measured 2026-12-15 on macos-26 in pure release mode",
+        }
+        hosted_path.write_text(json.dumps(hosted_doc, indent=2) + "\n", encoding="utf-8")
+
+        # Missing router/extended/gate jobs must fail.
+        missing_jobs = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("benchmark-pr-filter" in e for e in missing_jobs), missing_jobs)
+        self.assertTrue(any("benchmark-pr-extended" in e for e in missing_jobs), missing_jobs)
+        self.assertTrue(any("benchmark-pr-extended-gate" in e for e in missing_jobs), missing_jobs)
+
+        # Adding complete router + blocking paired extended shard + aggregator passes.
+        ci_path = self.repo / ".github/workflows/ci.yml"
+        ci_path.write_text(
+            ci_path.read_text(encoding="utf-8")
+            + "  benchmark-pr-filter:\n"
+            + "    if: github.event_name == 'pull_request'\n"
+            + "    runs-on: ubuntu-latest\n"
+            + "    steps:\n"
+            + "      - run: python3 ./Scripts/route-benchmark-suites.py\n"
+            + "  benchmark-pr-extended:\n"
+            + "    needs: [benchmark-pr-filter]\n"
+            + "    runs-on: macos-26\n"
+            + "    if: github.event_name == 'pull_request'\n"
+            + "    steps:\n"
+            + "      - run: python3 ./Scripts/run-benchmark-gate.py --tier full --suites \"${ROUTED}\" --baseline docs/benchmarks/hosted-macos-26-baseline.json --compare-base-ref base\n"
+            + "  benchmark-pr-extended-gate:\n"
+            + "    needs: [benchmark-pr-filter, benchmark-pr-extended]\n"
+            + "    if: always() && github.event_name == 'pull_request'\n"
+            + "    runs-on: ubuntu-latest\n"
+            + "    steps:\n"
+            + "      - run: echo ok\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+        # Stale counts in README.md and ci.yml must fail.
+        readme_path.write_text(
+            readme_path.read_text(encoding="utf-8")
+            .replace("all 2 benchmark suites", "all 9 benchmark suites")
+            .replace("2 metrics total", "99 metrics total")
+            .replace("1 provisional rows", "7 provisional rows"),
+            encoding="utf-8",
+        )
+        ci_path.write_text(
+            ci_path.read_text(encoding="utf-8") + "    # Full 11-suite release benchmark gate\n",
+            encoding="utf-8",
+        )
+        drift_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("claims all 9 suites" in e for e in drift_errors), drift_errors)
+        self.assertTrue(any("claims 99 metrics total" in e for e in drift_errors), drift_errors)
+        self.assertTrue(any("claims 7 provisional rows" in e for e in drift_errors), drift_errors)
+        self.assertTrue(any("Full 11-suite gate" in e for e in drift_errors), drift_errors)
+
     def test_live_repository_passes_verification(self):
         self.assertEqual(VERIFY.verify_repo(ROOT), [])
 
