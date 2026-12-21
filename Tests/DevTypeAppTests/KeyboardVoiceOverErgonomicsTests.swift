@@ -2056,6 +2056,11 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
 
         // Uniform pinned selection shows only Unpin (no Pin).
         controller.bulkPinSelected()
+        // Bulk edits commit on the store's mutation queue (8f79ce39d); wait for the reload.
+        let pinnedDeadline = Date().addingTimeInterval(5)
+        while !(controller.snippets.allSatisfy(\.isPinned)), Date() < pinnedDeadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
         controller.tableView.selectRowIndexes(IndexSet([0, 1]), byExtendingSelection: false)
         XCTAssertTrue(controller.snippets.allSatisfy(\.isPinned))
         controller.menuNeedsUpdate(controller.snippetContextMenu)
@@ -2069,6 +2074,11 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
 
         // Uniform unpinned selection shows only Pin (no Unpin).
         controller.bulkUnpinSelected()
+        // Bulk edits commit on the store's mutation queue (8f79ce39d); wait for the reload.
+        let unpinnedDeadline = Date().addingTimeInterval(5)
+        while !(controller.snippets.allSatisfy { !$0.isPinned }), Date() < unpinnedDeadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
         controller.tableView.selectRowIndexes(IndexSet([0, 1]), byExtendingSelection: false)
         XCTAssertTrue(controller.snippets.allSatisfy { !$0.isPinned })
         controller.menuNeedsUpdate(controller.snippetContextMenu)

@@ -323,9 +323,10 @@ final class UIPerformanceReuseTests: XCTestCase {
     }
 
     func testSecretsWindowRestoresItsFrame() throws {
-        let text = try source("Sources/DevTypeAppCore/AppDelegate.swift")
-        let range = try XCTUnwrap(text.range(of: "@objc func openSecretManager"))
-        let body = String(text[range.lowerBound...].prefix(1_200))
+        let text = try source("Sources/DevTypeAppCore/AppDelegate+Secrets.swift")
+        let start = try XCTUnwrap(text.range(of: "func openSecretManager(highlightSetup: Bool) {"))
+        let end = try XCTUnwrap(text.range(of: "\n    }\n", range: start.upperBound..<text.endIndex))
+        let body = String(text[start.lowerBound..<end.upperBound])
         XCTAssertTrue(body.contains("dtRestoreFrame(named: \"DevTypeSecretsWindow\")"))
         XCTAssertFalse(body.contains("window.center()"))
     }
