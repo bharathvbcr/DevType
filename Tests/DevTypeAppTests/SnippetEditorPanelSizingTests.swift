@@ -278,9 +278,9 @@ final class SnippetEditorPanelSizingTests: XCTestCase {
 
             // Every visible label is still inside the panel, and the trigger column did not swallow
             // the group column: the popup keeps its half.
-            // Group, AI transform and (since #62) delimiter mode.
+            // Group, AI transform, (since #62) delimiter mode and (since #521) case matching.
             let popups = descendants(of: presented.root).compactMap { $0 as? NSPopUpButton }
-            XCTAssertEqual(popups.count, 3)
+            XCTAssertEqual(popups.count, 4)
             for popup in popups {
                 XCTAssertGreaterThan(popup.frame.width, 100, "\(language): popup collapsed to \(popup.frame.width)")
             }
