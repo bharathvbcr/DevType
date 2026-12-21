@@ -148,6 +148,7 @@ public actor SpeechSynthesisCoordinator {
     public var currentVoiceName: String { activeVoiceName }
     var hasRetainedUtteranceForTesting: Bool { activeUtterance != nil }
     var registeredUtteranceObserverCountForTesting: Int { perUtteranceObservers.count }
+    var registeredUtteranceProgressObserverCountForTesting: Int { perUtteranceProgressObservers.count }
 
     func handleArbitratorPreemptionForTesting(for leasedGeneration: SessionGeneration) async {
         await handleArbitratorPreemption(for: leasedGeneration)
@@ -243,6 +244,7 @@ public actor SpeechSynthesisCoordinator {
         secret: SecretModel,
         utteranceID: UUID = UUID()
     ) async throws -> SessionGeneration {
+        try throwIfCancelled(utteranceID: utteranceID)
         let validation = admissionGate.validateLocal(secret: secret)
         recordAdmissionOutcome(context: .local(.secret), outcome: validation)
         if case .failure(let failure) = validation {
@@ -278,6 +280,7 @@ public actor SpeechSynthesisCoordinator {
         utteranceID: UUID = UUID(),
         source: SpeechSynthesisAdmissionGate.AdmissionContext.LocalSource = .snippetPlayback
     ) async throws -> SessionGeneration {
+        try throwIfCancelled(utteranceID: utteranceID)
         let validation = admissionGate.validateLocal(
             snippet: snippet,
             source: source,
@@ -316,6 +319,7 @@ public actor SpeechSynthesisCoordinator {
         privacyRoute: PrivacyRoute = .onDeviceOnly,
         utteranceID: UUID = UUID()
     ) async throws -> SessionGeneration {
+        try throwIfCancelled(utteranceID: utteranceID)
         let validation = admissionGate.validateExternal(selection: selection)
         recordAdmissionOutcome(context: .externalSelection(selection.source), outcome: validation)
         switch validation {
@@ -349,6 +353,7 @@ public actor SpeechSynthesisCoordinator {
         utteranceID: UUID = UUID(),
         source: SpeechSynthesisAdmissionGate.AdmissionContext.LocalSource = .utterance
     ) async throws -> SessionGeneration {
+        try throwIfCancelled(utteranceID: utteranceID)
         let validation = admissionGate.validateLocal(text: text, source: source)
         recordAdmissionOutcome(context: .local(source), outcome: validation)
         switch validation {
@@ -385,9 +390,7 @@ public actor SpeechSynthesisCoordinator {
         // over below would preempt the utterance that replaced it and then unwind to idle, leaving
         // nothing playing. There is no suspension point between this check and the takeover, so a
         // caller that passes it owns the coordinator until a later call supersedes it.
-        if Task.isCancelled {
-            throw CancellationError()
-        }
+        try throwIfCancelled(utteranceID: utteranceID)
 
         guard isEnabledProvider() else {
             recordFailure(.disabled)
@@ -1364,6 +1367,15 @@ public actor SpeechSynthesisCoordinator {
         perUtteranceProgressObservers.removeValue(forKey: id)
         let observer = perUtteranceObservers.removeValue(forKey: id)
         observer?(.failed(failure))
+    }
+
+    private func throwIfCancelled(utteranceID: UUID) throws {
+        guard Task.isCancelled else { return }
+        if activeUtteranceID != utteranceID {
+            perUtteranceProgressObservers.removeValue(forKey: utteranceID)
+            perUtteranceObservers.removeValue(forKey: utteranceID)
+        }
+        throw CancellationError()
     }
 
     private func ensureBackendWired() async {
