@@ -147,8 +147,9 @@ final class SnippetEditorComposerToolbarTests: XCTestCase {
         XCTAssertGreaterThan(richBar.heightConstraint.constant, 28)
         XCTAssertGreaterThan(firstRichButton.appliedSymbolPointSize, baseSymbolSize)
         XCTAssertGreaterThan(firstRichButton.intrinsicContentSize.width, baseIntrinsic.width)
-        XCTAssertEqual(panel.frame.width, SnippetEditorSheet.panelWidth, accuracy: 0.5)
-        XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight, accuracy: 0.5)
+        // The sheet's content-size lock scales with text size (`dtLockContentSize`).
+        XCTAssertEqual(panel.frame.width, SnippetEditorSheet.panelWidth * 1.5, accuracy: 0.5)
+        XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight * 1.5, accuracy: 0.5)
     }
 
     // MARK: - Segmented Control Sync & VoiceOver Announcements
