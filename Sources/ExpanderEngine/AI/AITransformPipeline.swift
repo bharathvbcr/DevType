@@ -45,8 +45,8 @@ public enum AITransformPipeline {
         return kind.instructions + "\n\nAdditional instructions:\n" + extra
     }
 
-    /// Formats a chat-style prompt for raw completion engines (such as `llama.cpp`) using
-    /// ChatML delimiters that Qwen2.5, Llama 3.2, and similar instruct GGUF models understand.
+    /// Formats a chat-style prompt for raw completion engines using ChatML delimiters
+    /// (Qwen 2.5 Instruct fallback when a GGUF file lacks embedded chat template metadata).
     public static func formatChatMLPrompt(
         systemInstructions: String,
         userPrompt: String
@@ -54,6 +54,19 @@ public enum AITransformPipeline {
         "<|im_start|>system\n\(systemInstructions)<|im_end|>\n"
             + "<|im_start|>user\n\(userPrompt)<|im_end|>\n"
             + "<|im_start|>assistant\n"
+    }
+
+    /// Formats a chat-style prompt using Llama 3 / 3.2 Instruct header delimiters
+    /// as a fallback when a GGUF file lacks embedded chat template metadata.
+    public static func formatLlama3Prompt(
+        systemInstructions: String,
+        userPrompt: String
+    ) -> String {
+        "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n"
+            + "\(systemInstructions)<|eot_id|>"
+            + "<|start_header_id|>user<|end_header_id|>\n\n"
+            + "\(userPrompt)<|eot_id|>"
+            + "<|start_header_id|>assistant<|end_header_id|>\n\n"
     }
 
     /// Executes a complete transform using a backend-supplied raw generator closure,

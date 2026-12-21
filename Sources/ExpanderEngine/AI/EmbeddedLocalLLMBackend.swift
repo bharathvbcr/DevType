@@ -56,7 +56,15 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         memoryPressureSource?.cancel()
     }
 
+    /// Returns true when the underlying in-process `llama.cpp` runtime library is linked and usable.
+    public nonisolated var isRuntimeLibraryAvailable: Bool {
+        engine.isLibraryAvailable()
+    }
+
     public func availability() async -> AIModelAvailability {
+        guard engine.isLibraryAvailable() else {
+            return .unavailable(.modelNotReady)
+        }
         guard storage.resolvedInstalledModel(preferredID: selectedModelIDProvider()) != nil else {
             return .unavailable(.modelNotReady)
         }
@@ -68,7 +76,7 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
     }
 
     public func prewarm(kind _: AITransformKind = .proofread, customInstructions _: String? = nil) async {
-        guard !inFlight else { return }
+        guard !inFlight, engine.isLibraryAvailable() else { return }
         guard let model = storage.resolvedInstalledModel(preferredID: selectedModelIDProvider()) else {
             return
         }
@@ -233,10 +241,18 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
             streamPartials: streamPartials,
             onPartial: onPartial
         ) { request, onCumulative in
-            let prompt = AITransformPipeline.formatChatMLPrompt(
+            let prompt: String
+            if let nativePrompt = await runtimeEngine.formatChatPrompt(
                 systemInstructions: request.systemInstructions,
                 userPrompt: request.userPrompt
-            )
+            ) {
+                prompt = nativePrompt
+            } else {
+                prompt = model.fallbackChatTemplate.format(
+                    systemInstructions: request.systemInstructions,
+                    userPrompt: request.userPrompt
+                )
+            }
             let config = LocalLLMGenerationConfig(
                 temperature: request.temperature,
                 maxTokens: request.maxResponseTokens,

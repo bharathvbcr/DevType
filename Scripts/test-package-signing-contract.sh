@@ -614,4 +614,72 @@ if ! grep -Fq 'devtype_verify_whisper_framework' "${ROOT}/Scripts/verify-package
   exit 1
 fi
 
+# --- Embedded llama.framework (Packages/LocalLLMRuntime) ------------------------------------------
+LLAMA_APP="${TEST_ROOT}/LlamaFW.app"
+LLAMA_DIR="$(devtype_llama_framework_path "${LLAMA_APP}")"
+mkdir -p "${LLAMA_APP}/Contents"
+make_fake_llama_framework() {
+  local dir="$1"
+  rm -rf "${dir}"
+  mkdir -p "${dir}/Versions/A/Resources"
+  cp /usr/bin/true "${dir}/Versions/A/llama"
+  plutil -create xml1 "${dir}/Versions/A/Resources/Info.plist"
+  /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string llama' \
+    -c 'Add :CFBundleIdentifier string com.devtype.signing-contract-test.llama' \
+    -c 'Add :CFBundlePackageType string FMWK' "${dir}/Versions/A/Resources/Info.plist" >/dev/null
+  ln -s A "${dir}/Versions/Current"
+  ln -s Versions/Current/llama "${dir}/llama"
+  ln -s Versions/Current/Resources "${dir}/Resources"
+}
+
+devtype_verify_llama_framework "${LLAMA_APP}" 0 ""
+if devtype_verify_llama_framework "${LLAMA_APP}" 1 "" 2>/dev/null; then
+  echo "error: a missing llama.framework passed although the executable links it" >&2
+  exit 1
+fi
+
+make_fake_llama_framework "${LLAMA_DIR}"
+if devtype_verify_llama_framework "${LLAMA_APP}" 1 "" 2>/dev/null; then
+  echo "error: an unsigned llama.framework passed verification" >&2
+  exit 1
+fi
+
+devtype_sign_llama_framework - 0 "${LLAMA_DIR}"
+devtype_verify_llama_framework "${LLAMA_APP}" 1 0
+if devtype_verify_llama_framework "${LLAMA_APP}" 1 1 2>/dev/null; then
+  echo "error: a non-hardened llama.framework passed a hardened bundle" >&2
+  exit 1
+fi
+devtype_sign_llama_framework - 1 "${LLAMA_DIR}" 2>/dev/null || {
+  codesign --force --sign - --options runtime "${LLAMA_DIR}" >/dev/null
+}
+devtype_verify_llama_framework "${LLAMA_APP}" 1 1
+
+LLAMA_HASH_1="$(devtype_llama_framework_hash "${LLAMA_DIR}")"
+LLAMA_HASH_1B="$(devtype_llama_framework_hash "${LLAMA_DIR}")"
+[[ "${#LLAMA_HASH_1}" -eq 64 && "${LLAMA_HASH_1}" == "${LLAMA_HASH_1B}" ]]
+printf 'x' >> "${LLAMA_DIR}/Versions/A/Resources/Info.plist"
+LLAMA_HASH_2="$(devtype_llama_framework_hash "${LLAMA_DIR}")"
+if [[ "${LLAMA_HASH_1}" == "${LLAMA_HASH_2}" ]]; then
+  echo "error: a changed llama.framework kept the same fingerprint" >&2
+  exit 1
+fi
+
+# shellcheck disable=SC2016 # literal bash source lines in package-app.sh
+for required_line in \
+  'if devtype_binary_links_llama_framework "${BINARY}"; then' \
+  'echo "error: ${BINARY} links llama.framework but ${LLAMA_FW_SRC} is missing" >&2' \
+  '&& "${LLAMA_FW_UNCHANGED}" -eq 1 \' \
+  'if ! devtype_verify_llama_framework "${APP_BUNDLE}" "${REQUIRE_LLAMA_FW}" "${HARDENED}"; then'
+do
+  if ! grep -Fq -- "${required_line}" "${ROOT}/Scripts/package-app.sh"; then
+    echo "error: package-app.sh lost llama.framework contract line: ${required_line}" >&2
+    exit 1
+  fi
+done
+if ! grep -Fq 'devtype_verify_llama_framework' "${ROOT}/Scripts/verify-packaged-bundle.sh"; then
+  echo "error: verify-packaged-bundle.sh must verify the embedded llama.framework" >&2
+  exit 1
+fi
+
 echo "package signing contract regression passed"

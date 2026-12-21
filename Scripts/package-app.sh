@@ -387,6 +387,30 @@ if [[ "${NEW_WHISPER_FW_HASH}" == "${OLD_WHISPER_FW_HASH}" ]]; then
   WHISPER_FW_UNCHANGED=1
 fi
 
+# Embedded llama.framework (Packages/LocalLLMRuntime binary target). When the executable links it,
+# a missing copy is fatal: the packaged app would otherwise die in dyld at launch.
+LLAMA_FW_SRC="${PRODUCT_DIR}/llama.framework"
+LLAMA_FW_HASH_STAMP="${APP_BUNDLE}.llama-framework-sha256"
+REQUIRE_LLAMA_FW=0
+if devtype_binary_links_llama_framework "${BINARY}"; then
+  REQUIRE_LLAMA_FW=1
+fi
+NEW_LLAMA_FW_HASH=""
+if [[ -d "${LLAMA_FW_SRC}" ]]; then
+  NEW_LLAMA_FW_HASH="$(devtype_llama_framework_hash "${LLAMA_FW_SRC}")"
+elif [[ "${REQUIRE_LLAMA_FW}" -eq 1 ]]; then
+  echo "error: ${BINARY} links llama.framework but ${LLAMA_FW_SRC} is missing" >&2
+  exit 1
+fi
+OLD_LLAMA_FW_HASH=""
+if [[ -f "${LLAMA_FW_HASH_STAMP}" ]]; then
+  OLD_LLAMA_FW_HASH="$(tr -d '[:space:]' < "${LLAMA_FW_HASH_STAMP}")"
+fi
+LLAMA_FW_UNCHANGED=0
+if [[ "${NEW_LLAMA_FW_HASH}" == "${OLD_LLAMA_FW_HASH}" ]]; then
+  LLAMA_FW_UNCHANGED=1
+fi
+
 ENTITLEMENTS_CURRENT=0
 if devtype_entitlements_are_current \
     "${ENTITLEMENTS}" "${ENTITLEMENTS_HASH_STAMP}" "${APP_BUNDLE}"; then
@@ -508,6 +532,7 @@ if [[ "${BINARY_UNCHANGED}" -eq 1 \
    && "${IDENTITY_SUPPORT_UNCHANGED}" -eq 1 \
    && "${BINARY_ALIGN_OK}" -eq 1 \
    && "${ENTITLEMENTS_CURRENT}" -eq 1 \
+   && "${LLAMA_FW_UNCHANGED}" -eq 1 \
    && "${WHISPER_FW_UNCHANGED}" -eq 1 ]] \
    && bundle_codesign_ok "${APP_BUNDLE}" \
    && devtype_bundle_hardened_runtime_matches "${APP_BUNDLE}" "${HARDENED}"; then
@@ -573,13 +598,21 @@ else
     rm -f "${RELEASE_NOTES_DST}"
   fi
 
-  # Embed dynamic frameworks produced by SwiftPM binary targets (e.g. whisper.framework)
+  # Embed dynamic frameworks produced by SwiftPM binary targets (whisper.framework, llama.framework)
   # so the packaged .app launches without relying on .build/ rpaths.
   FRAMEWORKS_DIR="${CONTENTS}/Frameworks"
   if [[ -d "${WHISPER_FW_SRC}" ]]; then
     mkdir -p "${FRAMEWORKS_DIR}"
     rm -rf "${FRAMEWORKS_DIR}/whisper.framework"
     cp -R "${WHISPER_FW_SRC}" "${FRAMEWORKS_DIR}/whisper.framework"
+    if ! otool -l "${PACKAGED_EXE}" 2>/dev/null | grep -q '@executable_path/../Frameworks'; then
+      install_name_tool -add_rpath "@executable_path/../Frameworks" "${PACKAGED_EXE}"
+    fi
+  fi
+  if [[ -d "${LLAMA_FW_SRC}" ]]; then
+    mkdir -p "${FRAMEWORKS_DIR}"
+    rm -rf "${FRAMEWORKS_DIR}/llama.framework"
+    cp -R "${LLAMA_FW_SRC}" "${FRAMEWORKS_DIR}/llama.framework"
     if ! otool -l "${PACKAGED_EXE}" 2>/dev/null | grep -q '@executable_path/../Frameworks'; then
       install_name_tool -add_rpath "@executable_path/../Frameworks" "${PACKAGED_EXE}"
     fi
@@ -596,9 +629,12 @@ else
     rm -f "${CONTENTS}/embedded.provisionprofile"
   fi
 
-  # The nested whisper.framework is signed first, on its own (same runtime policy as the bundle).
+  # The nested frameworks are signed first, on their own (same runtime policy as the bundle).
   if [[ -d "${FRAMEWORKS_DIR}/whisper.framework" ]]; then
     devtype_sign_whisper_framework "${SIGN_ARG}" "${HARDENED}" "${FRAMEWORKS_DIR}/whisper.framework"
+  fi
+  if [[ -d "${FRAMEWORKS_DIR}/llama.framework" ]]; then
+    devtype_sign_llama_framework "${SIGN_ARG}" "${HARDENED}" "${FRAMEWORKS_DIR}/llama.framework"
   fi
 
   # Sign with stable bundle ID (no --deep; sign the bundle itself).
@@ -722,6 +758,9 @@ fi
 if ! devtype_verify_whisper_framework "${APP_BUNDLE}" "${REQUIRE_WHISPER_FW}" "${HARDENED}"; then
   exit 1
 fi
+if ! devtype_verify_llama_framework "${APP_BUNDLE}" "${REQUIRE_LLAMA_FW}" "${HARDENED}"; then
+  exit 1
+fi
 
 # Record both successful-package inputs only after signature, entitlement, and runtime checks pass.
 # (Cannot compare MacOS/DevType sha256 to SPM — codesign rewrites the Mach-O signature blob.)
@@ -731,6 +770,11 @@ if [[ -n "${NEW_WHISPER_FW_HASH}" ]]; then
   printf '%s\n' "${NEW_WHISPER_FW_HASH}" > "${WHISPER_FW_HASH_STAMP}"
 else
   rm -f "${WHISPER_FW_HASH_STAMP}"
+fi
+if [[ -n "${NEW_LLAMA_FW_HASH}" ]]; then
+  printf '%s\n' "${NEW_LLAMA_FW_HASH}" > "${LLAMA_FW_HASH_STAMP}"
+else
+  rm -f "${LLAMA_FW_HASH_STAMP}"
 fi
 
 CDHASH="$(awk -F= '/^CDHash=/{print $2; exit}' <<<"${SIGNED_INFO}")"

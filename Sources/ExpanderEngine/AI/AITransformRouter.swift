@@ -16,6 +16,9 @@ public actor AITransformRouter: AITransformBackend {
     private let providerModeProvider: @Sendable () -> AIProviderMode
     private let endpointProvider: @Sendable () -> URL
     private let embeddedStorage: LocalModelStorageManager
+    private let embeddedLibraryAvailableProvider: @Sendable () -> Bool
+    private let nowProvider: @Sendable () -> Date
+    private let fallbackCooldownTTL: TimeInterval
 
     /// Thread-safe cache of the most recent local endpoint availability probe so synchronous
     /// callers (`AITextTransformSupport.availability`) can observe live local readiness without
@@ -24,6 +27,9 @@ public actor AITransformRouter: AITransformBackend {
 
     /// Coalesces concurrent local availability probes for the same endpoint and cache generation.
     private var inFlightLocalProbe: InFlightLocalProbe?
+
+    /// Bounded cooldown deadlines per backend ID after transient deferral or rate limiting.
+    private var backendCooldownUntil: [String: Date] = [:]
 
     private struct InFlightLocalProbe {
         let endpointKey: String
@@ -38,6 +44,10 @@ public actor AITransformRouter: AITransformBackend {
 
     /// Default TTL for cached `.unavailable` local availability snapshots before a fresh probe runs.
     public static let defaultUnavailableCacheTTL: TimeInterval = 5.0
+
+    /// Default cooldown window after `.deferredBySystem` or `.rateLimited` before re-probing
+    /// a deferred backend in `.automatic` mode.
+    public static let defaultFallbackCooldownTTL: TimeInterval = 30.0
 
     /// Maximum time an interactive UI entry point (hotkey picker, direct hotkey, snippet,
     /// or Home sandbox) waits on a cold local availability probe before falling back while
@@ -54,12 +64,16 @@ public actor AITransformRouter: AITransformBackend {
         #else
         self.appleBackend = nil
         #endif
-        self.embeddedBackend = EmbeddedLocalLLMBackend()
+        let embedded = EmbeddedLocalLLMBackend()
+        self.embeddedBackend = embedded
         self.localBackend = LocalHTTPTransformBackend.shared
         self.isEnabledProvider = { AIPreferences.isEnabled }
         self.providerModeProvider = { AIPreferences.providerMode }
         self.endpointProvider = { VoicePreferences.localLLMEndpoint }
         self.embeddedStorage = .shared
+        self.embeddedLibraryAvailableProvider = { embedded.isRuntimeLibraryAvailable }
+        self.nowProvider = Date.init
+        self.fallbackCooldownTTL = Self.defaultFallbackCooldownTTL
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: Self.defaultUnavailableCacheTTL,
             now: Date.init
@@ -75,8 +89,10 @@ public actor AITransformRouter: AITransformBackend {
         endpointProvider: @escaping @Sendable () -> URL = { VoicePreferences.localLLMEndpoint },
         isEnabledProvider: @escaping @Sendable () -> Bool = { AIPreferences.isEnabled },
         unavailableCacheTTL: TimeInterval = AITransformRouter.defaultUnavailableCacheTTL,
+        fallbackCooldownTTL: TimeInterval = AITransformRouter.defaultFallbackCooldownTTL,
         nowProvider: @escaping @Sendable () -> Date = Date.init,
-        embeddedStorage: LocalModelStorageManager = .shared
+        embeddedStorage: LocalModelStorageManager = .shared,
+        embeddedLibraryAvailableProvider: (@Sendable () -> Bool)? = nil
     ) {
         self.appleBackend = appleBackend
         self.embeddedBackend = embeddedBackend
@@ -85,6 +101,15 @@ public actor AITransformRouter: AITransformBackend {
         self.providerModeProvider = providerModeProvider
         self.endpointProvider = endpointProvider
         self.embeddedStorage = embeddedStorage
+        if let embeddedLibraryAvailableProvider {
+            self.embeddedLibraryAvailableProvider = embeddedLibraryAvailableProvider
+        } else if let embedded = embeddedBackend as? EmbeddedLocalLLMBackend {
+            self.embeddedLibraryAvailableProvider = { embedded.isRuntimeLibraryAvailable }
+        } else {
+            self.embeddedLibraryAvailableProvider = { embeddedBackend != nil }
+        }
+        self.nowProvider = nowProvider
+        self.fallbackCooldownTTL = max(0, fallbackCooldownTTL)
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: unavailableCacheTTL,
             now: nowProvider
@@ -98,13 +123,19 @@ public actor AITransformRouter: AITransformBackend {
         }
     }
 
+    private nonisolated func isEmbeddedSynchronouslyAvailable() -> Bool {
+        embeddedBackend != nil
+            && embeddedLibraryAvailableProvider()
+            && embeddedStorage.resolvedInstalledModel() != nil
+    }
+
     /// Synchronous availability snapshot for non-async callers.
     public nonisolated func synchronousAvailability() -> AIModelAvailability {
         switch providerModeProvider() {
         case .appleIntelligence:
             return AITextTransformSupport.appleAvailability
         case .embeddedLocalLLM:
-            return embeddedStorage.resolvedInstalledModel() != nil
+            return isEmbeddedSynchronouslyAvailable()
                 ? .available
                 : .unavailable(.modelNotReady)
         case .localLLM:
@@ -118,7 +149,7 @@ public actor AITransformRouter: AITransformBackend {
             if case .available = apple {
                 return .available
             }
-            if embeddedBackend != nil, embeddedStorage.resolvedInstalledModel() != nil {
+            if isEmbeddedSynchronouslyAvailable() {
                 return .available
             }
             let endpoint = endpointProvider()
@@ -559,53 +590,35 @@ public actor AITransformRouter: AITransformBackend {
                 return
             }
 
-            let resolution = await self.resolveBackend()
-            guard !Task.isCancelled else {
-                once.complete(.failure(.discarded))
-                return
-            }
-
-            let backend: any AITransformBackend
-            switch resolution {
-            case .backend(let selected):
-                backend = selected
-            case .unavailable(let reason):
-                once.complete(.failure(.unavailable(reason)))
-                return
-            }
-
-            let requestEndpoint = self.endpointProvider()
-            let requestGeneration = self.availabilityCache.currentGeneration()
-            let childBox = ChildHandleBox()
-            let result: Result<String, AITransformError> = await withTaskCancellationHandler {
-                await withCheckedContinuation { continuation in
-                    let child = backend.transformStreaming(
+            let mode = self.providerModeProvider()
+            let result: Result<String, AITransformError>
+            if mode == .automatic {
+                result = await self.executeAutomaticWithFallback(
+                    kind: kind,
+                    input: input,
+                    customInstructions: customInstructions,
+                    onPartial: onPartial,
+                    completionQueue: completionQueue
+                )
+            } else {
+                let resolution = await self.resolveExplicitBackend(for: mode)
+                guard !Task.isCancelled else {
+                    once.complete(.failure(.discarded))
+                    return
+                }
+                switch resolution {
+                case .backend(let selected):
+                    result = await self.runBackendAttempt(
+                        selected,
                         kind: kind,
                         input: input,
                         customInstructions: customInstructions,
-                        after: nil,
                         onPartial: onPartial,
-                        completionQueue: completionQueue,
-                        completion: { outcome in
-                            continuation.resume(returning: outcome)
-                        }
+                        completionQueue: completionQueue
                     )
-                    childBox.attach(child)
+                case .unavailable(let reason):
+                    result = .failure(.unavailable(reason))
                 }
-            } onCancel: {
-                childBox.discard()
-            }
-            // Wait for the child backend to unwind and release its single-flight latch
-            // before this outer handle's `settled()` resolves.
-            await childBox.settled()
-            if case .success = result,
-               backend.backendID == self.localBackend.backendID,
-               self.endpointProvider().absoluteString == requestEndpoint.absoluteString {
-                self.availabilityCache.set(
-                    .available,
-                    for: requestEndpoint,
-                    expectedGeneration: requestGeneration
-                )
             }
             once.complete(result)
         }
@@ -633,15 +646,245 @@ public actor AITransformRouter: AITransformBackend {
         }
     }
 
-    // MARK: - Resolution
+    // MARK: - Resolution & On-Device Fallback
 
     private enum Resolution {
         case backend(any AITransformBackend)
         case unavailable(AIModelAvailability.Reason)
     }
 
-    private func resolveBackend() async -> Resolution {
-        switch providerModeProvider() {
+    /// Errors eligible for mid-request fallback to the next ready on-device backend in `.automatic` mode.
+    /// Never includes user cancellation, invalid input, or safety refusals.
+    static func isFallbackEligible(_ error: AITransformError) -> Bool {
+        switch error {
+        case .deferredBySystem,
+             .rateLimited,
+             .inputTooLarge,
+             .exceededContextWindowSize,
+             .unsupportedLanguageOrLocale,
+             .unavailable,
+             .assetsUnavailable,
+             .localServerUnreachable,
+             .localEndpointInvalid:
+            return true
+        case .discarded,
+             .emptyInput,
+             .missingInstructions,
+             .guardrailViolation,
+             .refusal,
+             .busy,
+             .concurrentRequests,
+             .decodingFailure,
+             .unsupportedGuide,
+             .languageDrift,
+             .unexpectedRewrite,
+             .promptEcho,
+             .localResponseTooLarge,
+             .unknown:
+            return false
+        }
+    }
+
+    /// Errors indicating transient backend pressure or throttling that warrant deprioritizing
+    /// the backend for `fallbackCooldownTTL` before re-probing.
+    static func triggersCooldown(_ error: AITransformError) -> Bool {
+        switch error {
+        case .deferredBySystem, .rateLimited:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func isCoolingDown(_ backend: any AITransformBackend) -> Bool {
+        guard let until = backendCooldownUntil[backend.backendID] else {
+            return false
+        }
+        if nowProvider() < until {
+            return true
+        }
+        backendCooldownUntil.removeValue(forKey: backend.backendID)
+        return false
+    }
+
+    private func recordCooldown(for backend: any AITransformBackend) {
+        guard fallbackCooldownTTL > 0 else { return }
+        backendCooldownUntil[backend.backendID] = nowProvider().addingTimeInterval(fallbackCooldownTTL)
+    }
+
+    private func clearCooldown(for backend: any AITransformBackend) {
+        backendCooldownUntil.removeValue(forKey: backend.backendID)
+    }
+
+    private func orderedAutomaticCandidates() -> (
+        active: [any AITransformBackend],
+        coolingDown: [any AITransformBackend]
+    ) {
+        var all: [any AITransformBackend] = []
+        if let appleBackend {
+            all.append(appleBackend)
+        }
+        if let embeddedBackend {
+            all.append(embeddedBackend)
+        }
+        all.append(localBackend)
+
+        var active: [any AITransformBackend] = []
+        var coolingDown: [any AITransformBackend] = []
+        for backend in all {
+            if isCoolingDown(backend) {
+                coolingDown.append(backend)
+            } else {
+                active.append(backend)
+            }
+        }
+        return (active, coolingDown)
+    }
+
+    private func executeAutomaticWithFallback(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue
+    ) async -> Result<String, AITransformError> {
+        let (active, coolingDown) = orderedAutomaticCandidates()
+        var lastError: AITransformError?
+
+        if let settled = await tryAutomaticCandidates(
+            active,
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            lastError: &lastError
+        ) {
+            return settled
+        }
+
+        // Only fall back to a cooling-down backend if no healthy on-device backend was available.
+        if lastError == nil,
+           let settled = await tryAutomaticCandidates(
+               coolingDown,
+               kind: kind,
+               input: input,
+               customInstructions: customInstructions,
+               onPartial: onPartial,
+               completionQueue: completionQueue,
+               lastError: &lastError
+           ) {
+            return settled
+        }
+
+        if let lastError {
+            return .failure(lastError)
+        }
+
+        guard !Task.isCancelled else {
+            return .failure(.discarded)
+        }
+        return await runBackendAttempt(
+            localBackend,
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            onPartial: onPartial,
+            completionQueue: completionQueue
+        )
+    }
+
+    private func tryAutomaticCandidates(
+        _ candidates: [any AITransformBackend],
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        lastError: inout AITransformError?
+    ) async -> Result<String, AITransformError>? {
+        for backend in candidates {
+            guard !Task.isCancelled else {
+                return .failure(.discarded)
+            }
+            guard case .available = await backend.availability() else {
+                continue
+            }
+            guard !Task.isCancelled else {
+                return .failure(.discarded)
+            }
+
+            let attemptResult = await runBackendAttempt(
+                backend,
+                kind: kind,
+                input: input,
+                customInstructions: customInstructions,
+                onPartial: onPartial,
+                completionQueue: completionQueue
+            )
+            switch attemptResult {
+            case .success:
+                clearCooldown(for: backend)
+                return attemptResult
+            case .failure(let error):
+                if Self.triggersCooldown(error) {
+                    recordCooldown(for: backend)
+                }
+                if !Self.isFallbackEligible(error) || Task.isCancelled {
+                    return .failure(error)
+                }
+                lastError = error
+            }
+        }
+        return nil
+    }
+
+    private nonisolated func runBackendAttempt(
+        _ backend: any AITransformBackend,
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue
+    ) async -> Result<String, AITransformError> {
+        let requestEndpoint = endpointProvider()
+        let requestGeneration = availabilityCache.currentGeneration()
+        let childBox = ChildHandleBox()
+        let result: Result<String, AITransformError> = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let child = backend.transformStreaming(
+                    kind: kind,
+                    input: input,
+                    customInstructions: customInstructions,
+                    after: nil,
+                    onPartial: onPartial,
+                    completionQueue: completionQueue,
+                    completion: { outcome in
+                        continuation.resume(returning: outcome)
+                    }
+                )
+                childBox.attach(child)
+            }
+        } onCancel: {
+            childBox.discard()
+        }
+        // Wait for the child backend to unwind and release its single-flight latch
+        // before this outer handle's `settled()` resolves or a fallback begins.
+        await childBox.settled()
+        if case .success = result,
+           backend.backendID == localBackend.backendID,
+           endpointProvider().absoluteString == requestEndpoint.absoluteString {
+            availabilityCache.set(
+                .available,
+                for: requestEndpoint,
+                expectedGeneration: requestGeneration
+            )
+        }
+        return result
+    }
+
+    private func resolveExplicitBackend(for mode: AIProviderMode) async -> Resolution {
+        switch mode {
         case .appleIntelligence:
             guard let appleBackend else {
                 if case .unavailable(let reason) = AITextTransformSupport.appleAvailability {
@@ -662,15 +905,7 @@ public actor AITransformRouter: AITransformBackend {
                 return .unavailable(.modelNotReady)
             }
             return .backend(embeddedBackend)
-        case .localLLM:
-            return .backend(localBackend)
-        case .automatic:
-            if let appleBackend, case .available = await appleBackend.availability() {
-                return .backend(appleBackend)
-            }
-            if let embeddedBackend, case .available = await embeddedBackend.availability() {
-                return .backend(embeddedBackend)
-            }
+        case .localLLM, .automatic:
             return .backend(localBackend)
         }
     }

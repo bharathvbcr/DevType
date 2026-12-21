@@ -32,7 +32,7 @@ final class EmbeddedLocalLLMBackendTests: XCTestCase {
             parameterSummary: "3B",
             recommendedRAMGB: 8,
             byteCount: Int64(payload.count),
-            contextSize: 4096,
+            contextSize: 4_096,
             downloadURL: url,
             sha256: digest,
             filename: "unit-test-3b.gguf",
@@ -127,14 +127,15 @@ final class EmbeddedLocalLLMBackendTests: XCTestCase {
             input: "Some input text",
             customInstructions: nil,
             onPartial: { _ in },
-            completionQueue: .global(qos: .userInitiated)
-        ) { result in
-            if case .failure(.discarded) = result {
-                expectation.fulfill()
-            } else {
-                XCTFail("Expected .discarded, got \(result)")
+            completionQueue: .global(qos: .userInitiated),
+            completion: { result in
+                if case .failure(.discarded) = result {
+                    expectation.fulfill()
+                } else {
+                    XCTFail("Expected .discarded, got \(result)")
+                }
             }
-        }
+        )
 
         handle.discard()
         await handle.settled()
@@ -180,6 +181,138 @@ final class EmbeddedLocalLLMBackendTests: XCTestCase {
         )
         XCTAssertEqual(result, .failure(.localEndpointInvalid))
     }
+
+    func testAvailabilityRequiresRuntimeLibrary() async throws {
+        let (storage, model) = try makeInstalledStorage()
+        let unavailableEngine = FakeLocalLLMRuntimeEngine(
+            tokens: ["ok"],
+            libraryAvailable: false
+        )
+        let backend = EmbeddedLocalLLMBackend(
+            storage: storage,
+            engine: unavailableEngine,
+            idleTimeoutProvider: { 0 },
+            selectedModelIDProvider: { model.id },
+            observeMemoryPressure: false
+        )
+
+        let availability = await backend.availability()
+        XCTAssertEqual(availability, .unavailable(.modelNotReady))
+        XCTAssertFalse(backend.isRuntimeLibraryAvailable)
+    }
+
+    func testUsesNativeGGUFChatTemplateAndFallsBackPerModelMetadata() async throws {
+        let payload = Data("GGUF-fake-weights-for-template-tests".utf8)
+        let digest = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        let url = try XCTUnwrap(URL(string: "https://huggingface.co/test/model/resolve/rev/model.gguf"))
+
+        let qwenModel = CuratedLocalModel(
+            id: "qwen-test",
+            displayName: "Qwen Test",
+            quantization: "Q4_K_M",
+            parameterSummary: "3B",
+            recommendedRAMGB: 8,
+            byteCount: Int64(payload.count),
+            contextSize: 4_096,
+            downloadURL: url,
+            sha256: digest,
+            filename: "qwen-test.gguf",
+            isRecommended: true,
+            fallbackChatTemplate: .chatML
+        )
+        let llamaModel = CuratedLocalModel(
+            id: "llama-test",
+            displayName: "Llama Test",
+            quantization: "Q4_K_M",
+            parameterSummary: "3B",
+            recommendedRAMGB: 8,
+            byteCount: Int64(payload.count),
+            contextSize: 4_096,
+            downloadURL: url,
+            sha256: digest,
+            filename: "llama-test.gguf",
+            isRecommended: false,
+            fallbackChatTemplate: .llama3
+        )
+        try payload.write(to: tempDirectory.appendingPathComponent(qwenModel.filename))
+        try payload.write(to: tempDirectory.appendingPathComponent(llamaModel.filename))
+        let storage = LocalModelStorageManager(catalog: [qwenModel, llamaModel], modelsDirectory: tempDirectory)
+
+        // 1. Native GGUF template returned by runtime takes precedence over fallback metadata.
+        let nativeEngine = FakeLocalLLMRuntimeEngine(
+            tokens: ["Hello, world!"],
+            nativeTemplateFormatter: { system, user in
+                "[NATIVE_GGUF]SYS:\(system)|USR:\(user)"
+            }
+        )
+        let nativeBackend = EmbeddedLocalLLMBackend(
+            storage: storage,
+            engine: nativeEngine,
+            idleTimeoutProvider: { 0 },
+            selectedModelIDProvider: { llamaModel.id },
+            observeMemoryPressure: false
+        )
+        let nativeResult = await nativeBackend.transform(
+            kind: .proofread,
+            input: "helo wrld",
+            customInstructions: nil,
+            streamPartials: false,
+            onPartial: nil
+        )
+        XCTAssertEqual(nativeResult, .success("Hello, world!"))
+        XCTAssertTrue(nativeEngine.lastPrompt?.hasPrefix("[NATIVE_GGUF]SYS:") == true)
+
+        // 2. When GGUF lacks template metadata, Llama 3.2 falls back to Llama 3 header delimiters.
+        let llamaFallbackEngine = FakeLocalLLMRuntimeEngine(tokens: ["Hello, world!"])
+        let llamaBackend = EmbeddedLocalLLMBackend(
+            storage: storage,
+            engine: llamaFallbackEngine,
+            idleTimeoutProvider: { 0 },
+            selectedModelIDProvider: { llamaModel.id },
+            observeMemoryPressure: false
+        )
+        let llamaResult = await llamaBackend.transform(
+            kind: .proofread,
+            input: "helo wrld",
+            customInstructions: nil,
+            streamPartials: false,
+            onPartial: nil
+        )
+        XCTAssertEqual(llamaResult, .success("Hello, world!"))
+        XCTAssertTrue(llamaFallbackEngine.lastPrompt?.contains("<|start_header_id|>system<|end_header_id|>") == true)
+        XCTAssertTrue(llamaFallbackEngine.lastPrompt?.contains("<|eot_id|>") == true)
+
+        // 3. When GGUF lacks template metadata, Qwen 2.5 falls back to ChatML delimiters.
+        let qwenFallbackEngine = FakeLocalLLMRuntimeEngine(tokens: ["Hello, world!"])
+        let qwenBackend = EmbeddedLocalLLMBackend(
+            storage: storage,
+            engine: qwenFallbackEngine,
+            idleTimeoutProvider: { 0 },
+            selectedModelIDProvider: { qwenModel.id },
+            observeMemoryPressure: false
+        )
+        let qwenResult = await qwenBackend.transform(
+            kind: .proofread,
+            input: "helo wrld",
+            customInstructions: nil,
+            streamPartials: false,
+            onPartial: nil
+        )
+        XCTAssertEqual(qwenResult, .success("Hello, world!"))
+        XCTAssertTrue(qwenFallbackEngine.lastPrompt?.contains("<|im_start|>system") == true)
+        XCTAssertTrue(qwenFallbackEngine.lastPrompt?.contains("<|im_end|>") == true)
+
+        // 4. Default catalog configures fallback metadata per model family.
+        let catalog = LocalModelStorageManager.defaultCatalog
+        XCTAssertEqual(
+            catalog.first { $0.id == "qwen2.5-3b-instruct-q4_k_m" }?.fallbackChatTemplate,
+            .chatML
+        )
+        XCTAssertEqual(
+            catalog.first { $0.id == "llama-3.2-3b-instruct-q4_k_m" }?.fallbackChatTemplate,
+            .llama3
+        )
+    }
 }
 
 private final class PartialCollector: @unchecked Sendable {
@@ -197,16 +330,30 @@ private final class FakeLocalLLMRuntimeEngine: LocalLLMRuntimeEngine, @unchecked
     private let lock = NSLock()
     private let tokens: [String]
     private let delayPerTokenNanoseconds: UInt64
+    private let libraryAvailable: Bool
+    private let nativeTemplateFormatter: (@Sendable (String, String) -> String?)?
     private var loaded = false
     private var modelPath: String?
-    private var ctxSize = 4096
+    private var ctxSize = 4_096
+    private var recordedPrompt: String?
 
-    init(tokens: [String], delayPerTokenNanoseconds: UInt64 = 0) {
-        self.tokens = tokens
-        self.delayPerTokenNanoseconds = delayPerTokenNanoseconds
+    var lastPrompt: String? {
+        lock.withLock { recordedPrompt }
     }
 
-    func isLibraryAvailable() -> Bool { true }
+    init(
+        tokens: [String],
+        delayPerTokenNanoseconds: UInt64 = 0,
+        libraryAvailable: Bool = true,
+        nativeTemplateFormatter: (@Sendable (String, String) -> String?)? = nil
+    ) {
+        self.tokens = tokens
+        self.delayPerTokenNanoseconds = delayPerTokenNanoseconds
+        self.libraryAvailable = libraryAvailable
+        self.nativeTemplateFormatter = nativeTemplateFormatter
+    }
+
+    func isLibraryAvailable() -> Bool { libraryAvailable }
 
     func isLoaded() async -> Bool {
         lock.withLock { loaded }
@@ -235,11 +382,19 @@ private final class FakeLocalLLMRuntimeEngine: LocalLLMRuntimeEngine, @unchecked
         }
     }
 
+    func formatChatPrompt(
+        systemInstructions: String,
+        userPrompt: String
+    ) async -> String? {
+        nativeTemplateFormatter?(systemInstructions, userPrompt)
+    }
+
     func generate(
-        prompt _: String,
+        prompt: String,
         config _: LocalLLMGenerationConfig,
         onToken: @escaping @Sendable (String) -> Void
     ) async throws -> String {
+        lock.withLock { recordedPrompt = prompt }
         var out = ""
         for token in tokens {
             try Task.checkCancellation()

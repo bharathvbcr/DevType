@@ -105,6 +105,9 @@ let package = Package(
             url: "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-v1.9.2-xcframework.zip",
             checksum: "af74fed13ea7f2d5ca2a39d9f58ec177713fafd7cab63aef4e27b79f3ceca80b"
         ),
+        // Note: The pinned `llama` xcframework binaryTarget is declared in
+        // `Packages/LocalLLMRuntime/Package.swift` and linked transitively through the
+        // `LocalLLMRuntime` product below (SwiftPM forbids duplicate binary target names).
         .target(
             name: "ExpanderEngine",
             dependencies: [
