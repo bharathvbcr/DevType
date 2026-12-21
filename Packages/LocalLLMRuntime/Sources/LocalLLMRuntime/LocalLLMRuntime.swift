@@ -41,20 +41,144 @@ public struct LocalLLMGGUFMetadata: Equatable, Sendable {
     }
 }
 
-/// Pluggable in-process inference engine contract so production uses `LlamaCppLocalLLMRuntime`
-/// and unit tests can supply deterministic fake engines without multi-gigabyte model files.
+/// Process-level resource and timing snapshot reported by a local LLM runtime or XPC worker.
+public struct LocalLLMResourceSnapshot: Equatable, Sendable {
+    public let pid: Int32
+    public let rssBytes: Int64
+    public let peakRSSBytes: Int64
+    public let lastLoadMilliseconds: Int
+    public let lastDecodeMilliseconds: Int
+    public let lastGeneratedTokens: Int
+    public let isLoaded: Bool
+    public let contextSize: Int
+    public let loadedModelPath: String?
+
+    public init(
+        pid: Int32,
+        rssBytes: Int64,
+        peakRSSBytes: Int64,
+        lastLoadMilliseconds: Int = 0,
+        lastDecodeMilliseconds: Int = 0,
+        lastGeneratedTokens: Int = 0,
+        isLoaded: Bool,
+        contextSize: Int,
+        loadedModelPath: String?
+    ) {
+        self.pid = pid
+        self.rssBytes = max(0, rssBytes)
+        self.peakRSSBytes = max(0, peakRSSBytes)
+        self.lastLoadMilliseconds = max(0, lastLoadMilliseconds)
+        self.lastDecodeMilliseconds = max(0, lastDecodeMilliseconds)
+        self.lastGeneratedTokens = max(0, lastGeneratedTokens)
+        self.isLoaded = isLoaded
+        self.contextSize = max(0, contextSize)
+        self.loadedModelPath = loadedModelPath
+    }
+
+    /// Captures process-level PID and RSS counters for the current process.
+    public static func currentProcess(
+        isLoaded: Bool = false,
+        contextSize: Int = 0,
+        loadedModelPath: String? = nil,
+        lastLoadMilliseconds: Int = 0,
+        lastDecodeMilliseconds: Int = 0,
+        lastGeneratedTokens: Int = 0
+    ) -> LocalLLMResourceSnapshot {
+        var raw = local_llm_resource_snapshot()
+        _ = local_llm_get_resource_snapshot(nil, &raw)
+        return LocalLLMResourceSnapshot(
+            pid: raw.pid,
+            rssBytes: Int64(clamping: raw.rss_bytes),
+            peakRSSBytes: Int64(clamping: raw.peak_rss_bytes),
+            lastLoadMilliseconds: lastLoadMilliseconds,
+            lastDecodeMilliseconds: lastDecodeMilliseconds,
+            lastGeneratedTokens: lastGeneratedTokens,
+            isLoaded: isLoaded,
+            contextSize: contextSize,
+            loadedModelPath: loadedModelPath
+        )
+    }
+}
+
+/// Resource reclamation summary returned when an isolated XPC worker is terminated or unloaded.
+public struct LocalLLMWorkerEvictionMetrics: Equatable, Sendable {
+    public let workerPID: Int32?
+    public let rssBeforeBytes: Int64
+    public let reclaimedBytes: Int64
+    public let elapsedMilliseconds: Int
+
+    public init(
+        workerPID: Int32?,
+        rssBeforeBytes: Int64,
+        reclaimedBytes: Int64,
+        elapsedMilliseconds: Int
+    ) {
+        self.workerPID = workerPID
+        self.rssBeforeBytes = max(0, rssBeforeBytes)
+        self.reclaimedBytes = max(0, reclaimedBytes)
+        self.elapsedMilliseconds = max(0, elapsedMilliseconds)
+    }
+}
+
+/// Pluggable inference engine contract so production uses the isolated XPC worker
+/// (`XPCLocalLLMRuntimeEngine`) or `LlamaCppLocalLLMRuntime`, and unit tests can supply
+/// deterministic fake engines without multi-gigabyte model files.
 public protocol LocalLLMRuntimeEngine: Sendable {
     func isLibraryAvailable() -> Bool
     func isLoaded() async -> Bool
     func loadedModelPath() async -> String?
     func contextSize() async -> Int
     func loadModel(at path: URL, contextSize: Int) async throws
+    func loadModel(
+        at path: URL,
+        contextSize: Int,
+        expectedByteCount: Int64?,
+        expectedSHA256: String?
+    ) async throws
     func unloadModel() async
+    func terminateWorker() async -> LocalLLMWorkerEvictionMetrics?
+    func resourceSnapshot() async -> LocalLLMResourceSnapshot?
+    func lastWorkerLaunchLatencyMilliseconds() async -> Int?
     func generate(
         prompt: String,
         config: LocalLLMGenerationConfig,
         onToken: @escaping @Sendable (String) -> Void
     ) async throws -> String
+}
+
+public extension LocalLLMRuntimeEngine {
+    func loadModel(
+        at path: URL,
+        contextSize: Int,
+        expectedByteCount _: Int64?,
+        expectedSHA256 _: String?
+    ) async throws {
+        try await loadModel(at: path, contextSize: contextSize)
+    }
+
+    func terminateWorker() async -> LocalLLMWorkerEvictionMetrics? {
+        let startedAt = DispatchTime.now().uptimeNanoseconds
+        let before = await resourceSnapshot()
+        await unloadModel()
+        let after = await resourceSnapshot()
+        let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds &- startedAt) / 1_000_000)
+        guard let before else { return nil }
+        let afterRSS = after?.rssBytes ?? 0
+        return LocalLLMWorkerEvictionMetrics(
+            workerPID: before.pid,
+            rssBeforeBytes: before.rssBytes,
+            reclaimedBytes: max(0, before.rssBytes - afterRSS),
+            elapsedMilliseconds: elapsedMs
+        )
+    }
+
+    func resourceSnapshot() async -> LocalLLMResourceSnapshot? {
+        nil
+    }
+
+    func lastWorkerLaunchLatencyMilliseconds() async -> Int? {
+        nil
+    }
 }
 
 /// In-process `llama.cpp` runtime backed by `CLocalLLMRuntime`.
@@ -106,6 +230,24 @@ public final class LlamaCppLocalLLMRuntime: LocalLLMRuntimeEngine, @unchecked Se
 
     public func contextSize() async -> Int {
         lock.withLock { currentContextSize }
+    }
+
+    public func resourceSnapshot() async -> LocalLLMResourceSnapshot? {
+        lock.withLock {
+            var raw = local_llm_resource_snapshot()
+            _ = local_llm_get_resource_snapshot(handle, &raw)
+            return LocalLLMResourceSnapshot(
+                pid: raw.pid,
+                rssBytes: Int64(clamping: raw.rss_bytes),
+                peakRSSBytes: Int64(clamping: raw.peak_rss_bytes),
+                lastLoadMilliseconds: Int(clamping: raw.last_load_ms),
+                lastDecodeMilliseconds: Int(clamping: raw.last_decode_ms),
+                lastGeneratedTokens: Int(raw.last_generated_tokens),
+                isLoaded: raw.is_loaded,
+                contextSize: Int(raw.context_size),
+                loadedModelPath: currentPath
+            )
+        }
     }
 
     public func loadModel(at path: URL, contextSize: Int) async throws {

@@ -1,5 +1,8 @@
 import BenchmarkTestSupport
+import CryptoKit
 import Foundation
+import LocalLLMRuntime
+import LocalLLMWorkerXPC
 import XCTest
 @testable import ExpanderEngine
 
@@ -20,6 +23,9 @@ final class LocalAITransformBenchmarkTests: XCTestCase {
     private static let healthyProbeCeilingMs: Double = 100.0
     private static let loopbackStreamingTTFTCeilingMs: Double = 150.0
     private static let loopbackStreamingTotalCeilingMs: Double = 300.0
+    private static let embeddedXPCColdStartupCeilingMs: Double = 250.0
+    private static let embeddedXPCStreamingTTFTCeilingMs: Double = 150.0
+    private static let embeddedXPCStreamingTotalCeilingMs: Double = 300.0
 
     private var savedRemovesMarkdown = true
 
@@ -287,6 +293,199 @@ final class LocalAITransformBenchmarkTests: XCTestCase {
             ))
         }
     }
+
+    /// Measures cold XPC worker connection startup + SHA-256 verified model load + teardown
+    /// latency over a real `NSXPCListener` / `NSXPCConnection` boundary.
+    func testEmbeddedXPCColdWorkerStartupBenchmark() async throws {
+        try BenchmarkGate.requireBenchMode()
+        let (tempDir, _, model) = try makeBenchVerifiedModel()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let delegate = LocalLLMWorkerServiceDelegate {
+            BenchFakeLocalLLMRuntimeEngine(tokens: ["Ready."])
+        }
+        let listener = NSXPCListener.anonymous()
+        listener.delegate = delegate
+        listener.resume()
+        defer { listener.invalidate() }
+
+        let endpoint = listener.endpoint
+        let modelURL = tempDir.appendingPathComponent(model.filename)
+        let rounds = 5
+        var bestMs = Double.infinity
+
+        for round in 0..<(rounds + 1) {
+            let xpcEngine = XPCLocalLLMRuntimeEngine(endpointProvider: { endpoint })
+            let startedAt = DispatchTime.now().uptimeNanoseconds
+            try await xpcEngine.loadModel(
+                at: modelURL,
+                contextSize: model.contextSize,
+                expectedByteCount: model.byteCount,
+                expectedSHA256: model.sha256
+            )
+            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- startedAt) / 1_000_000.0
+            let loaded = await xpcEngine.isLoaded()
+            XCTAssertTrue(loaded)
+            let eviction = await xpcEngine.terminateWorker()
+            XCTAssertNotNil(eviction)
+            if round > 0 {
+                bestMs = min(bestMs, elapsedMs)
+            }
+        }
+
+        BenchmarkGate.recordMetric(
+            id: "local_ai.embedded_xpc_cold_worker_startup",
+            suite: Self.suiteName,
+            measuredMs: bestMs,
+            ceilingMs: Self.embeddedXPCColdStartupCeilingMs,
+            label: "Embedded XPC worker cold startup and verified load"
+        )
+        let verdict = BenchmarkGate.verdict(
+            measuredMs: bestMs,
+            ceilingMs: Self.embeddedXPCColdStartupCeilingMs
+        )
+        if !verdict.passed {
+            XCTFail(String(
+                format: "Embedded XPC cold worker startup %.2f ms exceeds ceiling %.0f ms",
+                bestMs,
+                Self.embeddedXPCColdStartupCeilingMs
+            ))
+        }
+    }
+
+    /// Measures XPC round-trip streaming TTFT and total transform duration through
+    /// `EmbeddedLocalLLMBackend` + `XPCLocalLLMRuntimeEngine`, verifying `AIDiagnosticsStore`
+    /// records TTFT, worker launch latency, and worker RSS snapshots.
+    func testEmbeddedXPCStreamingTTFTAndTotalBenchmark() async throws {
+        try BenchmarkGate.requireBenchMode()
+        let (tempDir, storage, model) = try makeBenchVerifiedModel()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let delegate = LocalLLMWorkerServiceDelegate {
+            BenchFakeLocalLLMRuntimeEngine(
+                tokens: ["Thanks for ", "your help ", "with the release."],
+                delayPerTokenNanoseconds: 1_000_000
+            )
+        }
+        let listener = NSXPCListener.anonymous()
+        listener.delegate = delegate
+        listener.resume()
+        defer { listener.invalidate() }
+
+        let endpoint = listener.endpoint
+        let diagnostics = AIDiagnosticsStore()
+        let xpcEngine = XPCLocalLLMRuntimeEngine(endpointProvider: { endpoint })
+        let backend = EmbeddedLocalLLMBackend(
+            storage: storage,
+            engine: xpcEngine,
+            diagnostics: diagnostics,
+            idleTimeoutProvider: { 0 },
+            selectedModelIDProvider: { model.id },
+            observeMemoryPressure: false
+        )
+
+        let input = "thanks for you're help with teh relase."
+        let rounds = 5
+        var bestTTFTMs = Double.infinity
+        var bestTotalMs = Double.infinity
+
+        for round in 0..<(rounds + 1) {
+            let startNs = DispatchTime.now().uptimeNanoseconds
+            let result = await backend.transform(
+                kind: .proofread,
+                input: input,
+                customInstructions: nil,
+                streamPartials: true,
+                onPartial: { _ in }
+            )
+            let wallTotalMs = Double(DispatchTime.now().uptimeNanoseconds &- startNs) / 1_000_000.0
+            let output = try result.get()
+            XCTAssertEqual(output, "Thanks for your help with the release.")
+
+            let run = try XCTUnwrap(
+                diagnostics.recentTransformRuns().last,
+                "EmbeddedLocalLLMBackend must record a TransformRun for streaming XPC transforms"
+            )
+            let ttftMs = try XCTUnwrap(
+                run.timeToFirstTokenMilliseconds,
+                "Streaming EmbeddedLocalLLMBackend run must record TTFT"
+            )
+            XCTAssertEqual(run.generationCalls, 1)
+            XCTAssertEqual(run.chunkCount, 1)
+            XCTAssertNotNil(run.workerRSSBytes)
+
+            if round > 0 {
+                bestTTFTMs = min(bestTTFTMs, Double(ttftMs))
+                bestTotalMs = min(bestTotalMs, wallTotalMs)
+            }
+        }
+
+        await backend.unloadWeights()
+
+        BenchmarkGate.recordMetric(
+            id: "local_ai.embedded_xpc_streaming_ttft",
+            suite: Self.suiteName,
+            measuredMs: bestTTFTMs,
+            ceilingMs: Self.embeddedXPCStreamingTTFTCeilingMs,
+            label: "Embedded XPC round-trip streaming TTFT"
+        )
+        BenchmarkGate.recordMetric(
+            id: "local_ai.embedded_xpc_streaming_total",
+            suite: Self.suiteName,
+            measuredMs: bestTotalMs,
+            ceilingMs: Self.embeddedXPCStreamingTotalCeilingMs,
+            label: "Embedded XPC round-trip streaming total duration"
+        )
+
+        let ttftVerdict = BenchmarkGate.verdict(
+            measuredMs: bestTTFTMs,
+            ceilingMs: Self.embeddedXPCStreamingTTFTCeilingMs
+        )
+        if !ttftVerdict.passed {
+            XCTFail(String(
+                format: "Embedded XPC streaming TTFT %.2f ms exceeds ceiling %.0f ms",
+                bestTTFTMs,
+                Self.embeddedXPCStreamingTTFTCeilingMs
+            ))
+        }
+
+        let totalVerdict = BenchmarkGate.verdict(
+            measuredMs: bestTotalMs,
+            ceilingMs: Self.embeddedXPCStreamingTotalCeilingMs
+        )
+        if !totalVerdict.passed {
+            XCTFail(String(
+                format: "Embedded XPC streaming total %.2f ms exceeds ceiling %.0f ms",
+                bestTotalMs,
+                Self.embeddedXPCStreamingTotalCeilingMs
+            ))
+        }
+    }
+
+    private func makeBenchVerifiedModel() throws -> (URL, LocalModelStorageManager, CuratedLocalModel) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevType-XPCBench-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let payload = Data("GGUF-xpc-benchmark-weights".utf8)
+        let digest = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        let downloadURL = try XCTUnwrap(URL(string: "https://huggingface.co/test/bench/resolve/rev/bench.gguf"))
+        let model = CuratedLocalModel(
+            id: "bench-xpc-3b",
+            displayName: "Bench XPC 3B",
+            quantization: "Q4_K_M",
+            parameterSummary: "3B",
+            recommendedRAMGB: 8,
+            byteCount: Int64(payload.count),
+            contextSize: 4096,
+            downloadURL: downloadURL,
+            sha256: digest,
+            filename: "bench-xpc-3b.gguf",
+            isRecommended: true
+        )
+        try payload.write(to: dir.appendingPathComponent(model.filename))
+        let storage = LocalModelStorageManager(catalog: [model], modelsDirectory: dir)
+        return (dir, storage, model)
+    }
 }
 
 // MARK: - Benchmark Support
@@ -419,5 +618,66 @@ private final class LocalBenchStubURLProtocol: URLProtocol {
     override func stopLoading() {
         deliveryTask?.cancel()
         deliveryTask = nil
+    }
+}
+
+private final class BenchFakeLocalLLMRuntimeEngine: LocalLLMRuntimeEngine, @unchecked Sendable {
+    private let lock = NSLock()
+    private let tokens: [String]
+    private let delayPerTokenNanoseconds: UInt64
+    private var loaded = false
+    private var modelPath: String?
+    private var ctxSize = 4096
+
+    init(tokens: [String], delayPerTokenNanoseconds: UInt64 = 0) {
+        self.tokens = tokens
+        self.delayPerTokenNanoseconds = delayPerTokenNanoseconds
+    }
+
+    func isLibraryAvailable() -> Bool { true }
+
+    func isLoaded() async -> Bool {
+        lock.withLock { loaded }
+    }
+
+    func loadedModelPath() async -> String? {
+        lock.withLock { modelPath }
+    }
+
+    func contextSize() async -> Int {
+        lock.withLock { ctxSize }
+    }
+
+    func loadModel(at path: URL, contextSize: Int) async throws {
+        lock.withLock {
+            loaded = true
+            modelPath = path.path
+            ctxSize = contextSize
+        }
+    }
+
+    func unloadModel() async {
+        lock.withLock {
+            loaded = false
+            modelPath = nil
+        }
+    }
+
+    func generate(
+        prompt _: String,
+        config _: LocalLLMGenerationConfig,
+        onToken: @escaping @Sendable (String) -> Void
+    ) async throws -> String {
+        var out = ""
+        for token in tokens {
+            try Task.checkCancellation()
+            if delayPerTokenNanoseconds > 0 {
+                try await Task.sleep(nanoseconds: delayPerTokenNanoseconds)
+            }
+            try Task.checkCancellation()
+            out += token
+            onToken(token)
+        }
+        return out
     }
 }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -9,8 +10,14 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <sys/resource.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
+
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 
 namespace {
 
@@ -217,13 +224,53 @@ bool read_le(std::ifstream &stream, T &out_value) {
     return static_cast<bool>(stream.read(reinterpret_cast<char *>(&out_value), sizeof(T)));
 }
 
+void query_process_memory(uint64_t &out_rss_bytes, uint64_t &out_peak_rss_bytes) {
+    out_rss_bytes = 0;
+    out_peak_rss_bytes = 0;
+#ifdef __APPLE__
+    mach_task_basic_info_data_t info{};
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(
+            mach_task_self(),
+            MACH_TASK_BASIC_INFO,
+            reinterpret_cast<task_info_t>(&info),
+            &count
+        ) == KERN_SUCCESS) {
+        out_rss_bytes = static_cast<uint64_t>(info.resident_size);
+        out_peak_rss_bytes = static_cast<uint64_t>(info.resident_size_max);
+    }
+    struct rusage usage{};
+    if (getrusage(RUSAGE_SELF, &usage) == 0) {
+        // On Darwin ru_maxrss is in bytes.
+        const uint64_t ru_peak = static_cast<uint64_t>(usage.ru_maxrss);
+        if (ru_peak > out_peak_rss_bytes) {
+            out_peak_rss_bytes = ru_peak;
+        }
+        if (out_rss_bytes == 0) {
+            out_rss_bytes = ru_peak;
+        }
+    }
+#else
+    struct rusage usage{};
+    if (getrusage(RUSAGE_SELF, &usage) == 0) {
+        // On Linux ru_maxrss is in kilobytes.
+        const uint64_t ru_peak = static_cast<uint64_t>(usage.ru_maxrss) * 1024ULL;
+        out_rss_bytes = ru_peak;
+        out_peak_rss_bytes = ru_peak;
+    }
+#endif
+}
+
 } // namespace
 
 struct local_llm_handle {
-    std::mutex mutex;
+    mutable std::mutex mutex;
     llama_model *model = nullptr;
     llama_context *context = nullptr;
     int32_t context_size = 0;
+    int64_t last_load_ms = 0;
+    int64_t last_decode_ms = 0;
+    int32_t last_generated_tokens = 0;
     std::string loaded_path;
 };
 
@@ -318,6 +365,8 @@ local_llm_status local_llm_load_model(
     handle->context_size = 0;
     handle->loaded_path.clear();
 
+    const auto load_started = std::chrono::steady_clock::now();
+
     llama_model_params mparams = api.model_default_params();
     mparams.n_gpu_layers = gpu_layers;
 
@@ -338,9 +387,13 @@ local_llm_status local_llm_load_model(
         return LOCAL_LLM_STATUS_LOAD_FAILED;
     }
 
+    const auto load_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - load_started
+    );
     handle->model = model;
     handle->context = ctx;
     handle->context_size = api.n_ctx != nullptr ? static_cast<int32_t>(api.n_ctx(ctx)) : context_size;
+    handle->last_load_ms = std::max<int64_t>(0, load_elapsed.count());
     handle->loaded_path = model_path;
     return LOCAL_LLM_STATUS_OK;
 }
@@ -431,6 +484,8 @@ local_llm_status local_llm_generate(
     llama_batch batch = api.batch_get_one(prompt_tokens.data(), n_prompt);
     local_llm_status status = LOCAL_LLM_STATUS_OK;
     std::array<char, 256> piece_buf{};
+    const auto decode_started = std::chrono::steady_clock::now();
+    int32_t generated_tokens = 0;
 
     for (int32_t generated = 0; generated < params.max_tokens; ++generated) {
         if (api.decode(handle->context, batch) != 0) {
@@ -442,6 +497,7 @@ local_llm_status local_llm_generate(
         if (api.vocab_is_eog(vocab, next_token)) {
             break;
         }
+        ++generated_tokens;
 
         const int32_t piece_len = api.token_to_piece(
             vocab,
@@ -467,8 +523,37 @@ local_llm_status local_llm_generate(
         batch = api.batch_get_one(&next_token, 1);
     }
 
+    const auto decode_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - decode_started
+    );
+    handle->last_decode_ms = std::max<int64_t>(0, decode_elapsed.count());
+    handle->last_generated_tokens = generated_tokens;
+
     api.sampler_free(sampler);
     return status;
+}
+
+bool local_llm_get_resource_snapshot(
+    const local_llm_handle *handle,
+    local_llm_resource_snapshot *out_snapshot
+) {
+    if (out_snapshot == nullptr) {
+        return false;
+    }
+
+    std::memset(out_snapshot, 0, sizeof(*out_snapshot));
+    out_snapshot->pid = static_cast<int32_t>(getpid());
+    query_process_memory(out_snapshot->rss_bytes, out_snapshot->peak_rss_bytes);
+
+    if (handle != nullptr) {
+        std::lock_guard<std::mutex> lock(handle->mutex);
+        out_snapshot->last_load_ms = handle->last_load_ms;
+        out_snapshot->last_decode_ms = handle->last_decode_ms;
+        out_snapshot->last_generated_tokens = handle->last_generated_tokens;
+        out_snapshot->context_size = handle->context_size;
+        out_snapshot->is_loaded = (handle->model != nullptr && handle->context != nullptr);
+    }
+    return true;
 }
 
 } // extern "C"

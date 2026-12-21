@@ -78,4 +78,10 @@ if devtype_bundle_hardened_runtime_matches "${APP}" 1; then
   BUNDLE_HARDENED=1
 fi
 devtype_verify_whisper_framework "${APP}" "${REQUIRE_WHISPER_FW}" "${BUNDLE_HARDENED}"
+
+REQUIRE_XPC_SERVICE="${DEVTYPE_REQUIRE_XPC_SERVICE:-0}"
+if [[ "${BUNDLE_ID}" == "com.devtype.app" ]]; then
+  REQUIRE_XPC_SERVICE=1
+fi
+devtype_verify_xpc_service "${APP}" "${REQUIRE_XPC_SERVICE}" "${BUNDLE_HARDENED}"
 echo "ok: ${APP} passed bundle verification"

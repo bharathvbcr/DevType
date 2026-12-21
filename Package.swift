@@ -12,6 +12,7 @@ let nonBenchmarkTestTargets: [Target] = benchmarkOnly ? [] : [
         name: "ExpanderEngineTests",
         dependencies: [
             "ExpanderEngine",
+            "LocalLLMWorkerXPC",
             .product(name: "LocalLLMRuntime", package: "LocalLLMRuntime"),
             "BenchmarkTestSupport",
             "InjectionTestSupport",
@@ -89,6 +90,12 @@ let package = Package(
             name: "devtype-macrod",
             targets: ["DevTypeMacrodApp"]
         ),
+        // Isolated offline XPC worker hosting LlamaCppLocalLLMRuntime so GGUF weights
+        // never reside in DevType's main menu-bar process.
+        .executable(
+            name: "DevTypeLLMWorker",
+            targets: ["DevTypeLLMWorker"]
+        ),
         .library(
             name: "ExpanderEngine",
             targets: ["ExpanderEngine"]
@@ -105,12 +112,27 @@ let package = Package(
             url: "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-v1.9.2-xcframework.zip",
             checksum: "af74fed13ea7f2d5ca2a39d9f58ec177713fafd7cab63aef4e27b79f3ceca80b"
         ),
+        // Shared XPC protocol, worker service handler, and NSXPCConnection client adapter
+        // isolating libllama.dylib and GGUF weight allocations from DevType's main process.
+        .target(
+            name: "LocalLLMWorkerXPC",
+            dependencies: [
+                .product(name: "LocalLLMRuntime", package: "LocalLLMRuntime")
+            ]
+        ),
+        // Standalone macOS XPC service executable bundled under
+        // DevType.app/Contents/XPCServices/com.devtype.llm-worker.xpc.
+        .executableTarget(
+            name: "DevTypeLLMWorker",
+            dependencies: ["LocalLLMWorkerXPC"]
+        ),
         .target(
             name: "ExpanderEngine",
             dependencies: [
                 .product(name: "Yams", package: "Yams"),
                 .product(name: "Markdown", package: "swift-markdown"),
                 .product(name: "LocalLLMRuntime", package: "LocalLLMRuntime"),
+                "LocalLLMWorkerXPC",
                 // Only for the legacy-keychain trampolines: Swift cannot suppress a
                 // per-call deprecation warning and ObjC can. See DevTypeSafety.h.
                 "DevTypeSafety",
@@ -243,7 +265,7 @@ let package = Package(
         // Not part of the shipped DevType.app bundle.
         .executableTarget(
             name: "AIEvalHarness",
-            dependencies: ["AIEvalCore", "ExpanderEngine"]
+            dependencies: ["AIEvalCore", "ExpanderEngine", "LocalLLMWorkerXPC"]
         ),
         // Developer and CI evaluation tooling, not shipped in DevType.app: bundled CommonMark
         // 0.31.2 spec corpus, GFM extensions, Mermaid fixtures, docs/*.md corpus runner,
@@ -333,6 +355,8 @@ let package = Package(
             dependencies: [
                 "ExpanderEngine",
                 "DevTypeAppCore",
+                "LocalLLMWorkerXPC",
+                .product(name: "LocalLLMRuntime", package: "LocalLLMRuntime"),
                 "BenchmarkTestSupport",
                 "InjectionTestSupport",
                 "SourceTreeTestSupport",

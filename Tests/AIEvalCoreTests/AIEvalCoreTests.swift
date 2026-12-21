@@ -886,6 +886,37 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertFalse(baseline.enforcesLatencyRegression)
     }
 
+    func testCommittedEmbeddedBaselineV2AndEmbeddedBackendCLIParse() throws {
+        let parsed = try EvalCLIOptions.parse([
+            "--backend", "embedded",
+            "--model", "qwen2.5-3b-instruct-q4_k_m",
+            "--baseline", "Eval/embedded-baseline.json"
+        ])
+        XCTAssertEqual(parsed.backend, .embedded)
+        XCTAssertEqual(parsed.model, "qwen2.5-3b-instruct-q4_k_m")
+        XCTAssertEqual(parsed.baselinePath, "Eval/embedded-baseline.json")
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let baselineURL = repoRoot.appendingPathComponent("Eval/embedded-baseline.json")
+        let baseline = try EvalBaseline.load(from: baselineURL)
+        try baseline.validate()
+
+        XCTAssertEqual(baseline.schemaVersion, 2)
+        XCTAssertEqual(baseline.corpusVersion, "2.0.0")
+        XCTAssertEqual(baseline.kinds.count, 24)
+        XCTAssertNotNil(baseline.kinds[AITransformKind.custom.rawValue])
+        XCTAssertEqual(baseline.latencyBenchmarks?.count, StreamingLatencyMetricID.all.count)
+        for metricID in StreamingLatencyMetricID.all {
+            XCTAssertNotNil(baseline.latencyBenchmarks?[metricID], "Missing \(metricID)")
+        }
+        let provenance = try XCTUnwrap(baseline.provenance)
+        XCTAssertTrue(provenance.provisional)
+        XCTAssertFalse(baseline.enforcesLatencyRegression)
+    }
+
     func testProvisionalCustomKindThresholdMissesAreAdvisoryNotBlocking() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

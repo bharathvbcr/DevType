@@ -1,5 +1,8 @@
 import AppKit
+import CryptoKit
 import Foundation
+import LocalLLMRuntime
+import LocalLLMWorkerXPC
 import XCTest
 @testable import ExpanderEngine
 @testable import InjectionTestSupport
@@ -239,6 +242,127 @@ final class ResourceMetricBenchmarks: XCTestCase {
                 XCTAssertEqual(board.pasteboardItems?.count, nearCapItems.count)
             }
         }
+    }
+
+    /// Measures host-process `XCTMemoryMetric` and `XCTCPUMetric` across repeated embedded XPC
+    /// worker load, streaming transform, and memory-pressure eviction cycles to verify host
+    /// memory stays flat without retaining model allocations.
+    func testEmbeddedXPCWorkerLoadAndEvictionResourceMetrics() throws {
+        try requireXCTMetricMode()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-xctmetric-xpc-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let payload = Data("GGUF-resource-metric-weights".utf8)
+        let digest = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        let downloadURL = try XCTUnwrap(URL(string: "https://huggingface.co/test/metrics/resolve/rev/metrics.gguf"))
+        let model = CuratedLocalModel(
+            id: "xctmetric-xpc-3b",
+            displayName: "XCTMetric XPC 3B",
+            quantization: "Q4_K_M",
+            parameterSummary: "3B",
+            recommendedRAMGB: 8,
+            byteCount: Int64(payload.count),
+            contextSize: 4096,
+            downloadURL: downloadURL,
+            sha256: digest,
+            filename: "xctmetric-xpc-3b.gguf",
+            isRecommended: true
+        )
+        try payload.write(to: tempDir.appendingPathComponent(model.filename))
+        let storage = LocalModelStorageManager(catalog: [model], modelsDirectory: tempDir)
+
+        let delegate = LocalLLMWorkerServiceDelegate {
+            ResourceMetricFakeLLMEngine(tokens: ["Hello", ", ", "world", "!"])
+        }
+        let listener = NSXPCListener.anonymous()
+        listener.delegate = delegate
+        listener.resume()
+        defer { listener.invalidate() }
+
+        let endpoint = listener.endpoint
+        let diagnostics = AIDiagnosticsStore()
+        let backend = EmbeddedLocalLLMBackend(
+            storage: storage,
+            engine: XPCLocalLLMRuntimeEngine(endpointProvider: { endpoint }),
+            diagnostics: diagnostics,
+            idleTimeoutProvider: { 0 },
+            selectedModelIDProvider: { model.id },
+            observeMemoryPressure: false
+        )
+
+        measure(metrics: [XCTMemoryMetric(), XCTCPUMetric()], options: metricOptions()) {
+            let cycleDone = DispatchSemaphore(value: 0)
+            Task {
+                for _ in 0..<3 {
+                    let result = await backend.transform(
+                        kind: .proofread,
+                        input: "helo wrld",
+                        customInstructions: nil,
+                        streamPartials: true,
+                        onPartial: { _ in }
+                    )
+                    XCTAssertEqual(result, .success("Hello, world!"))
+                    let loadedBeforeEviction = await backend.isModelLoaded()
+                    XCTAssertTrue(loadedBeforeEviction)
+                    await backend.handleMemoryPressure()
+                    let loadedAfterEviction = await backend.isModelLoaded()
+                    XCTAssertFalse(loadedAfterEviction)
+                }
+                cycleDone.signal()
+            }
+            let waitResult = cycleDone.wait(timeout: .now() + 15.0)
+            XCTAssertEqual(waitResult, .success)
+        }
+
+        XCTAssertFalse(diagnostics.recentTransformRuns().isEmpty)
+        XCTAssertFalse(diagnostics.recentWorkerEvictions().isEmpty)
+    }
+}
+
+private final class ResourceMetricFakeLLMEngine: LocalLLMRuntimeEngine, @unchecked Sendable {
+    private let lock = NSLock()
+    private let tokens: [String]
+    private var loaded = false
+    private var modelPath: String?
+    private var ctxSize = 4096
+
+    init(tokens: [String]) {
+        self.tokens = tokens
+    }
+
+    func isLibraryAvailable() -> Bool { true }
+    func isLoaded() async -> Bool { lock.withLock { loaded } }
+    func loadedModelPath() async -> String? { lock.withLock { modelPath } }
+    func contextSize() async -> Int { lock.withLock { ctxSize } }
+
+    func loadModel(at path: URL, contextSize: Int) async throws {
+        lock.withLock {
+            loaded = true
+            modelPath = path.path
+            ctxSize = contextSize
+        }
+    }
+
+    func unloadModel() async {
+        lock.withLock {
+            loaded = false
+            modelPath = nil
+        }
+    }
+
+    func generate(
+        prompt _: String,
+        config _: LocalLLMGenerationConfig,
+        onToken: @escaping @Sendable (String) -> Void
+    ) async throws -> String {
+        var out = ""
+        for token in tokens {
+            out += token
+            onToken(token)
+        }
+        return out
     }
 }
 

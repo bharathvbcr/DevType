@@ -78,6 +78,8 @@ echo "==> Property lists"
 plutil -lint Resources/Info.plist
 plutil -lint Resources/DevType.entitlements
 plutil -lint Resources/DevType.release.entitlements
+plutil -lint Resources/XPC/DevTypeLLMWorker-Info.plist
+plutil -lint Resources/XPC/DevTypeLLMWorker.entitlements
 for f in Resources/*.lproj/InfoPlist.strings; do
   plutil -lint "$f"
 done
