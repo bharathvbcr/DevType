@@ -16,6 +16,11 @@ extension SnippetEditorController {
         isRichTextMode && rtfdLoadFailed
     }
 
+    var isStashedRichTextDiverged: Bool {
+        guard let fallback = stashedRichTextPlainFallback else { return false }
+        return replacementView.string != fallback
+    }
+
     struct RichTextActiveTraits: Equatable {
         var isBold: Bool = false
         var isItalic: Bool = false
@@ -89,6 +94,124 @@ extension SnippetEditorController {
         return bar
     }
 
+    /// Inline notice inside `editorContainer` shown while outside Rich Text mode with a stashed snapshot.
+    func makeRichTextBanner() -> ThemedSurfaceView {
+        let banner = ThemedSurfaceView(
+            background: { DevTypeTheme.accent.withAlphaComponent(0.08) },
+            border: nil,
+            borderWidth: 0,
+            cornerRadius: 0,
+            observesDisplayOptions: true
+        )
+        banner.translatesAutoresizingMaskIntoConstraints = false
+        banner.isHidden = true
+
+        let iconView = NSImageView()
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.dtSetAccessibilityElement(false)
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+        iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        richTextBannerIconView = iconView
+
+        let label = DevTypeTheme.makeLabel(
+            "",
+            style: .micro,
+            weight: .medium,
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
+        )
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.maximumNumberOfLines = 2
+        label.lineBreakMode = .byWordWrapping
+        label.cell?.wraps = true
+        label.cell?.isScrollable = false
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        label.setAccessibilityRole(NSAccessibility.Role.staticText)
+        richTextBannerLabel = label
+
+        let stack = NSStackView(views: [iconView, label])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        banner.addSubview(stack)
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 13),
+            iconView.heightAnchor.constraint(equalToConstant: 13),
+
+            stack.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -8),
+            stack.centerYAnchor.constraint(equalTo: banner.centerYAnchor)
+        ])
+        return banner
+    }
+
+    func stashRichTextSessionSnapshotIfNeeded() {
+        guard !rtfdLoadFailed else { return }
+        let snapshot = currentRTFDDocumentSnapshot()
+        guard snapshot.length > 0 else { return }
+        stashedRichTextSnapshot = snapshot
+        stashedRichTextPlainFallback = RTFDRichTextCompiler.plainTextFallback(from: snapshot)
+    }
+
+    func restoreStashedRichTextSnapshot() {
+        guard isRichTextMode, let stashed = stashedRichTextSnapshot else { return }
+        replacementView.textStorage?.setAttributedString(stashed)
+        lastTextLength = (replacementView.string as NSString).length
+        clearRichTextSessionSnapshot()
+        syncRichTextToolbarSelection()
+        refreshPreview()
+    }
+
+    func clearRichTextSessionSnapshot() {
+        stashedRichTextSnapshot = nil
+        stashedRichTextPlainFallback = nil
+        updateRichTextBannerUI()
+    }
+
+    func promptForDivergedRichTextRestore() {
+        DevTypeAlert.present(
+            title: loc.s("editor.richtext.restoreStashed.title"),
+            message: loc.s("editor.richtext.restoreStashed.message"),
+            style: .warning,
+            buttons: [
+                loc.s("editor.richtext.restoreStashed.restore"),
+                loc.s("editor.richtext.restoreStashed.keepEdited"),
+                loc.s("common.cancel")
+            ],
+            window: view.window
+        ) { [weak self] index in
+            guard let self else { return }
+            switch index {
+            case 0:
+                self.richTextChip.isOn = true
+                self.plainChip.isOn = false
+                self.didConfirmRTFDFormatConversion = false
+                self.updateRichTextModeUI()
+                self.restoreStashedRichTextSnapshot()
+                self.updateComposerModeUI()
+                self.updateMarkdownBarVisibility()
+                self.refreshPreview()
+                self.rebuildKeyViewLoop()
+            case 1:
+                self.richTextChip.isOn = true
+                self.plainChip.isOn = false
+                self.didConfirmRTFDFormatConversion = false
+                self.clearRichTextSessionSnapshot()
+                self.updateRichTextModeUI()
+                self.updateComposerModeUI()
+                self.updateMarkdownBarVisibility()
+                self.refreshPreview()
+                self.rebuildKeyViewLoop()
+            default:
+                break
+            }
+        }
+    }
+
     func updateRichTextStyleControlSymbols(for snapshot: ThemeSnapshot) {
         guard let styleControl = richTextStyleControl else { return }
         let pointSize = snapshot.scaled(11.5)
@@ -145,7 +268,6 @@ extension SnippetEditorController {
             applyRichTextUnderline(sender)
         }
     }
-
     func updateRichTextModeUI() {
         let richActive = isRichTextMode
         richTextBar?.isHidden = !richActive
@@ -163,19 +285,69 @@ extension SnippetEditorController {
             replacementView.onValidatedRichTextPaste = { [weak self] pasteboard, range in
                 self?.handleRichTextPaste(from: pasteboard, at: range) ?? false
             }
+            replacementView.onRichTextFormattingKeyEquivalent = { [weak self] command in
+                guard let self,
+                      self.isRichTextMode,
+                      !self.isRTFDBodyLocked,
+                      !self.hasImage,
+                      !self.isBuiltInAITransform else {
+                    return false
+                }
+                switch command {
+                case .bold:
+                    self.applyRichTextBold(nil)
+                case .italic:
+                    self.applyRichTextItalic(nil)
+                case .underline:
+                    self.applyRichTextUnderline(nil)
+                }
+                return true
+            }
         } else {
             rtfdLoadFailed = false
             replacementView.onValidatedRichTextPaste = nil
+            replacementView.onRichTextFormattingKeyEquivalent = nil
             // Strip any embedded attachments and rich attributes when leaving Rich Text mode.
             let fallback = RTFDRichTextCompiler.plainTextFallback(from: replacementView.attributedString())
             if replacementView.string != fallback {
                 replacementView.string = fallback
             }
+            lastTextLength = (replacementView.string as NSString).length
             replacementView.dtBindFont(style: .callout, family: .monospaced)
             replacementView.textColor = DevTypeTheme.textPrimary
         }
 
         updateRTFDLoadStateUI()
+        updateRichTextBannerUI()
+        if isViewLoaded { view.layoutSubtreeIfNeeded() }
+    }
+
+    func updateRichTextBannerUI() {
+        guard let banner = richTextBanner else { return }
+        let showStashed = !isRichTextMode && stashedRichTextSnapshot != nil
+
+        banner.isHidden = !showStashed
+        richTextBannerRule?.isHidden = !showStashed
+        if !showStashed {
+            richTextBannerHeightConstraint?.constant = 0
+            if isViewLoaded { view.layoutSubtreeIfNeeded() }
+            return
+        }
+
+        let snapshot = ThemeEngine.shared.snapshot
+        let diverged = isStashedRichTextDiverged
+        richTextBannerIconView?.image = DevTypeTheme.tintedSymbol(
+            diverged ? "exclamationmark.circle" : "doc.richtext",
+            size: 12,
+            weight: .semibold,
+            color: diverged ? DevTypeTheme.statusOrange : DevTypeTheme.accentBright
+        )
+        richTextBannerLabel?.textColor = DevTypeTheme.textSecondary
+        richTextBannerLabel?.stringValue = loc.s(
+            diverged ? "editor.richtext.stashed.diverged" : "editor.richtext.stashed.notice"
+        )
+        richTextBannerHeightConstraint?.constant = max(32, snapshot.scaled(32))
+        banner.applyTheme(snapshot)
         if isViewLoaded { view.layoutSubtreeIfNeeded() }
     }
 
@@ -191,6 +363,9 @@ extension SnippetEditorController {
 
     @objc func retryRTFDLoad(_ sender: Any?) {
         loadInitialRTFDIfNeeded()
+        if rtfdLoadFailed {
+            announcement(loc.s("editor.richtext.loadFailed.retryFailed"))
+        }
     }
 
     func applyMaterializedRTFDDocument(_ document: NSAttributedString) {

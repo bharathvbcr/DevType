@@ -138,6 +138,7 @@ enum SnippetEditorSheet {
                 FillInBuilderSheet.dismiss()
                 controller?.stopAuditionSpeechIfNeeded()
                 controller?.tearDownMarkdownPreview()
+                controller?.clearRichTextSessionSnapshot()
             },
             initialFocus: {
                 controller.focusInitialField()
@@ -236,6 +237,12 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     weak var rtfdLoadRetryButton: ThemedButton?
     var rtfdLoadBannerHeightConstraint: NSLayoutConstraint?
     var rtfdLoadBannerTopConstraint: NSLayoutConstraint?
+    /// Inline stashed-formatting notice shown inside `editorContainer` while outside Rich Text mode.
+    var richTextBanner: ThemedSurfaceView?
+    var richTextBannerRule: NSView?
+    var richTextBannerHeightConstraint: NSLayoutConstraint?
+    weak var richTextBannerIconView: NSImageView?
+    weak var richTextBannerLabel: NSTextField?
     weak var markdownPreviewToggle: MarkdownPreviewToggleButton?
     let markdownPreviewController = MarkdownPreviewWebController()
     var markdownPreviewView: NSView { markdownPreviewController.containerView }
@@ -303,9 +310,15 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     /// RTFD bytes of the document as loaded from `existing.rtfdPath`; an unchanged body reuses
     /// that package instead of writing a copy on every save.
     var loadedRTFDData: Data?
-    /// `existing.rtfdPath` could not be loaded (missing, evicted, invalid). The editor then shows
-    /// a stand-in, and saving must neither replace nor delete the package it never read.
+    /// `existing.rtfdPath` could not be loaded (missing, evicted, invalid). The editor then locks
+    /// the body to read-only, shows a recovery banner, and saving never replaces the unread package.
     var rtfdLoadFailed = false
+    /// Session-scoped rich-text snapshot stashed when leaving Rich Text mode; cleared on dismissal.
+    var stashedRichTextSnapshot: NSAttributedString?
+    /// Plain-text fallback of `stashedRichTextSnapshot`, used to detect diverged edits.
+    var stashedRichTextPlainFallback: String?
+    /// Tracks whether the user already confirmed dropping rich formatting on save in this session.
+    var didConfirmRTFDFormatConversion = false
     var imagePreviewBar: NSView!
     let imagePreviewView = ThemedImageView(
         border: { DevTypeTheme.hairline },
@@ -490,6 +503,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         suggestionTask?.cancel()
         previewRefreshWorkItem?.cancel()
         previewCompilationWorkItem?.cancel()
+        stashedRichTextSnapshot = nil
+        stashedRichTextPlainFallback = nil
         // Normally Cancel drains this before dismissal. This final best-effort pass covers app
         // teardown after a failed compensation without ever staging anything new.
         _ = resourceTransaction.cancel()
@@ -1163,11 +1178,13 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
                 fontSize: snapshot.font(for: .callout).pointSize
             )
         }
+        updateRichTextBannerUI()
     }
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
         tearDownMarkdownPreview()
+        clearRichTextSessionSnapshot()
     }
 
     override var automaticallyFocusesOnAppear: Bool { false }
@@ -1291,6 +1308,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             }
         }
         syncEditorMetadata()
+        if !isRichTextMode, stashedRichTextSnapshot != nil {
+            updateRichTextBannerUI()
+        }
         schedulePreviewRefresh()
         dispatch(.bodyEdited)
         scheduleTagSuggestion()
@@ -1426,14 +1446,10 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             (sender === plainChip && !plainChip.isOn) ||
                 sender === richTextChip
         )
-        if isLeavingRichText, needsConfirmationToLeaveRichTextMode() {
+        if isLeavingRichText, rtfdLoadFailed {
             DevTypeAlert.present(
                 title: loc.s("editor.richtext.leaveConfirm.title"),
-                message: loc.s(
-                    rtfdLoadFailed
-                        ? "editor.richtext.leaveConfirm.unloadedMessage"
-                        : "editor.richtext.leaveConfirm.message"
-                ),
+                message: loc.s("editor.richtext.leaveConfirm.unloadedMessage"),
                 style: .warning,
                 buttons: [
                     loc.s("editor.richtext.leaveConfirm.confirm"),
@@ -1451,24 +1467,42 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     private func completeChipToggle(_ sender: ToggleChip) {
+        let wasRichText = isRichTextMode
         sender.isOn.toggle()
         if sender === caseChip { setViewVisibility(propagateCaseChip, isHidden: caseChip.isOn) }
         if sender === plainChip {
             if plainChip.isOn, richTextChip?.isOn == true {
+                if wasRichText {
+                    stashRichTextSessionSnapshotIfNeeded()
+                }
                 richTextChip.isOn = false
                 updateRichTextModeUI()
             }
             updateComposerModeUI()
             updateMarkdownBarVisibility()
+            updateRichTextBannerUI()
             refreshPreview()
         }
         if sender === richTextChip {
             if richTextChip.isOn {
+                if stashedRichTextSnapshot != nil, isStashedRichTextDiverged {
+                    richTextChip.isOn = false
+                    promptForDivergedRichTextRestore()
+                    return
+                }
                 plainChip.isOn = false
+                didConfirmRTFDFormatConversion = false
+                updateRichTextModeUI()
+                if stashedRichTextSnapshot != nil {
+                    restoreStashedRichTextSnapshot()
+                }
             } else {
+                if wasRichText {
+                    stashRichTextSessionSnapshotIfNeeded()
+                }
                 plainChip.isOn = true
+                updateRichTextModeUI()
             }
-            updateRichTextModeUI()
             updateComposerModeUI()
             updateMarkdownBarVisibility()
             refreshPreview()

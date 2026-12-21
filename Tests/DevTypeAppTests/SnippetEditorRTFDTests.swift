@@ -536,17 +536,24 @@ final class SnippetEditorRTFDTests: XCTestCase {
         )
         controller.replacementView.textStorage?.setAttributedString(styled)
 
-        // Cancel leaves Rich Text mode and content intact.
+        // Loaded rich text stashes seamlessly without a modal prompt on exploratory switch.
+        controller.chipTapped(controller.plainChip)
+        XCTAssertEqual(alertCount, 0)
+        XCTAssertFalse(controller.isRichTextMode)
+        XCTAssertTrue(controller.plainChip.isOn)
+        XCTAssertNotNil(controller.stashedRichTextSnapshot)
+
+        // Switching back restores rich text; an unloaded package requires confirmation before leaving.
+        controller.chipTapped(controller.richTextChip)
+        XCTAssertTrue(controller.isRichTextMode)
+        controller.rtfdLoadFailed = true
+
         nextButtonIndex = 1
         controller.chipTapped(controller.plainChip)
         XCTAssertEqual(alertCount, 1)
         XCTAssertTrue(controller.isRichTextMode)
         XCTAssertFalse(controller.plainChip.isOn)
-        XCTAssertTrue(
-            SnippetEditorController.hasRichFormattingOrAttachments(in: controller.replacementView.attributedString())
-        )
 
-        // Confirm converts to plain text and leaves Rich Text mode.
         nextButtonIndex = 0
         controller.chipTapped(controller.richTextChip)
         XCTAssertEqual(alertCount, 2)
@@ -634,5 +641,447 @@ final class SnippetEditorRTFDTests: XCTestCase {
             controller.replacementView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
         )
         XCTAssertFalse(NSFontManager.shared.traits(of: lockedFont).contains(.italicFontMask))
+    }
+}
+
+@MainActor
+final class SnippetEditorRichTextSessionTests: XCTestCase {
+    private var previousRichTextDir: URL!
+    private var tempDir: URL!
+    private var guideWasDismissed = false
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        _ = NSApplication.shared
+        guideWasDismissed = SnippetEditorGuideView.isDismissed
+        SnippetEditorGuideView.isDismissed = true
+        previousRichTextDir = RichTextDocumentStore.shared.richTextDirectory
+        tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-rtfd-editor-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        RichTextDocumentStore.shared.adoptRichTextDirectory(tempDir, migrate: false)
+    }
+
+    override func tearDownWithError() throws {
+        DevTypeAlert.presenterOverride = nil
+        SnippetEditorGuideView.isDismissed = guideWasDismissed
+        if let previousRichTextDir {
+            RichTextDocumentStore.shared.adoptRichTextDirectory(previousRichTextDir, migrate: false)
+        }
+        if let tempDir {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        try super.tearDownWithError()
+    }
+
+    private func makeTinyPNGData() throws -> Data {
+        let rep = try XCTUnwrap(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: 2,
+                pixelsHigh: 2,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .calibratedRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+        )
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+
+    private func makeStyledDocumentWithAttachment() throws -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        let baseFont = DevTypeTheme.font(.body)
+        let boldFont = NSFontManager.shared.convert(baseFont, toHaveTrait: .boldFontMask)
+        let boldItalicFont = NSFontManager.shared.convert(boldFont, toHaveTrait: .italicFontMask)
+        result.append(
+            NSAttributedString(
+                string: "Hello ",
+                attributes: [
+                    .font: boldItalicFont,
+                    .foregroundColor: NSColor.systemRed
+                ]
+            )
+        )
+        let pngData = try makeTinyPNGData()
+        let wrapper = FileWrapper(regularFileWithContents: pngData)
+        wrapper.preferredFilename = "dot.png"
+        let attachment = NSTextAttachment(fileWrapper: wrapper)
+        attachment.image = NSImage(data: pngData)
+        result.append(NSAttributedString(attachment: attachment))
+        result.append(
+            NSAttributedString(
+                string: " world",
+                attributes: [.font: baseFont]
+            )
+        )
+        return result
+    }
+
+    private func makeController(
+        existing: SnippetModel?,
+        announcement: @escaping (String) -> Void = { _ in },
+        persist: @escaping (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt = { _, _ in
+            .refused(.failed("test host"))
+        },
+        onDismiss: @escaping () -> Void = {}
+    ) -> SnippetEditorController {
+        let group = SnippetGroup(name: "General")
+        let controller = SnippetEditorController(
+            existing: existing,
+            draft: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: .shared,
+            announcement: announcement,
+            persist: persist,
+            onDismiss: onDismiss
+        )
+        _ = controller.view
+        return controller
+    }
+
+    func testRichTextToggleRoundTripPreservesStylesImagesAndCleanDraftState() throws {
+        let styledDoc = try makeStyledDocumentWithAttachment()
+        let savedPath = try RichTextDocumentStore.shared.save(attributedString: styledDoc)
+        let existing = SnippetModel(
+            title: "Styled",
+            triggerKeyword: ";styled",
+            replacementText: "Hello  world",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: savedPath
+        )
+
+        var alertCount = 0
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
+            alertCount += 1
+        }
+
+        let controller = makeController(existing: existing)
+        XCTAssertTrue(controller.isRichTextMode)
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        // Toggle to Plain Text — stashes rich snapshot and shows inline notice with zero prompts.
+        controller.chipTapped(controller.plainChip)
+        XCTAssertFalse(controller.isRichTextMode)
+        XCTAssertTrue(controller.plainChip.isOn)
+        XCTAssertNotNil(controller.stashedRichTextSnapshot)
+        XCTAssertEqual(controller.richTextBanner?.isHidden, false)
+        XCTAssertEqual(controller.rtfdLoadBanner?.isHidden, true)
+        XCTAssertEqual(controller.replacementView.string, "Hello  world")
+        XCTAssertTrue(controller.hasUnsavedChanges)
+        XCTAssertEqual(alertCount, 0)
+
+        // Toggle back to Rich Text without edits — restores styles + attachment with zero prompts.
+        controller.chipTapped(controller.richTextChip)
+        XCTAssertTrue(controller.isRichTextMode)
+        XCTAssertNil(controller.stashedRichTextSnapshot)
+        XCTAssertEqual(controller.richTextBanner?.isHidden, true)
+        XCTAssertEqual(alertCount, 0)
+
+        let restored = controller.replacementView.attributedString()
+        let restoredFont = restored.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        let traits = restoredFont.map { NSFontManager.shared.traits(of: $0) } ?? []
+        XCTAssertTrue(traits.contains(.boldFontMask))
+        XCTAssertTrue(traits.contains(.italicFontMask))
+
+        var attachmentCount = 0
+        restored.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: restored.length),
+            options: []
+        ) { value, _, _ in
+            if value is NSTextAttachment { attachmentCount += 1 }
+        }
+        XCTAssertEqual(attachmentCount, 1)
+        XCTAssertFalse(controller.hasUnsavedChanges)
+    }
+
+    func testDivergedPlainTextEditPromptsToRestoreOrKeepEditedText() throws {
+        let styledDoc = try makeStyledDocumentWithAttachment()
+        let savedPath = try RichTextDocumentStore.shared.save(attributedString: styledDoc)
+        let existing = SnippetModel(
+            title: "Styled",
+            triggerKeyword: ";styled",
+            replacementText: "Hello  world",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: savedPath
+        )
+
+        let controller = makeController(existing: existing)
+
+        // Leave Rich Text and edit plain text.
+        controller.chipTapped(controller.plainChip)
+        controller.replacementView.string = "Edited plain text"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+        XCTAssertTrue(controller.isStashedRichTextDiverged)
+
+        // Prompt -> choose index 0 (Restore Rich Text).
+        var promptButtons: [String] = []
+        DevTypeAlert.presenterOverride = { _, _, _, buttons, _, handler in
+            promptButtons = buttons
+            handler?(0)
+        }
+        controller.chipTapped(controller.richTextChip)
+        XCTAssertEqual(promptButtons.count, 3)
+        XCTAssertTrue(controller.isRichTextMode)
+        XCTAssertNil(controller.stashedRichTextSnapshot)
+        let restored = controller.replacementView.attributedString()
+        let restoredFont = restored.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertTrue(restoredFont.map { NSFontManager.shared.traits(of: $0).contains(.boldFontMask) } ?? false)
+
+        // Leave Rich Text again, edit plain text, and choose index 1 (Keep Edited Text).
+        controller.chipTapped(controller.richTextChip)
+        controller.replacementView.string = "Keep this text"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+        XCTAssertTrue(controller.isStashedRichTextDiverged)
+
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            handler?(1)
+        }
+        controller.chipTapped(controller.richTextChip)
+        XCTAssertTrue(controller.isRichTextMode)
+        XCTAssertNil(controller.stashedRichTextSnapshot)
+        XCTAssertEqual(controller.replacementView.string, "Keep this text")
+    }
+
+    func testSavingExistingRTFDSnippetAsPlainTextConfirmsOnceBeforeCommitting() throws {
+        let styledDoc = try makeStyledDocumentWithAttachment()
+        let savedPath = try RichTextDocumentStore.shared.save(attributedString: styledDoc)
+        let existing = SnippetModel(
+            title: "Styled",
+            triggerKeyword: ";styled",
+            replacementText: "Hello  world",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: savedPath
+        )
+
+        var persistedSnippet: SnippetModel?
+        let saveExpectation = expectation(description: "converted snippet saved")
+        let controller = makeController(
+            existing: existing,
+            persist: { candidate, _ in
+                persistedSnippet = candidate
+                return SnippetEditorPersistenceReceipt(
+                    outcome: .saved,
+                    rollback: { .saved },
+                    finalize: { saveExpectation.fulfill() }
+                )
+            }
+        )
+
+        controller.chipTapped(controller.plainChip)
+        XCTAssertFalse(controller.isRichTextMode)
+
+        // Cancel confirmation -> does not commit.
+        var alertCount = 0
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            alertCount += 1
+            handler?(1)
+        }
+        controller.saveTapped()
+        XCTAssertEqual(alertCount, 1)
+        XCTAssertNil(persistedSnippet)
+        XCTAssertFalse(controller.didConfirmRTFDFormatConversion)
+
+        // Confirm conversion -> commits and clears rtfdPath.
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            alertCount += 1
+            handler?(0)
+        }
+        controller.saveTapped()
+        wait(for: [saveExpectation], timeout: 2.0)
+        XCTAssertEqual(alertCount, 2)
+        XCTAssertEqual(persistedSnippet?.rtfdPath, "")
+        XCTAssertEqual(persistedSnippet?.isPlainText, true)
+    }
+
+    func testUnloadedRTFDLocksEditorShowsRecoveryBannerAndUnlocksOnMaterializationAfterMetadataEdit() throws {
+        let missingPath = "evicted-\(UUID().uuidString).rtfd"
+        let existing = SnippetModel(
+            title: "Evicted Rich",
+            triggerKeyword: ";evicted",
+            replacementText: "Stand-in text",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: missingPath
+        )
+
+        let controller = makeController(existing: existing)
+        XCTAssertTrue(controller.rtfdLoadFailed)
+        XCTAssertTrue(controller.isRTFDBodyLocked)
+        XCTAssertFalse(controller.replacementView.isEditable)
+        XCTAssertEqual(controller.rtfdLoadBanner?.isHidden, false)
+        XCTAssertEqual(controller.rtfdLoadRetryButton?.isEnabled, true)
+        for button in controller.richTextFormatButtons {
+            XCTAssertFalse(button.isEnabled)
+        }
+        let flattenedKeyLoop = controller.keyViewLoopSections.flatMap { $0 }
+        XCTAssertTrue(flattenedKeyLoop.contains(where: { $0 === controller.rtfdLoadRetryButton }))
+
+        // Edit metadata while body is locked.
+        controller.titleField.stringValue = "Renamed Rich"
+        XCTAssertTrue(controller.hasUnsavedChanges)
+
+        // Materialize the package on disk and post the notification.
+        let doc = NSAttributedString(
+            string: "Materialized rich text",
+            attributes: [.font: NSFontManager.shared.convert(DevTypeTheme.font(.body), toHaveTrait: .boldFontMask)]
+        )
+        let savedName = try RichTextDocumentStore.shared.save(attributedString: doc)
+        let savedURL = tempDir.appendingPathComponent(savedName)
+        let targetURL = tempDir.appendingPathComponent(missingPath)
+        try FileManager.default.moveItem(at: savedURL, to: targetURL)
+
+        NotificationCenter.default.post(
+            name: RichTextDocumentStore.didMaterializePackageNotification,
+            object: nil,
+            userInfo: ["path": missingPath, "url": targetURL]
+        )
+
+        XCTAssertFalse(controller.rtfdLoadFailed)
+        XCTAssertFalse(controller.isRTFDBodyLocked)
+        XCTAssertTrue(controller.replacementView.isEditable)
+        XCTAssertEqual(controller.rtfdLoadBanner?.isHidden, true)
+        XCTAssertEqual(controller.replacementView.string, "Materialized rich text")
+        for button in controller.richTextFormatButtons {
+            XCTAssertTrue(button.isEnabled)
+        }
+        XCTAssertTrue(controller.hasUnsavedChanges)
+    }
+
+    func testUnloadedRTFDRetryButtonReloadsAndUnlocks() throws {
+        let missingPath = "retry-\(UUID().uuidString).rtfd"
+        let existing = SnippetModel(
+            title: "Retry Rich",
+            triggerKeyword: ";retry",
+            replacementText: "Stand-in",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: missingPath
+        )
+
+        var announcements: [String] = []
+        let controller = makeController(existing: existing, announcement: { announcements.append($0) })
+        XCTAssertTrue(controller.rtfdLoadFailed)
+
+        controller.retryRTFDLoad(nil)
+        XCTAssertTrue(controller.rtfdLoadFailed)
+        XCTAssertFalse(announcements.isEmpty)
+
+        let doc = NSAttributedString(string: "Recovered via retry")
+        let savedName = try RichTextDocumentStore.shared.save(attributedString: doc)
+        try FileManager.default.moveItem(
+            at: tempDir.appendingPathComponent(savedName),
+            to: tempDir.appendingPathComponent(missingPath)
+        )
+
+        controller.retryRTFDLoad(nil)
+        XCTAssertFalse(controller.rtfdLoadFailed)
+        XCTAssertTrue(controller.replacementView.isEditable)
+        XCTAssertEqual(controller.rtfdLoadBanner?.isHidden, true)
+        XCTAssertEqual(controller.replacementView.string, "Recovered via retry")
+    }
+
+    func testRichTextSessionSnapshotClearsOnViewWillDisappear() throws {
+        let styledDoc = try makeStyledDocumentWithAttachment()
+        let savedPath = try RichTextDocumentStore.shared.save(attributedString: styledDoc)
+        let existing = SnippetModel(
+            title: "Styled",
+            triggerKeyword: ";styled",
+            replacementText: "Hello  world",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: savedPath
+        )
+
+        let controller = makeController(existing: existing)
+        controller.chipTapped(controller.plainChip)
+        XCTAssertNotNil(controller.stashedRichTextSnapshot)
+
+        controller.viewWillDisappear()
+        XCTAssertNil(controller.stashedRichTextSnapshot)
+        XCTAssertNil(controller.stashedRichTextPlainFallback)
+    }
+
+    func testRichTextFormattingKeyEquivalentsSyncStyleControl() throws {
+        let controller = makeController(existing: nil)
+        controller.chipTapped(controller.richTextChip)
+        XCTAssertTrue(controller.isRichTextMode)
+
+        let styleControl = try XCTUnwrap(controller.richTextStyleControl)
+        func isOn(_ segment: RichTextStyleSegment) -> Bool {
+            styleControl.isSelected(forSegment: segment.rawValue)
+        }
+
+        let baseFont = DevTypeTheme.font(.body)
+        controller.replacementView.textStorage?.setAttributedString(
+            NSAttributedString(string: "Plain", attributes: [.font: baseFont])
+        )
+        controller.replacementView.setSelectedRange(NSRange(location: 0, length: 5))
+        controller.textViewDidChangeSelection(
+            Notification(name: NSTextView.didChangeSelectionNotification, object: controller.replacementView)
+        )
+        XCTAssertFalse(isOn(.bold))
+        XCTAssertFalse(isOn(.italic))
+        XCTAssertFalse(isOn(.underline))
+
+        // Formatting key equivalents (⌘B, ⌘I, ⌘U) toggle traits and sync the style control.
+        let cmdB = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: .command,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "b",
+                charactersIgnoringModifiers: "b",
+                isARepeat: false,
+                keyCode: 11
+            )
+        )
+        XCTAssertTrue(controller.replacementView.performKeyEquivalent(with: cmdB))
+        XCTAssertTrue(isOn(.bold))
+
+        let cmdI = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: .command,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "i",
+                charactersIgnoringModifiers: "i",
+                isARepeat: false,
+                keyCode: 34
+            )
+        )
+        XCTAssertTrue(controller.replacementView.performKeyEquivalent(with: cmdI))
+        XCTAssertTrue(isOn(.italic))
+
+        let cmdU = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: .command,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "u",
+                charactersIgnoringModifiers: "u",
+                isARepeat: false,
+                keyCode: 32
+            )
+        )
+        XCTAssertTrue(controller.replacementView.performKeyEquivalent(with: cmdU))
+        XCTAssertTrue(isOn(.underline))
     }
 }
