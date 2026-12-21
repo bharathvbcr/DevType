@@ -101,10 +101,20 @@ def publish_history(
     history_dir: Path,
     summary_out: Path | None = None,
     max_trend_rows: int = 10,
+    require_mermaid_webview: bool = False,
 ) -> tuple[Path, list[dict[str, Any]]]:
     """Append scorecard snapshot into history_dir and optionally write trend summary."""
     scorecard = json.loads(scorecard_path.read_text(encoding="utf-8"))
     entry = extract_history_entry(scorecard)
+    if require_mermaid_webview:
+        total = entry.get("mermaidWebViewTotalCases")
+        passed = entry.get("mermaidWebViewPassedCases")
+        rate = entry.get("mermaidWebViewPassRate")
+        if total is None or passed is None or rate is None or total <= 0:
+            raise ValueError(
+                "scorecard is missing populated mermaidWebView results "
+                "(ensure MarkdownEvalHarness ran with --verify-mermaid-webview)"
+            )
 
     history_dir.mkdir(parents=True, exist_ok=True)
     snapshots_dir = history_dir / "snapshots"
@@ -151,18 +161,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--history-dir", required=True, type=Path, help="Path to eval-history checkout.")
     parser.add_argument("--summary-out", type=Path, default=None, help="Path to append Markdown trend table.")
     parser.add_argument("--max-trend-rows", type=int, default=10, help="Maximum trend rows to render.")
+    parser.add_argument(
+        "--require-mermaid-webview",
+        action="store_true",
+        help="Fail if the scorecard lacks populated mermaidWebView results.",
+    )
     args = parser.parse_args(argv)
 
     if not args.scorecard.is_file():
         print(f"error: scorecard file not found: {args.scorecard}", file=sys.stderr)
         return 1
 
-    snapshot_file, entries = publish_history(
-        scorecard_path=args.scorecard,
-        history_dir=args.history_dir,
-        summary_out=args.summary_out,
-        max_trend_rows=args.max_trend_rows,
-    )
+    try:
+        snapshot_file, entries = publish_history(
+            scorecard_path=args.scorecard,
+            history_dir=args.history_dir,
+            summary_out=args.summary_out,
+            max_trend_rows=args.max_trend_rows,
+            require_mermaid_webview=args.require_mermaid_webview,
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     print(f"Archived snapshot {snapshot_file.name} ({len(entries)} total entries)")
     return 0
 
