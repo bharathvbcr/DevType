@@ -659,6 +659,7 @@ enum BulkFindReplaceSheet {
             initialFocus: { $0.focusFindField() },
             teardown: { controller in
                 controller.stopMaterializationObserver()
+                controller.footerNoticeStack.resetAnnouncementState()
                 controller.announcementCoordinator.reset()
             },
             completion: completion
@@ -668,23 +669,6 @@ enum BulkFindReplaceSheet {
     static func dismiss() {
         presenter.dismiss()
     }
-}
-
-// MARK: - Recessed preview container
-
-private final class BulkFindReplacePreviewWellView: ThemedSurfaceView {
-    override init(frame frameRect: NSRect) {
-        // ThemedSurfaceView re-resolves these providers on every appearance change.
-        super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = false
-        layer?.cornerRadius = DevTypeTheme.Radius.control
-        backgroundColorProvider = { DevTypeTheme.editorWellBackground }
-        borderColorProvider = { DevTypeTheme.subtleControlBorder }
-        borderWidthProvider = { 1 }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
 // MARK: - Preview row cell
@@ -850,7 +834,10 @@ private final class BulkFindReplacePreviewCellView: NSTableCellView {
             accessibilitySummary = "\(row.title): \(reasonText)"
         }
 
-        dtApplyRowAccessibility(RowAccessibilityDescriptor(role: .row, label: accessibilitySummary))
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(role: .row, label: accessibilitySummary),
+            visibleBadges: [formatBadge]
+        )
     }
 }
 
@@ -880,21 +867,11 @@ final class BulkFindReplaceController:
         weight: .medium,
         color: DevTypeTheme.textSecondary
     )
-    let previewTableView = NSTableView()
-    let footerNoticeLabel = DevTypeTheme.makeLabel(
-        "",
-        style: .caption2,
-        weight: .medium,
-        color: DevTypeTheme.statusOrange,
-        wrapping: true
-    )
-    let rtfdUndoWarningLabel = DevTypeTheme.makeLabel(
-        "",
-        style: .caption2,
-        weight: .medium,
-        color: DevTypeTheme.statusOrange,
-        wrapping: true
-    )
+    let previewTableView: NSTableView
+    let previewWellView: ThemeReactiveTableWellView
+    let footerNoticeLabel: NSTextField
+    let rtfdUndoWarningLabel: NSTextField
+    let footerNoticeStack: AccessibleFooterNoticeStack
     let cancelButton: CapsuleButton
     let applyButton: CapsuleButton
 
@@ -974,6 +951,29 @@ final class BulkFindReplaceController:
             action: nil,
             style: .body
         )
+        let tableView = NSTableView()
+        self.previewTableView = tableView
+        self.previewWellView = ThemeReactiveTableWellView(tableView: tableView)
+        let noticeLabel = DevTypeTheme.makeLabel(
+            "",
+            style: .caption2,
+            weight: .medium,
+            color: DevTypeTheme.statusOrange,
+            wrapping: true
+        )
+        let undoWarningLabel = DevTypeTheme.makeLabel(
+            "",
+            style: .caption2,
+            weight: .medium,
+            color: DevTypeTheme.statusOrange,
+            wrapping: true
+        )
+        self.footerNoticeLabel = noticeLabel
+        self.rtfdUndoWarningLabel = undoWarningLabel
+        self.footerNoticeStack = AccessibleFooterNoticeStack(
+            labels: [noticeLabel, undoWarningLabel],
+            announcementCoordinator: announcementCoordinator
+        )
         self.cancelButton = CapsuleButton(title: loc.s("common.cancel"), style: .secondary)
         self.applyButton = CapsuleButton(title: loc.s("manager.bulk.findReplace.applyDisabled"), style: .primary)
         self.currentPlan = BulkFindReplacePlan.make(
@@ -997,28 +997,14 @@ final class BulkFindReplaceController:
         applyButton.target = self
         applyButton.action = #selector(applyTapped)
 
-        footerNoticeLabel.translatesAutoresizingMaskIntoConstraints = false
-        footerNoticeLabel.maximumNumberOfLines = 2
-        footerNoticeLabel.preferredMaxLayoutWidth = BulkFindReplaceSheet.panelSize.width - 40
-        footerNoticeLabel.isHidden = true
-
-        rtfdUndoWarningLabel.translatesAutoresizingMaskIntoConstraints = false
-        rtfdUndoWarningLabel.maximumNumberOfLines = 2
-        rtfdUndoWarningLabel.preferredMaxLayoutWidth = BulkFindReplaceSheet.panelSize.width - 40
-        rtfdUndoWarningLabel.stringValue = loc.s("manager.bulk.findReplace.rtfdUndoWarning")
-        rtfdUndoWarningLabel.isHidden = true
-
-        let footerAccessoryStack = NSStackView(views: [footerNoticeLabel, rtfdUndoWarningLabel])
-        footerAccessoryStack.orientation = .vertical
-        footerAccessoryStack.alignment = .leading
-        footerAccessoryStack.spacing = 4
-        footerAccessoryStack.translatesAutoresizingMaskIntoConstraints = false
+        footerNoticeStack.setNotice(nil, on: footerNoticeLabel)
+        footerNoticeStack.setNotice(nil, on: rtfdUndoWarningLabel)
 
         let scaffold = FormModalSheetScaffold(
             panelSize: BulkFindReplaceSheet.panelSize,
             title: loc.s("manager.bulk.findReplace.title"),
             subtitle: loc.s("manager.bulk.findReplace.subtitle"),
-            footerAccessoryView: footerAccessoryStack,
+            footerAccessoryView: footerNoticeStack,
             cancelButton: cancelButton,
             primaryButton: applyButton
         )
@@ -1093,7 +1079,7 @@ final class BulkFindReplaceController:
         // Preview header + recessed scrollable list
         previewSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let previewWell = BulkFindReplacePreviewWellView()
+        let previewWell = previewWellView
         let scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.hasVerticalScroller = true
@@ -1103,7 +1089,7 @@ final class BulkFindReplaceController:
 
         previewTableView.headerView = nil
         previewTableView.backgroundColor = .clear
-        previewTableView.selectionHighlightStyle = .none
+        previewTableView.selectionHighlightStyle = .regular
         previewTableView.intercellSpacing = .zero
         previewTableView.dtBindRowHeight(base: 42)
         previewTableView.dataSource = self
@@ -1261,7 +1247,7 @@ final class BulkFindReplaceController:
                 for (path, state) in scanned {
                     self.rtfdCache[path] = state
                 }
-                self.refreshPreview(announce: false)
+                self.refreshPreview(announce: false, announceNoticeDeltas: true)
             }
         }
     }
@@ -1275,7 +1261,7 @@ final class BulkFindReplaceController:
         )
     }
 
-    func refreshPreview(announce: Bool = true) {
+    func refreshPreview(announce: Bool = true, announceNoticeDeltas: Bool? = nil) {
         let query = currentQuery()
         let plan = BulkFindReplacePlan.make(
             snippets: scopeInput.snippets(for: activeScope),
@@ -1285,27 +1271,33 @@ final class BulkFindReplaceController:
         )
         currentPlan = plan
 
+        var activeNotices: [AccessibleFooterNoticeStack.NoticeItem] = []
+
         if let regexError = plan.regexError {
             previewSummaryLabel.stringValue = loc.s("manager.bulk.findReplace.invalidRegex")
-            footerNoticeLabel.textColor = DevTypeTheme.redBright
-            footerNoticeLabel.stringValue = regexError
-            footerNoticeLabel.isHidden = false
+            footerNoticeStack.setNotice(regexError, on: footerNoticeLabel, color: DevTypeTheme.redBright)
+            activeNotices.append(.init(regexError, priority: .high))
         } else if plan.evictedRTFDCount > 0 {
-            footerNoticeLabel.textColor = DevTypeTheme.statusOrange
-            footerNoticeLabel.stringValue = loc.p(
+            let evictedText = loc.p(
                 "manager.bulk.findReplace.evictedNotice",
                 count: plan.evictedRTFDCount,
                 plan.evictedRTFDCount
             )
-            footerNoticeLabel.isHidden = false
+            footerNoticeStack.setNotice(evictedText, on: footerNoticeLabel, color: DevTypeTheme.statusOrange)
+            activeNotices.append(.init(evictedText, priority: .high))
             updateSummaryLabel(for: plan)
         } else {
-            footerNoticeLabel.stringValue = ""
-            footerNoticeLabel.isHidden = true
+            footerNoticeStack.setNotice(nil, on: footerNoticeLabel)
             updateSummaryLabel(for: plan)
         }
 
-        rtfdUndoWarningLabel.isHidden = plan.matchedRTFDCount == 0
+        if plan.matchedRTFDCount > 0 {
+            let warningText = loc.s("manager.bulk.findReplace.rtfdUndoWarning")
+            footerNoticeStack.setNotice(warningText, on: rtfdUndoWarningLabel, color: DevTypeTheme.statusOrange)
+            activeNotices.append(.init(warningText, priority: .high))
+        } else {
+            footerNoticeStack.setNotice(nil, on: rtfdUndoWarningLabel)
+        }
 
         if plan.canApply {
             applyButton.title = loc.p(
@@ -1321,8 +1313,18 @@ final class BulkFindReplaceController:
         setControlEnabled(applyButton, isEnabled: plan.canApply)
         previewTableView.reloadData()
         rebuildKeyViewLoop()
-        if announce {
-            announcementCoordinator.announceCoalesced(previewSummaryLabel.stringValue)
+        let shouldAnnounceNoticeDeltas = announceNoticeDeltas ?? announce
+        if announce || shouldAnnounceNoticeDeltas {
+            footerNoticeStack.publishAnnouncements(
+                notices: activeNotices,
+                summary: previewSummaryLabel.stringValue,
+                announceSummary: announce
+            )
+        } else {
+            footerNoticeStack.recordBaseline(
+                notices: activeNotices,
+                summary: previewSummaryLabel.stringValue
+            )
         }
     }
 
@@ -1370,6 +1372,10 @@ final class BulkFindReplaceController:
 
     func numberOfRows(in tableView: NSTableView) -> Int {
         currentPlan.rows.count
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        RoundedSelectionRowView.dequeue(from: tableView, owner: self)
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

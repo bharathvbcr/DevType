@@ -352,6 +352,39 @@ extension NSView {
     func dtApplyRowAccessibility(_ descriptor: RowAccessibilityDescriptor) {
         descriptor.apply(to: self)
     }
+
+    /// Atomically collapses decorative descendants and applies a `RowAccessibilityDescriptor`,
+    /// appending any active badge titles to the descriptor's label.
+    func dtApplyRowAccessibility(
+        _ descriptor: RowAccessibilityDescriptor,
+        badgeTitles: [String]
+    ) {
+        let enriched = RowAccessibilityDescriptor(
+            role: descriptor.role,
+            label: RowAccessibilityDescriptor.summary(
+                descriptor.label,
+                appendingBadgeTitles: badgeTitles
+            ),
+            value: descriptor.value,
+            help: descriptor.help,
+            isEnabled: descriptor.isEnabled,
+            interactiveChildren: descriptor.interactiveChildren,
+            allowsHiddenInteractiveControls: descriptor.allowsHiddenInteractiveControls
+        )
+        dtApplyRowAccessibility(enriched)
+    }
+
+    /// Atomically collapses decorative descendants and applies a `RowAccessibilityDescriptor`,
+    /// appending titles from any currently visible `PillBadgeView`s to the descriptor's label.
+    func dtApplyRowAccessibility(
+        _ descriptor: RowAccessibilityDescriptor,
+        visibleBadges: [PillBadgeView]
+    ) {
+        let badgeTitles = visibleBadges
+            .filter { !$0.isHidden }
+            .map(\.text)
+        dtApplyRowAccessibility(descriptor, badgeTitles: badgeTitles)
+    }
 }
 
 // MARK: - Declarative accessibility contracts
@@ -450,6 +483,38 @@ struct RowAccessibilityDescriptor {
         return true
     }
     #endif
+
+    /// Builds a VoiceOver row summary by appending any non-empty, non-duplicate active
+    /// badge titles to `baseSummary` (comma-separated).
+    static func summary(
+        _ baseSummary: String,
+        appendingBadgeTitles badgeTitles: [String]
+    ) -> String {
+        let trimmedBase = baseSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        var seen: Set<String> = []
+        var activeTitles: [String] = []
+        for raw in badgeTitles {
+            let title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { continue }
+            guard seen.insert(title).inserted else { continue }
+            activeTitles.append(title)
+        }
+        guard !activeTitles.isEmpty else { return trimmedBase }
+        guard !trimmedBase.isEmpty else { return activeTitles.joined(separator: ", ") }
+        return "\(trimmedBase), \(activeTitles.joined(separator: ", "))"
+    }
+
+    /// Extracts non-empty titles from currently visible `PillBadgeView`s and appends them
+    /// to `baseSummary`.
+    static func summary(
+        _ baseSummary: String,
+        appendingVisibleBadges badges: [PillBadgeView]
+    ) -> String {
+        let visibleTitles = badges
+            .filter { !$0.isHidden }
+            .map(\.text)
+        return summary(baseSummary, appendingBadgeTitles: visibleTitles)
+    }
 
     init(
         role: NSAccessibility.Role = .row,
