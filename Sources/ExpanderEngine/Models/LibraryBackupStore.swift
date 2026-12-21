@@ -107,6 +107,21 @@ public final class LibraryBackupStore {
         case failedUnsupportedBackup(URL)
     }
 
+    enum BackupSecretScanResult: Equatable {
+        case scanned(Set<UUID>)
+        /// A retained rolling or safety backup could not be read or decoded.
+        case failedUnreadableBackup(URL)
+        /// A retained rolling or safety backup is intact but this build cannot vouch for its
+        /// references: it was written by a newer DevType, or it exceeds the bounded read.
+        case failedUnsupportedBackup(URL)
+    }
+
+    private enum CachedBackupSecretEntry {
+        case scanned(Set<UUID>)
+        case unreadable
+        case unsupported
+    }
+
     /// Retention promise for rolling (`.save`) backups: the newest `rollingCount`, plus the newest
     /// of each calendar day for the last `dailyWindowDays` days.
     static let rollingCount = 20
@@ -127,6 +142,11 @@ public final class LibraryBackupStore {
     /// Newest backup this process knows of, any kind. `nil` until seeded from disk once.
     private var newest: (entry: Entry, digest: String)?
     private var newestSeeded = false
+    /// Per-backup secret UUID index and generation counter. Guarded independently of `lock`
+    /// and never held across disk reads so secret cleanup never blocks library mutations.
+    private let secretIndexLock = NSLock()
+    private var secretReferenceIndex: [URL: CachedBackupSecretEntry] = [:]
+    private var secretIndexGeneration: UInt64 = 0
 
     private let pruneQueue = DispatchQueue(label: "devtype.store.backup-prune", qos: .utility)
     private let pruneStateLock = NSLock()
@@ -229,6 +249,7 @@ public final class LibraryBackupStore {
             // replaced the live path.
             newest = nil
             newestSeeded = false
+            noteSecretIndexChanged()
             DevTypeLog.store.notice(
                 "[Backup] Linked unreadable library as \(destination.lastPathComponent, privacy: .public)"
             )
@@ -245,6 +266,7 @@ public final class LibraryBackupStore {
             makeOwnerReadable(destination)
             newest = nil
             newestSeeded = false
+            noteSecretIndexChanged()
             DevTypeLog.store.notice(
                 "[Backup] Copied unreadable library as \(destination.lastPathComponent, privacy: .public) link=\(DevTypeLog.errorMetadata(linkError), privacy: .public)"
             )
@@ -260,6 +282,7 @@ public final class LibraryBackupStore {
         newest = nil
         newestSeeded = false
         lock.unlock()
+        noteSecretIndexChanged(invalidating: [url])
     }
 
     /// True when both paths are directory entries for one inode. A failed replace can drop the
@@ -298,6 +321,7 @@ public final class LibraryBackupStore {
             return
         }
         if newest?.entry.url == url { newest = nil; newestSeeded = false }
+        noteSecretIndexChanged(invalidating: [url])
     }
 
     /// Saves a device-local backup of an overwritten `secrets.syncvault` inside `<support>/Backups`
@@ -359,6 +383,7 @@ public final class LibraryBackupStore {
             let parsed = Self.parse(url.lastPathComponent)
             let entry = Entry(url: url, createdAt: parsed?.date ?? stamp, kind: kind, sequence: parsed?.sequence ?? 0)
             newest = (entry, digest)
+            noteSecretIndexChanged()
             DevTypeLog.store.notice(
                 "[Backup] Wrote library backup \(url.lastPathComponent, privacy: .public)"
             )
@@ -505,6 +530,93 @@ public final class LibraryBackupStore {
         return .scanned(referenced)
     }
 
+    var currentSecretIndexGeneration: UInt64 {
+        secretIndexLock.lock()
+        defer { secretIndexLock.unlock() }
+        return secretIndexGeneration
+    }
+
+    private func noteSecretIndexChanged(invalidating urls: [URL] = []) {
+        secretIndexLock.lock()
+        for url in urls {
+            secretReferenceIndex.removeValue(forKey: url)
+        }
+        secretIndexGeneration &+= 1
+        secretIndexLock.unlock()
+    }
+
+    /// Scans retained rolling and safety backups for referenced secret UUIDs without reading
+    /// secret values. Cached per immutable backup file; fails closed on any unreadable or
+    /// unsupported rolling/safety backup so orphan cleanup never drops a needed secret value.
+    func referencedSecretIDs() -> BackupSecretScanResult {
+        referencedSecretIDsWithGeneration().result
+    }
+
+    func referencedSecretIDsWithGeneration() -> (generation: UInt64, result: BackupSecretScanResult) {
+        let generation = currentSecretIndexGeneration
+        let retainedEntries = entries().filter { $0.kind.isRolling || $0.kind.isCappedSafety }
+        let retainedURLs = Set(retainedEntries.map(\.url))
+
+        secretIndexLock.lock()
+        secretReferenceIndex = secretReferenceIndex.filter { retainedURLs.contains($0.key) }
+        var snapshot = secretReferenceIndex
+        secretIndexLock.unlock()
+
+        var newlyDecoded: [URL: CachedBackupSecretEntry] = [:]
+        for entry in retainedEntries where snapshot[entry.url] == nil {
+            let decoded = Self.scanSecretIDs(in: entry.url)
+            snapshot[entry.url] = decoded
+            newlyDecoded[entry.url] = decoded
+        }
+
+        if !newlyDecoded.isEmpty {
+            secretIndexLock.lock()
+            if secretIndexGeneration == generation {
+                for (url, entry) in newlyDecoded {
+                    secretReferenceIndex[url] = entry
+                }
+            }
+            secretIndexLock.unlock()
+        }
+
+        var referenced = Set<UUID>()
+        for entry in retainedEntries {
+            switch snapshot[entry.url] {
+            case .scanned(let ids):
+                referenced.formUnion(ids)
+            case .unsupported:
+                return (generation, .failedUnsupportedBackup(entry.url))
+            case .unreadable, .none:
+                return (generation, .failedUnreadableBackup(entry.url))
+            }
+        }
+        return (generation, .scanned(referenced))
+    }
+
+    private static func scanSecretIDs(in url: URL) -> CachedBackupSecretEntry {
+        do {
+            let data = try LibraryConflictRecovery.boundedRead(url)
+            let document = try SnippetStore.decodeDocument(from: data)
+            guard document.schemaVersion <= SnippetDocument.currentSchemaVersion else {
+                DevTypeLog.store.notice(
+                    "[Backup] Holding secret cleanup: backup written by a newer DevType \(url.lastPathComponent, privacy: .public)"
+                )
+                return .unsupported
+            }
+            return .scanned(Set(document.secrets.map(\.id)))
+        } catch LibraryConflictRecovery.Failure.oversizedCandidate {
+            DevTypeLog.store.notice(
+                "[Backup] Holding secret cleanup: backup exceeds the bounded read \(url.lastPathComponent, privacy: .public)"
+            )
+            return .unsupported
+        } catch {
+            DevTypeLog.store.error(
+                "[Backup] Could not scan backup for referenced secrets \(url.lastPathComponent, privacy: .public) \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return .unreadable
+        }
+    }
+
     /// Runs `work` off the main thread on `pruneQueue`.
     func runOnPruneQueue(_ work: @escaping () -> Void) {
         pruneQueue.async(execute: work)
@@ -568,6 +680,7 @@ public final class LibraryBackupStore {
         let keep = Self.retainedRollingBackups(all, now: now(), calendar: calendar)
             .union(Self.retainedSafetyBackups(all, now: now(), calendar: calendar))
         var report = PruneReport()
+        var removedURLs: [URL] = []
         for entry in all {
             guard entry.kind.isRolling || entry.kind.isCappedSafety, !keep.contains(entry.url) else {
                 report.retained += 1
@@ -576,6 +689,7 @@ public final class LibraryBackupStore {
             do {
                 try fileManager.removeItem(at: entry.url)
                 report.removed += 1
+                removedURLs.append(entry.url)
                 if newest?.entry.url == entry.url { newest = nil; newestSeeded = false }
             } catch {
                 report.failed += 1
@@ -586,6 +700,9 @@ public final class LibraryBackupStore {
             }
         }
         lock.unlock()
+        if !removedURLs.isEmpty {
+            noteSecretIndexChanged(invalidating: removedURLs)
+        }
         if report.removed > 0 || report.failed > 0 {
             DevTypeLog.store.info(
                 "[Backup] prune removed=\(report.removed, privacy: .public) retained=\(report.retained, privacy: .public) failed=\(report.failed, privacy: .public)"

@@ -8,6 +8,15 @@
 "prefs.secrets.note.password" = "This Mac has no usable biometrics, so your login password is asked for instead.";
 "prefs.secrets.note.unavailable" = "Unavailable: this Mac has no login password or biometrics set, so there is nothing to check against.";
 "prefs.secrets.note.scope" = "This is a check DevType makes before reading the value. It stops someone at your unlocked Mac from copying a secret; it does not stop software already running as you, which can read the Keychain without asking DevType.";
+"prefs.secrets.eraseDeleted.button" = "Permanently Erase Deleted Secrets";
+"prefs.secrets.eraseDeleted.none" = "No deleted secrets are retained for backup recovery.";
+"prefs.secrets.eraseDeleted.count" = "%d deleted secret(s) retained for recent backup recovery.";
+"prefs.secrets.eraseDeleted.confirm.title" = "Permanently Erase Deleted Secrets?";
+"prefs.secrets.eraseDeleted.confirm.message" = "Permanently erase %d deleted secret value(s) from this Mac? Older backups can still be restored, but those secrets will be omitted.";
+"prefs.secrets.eraseDeleted.confirm.action" = "Erase Permanently";
+"prefs.secrets.eraseDeleted.done.title" = "Deleted Secrets Erased";
+"prefs.secrets.eraseDeleted.done.body" = "Permanently erased %d deleted secret value(s) from this Mac.";
+"prefs.secrets.eraseDeleted.done.partial" = "Erased %d deleted secret value(s), with %d still pending cleanup.";
 "prefs.general.updates" = "Updates";
 "prefs.general.updates.auto" = "Check for updates automatically";
 "prefs.general.updates.note" = "On by default. When enabled, DevType asks GitHub once a day whether a newer release exists. It sends no version, machine, or usage data — only the request itself — and never installs anything without your confirmation.";

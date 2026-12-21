@@ -202,7 +202,9 @@ public final class SnippetStore {
     }
 
     /// Result of `restoreLibrary(fromBackup:)`. `preRestoreBackupURL` holds the library the
-    /// restore replaced (`nil` when there was none on disk).
+    /// restore replaced (`nil` when there was none on disk). `omittedMissingSecretCount` reports
+    /// how many secrets in the backup were omitted because their stored values were previously
+    /// purged or permanently erased.
     public struct RestoreResult: Equatable {
         public let outcome: SaveOutcome
         public let preRestoreBackupURL: URL?
@@ -1137,12 +1139,16 @@ public final class SnippetStore {
             ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
             RichTextDocumentStore.shared.prefetchReferencedPackages(in: loaded.groups)
         }
-        // Deferred, backup-aware image & RTFD GC: once pruning drops the last backup that references
-        // an attachment, the attachment is collected — through the same health gates as the manual
-        // cleanup, and never for a file young enough to be an in-flight edit's staged attachment.
+        // Deferred, backup-aware image, RTFD, and secret GC: once pruning drops the last backup that
+        // references an attachment or deleted secret, the orphaned asset is collected — through
+        // the same health and hold gates as manual cleanup.
         backups.onDidPrune = { [weak self] _ in
-            _ = self?.collectDeferredOrphanedImages()
-            _ = self?.collectDeferredOrphanedRTFDPackages()
+            guard let self else { return }
+            _ = self.collectDeferredOrphanedImages()
+            _ = self.collectDeferredOrphanedRTFDPackages()
+            if self.secretPurgeEnabled {
+                self.requestOrphanSecretCleanupRetry()
+            }
         }
 
         // §0.3: an evicted iCloud library materializes in the background; pick it

@@ -132,8 +132,9 @@ extension SnippetStore {
     /// newer schema, or when the current library cannot first be kept as a `pre-restore` backup.
     /// The commit goes through the same serialized save as any edit, so listeners, the search
     /// index and the event tap pick up the restored library without a relaunch. Secret values are
-    /// never in a backup: on the store that owns secrets (`shared`), a backup secret whose value
-    /// is no longer stored (purged or deleted since) is left out, counted in
+    /// never in a backup: on the store that owns secrets (`shared`), secrets whose values are
+    /// still retained in `SecretStore` are restored intact, while a backup secret whose value
+    /// is no longer stored (purged or permanently erased since) is left out, counted in
     /// `omittedMissingSecretCount`, rather than failing the whole restore or coming back empty.
     /// A purged value is never resurrected: only metadata is in the backup.
     @discardableResult

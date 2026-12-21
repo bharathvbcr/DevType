@@ -55,6 +55,15 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
+    private(set) var retainedDeletedSecretsLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textTertiary,
+        wrapping: true
+    )
+    private(set) var eraseDeletedSecretsButton: CapsuleButton?
+    private var retainedDeletedSecretsCount = 0
+    private var isErasingDeletedSecrets = false
     private(set) var restoreBackupButton: CapsuleButton?
     private var resolveConflictsButton: CapsuleButton?
     private var activeRelocationToken: SnippetStore.RelocationCancellationToken?
@@ -294,6 +303,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     override func reload() {
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
         refreshScriptMacrosCard()
+        refreshRetainedDeletedSecretsControls()
         refreshLibraryLocation()
         rescanConflicts()
     }
@@ -372,14 +382,36 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         vaultBusyRow.addArrangedSubview(vaultOperationStatusLabel)
         vaultBusyRow.isHidden = true
 
+        retainedDeletedSecretsLabel.translatesAutoresizingMaskIntoConstraints = false
+        let eraseButton = CapsuleButton(
+            title: loc.s("prefs.secrets.eraseDeleted.button"),
+            symbol: "trash",
+            style: .destructive,
+            target: self,
+            action: #selector(eraseDeletedSecretsClicked)
+        )
+        eraseButton.isEnabled = false
+        eraseDeletedSecretsButton = eraseButton
+
         stackInCard(
             card,
-            views: [row, note, scope, syncRow, secretSyncVaultNoteLabel, unlockButton, vaultBusyRow]
+            views: [
+                row,
+                note,
+                scope,
+                syncRow,
+                secretSyncVaultNoteLabel,
+                unlockButton,
+                vaultBusyRow,
+                retainedDeletedSecretsLabel,
+                eraseButton
+            ]
         )
         stack.addArrangedSubview(card)
         pinWidth(of: [card], to: stack)
         refreshSecretSyncControls()
         applyVaultOperationState(vaultCoordinator.state)
+        refreshRetainedDeletedSecretsControls()
     }
 
     func refreshSecretsCard() {
@@ -388,6 +420,62 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             SecretPreferences.requireBiometry(defaults: defaults, availability: availability) ? .on : .off
         requireBiometrySwitch.isEnabled = availability.canGate && !vaultCoordinator.isBusy
         refreshSecretSyncControls()
+        refreshRetainedDeletedSecretsControls()
+    }
+
+    func refreshRetainedDeletedSecretsControls() {
+        let store = self.store
+        store.backupRetainedDeletedSecretCountAsync { [weak self] count in
+            guard let self else { return }
+            self.applyRetainedDeletedSecretsCount(count)
+        }
+    }
+
+    func applyRetainedDeletedSecretsCount(_ count: Int) {
+        retainedDeletedSecretsCount = max(0, count)
+        if retainedDeletedSecretsCount > 0 {
+            retainedDeletedSecretsLabel.stringValue = loc.s(
+                "prefs.secrets.eraseDeleted.count",
+                retainedDeletedSecretsCount
+            )
+        } else {
+            retainedDeletedSecretsLabel.stringValue = loc.s("prefs.secrets.eraseDeleted.none")
+        }
+        eraseDeletedSecretsButton?.isEnabled = retainedDeletedSecretsCount > 0 && !isErasingDeletedSecrets
+    }
+
+    @objc private func eraseDeletedSecretsClicked() {
+        guard !isErasingDeletedSecrets, retainedDeletedSecretsCount > 0 else { return }
+        let count = retainedDeletedSecretsCount
+        DevTypeAlert.confirm(
+            title: loc.s("prefs.secrets.eraseDeleted.confirm.title"),
+            message: loc.s("prefs.secrets.eraseDeleted.confirm.message", count),
+            confirmTitle: loc.s("prefs.secrets.eraseDeleted.confirm.action"),
+            destructive: true,
+            window: view.window
+        ) { [weak self] in
+            guard let self else { return }
+            self.isErasingDeletedSecrets = true
+            self.eraseDeletedSecretsButton?.isEnabled = false
+            self.store.eraseBackupRetainedDeletedSecretsAsync { [weak self] summary in
+                guard let self else { return }
+                self.isErasingDeletedSecrets = false
+                self.refreshRetainedDeletedSecretsControls()
+                if summary.pending > 0 {
+                    DevTypeAlert.warn(
+                        title: self.loc.s("prefs.secrets.eraseDeleted.done.title"),
+                        message: self.loc.s("prefs.secrets.eraseDeleted.done.partial", summary.removed, summary.pending),
+                        window: self.view.window
+                    )
+                } else {
+                    DevTypeAlert.info(
+                        title: self.loc.s("prefs.secrets.eraseDeleted.done.title"),
+                        message: self.loc.s("prefs.secrets.eraseDeleted.done.body", summary.removed),
+                        window: self.view.window
+                    )
+                }
+            }
+        }
     }
 
     private func applyVaultOperationState(_ state: SecretVaultOperationCoordinator.State) {

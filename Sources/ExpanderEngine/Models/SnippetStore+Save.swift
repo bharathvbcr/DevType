@@ -402,7 +402,8 @@ extension SnippetStore {
     /// a blank or missing-file load landing mid-pass still protects what it should.
     @discardableResult
     func purgeOrphanSecrets(
-        keepingLatest latestLiveIDs: () -> Set<UUID>?
+        keepingLatest latestLiveIDs: () -> Set<UUID>?,
+        ignoreBackupRetention: Bool = false
     ) -> SecretStore.PurgeSummary {
         guard secretPurgeEnabled else { return .init() }
         var summary = SecretStore.PurgeSummary()
@@ -419,10 +420,25 @@ extension SnippetStore {
                 rmwLock.lock()
                 rmwLock.unlock()
             }
+            // Scan retained backups outside `rmwLock` and outside `SecretStore` locks so backup
+            // file reads never block UI mutations or secret staging.
+            let backupSnapshot: (generation: UInt64, result: LibraryBackupStore.BackupSecretScanResult)? =
+                ignoreBackupRetention ? nil : backups.referencedSecretIDsWithGeneration()
             summary = secretStore.purgeOrphans(
                 keepingLatest: latestLiveIDs,
                 confirmingLatest: { [weak self] in self?.confirmedLiveSecretIDsForCleanup() },
-                mayDelete: { [weak self] id in self?.mayPurgeOrphanSecret(id) ?? false })
+                mayDelete: { [weak self] id in
+                    guard let self, self.mayPurgeOrphanSecret(id) else { return false }
+                    guard let backupSnapshot else { return true }
+                    guard self.backups.currentSecretIndexGeneration == backupSnapshot.generation else {
+                        return false
+                    }
+                    guard case .scanned(let referencedByBackups) = backupSnapshot.result else {
+                        return false
+                    }
+                    return !referencedByBackups.contains(id)
+                }
+            )
             passes += 1
         } while summary.deferred > 0 && passes < Self.maxDeferredSecretCleanupPasses
         saveBlockLock.lock()

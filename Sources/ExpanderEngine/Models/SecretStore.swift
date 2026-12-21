@@ -342,11 +342,19 @@ public final class SecretStore {
         return .failure(.keychain(status))
     }
 
+    /// UUIDs of snippet secrets currently stored in the backing store. Value-free: reads only
+    /// account identifiers, never secret values.
+    func storedSecretIDs() -> Set<UUID> {
+        Set(backing.accounts().compactMap(Self.snippetID(forAccount:)))
+    }
+
     /// Delete every stored secret whose snippet no longer exists.
     ///
     /// Without this, deleting a secret snippet leaves its password in the keychain forever — the
     /// user believes they removed it, and nothing in the UI would ever show them otherwise.
-    /// Returns aggregate counts so a keychain refusal cannot masquerade as an empty sweep.
+    /// `SnippetStore` may pass a `mayDelete` policy to defer purging values still referenced by
+    /// retained local backups until those backups are pruned or the user confirms permanent
+    /// erasure. Returns aggregate counts so a keychain refusal cannot masquerade as an empty sweep.
     @discardableResult
     public func purgeOrphans(keeping liveIDs: Set<UUID>) -> PurgeSummary {
         purgeOrphans(keepingLatest: { liveIDs })
