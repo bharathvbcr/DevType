@@ -399,6 +399,12 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             self?.followAlongLabel.isHidden = !state.isActive
             self?.onKeyLoopNeedsUpdate?()
         }
+        speechSession.onVisibilityChanged = { [weak self] isVisible in
+            if !isVisible {
+                self?.followAlongLabel.isHidden = true
+            }
+            self?.onKeyLoopNeedsUpdate?()
+        }
         display(.empty)
     }
 

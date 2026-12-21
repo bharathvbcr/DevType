@@ -153,6 +153,20 @@ private struct InlineSpeechNoOpCuePlayer: VoiceSoundCuePlaying {
     }
 }
 
+private final class InlineSpeechEnabledFlag: @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var value: Bool
+
+    init(_ initialValue: Bool = true) {
+        self.value = initialValue
+    }
+
+    var isEnabled: Bool {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
 @MainActor
 final class InlineSpeechPlaybackTests: XCTestCase {
 
@@ -223,6 +237,29 @@ final class InlineSpeechPlaybackTests: XCTestCase {
             coordinator: coordinator,
             hudProvider: { hud ?? VoiceHUDPanel() },
             isEnabledProvider: { isEnabled },
+            activityPublisher: { _ in }
+        )
+    }
+
+    private func makeToggleableSpeechController(
+        backend: InlineSpeechTestBackend,
+        hud: VoiceHUDPanel? = nil,
+        initiallyEnabled: Bool = true
+    ) -> VoiceSpeechController {
+        let flag = InlineSpeechEnabledFlag(initiallyEnabled)
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: .shared,
+            isEnabledProvider: { flag.isEnabled },
+            preferredLanguageProvider: { "en-US" }
+        )
+        return VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud ?? VoiceHUDPanel() },
+            isEnabledProvider: { flag.isEnabled },
+            setEnabledHandler: { flag.isEnabled = $0 },
+            notificationCenter: NotificationCenter(),
             activityPublisher: { _ in }
         )
     }
@@ -1463,5 +1500,306 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 2.2, increaseContrast: true))
         XCTAssertEqual(bar.playPauseSymbolSizeForTesting, 17)
         XCTAssertEqual(bar.progressBar.currentTrackHeight, 6)
+    }
+
+    // MARK: - Live Read Aloud Toggle Observation
+
+    func testInlineSpeechSessionLiveReadAloudToggleStopsPlaybackHidesBarAndRespectsEligibility() {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let controller = makeToggleableSpeechController(backend: backend, hud: hud, initiallyEnabled: true)
+        let bar = InlineSpeechControlBar(compact: false, speechController: controller)
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 240, height: 80))
+        textView.string = "Hello DevType world"
+        let session = InlineSpeechSessionController(
+            controlBar: bar,
+            textView: textView,
+            speechController: controller
+        )
+        var visibilityEvents: [Bool] = []
+        session.onVisibilityChanged = { visibilityEvents.append($0) }
+
+        session.setContentEligibility(isVisible: true, isPlayable: true)
+        XCTAssertFalse(bar.isHidden)
+        XCTAssertTrue(bar.playPauseButton.isEnabled)
+
+        XCTAssertNotNil(session.play(text: "Hello DevType world"))
+        waitForCondition { backend.spokenGenerations.count == 1 && session.isActive }
+        if let gen = backend.spokenGenerations.first {
+            backend.emit(.willSpeak(utf16Location: 6, utf16Length: 7), generation: gen)
+            waitForCondition { session.highlighter.highlightedRange == NSRange(location: 6, length: 7) }
+        }
+        XCTAssertEqual(session.highlighter.highlightedRange, NSRange(location: 6, length: 7))
+
+        visibilityEvents.removeAll()
+        controller.setSpeechSynthesisEnabled(false)
+        flushMainQueue()
+
+        XCTAssertTrue(bar.isHidden)
+        XCTAssertFalse(session.isActive)
+        XCTAssertNil(session.activeHandle)
+        XCTAssertNil(session.highlighter.highlightedRange)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertEqual(visibilityEvents, [false])
+
+        controller.setSpeechSynthesisEnabled(true)
+        flushMainQueue()
+
+        XCTAssertFalse(bar.isHidden)
+        XCTAssertTrue(bar.playPauseButton.isEnabled)
+        XCTAssertEqual(visibilityEvents, [false, true])
+
+        // Ineligible content must remain hidden when Read Aloud toggles off and back on.
+        session.setContentEligibility(isVisible: false, isPlayable: false)
+        XCTAssertTrue(bar.isHidden)
+        visibilityEvents.removeAll()
+
+        controller.setSpeechSynthesisEnabled(false)
+        flushMainQueue()
+        controller.setSpeechSynthesisEnabled(true)
+        flushMainQueue()
+
+        XCTAssertTrue(bar.isHidden)
+        XCTAssertTrue(visibilityEvents.isEmpty)
+    }
+
+    func testSnippetInspectorLiveReadAloudToggleSyncsBarFollowAlongKeyLoopAndIneligibleStates() {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let controller = makeToggleableSpeechController(backend: backend, hud: hud, initiallyEnabled: true)
+        let inspector = SnippetInspectorPaneController(loc: .shared, speechController: controller)
+        _ = inspector.view
+
+        var keyLoopUpdateCount = 0
+        inspector.onKeyLoopNeedsUpdate = { keyLoopUpdateCount += 1 }
+
+        let snippet = SnippetModel(title: "Signoff", triggerKeyword: ";sig", replacementText: "Best regards from DevType")
+        inspector.display(.single(.init(snippet: snippet, groupName: "General", groupID: nil)))
+
+        XCTAssertFalse(inspector.speechControlBar.isHidden)
+        XCTAssertTrue(inspector.keyLoopControls.contains(where: { $0 === inspector.speechControlBar.playPauseButton }))
+
+        XCTAssertTrue(inspector.startSpeechPlaybackIfEligible())
+        waitForCondition { backend.spokenGenerations.count == 1 && inspector.speechSession.isActive }
+        XCTAssertFalse(inspector.followAlongLabel.isHidden)
+        if let gen = backend.spokenGenerations.first {
+            backend.emit(.willSpeak(utf16Location: 5, utf16Length: 7), generation: gen)
+            waitForCondition { inspector.speechSession.highlighter.highlightedRange == NSRange(location: 5, length: 7) }
+        }
+
+        let updatesBeforeDisable = keyLoopUpdateCount
+        controller.setSpeechSynthesisEnabled(false)
+        flushMainQueue()
+
+        XCTAssertTrue(inspector.speechControlBar.isHidden)
+        XCTAssertTrue(inspector.followAlongLabel.isHidden)
+        XCTAssertFalse(inspector.speechSession.isActive)
+        XCTAssertNil(inspector.speechSession.highlighter.highlightedRange)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertGreaterThan(keyLoopUpdateCount, updatesBeforeDisable)
+        XCTAssertFalse(inspector.keyLoopControls.contains(where: { $0 === inspector.speechControlBar.playPauseButton }))
+        XCTAssertFalse(inspector.keyLoopControls.contains(where: { $0 === inspector.speechControlBar.stopButton }))
+
+        let updatesBeforeEnable = keyLoopUpdateCount
+        controller.setSpeechSynthesisEnabled(true)
+        flushMainQueue()
+
+        XCTAssertFalse(inspector.speechControlBar.isHidden)
+        XCTAssertTrue(inspector.followAlongLabel.isHidden)
+        XCTAssertGreaterThan(keyLoopUpdateCount, updatesBeforeEnable)
+        XCTAssertTrue(inspector.keyLoopControls.contains(where: { $0 === inspector.speechControlBar.playPauseButton }))
+
+        // Secret, image, and empty selections stay hidden when Read Aloud toggles back on.
+        let secret = SnippetModel(title: "Token", triggerKeyword: ";tok", replacementText: "", isSecret: true)
+        inspector.display(.single(.init(snippet: secret, groupName: "Secrets", groupID: nil)))
+        controller.setSpeechSynthesisEnabled(false)
+        flushMainQueue()
+        controller.setSpeechSynthesisEnabled(true)
+        flushMainQueue()
+        XCTAssertTrue(inspector.speechControlBar.isHidden)
+
+        let image = SnippetModel(title: "Logo", triggerKeyword: ";logo", replacementText: "", imagePath: "logo.png")
+        inspector.display(.single(.init(snippet: image, groupName: "Images", groupID: nil)))
+        controller.setSpeechSynthesisEnabled(false)
+        flushMainQueue()
+        controller.setSpeechSynthesisEnabled(true)
+        flushMainQueue()
+        XCTAssertTrue(inspector.speechControlBar.isHidden)
+
+        inspector.display(.empty)
+        controller.setSpeechSynthesisEnabled(false)
+        flushMainQueue()
+        controller.setSpeechSynthesisEnabled(true)
+        flushMainQueue()
+        XCTAssertTrue(inspector.speechControlBar.isHidden)
+    }
+
+    func testAIPreviewPanelLiveReadAloudToggleSyncsConstraintsKeyLoopAndNonReadyGuards() throws {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let controller = makeToggleableSpeechController(backend: backend, hud: hud, initiallyEnabled: true)
+
+        AIPreviewPanel.present(
+            input: "hello devtype world",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            modelAvailable: false,
+            loc: .shared,
+            onReplace: { _, _ in },
+            speechController: controller
+        )
+
+        waitForCondition { AIPreviewPanel.activeSpeechControlBar?.isHidden == false }
+        let session = try XCTUnwrap(AIPreviewPanel.activeSpeechSession)
+        let bar = try XCTUnwrap(AIPreviewPanel.activeSpeechControlBar)
+        let focusManager = try XCTUnwrap(AIPreviewPanel.activeFocusManagerForTesting)
+
+        XCTAssertFalse(bar.isHidden)
+        XCTAssertEqual(AIPreviewPanel.activeResultBottomsPinnedToSpeechBarForTesting, true)
+        XCTAssertEqual(AIPreviewPanel.activeResultBottomsPinnedToErrorForTesting, false)
+        XCTAssertTrue(focusManager.activeViews.contains(where: { $0 === bar.playPauseButton }))
+
+        bar.playPauseButton.performClick(nil)
+        waitForCondition { backend.spokenGenerations.count == 1 && session.isActive }
+        XCTAssertTrue(session.isActive)
+
+        controller.setSpeechSynthesisEnabled(false)
+        flushMainQueue()
+
+        XCTAssertTrue(bar.isHidden)
+        XCTAssertFalse(session.isActive)
+        XCTAssertNil(session.activeHandle)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertEqual(AIPreviewPanel.activeResultBottomsPinnedToSpeechBarForTesting, false)
+        XCTAssertEqual(AIPreviewPanel.activeResultBottomsPinnedToErrorForTesting, true)
+        XCTAssertFalse(focusManager.activeViews.contains(where: { $0 === bar.playPauseButton }))
+
+        controller.setSpeechSynthesisEnabled(true)
+        flushMainQueue()
+
+        XCTAssertFalse(bar.isHidden)
+        XCTAssertEqual(AIPreviewPanel.activeResultBottomsPinnedToSpeechBarForTesting, true)
+        XCTAssertEqual(AIPreviewPanel.activeResultBottomsPinnedToErrorForTesting, false)
+        XCTAssertTrue(focusManager.activeViews.contains(where: { $0 === bar.playPauseButton }))
+
+        // Closed panels detach onVisibilityChanged and ignore late toggles.
+        AIPreviewPanel.close()
+        XCTAssertNil(session.onVisibilityChanged)
+        controller.setSpeechSynthesisEnabled(false)
+        flushMainQueue()
+        controller.setSpeechSynthesisEnabled(true)
+        flushMainQueue()
+
+        // Non-ready (loading) preview stays hidden when Read Aloud toggles back on.
+        AIPreviewPanel.present(
+            input: "hello devtype world",
+            kind: .rewrite,
+            sourceApp: nil,
+            modelAvailable: true,
+            loc: .shared,
+            onReplace: { _, _ in },
+            generationRunner: { _, _, _, _, _, _, _ in
+                AITransformDiscardHandle.unattached()
+            },
+            speechController: controller
+        )
+        let loadingBar = try XCTUnwrap(AIPreviewPanel.activeSpeechControlBar)
+        XCTAssertTrue(loadingBar.isHidden)
+        XCTAssertEqual(AIPreviewPanel.activeResultBottomsPinnedToSpeechBarForTesting, false)
+        XCTAssertEqual(AIPreviewPanel.activeResultBottomsPinnedToErrorForTesting, true)
+
+        controller.setSpeechSynthesisEnabled(false)
+        flushMainQueue()
+        controller.setSpeechSynthesisEnabled(true)
+        flushMainQueue()
+
+        XCTAssertTrue(loadingBar.isHidden)
+        XCTAssertEqual(AIPreviewPanel.activeResultBottomsPinnedToSpeechBarForTesting, false)
+        XCTAssertEqual(AIPreviewPanel.activeResultBottomsPinnedToErrorForTesting, true)
+        AIPreviewPanel.close()
+    }
+
+    func testPalettePreviewPaneLiveReadAloudToggleSyncsConstraintsAndIneligibleStates() {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let controller = makeToggleableSpeechController(backend: backend, hud: hud, initiallyEnabled: true)
+        let pane = PalettePreviewPaneView(
+            frame: NSRect(x: 0, y: 0, width: 240, height: 320),
+            speechController: controller
+        )
+        let loc = LocalizationManager.shared
+
+        let textSnippet = SnippetModel(title: "Greeting", triggerKeyword: ";hi", replacementText: "Hello DevType world")
+        let hit = SearchHit(snippet: textSnippet, groupID: UUID(), groupName: "General", score: 100)
+        pane.configure(for: .snippet(hit), loc: loc)
+        XCTAssertFalse(pane.speechControlBar.isHidden)
+        XCTAssertTrue(pane.isBodyPinnedToSpeechBarForTesting)
+        XCTAssertFalse(pane.isBodyPinnedToDividerForTesting)
+
+        XCTAssertTrue(pane.startSpeechPlaybackIfEligible())
+        waitForCondition { backend.spokenGenerations.count == 1 && pane.speechSession.isActive }
+        if let gen = backend.spokenGenerations.first {
+            backend.emit(.willSpeak(utf16Location: 6, utf16Length: 7), generation: gen)
+            waitForCondition { pane.speechSession.highlighter.highlightedRange == NSRange(location: 6, length: 7) }
+        }
+
+        controller.setSpeechSynthesisEnabled(false)
+        flushMainQueue()
+
+        XCTAssertTrue(pane.speechControlBar.isHidden)
+        XCTAssertFalse(pane.speechSession.isActive)
+        XCTAssertNil(pane.speechSession.highlighter.highlightedRange)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertFalse(pane.isBodyPinnedToSpeechBarForTesting)
+        XCTAssertTrue(pane.isBodyPinnedToDividerForTesting)
+
+        controller.setSpeechSynthesisEnabled(true)
+        flushMainQueue()
+
+        XCTAssertFalse(pane.speechControlBar.isHidden)
+        XCTAssertTrue(pane.isBodyPinnedToSpeechBarForTesting)
+        XCTAssertFalse(pane.isBodyPinnedToDividerForTesting)
+
+        // Secret, image, and empty rows stay hidden with divider-pinned constraints on live toggle.
+        let secretSnippet = SnippetModel(title: "API Key", triggerKeyword: ";key", replacementText: "", isSecret: true)
+        pane.configure(for: .snippet(SearchHit(snippet: secretSnippet, groupID: UUID(), groupName: "Secrets", score: 90)), loc: loc)
+        controller.setSpeechSynthesisEnabled(false)
+        flushMainQueue()
+        controller.setSpeechSynthesisEnabled(true)
+        flushMainQueue()
+        XCTAssertTrue(pane.speechControlBar.isHidden)
+        XCTAssertFalse(pane.isBodyPinnedToSpeechBarForTesting)
+        XCTAssertTrue(pane.isBodyPinnedToDividerForTesting)
+
+        let imageSnippet = SnippetModel(title: "Logo", triggerKeyword: ";logo", replacementText: "", imagePath: "logo.png")
+        pane.configure(for: .snippet(SearchHit(snippet: imageSnippet, groupID: UUID(), groupName: "Images", score: 80)), loc: loc)
+        controller.setSpeechSynthesisEnabled(false)
+        flushMainQueue()
+        controller.setSpeechSynthesisEnabled(true)
+        flushMainQueue()
+        XCTAssertTrue(pane.speechControlBar.isHidden)
+        XCTAssertFalse(pane.isBodyPinnedToSpeechBarForTesting)
+        XCTAssertTrue(pane.isBodyPinnedToDividerForTesting)
+
+        pane.configure(for: nil, loc: loc)
+        controller.setSpeechSynthesisEnabled(false)
+        flushMainQueue()
+        controller.setSpeechSynthesisEnabled(true)
+        flushMainQueue()
+        XCTAssertTrue(pane.speechControlBar.isHidden)
+        XCTAssertFalse(pane.isBodyPinnedToSpeechBarForTesting)
+        XCTAssertTrue(pane.isBodyPinnedToDividerForTesting)
     }
 }

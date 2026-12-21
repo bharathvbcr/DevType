@@ -811,6 +811,16 @@ typealias AIPreviewGenerationRunner = (
     _ completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
 ) -> AITransformDiscardHandle
 
+extension AIPreviewPanel {
+    static var activeResultBottomsPinnedToSpeechBarForTesting: Bool? {
+        controller?.areResultBottomsPinnedToSpeechBarForTesting
+    }
+
+    static var activeResultBottomsPinnedToErrorForTesting: Bool? {
+        controller?.areResultBottomsPinnedToErrorForTesting
+    }
+}
+
 // MARK: - Controller
 
 private final class AIPreviewController: NSViewController {
@@ -956,6 +966,16 @@ private final class AIPreviewController: NSViewController {
     private var resultBottomToErrorConstraints: [NSLayoutConstraint] = []
     private var resultBottomToSpeechBarConstraints: [NSLayoutConstraint] = []
 
+    var areResultBottomsPinnedToSpeechBarForTesting: Bool {
+        !resultBottomToSpeechBarConstraints.isEmpty
+            && resultBottomToSpeechBarConstraints.allSatisfy(\.isActive)
+    }
+
+    var areResultBottomsPinnedToErrorForTesting: Bool {
+        !resultBottomToErrorConstraints.isEmpty
+            && resultBottomToErrorConstraints.allSatisfy(\.isActive)
+    }
+
     init(
         input: String,
         kind: AITransformKind,
@@ -1009,6 +1029,8 @@ private final class AIPreviewController: NSViewController {
     /// Stops generation and returns the request that was abandoned, so the next preview can
     /// wait for it to unwind rather than be refused `.busy` by a panel that no longer exists.
     func teardown() -> AITransformDiscardHandle? {
+        speechSession.onVisibilityChanged = nil
+        speechSession.onPlayRequested = nil
         speechSession.stop()
         generation &+= 1
         availabilityProbeTask?.cancel()
@@ -1348,6 +1370,10 @@ private final class AIPreviewController: NSViewController {
         speechSession.onPlayRequested = { [weak self] in
             _ = self?.startSpeechPlaybackIfEligible()
         }
+        speechSession.onVisibilityChanged = { [weak self] barVisible in
+            self?.applySpeechBarVisibilityLayout(barVisible: barVisible)
+            self?.rebuildKeyViewLoop()
+        }
 
         let scrollBottomToError = scrollView.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -8)
         let diffBottomToError = diffListView.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -8)
@@ -1489,7 +1515,10 @@ private final class AIPreviewController: NSViewController {
             allowsPlayback = false
         }
         speechSession.setContentEligibility(isVisible: allowsPlayback, isPlayable: allowsPlayback)
-        let barVisible = !speechControlBar.isHidden
+        applySpeechBarVisibilityLayout(barVisible: !speechControlBar.isHidden)
+    }
+
+    private func applySpeechBarVisibilityLayout(barVisible: Bool) {
         for constraint in resultBottomToErrorConstraints {
             constraint.isActive = !barVisible
         }

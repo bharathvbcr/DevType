@@ -116,7 +116,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private let localization: LocalizationManager
     private let isEnabledProvider: @Sendable () -> Bool
     private let setEnabledHandler: @Sendable (Bool) -> Void
-    private let notificationCenter: NotificationCenter
+    let notificationCenter: NotificationCenter
     private let hasCustomSetEnabledHandler: Bool
     private let broadcastsThroughPreferences: Bool
     private let activityPublisher: @Sendable (ActivitySignal) -> Void
