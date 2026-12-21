@@ -95,7 +95,7 @@ private struct CLIArguments {
 
     static let valued: Set<String> = [
         "library", "group", "trigger", "text", "title", "limit", "typed", "now", "clipboard",
-        "enabled", "case-sensitive", "propagate-case", "word-boundary",
+        "enabled", "case-sensitive", "propagate-case", "word-boundary", "search-only",
     ]
 
     static func parse(_ arguments: [String]) throws -> CLIArguments {
@@ -457,16 +457,18 @@ private enum CLISnippets {
     }
 
     /// Exact trigger text always collides. A case-insensitive pair also collides when neither
-    /// snippet opted into case sensitivity. Secrets count: `get` would otherwise be ambiguous.
+    /// snippet opted into case sensitivity. Empty triggers and search-only snippets are exempt.
     static func triggerTaken(
         _ trigger: String,
         caseSensitive: Bool,
         in groups: [SnippetGroup],
         ignoring id: UUID? = nil
     ) -> Bool {
-        groups.contains { group in
+        guard !trigger.isEmpty else { return false }
+        return groups.contains { group in
             group.snippets.contains { snippet in
                 if let id, snippet.id == id { return false }
+                if snippet.triggerKeyword.isEmpty || snippet.invocationMode == .searchOnly { return false }
                 if snippet.triggerKeyword == trigger { return true }
                 let folded = snippet.triggerKeyword.compare(
                     trigger,
@@ -499,6 +501,8 @@ private enum CLISnippets {
             "propagateCase": snippet.propagateCase,
             "wordBoundary": snippet.requireWordBoundary,
             "plainText": snippet.isPlainText,
+            "contentFormat": snippet.effectiveContentFormat.rawValue,
+            "invocationMode": snippet.invocationMode.rawValue,
             "createdAt": CLIJSON.iso(snippet.createdAt),
             "updatedAt": CLIJSON.iso(snippet.updatedAt),
         ]
@@ -506,6 +510,7 @@ private enum CLISnippets {
         guard !snippet.isSecret else { return object }
         object["replacement"] = snippet.replacementText
         if !snippet.imagePath.isEmpty { object["image"] = snippet.imagePath }
+        if !snippet.rtfdPath.isEmpty { object["rtfdPath"] = snippet.rtfdPath }
         if !snippet.tags.isEmpty { object["tags"] = snippet.tags }
         return object
     }
@@ -515,6 +520,12 @@ private enum CLISnippets {
         if snippet.isSecret { flags.append("secret") }
         if !snippet.enabled || !group.enabled { flags.append("disabled") }
         if !snippet.imagePath.isEmpty && !snippet.isSecret { flags.append("image") }
+        if snippet.isRTFDFormatted {
+            flags.append("rtfd")
+        } else if snippet.isMarkdownFormatted {
+            flags.append("markdown")
+        }
+        if snippet.invocationMode == .searchOnly { flags.append("searchOnly") }
         let suffix = flags.isEmpty ? "" : "\t" + flags.joined(separator: ",")
         return "\(snippet.id.uuidString)\t\(snippet.triggerKeyword)\t\(snippet.displayTitle)\t\(group.name)\(suffix)"
     }
@@ -739,11 +750,23 @@ private enum CLICommands {
         session: CLISession
     ) throws {
         guard args.isEmpty else { throw CLIFailure.usage("snippet add takes flags, not positional arguments.") }
-        guard let trigger = parsed.options["trigger"], !trigger.isEmpty else {
+        let searchOnly = try boolFlag("search-only", parsed: parsed) ?? false
+        let trigger = parsed.options["trigger"] ?? ""
+        if !searchOnly, trigger.isEmpty {
             throw CLIFailure.usage("snippet add requires --trigger.")
         }
         guard let text = parsed.options["text"] else { throw CLIFailure.usage("snippet add requires --text.") }
-        let title = parsed.options["title"] ?? trigger
+        let title: String
+        if trigger.isEmpty {
+            guard let explicitTitle = parsed.options["title"],
+                  !explicitTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw CLIFailure.usage("snippet add with --search-only true and no --trigger requires a non-empty --title.")
+            }
+            title = explicitTitle
+        } else {
+            title = parsed.options["title"] ?? trigger
+        }
+        let invocationMode: SnippetModel.InvocationMode = searchOnly ? .searchOnly : .typedAndSearch
         let enabled = try boolFlag("enabled", parsed: parsed) ?? true
         let caseSensitive = try boolFlag("case-sensitive", parsed: parsed) ?? false
         let propagate = try boolFlag("propagate-case", parsed: parsed) ?? false
@@ -755,7 +778,8 @@ private enum CLICommands {
         var groupCreated = false
         var rejected = CLIFailure.failed("duplicate_trigger", "A snippet already uses the trigger \(trigger).")
         let result = opened.store.mutateGroups { groups in
-            if CLISnippets.triggerTaken(trigger, caseSensitive: caseSensitive, in: groups) {
+            if invocationMode != .searchOnly,
+               CLISnippets.triggerTaken(trigger, caseSensitive: caseSensitive, in: groups) {
                 return false
             }
             let snippet = SnippetModel(
@@ -766,7 +790,8 @@ private enum CLICommands {
                 isCaseSensitive: caseSensitive,
                 propagateCase: propagate,
                 requireWordBoundary: boundary,
-                enabled: enabled
+                enabled: enabled,
+                invocationMode: invocationMode
             )
             if let index = CLISnippets.userGroupIndex(named: groupName, in: groups) {
                 groups[index].snippets.append(snippet)
@@ -791,13 +816,14 @@ private enum CLICommands {
         guard let place = CLISnippets.places(matching: createdID.uuidString, in: groups).first else {
             throw CLIFailure.failed("failed", "The snippet was saved but could not be read back.")
         }
+        let addedLabel = trigger.isEmpty ? createdID.uuidString : "\(trigger) \(createdID.uuidString)"
         try session.succeed(
             [
                 "snippet": CLISnippets.object(groups[place.group].snippets[place.snippet], group: groups[place.group]),
                 "seededExamples": opened.created,
                 "groupCreated": groupCreated,
             ],
-            human: "added \(trigger) \(createdID.uuidString)"
+            human: "added \(addedLabel)"
         )
     }
 
@@ -809,11 +835,12 @@ private enum CLICommands {
         defaults: UserDefaults,
         session: CLISession
     ) throws {
-        guard args.count == 1 else { throw CLIFailure.usage("Usage: devtype-cli snippet set <id-or-trigger> [--text ...] [--title ...] [--trigger ...] [--group ...]") }
-        let changes = parsed.options.keys.contains { ["text", "title", "trigger", "group", "enabled", "case-sensitive", "propagate-case", "word-boundary"].contains($0) }
-        guard changes else { throw CLIFailure.usage("snippet set needs at least one of --text, --title, --trigger, --group, --enabled, --case-sensitive, --propagate-case, --word-boundary.") }
-        if let trigger = parsed.options["trigger"], trigger.isEmpty {
-            throw CLIFailure.usage("--trigger cannot be empty.")
+        guard args.count == 1 else { throw CLIFailure.usage("Usage: devtype-cli snippet set <id-or-trigger> [--text ...] [--title ...] [--trigger ...] [--group ...] [--search-only true|false]") }
+        let changes = parsed.options.keys.contains {
+            ["text", "title", "trigger", "group", "enabled", "case-sensitive", "propagate-case", "word-boundary", "search-only"].contains($0)
+        }
+        guard changes else {
+            throw CLIFailure.usage("snippet set needs at least one of --text, --title, --trigger, --group, --enabled, --case-sensitive, --propagate-case, --word-boundary, --search-only.")
         }
         if let group = parsed.options["group"], group.isEmpty {
             throw CLIFailure.usage("--group cannot be empty.")
@@ -822,6 +849,10 @@ private enum CLICommands {
         let caseSensitive = try boolFlag("case-sensitive", parsed: parsed)
         let propagate = try boolFlag("propagate-case", parsed: parsed)
         let boundary = try boolFlag("word-boundary", parsed: parsed)
+        let searchOnly = try boolFlag("search-only", parsed: parsed)
+        if searchOnly == false, let trigger = parsed.options["trigger"], trigger.isEmpty {
+            throw CLIFailure.usage("--trigger cannot be empty when --search-only is false.")
+        }
         let opened = try CLILibrary.store(parsed, injected: injected, environment: environment, defaults: defaults, create: false)
         var reason = "not_found"
         var message = "No snippet matches \(args[0])."
@@ -845,6 +876,18 @@ private enum CLICommands {
                 return false
             }
             var snippet = groups[place.group].snippets[place.snippet]
+            if parsed.options["text"] != nil {
+                if snippet.isRTFDFormatted {
+                    reason = "rtfd_snippet"
+                    message = "Rich-text (RTFD) snippets cannot have their body overwritten with --text from the command line."
+                    return false
+                }
+                if snippet.isImageSnippet {
+                    reason = "image_snippet"
+                    message = "Image snippets cannot have their body overwritten with --text from the command line."
+                    return false
+                }
+            }
             if let text = parsed.options["text"] { snippet.replacementText = text }
             if let title = parsed.options["title"] { snippet.title = title }
             if let trigger = parsed.options["trigger"] { snippet.triggerKeyword = trigger }
@@ -852,8 +895,16 @@ private enum CLICommands {
             if let caseSensitive { snippet.isCaseSensitive = caseSensitive }
             if let propagate { snippet.propagateCase = propagate }
             if let boundary { snippet.requireWordBoundary = boundary }
+            if let searchOnly { snippet.invocationMode = searchOnly ? .searchOnly : .typedAndSearch }
             snippet.updatedAt = Date()
-            if CLISnippets.triggerTaken(snippet.triggerKeyword, caseSensitive: snippet.isCaseSensitive, in: groups, ignoring: snippet.id) {
+            if snippet.invocationMode != .searchOnly, snippet.triggerKeyword.isEmpty {
+                reason = "trigger_required"
+                message = "Typed snippets require a non-empty --trigger."
+                return false
+            }
+            if snippet.invocationMode != .searchOnly,
+               !snippet.triggerKeyword.isEmpty,
+               CLISnippets.triggerTaken(snippet.triggerKeyword, caseSensitive: snippet.isCaseSensitive, in: groups, ignoring: snippet.id) {
                 reason = "duplicate_trigger"
                 message = "A snippet already uses the trigger \(snippet.triggerKeyword)."
                 return false
@@ -886,9 +937,10 @@ private enum CLICommands {
             let groups = opened.store.loadGroups()
             let place = try CLISnippets.one(matching: editedID, in: groups)
             let snippet = groups[place.group].snippets[place.snippet]
+            let updatedLabel = snippet.triggerKeyword.isEmpty ? snippet.id.uuidString : snippet.triggerKeyword
             try session.succeed(
                 ["snippet": CLISnippets.object(snippet, group: groups[place.group])],
-                human: "updated \(snippet.triggerKeyword)"
+                human: "updated \(updatedLabel)"
             )
         case .rejected:
             throw CLIFailure.failed(reason, message)
@@ -910,6 +962,8 @@ private enum CLICommands {
         var reason = "not_found"
         var message = "No snippet matches \(args[0])."
         var removedID = ""
+        var removedRTFDPath = ""
+        var removedImagePath = ""
         let result = opened.store.mutateGroups { groups in
             let place: SnippetPlace
             do {
@@ -923,17 +977,40 @@ private enum CLICommands {
             } catch {
                 return false
             }
-            if groups[place.group].snippets[place.snippet].isSecret {
+            let target = groups[place.group].snippets[place.snippet]
+            if target.isSecret {
                 reason = "secret_refused"
                 message = "Secret snippets cannot be removed from the command line."
                 return false
             }
-            removedID = groups[place.group].snippets[place.snippet].id.uuidString
+            removedID = target.id.uuidString
+            removedRTFDPath = target.rtfdPath
+            removedImagePath = target.imagePath
             groups[place.group].snippets.remove(at: place.snippet)
             return true
         }
         switch result {
         case .saved, .unchanged:
+            if case .saved = result {
+                if !removedRTFDPath.isEmpty {
+                    let richTextStore = RichTextDocumentStore(
+                        directory: opened.store.activeLibraryLocation.effectiveRichTextDirectory
+                    )
+                    _ = opened.store.collectOrphanedRTFDPackagesChecked(
+                        dryRun: false,
+                        richTextStore: richTextStore
+                    )
+                }
+                if !removedImagePath.isEmpty {
+                    let imageStore = ImageAttachmentStore(
+                        directory: opened.store.activeLibraryLocation.effectiveImagesDirectory
+                    )
+                    _ = opened.store.collectOrphanedImagesChecked(
+                        dryRun: false,
+                        imageStore: imageStore
+                    )
+                }
+            }
             try session.succeed(["removed": removedID], human: "removed \(removedID)")
         case .rejected:
             throw CLIFailure.failed(reason, message)
@@ -1203,12 +1280,14 @@ private enum CLIHelp {
       snippet search <query> [--limit <n>]
                   a query that starts with - follows --
       snippet get <id-or-trigger>
-      snippet add --trigger <trigger> --text <body> [--title <title>] [--group <name>]
+      snippet add [--trigger <trigger>] --text <body> [--title <title>] [--group <name>]
                   [--enabled true|false] [--case-sensitive true|false]
                   [--propagate-case true|false] [--word-boundary true|false]
+                  [--search-only true|false]
       snippet set <id-or-trigger> [--text <body>] [--title <title>] [--trigger <trigger>]
                   [--group <name>] [--enabled true|false] [--case-sensitive true|false]
                   [--propagate-case true|false] [--word-boundary true|false]
+                  [--search-only true|false]
       snippet remove <id-or-trigger>
       expand (--trigger <trigger> | --text <body>) [--typed <typed>] [--now <iso8601>]
              [--clipboard <text>] [--allow-disabled]
