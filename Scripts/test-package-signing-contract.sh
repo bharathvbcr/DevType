@@ -665,7 +665,7 @@ if [[ "${LLAMA_HASH_1}" == "${LLAMA_HASH_2}" ]]; then
   exit 1
 fi
 
-# shellcheck disable=SC2016 # literal bash source lines in package-app.sh
+# shellcheck disable=SC2016,SC1003 # literal bash source lines in package-app.sh; one ends in a backslash
 for required_line in \
   'if devtype_binary_links_llama_framework "${BINARY}"; then' \
   'echo "error: ${BINARY} links llama.framework but ${LLAMA_FW_SRC} is missing" >&2' \

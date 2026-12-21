@@ -90,7 +90,7 @@ run_capture() {
   for f in "$dest"/*.png; do
     [[ -e "$f" ]] || continue
     dims="$(sips -g pixelWidth -g pixelHeight "$f" 2>/dev/null | awk '/pixelWidth/{w=$2} /pixelHeight/{h=$2} END{printf "%sx%s", w, h}')"
-    size="$(ls -lh "$f" | awk '{print $5}')"
+    size="$(stat -f %z "$f" | awk '{printf "%.0fK", $1 / 1024}')"
     printf "  %-32s %11s  %6s\n" "$(basename "$f")" "$dims" "$size"
   done
 }
