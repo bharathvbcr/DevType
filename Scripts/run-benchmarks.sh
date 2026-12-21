@@ -28,7 +28,7 @@ Options:
   --tier <pr|markdown|full> Benchmark tier to run (default: full).
                             pr       = 10 deterministic hot-path suites for fast PR gating.
                             markdown = MarkdownCompilerBenchmarkTests only for the Markdown CI gate.
-                            full     = all 18 required suites (+ AIMarkdownStripperBenchmarkTests).
+                            full     = all 19 suites (18 required suites + AIMarkdownStripperBenchmarkTests).
   --output <path>          Destination JSON report path (default: .build/benchmark-report.json).
   --filter <regex>         Override the SwiftPM --filter regex (disables tier completeness check).
   --include-ai-benchmarks  Include live Apple Intelligence AITransformBenchmarkTests (requires macOS 26+).

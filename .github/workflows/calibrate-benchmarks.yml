@@ -4,17 +4,26 @@ on:
   workflow_dispatch:
     inputs:
       samples:
-        description: Number of clean macos-26 full-suite samples to collect
+        description: Number of clean macos-26 full-suite samples to aggregate (1-10)
         required: false
         default: '5'
         type: string
+      source:
+        description: Sample source (auto = recent green main artifacts + parallel matrix top-up, artifacts = main artifacts only, matrix = fresh parallel macos-26 matrix)
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - artifacts
+          - matrix
       open_pr:
         description: Open a reviewable pull request with the updated baseline (never auto-merged)
         required: false
         default: true
         type: boolean
   schedule:
-    # Weekly Sunday calibration refresh on hosted macos-26 runners (opens PR for human review).
+    # Weekly Sunday calibration refresh (aggregates recent green main artifacts or parallel macos-26 samples).
     - cron: '0 8 * * 0'
 
 concurrency:
@@ -25,13 +34,170 @@ permissions:
   contents: read
 
 jobs:
-  calibrate:
-    name: Calibrate macos-26 baseline
-    runs-on: macos-26
-    timeout-minutes: 60
+  collect-artifacts:
+    name: Collect green main benchmark artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      actions: read
+    outputs:
+      collected_count: ${{ steps.collect.outputs.collected_count }}
+      need_matrix: ${{ steps.collect.outputs.need_matrix }}
+      matrix_indices: ${{ steps.collect.outputs.matrix_indices }}
+      target_samples: ${{ steps.collect.outputs.target_samples }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Collect recent green main benchmark reports
+        id: collect
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          REQUESTED_SAMPLES: ${{ inputs.samples || '5' }}
+          SOURCE_MODE: ${{ inputs.source || 'auto' }}
+        run: |
+          set -euo pipefail
+          mkdir -p .build/calibration-artifacts
+          python3 - <<'PY'
+          import io
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import sys
+          import zipfile
+
+          repo = os.environ["GH_REPO"]
+          source_mode = os.environ.get("SOURCE_MODE", "auto").strip() or "auto"
+          raw_samples = os.environ.get("REQUESTED_SAMPLES", "5").strip()
+          try:
+              target_samples = int(raw_samples)
+          except ValueError:
+              sys.exit(f"error: invalid samples input '{raw_samples}'")
+          target_samples = max(1, min(10, target_samples))
+
+          baseline = json.loads(
+              pathlib.Path("docs/benchmarks/hosted-macos-26-baseline.json").read_text(encoding="utf-8")
+          )
+          expected_metrics = set(baseline.get("metrics", {}).keys())
+          out_dir = pathlib.Path(".build/calibration-artifacts")
+          collected = 0
+
+          if source_mode in ("auto", "artifacts"):
+              runs_proc = subprocess.run(
+                  [
+                      "gh",
+                      "api",
+                      f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=20",
+                  ],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if runs_proc.returncode == 0:
+                  runs = json.loads(runs_proc.stdout).get("workflow_runs", [])
+              else:
+                  print(
+                      f"::warning::Unable to query recent green main CI runs: {runs_proc.stderr.strip()}",
+                      file=sys.stderr,
+                  )
+                  runs = []
+
+              for run in runs:
+                  if collected >= target_samples:
+                      break
+                  run_id = run.get("id")
+                  if not run_id:
+                      continue
+                  art_proc = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/actions/runs/{run_id}/artifacts"],
+                      capture_output=True,
+                      text=True,
+                      check=False,
+                  )
+                  if art_proc.returncode != 0:
+                      continue
+                  artifacts = json.loads(art_proc.stdout).get("artifacts", [])
+                  match = next(
+                      (
+                          art
+                          for art in artifacts
+                          if art.get("name") == "benchmark-report-macos-26" and not art.get("expired")
+                      ),
+                      None,
+                  )
+                  if match is None:
+                      continue
+                  artifact_id = match.get("id")
+                  zip_proc = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/actions/artifacts/{artifact_id}/zip"],
+                      capture_output=True,
+                      check=False,
+                  )
+                  if zip_proc.returncode != 0 or not zip_proc.stdout:
+                      continue
+                  try:
+                      with zipfile.ZipFile(io.BytesIO(zip_proc.stdout)) as zf:
+                          json_names = [n for n in zf.namelist() if n.endswith(".json")]
+                          if not json_names:
+                              continue
+                          report = json.loads(zf.read(json_names[0]).decode("utf-8"))
+                  except (zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError):
+                      continue
+
+                  if report.get("configuration") != "release":
+                      continue
+                  metrics = report.get("metrics")
+                  if not isinstance(metrics, dict) or not expected_metrics.issubset(metrics.keys()):
+                      continue
+
+                  collected += 1
+                  dest = out_dir / f"artifact-sample-{collected:02d}-run-{run_id}.json"
+                  dest.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                  print(f"Collected artifact sample {collected}/{target_samples} from CI run {run_id}")
+
+          if source_mode == "artifacts":
+              if collected == 0:
+                  sys.exit("error: source=artifacts requested, but zero matching green main benchmark artifacts were found")
+              remaining = 0
+          elif source_mode == "matrix":
+              remaining = target_samples
+          else:
+              remaining = max(0, target_samples - collected)
+
+          need_matrix = remaining > 0
+          matrix_indices = list(range(1, remaining + 1)) if need_matrix else [1]
+
+          gh_output = pathlib.Path(os.environ["GITHUB_OUTPUT"])
+          with gh_output.open("a", encoding="utf-8") as handle:
+              handle.write(f"collected_count={collected}\n")
+              handle.write(f"need_matrix={'true' if need_matrix else 'false'}\n")
+              handle.write(f"matrix_indices={json.dumps(matrix_indices)}\n")
+              handle.write(f"target_samples={target_samples}\n")
+          PY
+
+      - name: Upload collected main artifact samples
+        if: steps.collect.outputs.collected_count != '0'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: calibration-artifact-samples
+          path: .build/calibration-artifacts/*.json
+          retention-days: 7
+          if-no-files-found: error
+
+  sample-matrix:
+    name: Collect macos-26 sample (${{ matrix.sample }})
+    needs: [collect-artifacts]
+    if: needs.collect-artifacts.outputs.need_matrix == 'true'
+    runs-on: macos-26
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: ${{ fromJSON(needs.collect-artifacts.outputs.matrix_indices) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,16 +209,102 @@ jobs:
         with:
           runner: macos-26
 
-      - name: Collect clean samples and calibrate baseline
+      - name: Run clean pure-release full benchmark sample
         env:
-          SAMPLES: ${{ inputs.samples || '5' }}
+          SAMPLE_INDEX: ${{ matrix.sample }}
+        run: |
+          set -euo pipefail
+          mkdir -p .build/calibration-matrix
+          ./Scripts/run-benchmarks.sh \
+            --tier full \
+            --output ".build/calibration-matrix/matrix-sample-${SAMPLE_INDEX}.json"
+          XCODE_VER="$(xcodebuild -version | awk 'NR==1 { print $2 }')"
+          MACOS_VER="$(sw_vers -productVersion)"
+          python3 - "${SAMPLE_INDEX}" "${XCODE_VER}" "${MACOS_VER}" "${GITHUB_SHA}" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          sample_index, xcode_ver, macos_ver, git_sha = sys.argv[1:5]
+          meta = {
+              "sample": sample_index,
+              "xcode_version": xcode_ver,
+              "macos_version": macos_ver,
+              "git_sha": git_sha,
+          }
+          pathlib.Path(f".build/calibration-matrix/meta-{sample_index}.json").write_text(
+              json.dumps(meta, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Upload parallel calibration sample
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: calibration-matrix-sample-${{ matrix.sample }}
+          path: .build/calibration-matrix/*
+          retention-days: 7
+          if-no-files-found: error
+
+  calibrate:
+    name: Aggregate samples and open calibration PR
+    needs: [collect-artifacts, sample-matrix]
+    if: >-
+      always() &&
+      needs.collect-artifacts.result == 'success' &&
+      (needs.sample-matrix.result == 'success' || needs.sample-matrix.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Download collected main artifact samples
+        if: needs.collect-artifacts.outputs.collected_count != '0'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: calibration-artifact-samples
+          path: .build/calibration-samples/artifacts
+
+      - name: Download parallel matrix samples
+        if: needs.collect-artifacts.outputs.need_matrix == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: calibration-matrix-sample-*
+          merge-multiple: true
+          path: .build/calibration-samples/matrix
+
+      - name: Calibrate baseline from aggregated samples
+        id: calibrate
+        env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          XCODE_VER="$(xcodebuild -version | awk 'NR==1 { print $2 }')"
-          MACOS_VER="$(sw_vers -productVersion)"
+          shopt -s nullglob
+          SAMPLE_FILES=(
+            .build/calibration-samples/artifacts/*.json
+            .build/calibration-samples/matrix/matrix-sample-*.json
+          )
+          if (( ${#SAMPLE_FILES[@]} == 0 )); then
+            echo "error: no calibration sample JSON files found" >&2
+            exit 1
+          fi
+
+          XCODE_VER="unknown"
+          MACOS_VER="unknown"
+          META_FILES=(.build/calibration-samples/matrix/meta-*.json)
+          if (( ${#META_FILES[@]} > 0 )); then
+            XCODE_VER="$(jq -r '.xcode_version // "unknown"' "${META_FILES[0]}")"
+            MACOS_VER="$(jq -r '.macos_version // "unknown"' "${META_FILES[0]}")"
+          fi
+
           python3 ./Scripts/calibrate-benchmark-baseline.py \
-            --runs "${SAMPLES}" \
+            --samples "${SAMPLE_FILES[@]}" \
             --existing-baseline docs/benchmarks/hosted-macos-26-baseline.json \
             --output docs/benchmarks/hosted-macos-26-baseline.json \
             --runner macos-26 \
@@ -60,6 +312,8 @@ jobs:
             --xcode-version "${XCODE_VER}" \
             --macos-version "${MACOS_VER}" \
             --workflow-run-url "${RUN_URL}"
+
+          echo "sample_count=${#SAMPLE_FILES[@]}" >> "${GITHUB_OUTPUT}"
 
       - name: Verify calibrated baseline and doc parity
         run: |
@@ -110,7 +364,8 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
           USED_APP_TOKEN: ${{ steps.app-token.outputs.token != '' }}
           GH_REPO: ${{ github.repository }}
-          SAMPLES: ${{ inputs.samples || '5' }}
+          SAMPLES: ${{ steps.calibrate.outputs.sample_count }}
+          ARTIFACT_SAMPLES: ${{ needs.collect-artifacts.outputs.collected_count }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -161,5 +416,5 @@ jobs:
               --base main \
               --head "${PR_BRANCH}" \
               --title "${COMMIT_MSG}" \
-              --body "Automated \`macos-26\` baseline calibration from ${SAMPLES} clean pure-release sample(s) ([workflow run](${RUN_URL})). Review all median and noise-floor deltas before merging — calibration PRs are never auto-merged. ${CI_NOTE}"
+              --body "Automated \`macos-26\` baseline calibration from ${SAMPLES} clean pure-release sample(s) (${ARTIFACT_SAMPLES} from recent green \`main\` artifacts, remainder from parallel \`macos-26\` matrix runners; [workflow run](${RUN_URL})). Review all median and noise-floor deltas before merging — calibration PRs are never auto-merged. ${CI_NOTE}"
           fi

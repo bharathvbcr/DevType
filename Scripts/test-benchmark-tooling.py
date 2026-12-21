@@ -19,6 +19,7 @@ CHECK_SCRIPT = ROOT / "Scripts" / "check-benchmark-baseline.py"
 RUN_SCRIPT = ROOT / "Scripts" / "run-benchmarks.sh"
 GATE_SCRIPT = ROOT / "Scripts" / "run-benchmark-gate.py"
 CALIBRATE_SCRIPT = ROOT / "Scripts" / "calibrate-benchmark-baseline.py"
+ROUTE_SCRIPT = ROOT / "Scripts" / "route-benchmark-suites.py"
 LIVE_BENCH_SCRIPT = ROOT / "Scripts" / "baseline-bench.sh"
 LOCAL_AI_EVAL_SCRIPT = ROOT / "Scripts" / "run-local-ai-eval.sh"
 LOCAL_AI_BASELINE_PATH = ROOT / "Eval" / "local-baseline.json"
@@ -110,6 +111,13 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
         )
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
             baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            calibration = baseline.get("calibration", {})
+            has_recorded_calibration = isinstance(calibration, dict) and bool(
+                str(calibration.get("git_sha") or "").strip()
+                and str(calibration.get("git_sha")).strip().lower() != "unknown"
+            )
+            if has_recorded_calibration:
+                continue
             for metric_id in provisional_ids:
                 self.assertIs(
                     baseline["metrics"][metric_id].get("provisional"),
@@ -2209,6 +2217,254 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(ceil_res.returncode, 1, ceil_res.stdout + ceil_res.stderr)
             self.assertIn("exceeds ceiling", ceil_res.stdout)
+
+    def _subset_report(
+        self, suites: set[str], overrides: dict[str, float] | None = None
+    ) -> dict:
+        baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
+        metrics = {}
+        for mid, entry in baseline["metrics"].items():
+            if entry["suite"] not in suites:
+                continue
+            measured = entry["baseline_ms"]
+            if overrides and mid in overrides:
+                measured = overrides[mid]
+            metrics[mid] = {
+                "suite": entry["suite"],
+                "measured_ms": measured,
+                "ceiling_ms": entry["ceiling_ms"],
+            }
+        return {
+            "schema_version": 1,
+            "configuration": "release",
+            "tier": "custom",
+            "git_sha": "a" * 40,
+            "executed_tests": len(metrics),
+            "suites": sorted({m["suite"] for m in metrics.values()}),
+            "metrics": metrics,
+        }
+
+    def test_paired_mode_supports_explicit_suites_filter_and_blocks_provisional_extended_regression(
+        self,
+    ) -> None:
+        selected = {"PostPasteActionCoordinatorTests", "VoiceDictationFinishBenchmarkTests"}
+        suites_csv = "PostPasteActionCoordinatorTests,VoiceDictationFinishBenchmarkTests"
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-paired-suites-") as tmp:
+            root = Path(tmp)
+            repo, base_sha, _ = self._init_paired_git_repo(root)
+
+            # Passing paired run with --suites must pass mapped SwiftPM --filter to runner.
+            pass_dir = root / "pass"
+            pass_dir.mkdir()
+            pass_runner, pass_log = self._make_paired_fake_runner(
+                pass_dir,
+                base_payloads=[self._subset_report(selected)],
+                head_payloads=[self._subset_report(selected)],
+            )
+            pass_out = pass_dir / "report.json"
+            pass_md = pass_dir / "summary.md"
+            pass_res = subprocess.run(
+                [
+                    "python3",
+                    str(GATE_SCRIPT),
+                    "--tier",
+                    "full",
+                    "--suites",
+                    suites_csv,
+                    "--baseline",
+                    str(HOSTED_BASELINE_PATH),
+                    "--compare-base-ref",
+                    base_sha,
+                    "--repo-root",
+                    str(repo),
+                    "--output",
+                    str(pass_out),
+                    "--runner-script",
+                    str(pass_runner),
+                    "--strict-new",
+                    "--max-retries",
+                    "0",
+                    "--markdown-summary",
+                    str(pass_md),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(pass_res.returncode, 0, pass_res.stdout + pass_res.stderr)
+            invocations = [
+                json.loads(line) for line in pass_log.read_text(encoding="utf-8").splitlines()
+            ]
+            expected_filter = (
+                "PostPasteActionCoordinatorBenchmarkTests|VoiceDictationFinishBenchmarkTests"
+            )
+            self.assertEqual(
+                invocations,
+                [
+                    {"role": "base", "tier": "full", "filter": expected_filter},
+                    {"role": "head", "tier": "full", "filter": expected_filter},
+                ],
+            )
+            report = json.loads(pass_out.read_text(encoding="utf-8"))
+            self.assertEqual(report["paired_comparison"]["suites_filter"], sorted(selected))
+            md_text = pass_md.read_text(encoding="utf-8")
+            self.assertIn("`PostPasteActionCoordinatorTests`", md_text)
+            self.assertIn("`VoiceDictationFinishBenchmarkTests`", md_text)
+
+            # Regressing a statically provisional extended metric must FAIL in paired --suites mode.
+            fail_dir = root / "fail"
+            fail_dir.mkdir()
+            fail_runner, _ = self._make_paired_fake_runner(
+                fail_dir,
+                base_payloads=[
+                    self._subset_report(selected, {"post_paste.coordinator_dispatch_1000": 4.0})
+                ],
+                head_payloads=[
+                    self._subset_report(selected, {"post_paste.coordinator_dispatch_1000": 15.0})
+                ],
+            )
+            fail_res = subprocess.run(
+                [
+                    "python3",
+                    str(GATE_SCRIPT),
+                    "--tier",
+                    "full",
+                    "--suites",
+                    suites_csv,
+                    "--baseline",
+                    str(HOSTED_BASELINE_PATH),
+                    "--compare-base-ref",
+                    base_sha,
+                    "--repo-root",
+                    str(repo),
+                    "--output",
+                    str(fail_dir / "report.json"),
+                    "--runner-script",
+                    str(fail_runner),
+                    "--strict-new",
+                    "--max-retries",
+                    "0",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(fail_res.returncode, 1, fail_res.stdout + fail_res.stderr)
+            self.assertIn("post_paste.coordinator_dispatch_1000", fail_res.stdout)
+            self.assertIn("FAIL", fail_res.stdout)
+
+            # Unknown suite name must exit 2.
+            bad_res = subprocess.run(
+                [
+                    "python3",
+                    str(GATE_SCRIPT),
+                    "--tier",
+                    "full",
+                    "--suites",
+                    "NonExistentBenchmarkTests",
+                    "--baseline",
+                    str(HOSTED_BASELINE_PATH),
+                    "--compare-base-ref",
+                    base_sha,
+                    "--repo-root",
+                    str(repo),
+                    "--output",
+                    str(fail_dir / "bad.json"),
+                    "--runner-script",
+                    str(fail_runner),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(bad_res.returncode, 2, bad_res.stdout + bad_res.stderr)
+            self.assertIn("unknown benchmark suite", bad_res.stderr)
+
+    def test_route_benchmark_suites_covers_domains_shared_core_and_skips_unrelated_prs(
+        self,
+    ) -> None:
+        import importlib.util
+        import sys
+
+        spec = importlib.util.spec_from_file_location("route_benchmark_suites_test", ROUTE_SCRIPT)
+        assert spec is not None and spec.loader is not None
+        router = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = router
+        spec.loader.exec_module(router)
+
+        checker_spec = importlib.util.spec_from_file_location("check_baseline_for_route", CHECK_SCRIPT)
+        assert checker_spec is not None and checker_spec.loader is not None
+        checker = importlib.util.module_from_spec(checker_spec)
+        sys.modules[checker_spec.name] = checker
+        checker_spec.loader.exec_module(checker)
+
+        baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
+        all_suites = {entry["suite"] for entry in baseline["metrics"].values()}
+        full_only = all_suites - set(checker.PR_TIER_SUITES)
+        self.assertEqual(set(router.EXTENDED_SUITES), full_only)
+        self.assertEqual(len(router.EXTENDED_SUITES), 8)
+
+        # Unrelated docs / UI panel changes skip extended shards.
+        unrelated = router.route_paths(
+            ["docs/DEVELOPMENT.md", "Sources/DevTypeAppCore/HomeViewController.swift"]
+        )
+        self.assertFalse(unrelated["should_run"])
+        self.assertEqual(unrelated["suites"], [])
+        self.assertEqual(unrelated["reason"], "no-extended-paths-changed")
+
+        # Voice change routes only the two voice extended suites.
+        voice = router.route_paths(["Sources/ExpanderEngine/Voice/VoiceSessionCoordinator.swift"])
+        self.assertTrue(voice["should_run"])
+        self.assertEqual(
+            voice["suites"],
+            ["VoiceDictationFinishBenchmarkTests", "VoiceStreamingBenchmarkTests"],
+        )
+
+        # AI change routes both AI Markdown stripper and LocalAI suites.
+        ai = router.route_paths(["Sources/ExpanderEngine/AI/AIMarkdownStripper.swift"])
+        self.assertEqual(
+            ai["suites"],
+            ["AIMarkdownStripperTests", "LocalAITransformBenchmarkTests"],
+        )
+
+        # Shared core files route all 8 extended suites.
+        for shared_path in (
+            "Package.swift",
+            "Scripts/run-benchmarks.sh",
+            "Sources/ExpanderEngine/Models/SnippetModel.swift",
+            "docs/benchmarks/hosted-macos-26-baseline.json",
+            ".github/workflows/ci.yml",
+        ):
+            shared = router.route_paths([shared_path])
+            self.assertTrue(shared["should_run"], shared_path)
+            self.assertEqual(shared["suite_count"], 8, shared_path)
+            self.assertEqual(shared["reason"], "shared-core-change", shared_path)
+
+        # CLI --github-output contract.
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-route-") as tmp:
+            gh_out = Path(tmp) / "gh-output.txt"
+            res = subprocess.run(
+                [
+                    "python3",
+                    str(ROUTE_SCRIPT),
+                    "--paths",
+                    "Sources/ExpanderEngine/Engine/PostPasteActionCoordinator.swift",
+                    "--github-output",
+                    str(gh_out),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            out_text = gh_out.read_text(encoding="utf-8")
+            self.assertIn("should_run=true\n", out_text)
+            self.assertIn("suites=PostPasteActionCoordinatorTests\n", out_text)
+            self.assertIn("suite_count=1\n", out_text)
 
 
 if __name__ == "__main__":
