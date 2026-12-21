@@ -56,6 +56,8 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
     var isShowingSecretPlaceholder: Bool { !secretContainer.isHidden }
     /// True when the image preview container is currently active.
     var isShowingImagePreview: Bool { !imageContainer.isHidden }
+    var isBodyPinnedToSpeechBarForTesting: Bool { bodyTopToSpeechBarConstraint?.isActive == true }
+    var isBodyPinnedToDividerForTesting: Bool { bodyTopToDividerConstraint?.isActive == true }
 
     override convenience init(frame frameRect: NSRect) {
         self.init(frame: frameRect, speechController: .shared)
@@ -77,6 +79,9 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
         speechSession.attachTextView(bodyTextView)
         speechSession.onPlayRequested = { [weak self] in
             _ = self?.startSpeechPlaybackIfEligible()
+        }
+        speechSession.onVisibilityChanged = { [weak self] barVisible in
+            self?.applySpeechBarVisibilityLayout(barVisible: barVisible)
         }
         updateSpeechBarVisibility(isVisible: false, isPlayable: false)
         ThemeEngine.shared.register(self)
@@ -330,7 +335,10 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
 
     private func updateSpeechBarVisibility(isVisible: Bool, isPlayable: Bool) {
         speechSession.setContentEligibility(isVisible: isVisible, isPlayable: isPlayable)
-        let barVisible = !speechControlBar.isHidden
+        applySpeechBarVisibilityLayout(barVisible: !speechControlBar.isHidden)
+    }
+
+    private func applySpeechBarVisibilityLayout(barVisible: Bool) {
         bodyTopToSpeechBarConstraint?.isActive = barVisible
         bodyTopToDividerConstraint?.isActive = !barVisible
     }
