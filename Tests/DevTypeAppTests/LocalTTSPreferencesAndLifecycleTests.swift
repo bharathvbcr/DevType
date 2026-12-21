@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 import ExpanderEngine
@@ -120,6 +121,113 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
         await fulfillment(of: [cancelled], timeout: 2.0)
         await readTask.value
         controller.cancelDictation()
+    }
+
+    @MainActor
+    func testLocalTTSCardScalesTypographyWrapsEndpointRowAndLinksTitleUIElements() throws {
+        _ = NSApplication.shared
+        let previousTextScale = DevTypeAccessibility.textScaleOverride
+        defer {
+            DevTypeAccessibility.textScaleOverride = previousTextScale
+            ThemeEngine.shared.resetSimulation()
+        }
+
+        DevTypeAccessibility.textScaleOverride = 1.0
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        let controller = VoicePreferencesViewController()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 600),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = controller
+        let contentView = try XCTUnwrap(window.contentView)
+        contentView.layoutSubtreeIfNeeded()
+
+        let expected1x = ThemeSnapshot(textScale: 1.0).font(for: .footnote)
+        XCTAssertEqual(controller.localTTSEndpointField.font?.pointSize, expected1x.pointSize)
+        XCTAssertEqual(controller.localTTSModelField.font?.pointSize, expected1x.pointSize)
+        XCTAssertEqual(controller.localTTSVoiceField.font?.pointSize, expected1x.pointSize)
+
+        XCTAssertNotNil(controller.localTTSEndpointField.accessibilityTitleUIElement() as? NSTextField)
+        XCTAssertNotNil(controller.localTTSModelField.accessibilityTitleUIElement() as? NSTextField)
+        XCTAssertNotNil(controller.localTTSVoiceField.accessibilityTitleUIElement() as? NSTextField)
+
+        DevTypeAccessibility.textScaleOverride = 1.5
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+        window.setContentSize(NSSize(width: 520, height: 600))
+        contentView.layoutSubtreeIfNeeded()
+        controller.view.layoutSubtreeIfNeeded()
+
+        let expected15x = ThemeSnapshot(textScale: 1.5).font(for: .footnote)
+        XCTAssertEqual(controller.localTTSEndpointField.font?.pointSize, expected15x.pointSize)
+        XCTAssertEqual(controller.localTTSModelField.font?.pointSize, expected15x.pointSize)
+        XCTAssertEqual(controller.localTTSVoiceField.font?.pointSize, expected15x.pointSize)
+
+        let endpointRow = try XCTUnwrap(controller.localTTSEndpointRowForTesting)
+        endpointRow.layoutSubtreeIfNeeded()
+        for subview in endpointRow.arrangedViews where !subview.isHidden {
+            XCTAssertLessThanOrEqual(
+                subview.frame.maxX,
+                endpointRow.bounds.maxX + 0.5,
+                "AdaptiveFlowRow subview must not clip horizontally at 1.5x text scale"
+            )
+        }
+    }
+
+    @MainActor
+    func testLocalTTSValidationErrorAndProbeCompletionAnnounceWithoutIdleSpam() {
+        _ = NSApplication.shared
+        #if DEBUG
+        let previousPresenter = DevTypeAlert.presenterOverride
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            handler?(0)
+        }
+        defer { DevTypeAlert.presenterOverride = previousPresenter }
+        #endif
+
+        let controller = VoicePreferencesViewController()
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        controller.statusAnnouncer = PreferencesStatusAnnouncer { message, priority in
+            announcements.append((message, priority))
+        }
+
+        _ = controller.view
+        controller.reload()
+        XCTAssertTrue(announcements.isEmpty, "Initial load and reload must not announce transient .idle state")
+
+        controller.invalidateLocalTTSReadiness(resetPresentation: true)
+        XCTAssertTrue(announcements.isEmpty, "Programmatic .idle reset must not announce")
+
+        let loc = LocalizationManager.shared
+        controller.localTTSEndpointField.stringValue = "https://example.com/v1/audio/speech"
+        XCTAssertFalse(controller.commitLocalTTSEndpointField())
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertEqual(announcements.last?.message, loc.s(LocalTTSReadinessDisplayState.invalidEndpoint.statusKey))
+        XCTAssertEqual(announcements.last?.priority, .medium)
+
+        controller.localTTSEndpointField.stringValue = "http://127.0.0.1:8880/v1/audio/speech"
+        XCTAssertTrue(controller.commitLocalTTSEndpointField())
+        XCTAssertEqual(announcements.count, 1, "Valid endpoint commit resetting to .idle must not announce")
+
+        controller.applyLocalTTSReadinessResult(
+            .ready(ProviderEvidence(
+                providerID: SynthesisProviderRegistry.ProviderID.localNeuralTTS,
+                modelVersion: "kokoro"
+            ))
+        )
+        XCTAssertEqual(announcements.count, 2)
+        XCTAssertEqual(announcements.last?.message, loc.s(LocalTTSReadinessDisplayState.ready.statusKey))
+        XCTAssertEqual(announcements.last?.priority, .medium)
+
+        controller.applyLocalTTSReadinessResult(
+            .temporarilyUnavailable(retryAfterSeconds: 5.0, reason: .endpointUnreachable)
+        )
+        XCTAssertEqual(announcements.count, 3)
+        XCTAssertEqual(announcements.last?.message, loc.s(LocalTTSReadinessDisplayState.unreachable.statusKey))
+        XCTAssertEqual(announcements.last?.priority, .medium)
     }
 }
 

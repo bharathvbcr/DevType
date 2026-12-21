@@ -218,6 +218,8 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let localTTSVoiceField = NSTextField()
     var localTTSProbeButton: CapsuleButton?
     var localTTSStatusPill: PillBadgeView?
+    var localTTSEndpointRow: AdaptiveFlowRow?
+    var localTTSEndpointRowForTesting: AdaptiveFlowRow? { localTTSEndpointRow }
     var localTTSReadinessDisplayState: LocalTTSReadinessDisplayState = .idle
     var localTTSReadinessRefresh = EndpointBoundRefreshLifecycle()
     var localTTSReadinessTask: Task<Void, Never>?

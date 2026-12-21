@@ -510,6 +510,9 @@
 "prefs.voice.speech.preview" = "音声をプレビュー";
 "prefs.voice.speech.stopPreview" = "プレビューを停止";
 "prefs.voice.speech.reset" = "デフォルトに戻す";
+"prefs.voice.speech.announce.enabled" = "音声出力を有効にしました";
+"prefs.voice.speech.announce.disabled" = "音声出力を無効にしました";
+"prefs.voice.speech.announce.reset" = "音声出力をデフォルトに戻しました";
 "prefs.voice.speech.samplePhrase" = "DevType は選択した音声と設定を使ってローカルで読み上げます。";
 "prefs.ai.disclaimer.macos27" = "免責事項: オンデバイスAIツールおよびApple Foundation ModelsはmacOS 27以降でのみ正常に機能します (macOS 26でのテストでは動作不可)。";
 "prefs.voice.status.notDownloaded" = "未ダウンロード";

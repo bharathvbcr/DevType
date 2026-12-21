@@ -510,6 +510,9 @@
 "prefs.voice.speech.preview" = "음성 미리 듣기";
 "prefs.voice.speech.stopPreview" = "미리 듣기 중지";
 "prefs.voice.speech.reset" = "기본값으로 재설정";
+"prefs.voice.speech.announce.enabled" = "음성 출력이 활성화되었습니다";
+"prefs.voice.speech.announce.disabled" = "음성 출력이 비활성화되었습니다";
+"prefs.voice.speech.announce.reset" = "음성 출력이 기본값으로 재설정되었습니다";
 "prefs.voice.speech.samplePhrase" = "DevType은 선택한 음성과 속도로 이 Mac에서 로컬로 읽어 줍니다.";
 "prefs.ai.disclaimer.macos27" = "알림: 온디바이스 AI 도구 및 Apple Foundation Models는 macOS 27 이상에서만 정상 작동합니다 (macOS 26 테스트 결과 AI 기능 미지원).";
 "prefs.voice.status.notDownloaded" = "다운로드되지 않음";
