@@ -1,13 +1,19 @@
 #include "local_llm_runtime.h"
 
+#if __has_include(<llama/llama.h>)
+#include <llama/llama.h>
+#else
+#include "llama.h"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <dlfcn.h>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <sys/resource.h>
@@ -25,198 +31,11 @@ constexpr uint32_t kGGUFMagic = 0x46554747U; // "GGUF" little-endian
 constexpr uint32_t kMinGGUFVersion = 2;
 constexpr uint32_t kMaxGGUFVersion = 3;
 
-// Opaque llama.cpp C ABI types used via dynamic symbol lookup so DevType stays
-// decoupled from a single upstream llama.cpp build layout while running 100%
-// in-process when libllama is present.
-struct llama_model;
-struct llama_context;
-struct llama_vocab;
-struct llama_sampler;
-
-typedef int32_t llama_token;
-typedef int32_t llama_pos;
-typedef int32_t llama_seq_id;
-
-struct llama_batch {
-    int32_t n_tokens;
-    llama_token *token;
-    float *embd;
-    llama_pos *pos;
-    int32_t *n_seq_id;
-    llama_seq_id **seq_id;
-    int8_t *logits;
-};
-
-struct llama_model_params {
-    void *devices;
-    void *tensor_buft_overrides;
-    int32_t n_gpu_layers;
-    int32_t split_mode;
-    int32_t main_gpu;
-    const float *tensor_split;
-    bool (*progress_callback)(float progress, void *user_data);
-    void *progress_callback_user_data;
-    void *kv_overrides;
-    bool vocab_only;
-    bool use_mmap;
-    bool use_mlock;
-    bool check_tensors;
-};
-
-struct llama_context_params {
-    uint32_t n_ctx;
-    uint32_t n_batch;
-    uint32_t n_ubatch;
-    uint32_t n_seq_max;
-    int32_t n_threads;
-    int32_t n_threads_batch;
-    int32_t rope_scaling_type;
-    int32_t pooling_type;
-    int32_t attention_type;
-    float rope_freq_base;
-    float rope_freq_scale;
-    float yarn_ext_factor;
-    float yarn_attn_factor;
-    float yarn_beta_fast;
-    float yarn_beta_slow;
-    uint32_t yarn_orig_ctx;
-    float defrag_thold;
-    void *cb_eval;
-    void *cb_eval_user_data;
-    int32_t type_k;
-    int32_t type_v;
-    bool logits_all;
-    bool embeddings;
-    bool offload_kqv;
-    bool flash_attn;
-    bool no_perf;
-    void *abort_callback;
-    void *abort_callback_data;
-};
-
-struct llama_sampler_chain_params {
-    bool no_perf;
-};
-
-struct LlamaAPI {
-    void *dl_handle = nullptr;
-
-    void (*backend_init)() = nullptr;
-    void (*backend_free)() = nullptr;
-    llama_model_params (*model_default_params)() = nullptr;
-    llama_context_params (*context_default_params)() = nullptr;
-    llama_model *(*model_load_from_file)(const char *, llama_model_params) = nullptr;
-    void (*model_free)(llama_model *) = nullptr;
-    const llama_vocab *(*model_get_vocab)(const llama_model *) = nullptr;
-    llama_context *(*init_from_model)(llama_model *, llama_context_params) = nullptr;
-    void (*free_context)(llama_context *) = nullptr;
-    uint32_t (*n_ctx)(const llama_context *) = nullptr;
-    int32_t (*tokenize)(const llama_vocab *, const char *, int32_t, llama_token *, int32_t, bool, bool) = nullptr;
-    int32_t (*token_to_piece)(const llama_vocab *, llama_token, char *, int32_t, int32_t, bool) = nullptr;
-    bool (*vocab_is_eog)(const llama_vocab *, llama_token) = nullptr;
-    llama_batch (*batch_get_one)(llama_token *, int32_t) = nullptr;
-    int32_t (*decode)(llama_context *, llama_batch) = nullptr;
-    llama_sampler_chain_params (*sampler_chain_default_params)() = nullptr;
-    llama_sampler *(*sampler_chain_init)(llama_sampler_chain_params) = nullptr;
-    void (*sampler_chain_add)(llama_sampler *, llama_sampler *) = nullptr;
-    llama_sampler *(*sampler_init_temp)(float) = nullptr;
-    llama_sampler *(*sampler_init_dist)(uint32_t) = nullptr;
-    llama_sampler *(*sampler_init_greedy)() = nullptr;
-    llama_token (*sampler_sample)(llama_sampler *, llama_context *, int32_t) = nullptr;
-    void (*sampler_free)(llama_sampler *) = nullptr;
-
-    bool is_complete() const {
-        return dl_handle != nullptr
-            && model_default_params != nullptr
-            && context_default_params != nullptr
-            && model_load_from_file != nullptr
-            && model_free != nullptr
-            && model_get_vocab != nullptr
-            && init_from_model != nullptr
-            && free_context != nullptr
-            && tokenize != nullptr
-            && token_to_piece != nullptr
-            && vocab_is_eog != nullptr
-            && batch_get_one != nullptr
-            && decode != nullptr
-            && sampler_chain_default_params != nullptr
-            && sampler_chain_init != nullptr
-            && sampler_chain_add != nullptr
-            && sampler_sample != nullptr
-            && sampler_free != nullptr
-            && (sampler_init_greedy != nullptr || (sampler_init_temp != nullptr && sampler_init_dist != nullptr));
-    }
-};
-
-template <typename Fn>
-void load_symbol(void *handle, const char *name, Fn &out_fn) {
-    void *sym = dlsym(handle, name);
-    if (sym != nullptr) {
-        std::memcpy(&out_fn, &sym, sizeof(Fn));
-    }
-}
-
-const LlamaAPI &resolve_llama_api() {
-    static LlamaAPI api;
+void ensure_llama_backend_initialized() {
     static std::once_flag once;
     std::call_once(once, []() {
-        const std::array<const char *, 6> candidates = {
-            "@rpath/libllama.dylib",
-            "@executable_path/../Frameworks/libllama.dylib",
-            "/opt/homebrew/lib/libllama.dylib",
-            "/usr/local/lib/libllama.dylib",
-            "libllama.dylib",
-            "libllama.so"
-        };
-        void *handle = nullptr;
-        for (const char *path : candidates) {
-            handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-            if (handle != nullptr) {
-                break;
-            }
-        }
-        if (handle == nullptr) {
-            return;
-        }
-        api.dl_handle = handle;
-        load_symbol(handle, "llama_backend_init", api.backend_init);
-        load_symbol(handle, "llama_backend_free", api.backend_free);
-        load_symbol(handle, "llama_model_default_params", api.model_default_params);
-        load_symbol(handle, "llama_context_default_params", api.context_default_params);
-        load_symbol(handle, "llama_model_load_from_file", api.model_load_from_file);
-        if (api.model_load_from_file == nullptr) {
-            load_symbol(handle, "llama_load_model_from_file", api.model_load_from_file);
-        }
-        load_symbol(handle, "llama_model_free", api.model_free);
-        if (api.model_free == nullptr) {
-            load_symbol(handle, "llama_free_model", api.model_free);
-        }
-        load_symbol(handle, "llama_model_get_vocab", api.model_get_vocab);
-        load_symbol(handle, "llama_init_from_model", api.init_from_model);
-        if (api.init_from_model == nullptr) {
-            load_symbol(handle, "llama_new_context_with_model", api.init_from_model);
-        }
-        load_symbol(handle, "llama_free", api.free_context);
-        load_symbol(handle, "llama_n_ctx", api.n_ctx);
-        load_symbol(handle, "llama_tokenize", api.tokenize);
-        load_symbol(handle, "llama_token_to_piece", api.token_to_piece);
-        load_symbol(handle, "llama_vocab_is_eog", api.vocab_is_eog);
-        load_symbol(handle, "llama_batch_get_one", api.batch_get_one);
-        load_symbol(handle, "llama_decode", api.decode);
-        load_symbol(handle, "llama_sampler_chain_default_params", api.sampler_chain_default_params);
-        load_symbol(handle, "llama_sampler_chain_init", api.sampler_chain_init);
-        load_symbol(handle, "llama_sampler_chain_add", api.sampler_chain_add);
-        load_symbol(handle, "llama_sampler_init_temp", api.sampler_init_temp);
-        load_symbol(handle, "llama_sampler_init_dist", api.sampler_init_dist);
-        load_symbol(handle, "llama_sampler_init_greedy", api.sampler_init_greedy);
-        load_symbol(handle, "llama_sampler_sample", api.sampler_sample);
-        load_symbol(handle, "llama_sampler_free", api.sampler_free);
-
-        if (api.is_complete() && api.backend_init != nullptr) {
-            api.backend_init();
-        }
+        llama_backend_init();
     });
-    return api;
 }
 
 template <typename T>
@@ -314,7 +133,7 @@ local_llm_status local_llm_inspect_gguf(
 }
 
 bool local_llm_is_library_available(void) {
-    return resolve_llama_api().is_complete();
+    return true;
 }
 
 local_llm_handle *local_llm_create(void) {
@@ -344,10 +163,7 @@ local_llm_status local_llm_load_model(
         return gguf_status;
     }
 
-    const LlamaAPI &api = resolve_llama_api();
-    if (!api.is_complete()) {
-        return LOCAL_LLM_STATUS_LIBRARY_UNAVAILABLE;
-    }
+    ensure_llama_backend_initialized();
 
     std::lock_guard<std::mutex> lock(handle->mutex);
     if (handle->model != nullptr && handle->loaded_path == model_path && handle->context_size == context_size) {
@@ -355,11 +171,11 @@ local_llm_status local_llm_load_model(
     }
 
     if (handle->context != nullptr) {
-        api.free_context(handle->context);
+        llama_free(handle->context);
         handle->context = nullptr;
     }
     if (handle->model != nullptr) {
-        api.model_free(handle->model);
+        llama_model_free(handle->model);
         handle->model = nullptr;
     }
     handle->context_size = 0;
@@ -367,23 +183,23 @@ local_llm_status local_llm_load_model(
 
     const auto load_started = std::chrono::steady_clock::now();
 
-    llama_model_params mparams = api.model_default_params();
+    llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = gpu_layers;
 
-    llama_model *model = api.model_load_from_file(model_path, mparams);
+    llama_model *model = llama_model_load_from_file(model_path, mparams);
     if (model == nullptr) {
         return LOCAL_LLM_STATUS_LOAD_FAILED;
     }
 
-    llama_context_params cparams = api.context_default_params();
+    llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = static_cast<uint32_t>(context_size);
     const unsigned int hw_threads = std::max(1U, std::thread::hardware_concurrency());
     cparams.n_threads = static_cast<int32_t>(std::min(hw_threads, 8U));
     cparams.n_threads_batch = cparams.n_threads;
 
-    llama_context *ctx = api.init_from_model(model, cparams);
+    llama_context *ctx = llama_init_from_model(model, cparams);
     if (ctx == nullptr) {
-        api.model_free(model);
+        llama_model_free(model);
         return LOCAL_LLM_STATUS_LOAD_FAILED;
     }
 
@@ -392,7 +208,7 @@ local_llm_status local_llm_load_model(
     );
     handle->model = model;
     handle->context = ctx;
-    handle->context_size = api.n_ctx != nullptr ? static_cast<int32_t>(api.n_ctx(ctx)) : context_size;
+    handle->context_size = static_cast<int32_t>(llama_n_ctx(ctx));
     handle->last_load_ms = std::max<int64_t>(0, load_elapsed.count());
     handle->loaded_path = model_path;
     return LOCAL_LLM_STATUS_OK;
@@ -403,13 +219,12 @@ void local_llm_unload_model(local_llm_handle *handle) {
         return;
     }
     std::lock_guard<std::mutex> lock(handle->mutex);
-    const LlamaAPI &api = resolve_llama_api();
-    if (handle->context != nullptr && api.free_context != nullptr) {
-        api.free_context(handle->context);
+    if (handle->context != nullptr) {
+        llama_free(handle->context);
         handle->context = nullptr;
     }
-    if (handle->model != nullptr && api.model_free != nullptr) {
-        api.model_free(handle->model);
+    if (handle->model != nullptr) {
+        llama_model_free(handle->model);
         handle->model = nullptr;
     }
     handle->context_size = 0;
@@ -430,6 +245,65 @@ int32_t local_llm_context_size(const local_llm_handle *handle) {
     return handle->context_size;
 }
 
+local_llm_status local_llm_format_chat(
+    local_llm_handle *handle,
+    const local_llm_chat_message *messages,
+    size_t message_count,
+    bool add_generation_prompt,
+    char *out_buffer,
+    size_t out_buffer_size,
+    size_t *out_length
+) {
+    if (handle == nullptr || messages == nullptr || message_count == 0 || out_length == nullptr) {
+        return LOCAL_LLM_STATUS_INVALID_ARGUMENT;
+    }
+
+    std::vector<llama_chat_message> llama_messages;
+    llama_messages.reserve(message_count);
+    for (size_t i = 0; i < message_count; ++i) {
+        if (messages[i].role == nullptr || messages[i].content == nullptr) {
+            return LOCAL_LLM_STATUS_INVALID_ARGUMENT;
+        }
+        llama_messages.push_back(llama_chat_message{messages[i].role, messages[i].content});
+    }
+
+    std::lock_guard<std::mutex> lock(handle->mutex);
+    if (handle->model == nullptr) {
+        return LOCAL_LLM_STATUS_NOT_LOADED;
+    }
+
+    const char *tmpl = llama_model_chat_template(handle->model, nullptr);
+    if (tmpl == nullptr || tmpl[0] == '\0') {
+        return LOCAL_LLM_STATUS_TEMPLATE_UNAVAILABLE;
+    }
+
+    const int32_t buffer_len = (out_buffer != nullptr && out_buffer_size > 0)
+        ? static_cast<int32_t>(std::min<size_t>(
+            out_buffer_size,
+            static_cast<size_t>(std::numeric_limits<int32_t>::max())
+        ))
+        : 0;
+
+    const int32_t required = llama_chat_apply_template(
+        tmpl,
+        llama_messages.data(),
+        llama_messages.size(),
+        add_generation_prompt,
+        out_buffer,
+        buffer_len
+    );
+    if (required < 0) {
+        return LOCAL_LLM_STATUS_TEMPLATE_UNAVAILABLE;
+    }
+
+    const size_t required_size = static_cast<size_t>(required);
+    *out_length = required_size;
+    if (out_buffer != nullptr && required_size < out_buffer_size) {
+        out_buffer[required_size] = '\0';
+    }
+    return LOCAL_LLM_STATUS_OK;
+}
+
 local_llm_status local_llm_generate(
     local_llm_handle *handle,
     const char *prompt,
@@ -441,65 +315,73 @@ local_llm_status local_llm_generate(
         return LOCAL_LLM_STATUS_INVALID_ARGUMENT;
     }
 
-    const LlamaAPI &api = resolve_llama_api();
-    if (!api.is_complete()) {
-        return LOCAL_LLM_STATUS_LIBRARY_UNAVAILABLE;
-    }
-
     std::lock_guard<std::mutex> lock(handle->mutex);
     if (handle->model == nullptr || handle->context == nullptr) {
         return LOCAL_LLM_STATUS_NOT_LOADED;
     }
 
-    const llama_vocab *vocab = api.model_get_vocab(handle->model);
+    // Clear KV cache / memory state before every generation so prior turns never leak
+    // across requests or exhaust the context window.
+    if (llama_memory_t memory = llama_get_memory(handle->context); memory != nullptr) {
+        llama_memory_clear(memory, true);
+    }
+
+    const llama_vocab *vocab = llama_model_get_vocab(handle->model);
     if (vocab == nullptr) {
         return LOCAL_LLM_STATUS_GENERATION_FAILED;
     }
 
     const int32_t prompt_len = static_cast<int32_t>(std::strlen(prompt));
-    int32_t n_prompt = -api.tokenize(vocab, prompt, prompt_len, nullptr, 0, true, true);
-    if (n_prompt <= 0) {
+    const int32_t n_prompt = -llama_tokenize(vocab, prompt, prompt_len, nullptr, 0, true, true);
+    if (n_prompt <= 0 || n_prompt > handle->context_size) {
         return LOCAL_LLM_STATUS_GENERATION_FAILED;
     }
 
     std::vector<llama_token> prompt_tokens(static_cast<size_t>(n_prompt));
-    if (api.tokenize(vocab, prompt, prompt_len, prompt_tokens.data(), n_prompt, true, true) < 0) {
+    if (llama_tokenize(vocab, prompt, prompt_len, prompt_tokens.data(), n_prompt, true, true) < 0) {
         return LOCAL_LLM_STATUS_GENERATION_FAILED;
     }
 
-    llama_sampler *sampler = api.sampler_chain_init(api.sampler_chain_default_params());
+    llama_sampler *sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
     if (sampler == nullptr) {
         return LOCAL_LLM_STATUS_GENERATION_FAILED;
     }
 
-    if (params.temperature <= 0.01F && api.sampler_init_greedy != nullptr) {
-        api.sampler_chain_add(sampler, api.sampler_init_greedy());
-    } else if (api.sampler_init_temp != nullptr && api.sampler_init_dist != nullptr) {
-        api.sampler_chain_add(sampler, api.sampler_init_temp(params.temperature));
-        api.sampler_chain_add(sampler, api.sampler_init_dist(params.seed));
-    } else if (api.sampler_init_greedy != nullptr) {
-        api.sampler_chain_add(sampler, api.sampler_init_greedy());
+    if (params.temperature <= 0.01F) {
+        llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
+    } else {
+        llama_sampler_chain_add(sampler, llama_sampler_init_temp(params.temperature));
+        llama_sampler_chain_add(sampler, llama_sampler_init_dist(params.seed));
     }
 
-    llama_batch batch = api.batch_get_one(prompt_tokens.data(), n_prompt);
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+
+    llama_batch batch = llama_batch_get_one(prompt_tokens.data(), n_prompt);
     local_llm_status status = LOCAL_LLM_STATUS_OK;
-    std::array<char, 256> piece_buf{};
+    llama_token next_token = 0;
+    std::vector<char> piece_buf(256);
     const auto decode_started = std::chrono::steady_clock::now();
     int32_t generated_tokens = 0;
 
     for (int32_t generated = 0; generated < params.max_tokens; ++generated) {
-        if (api.decode(handle->context, batch) != 0) {
+        if (llama_decode(handle->context, batch) != 0) {
             status = LOCAL_LLM_STATUS_GENERATION_FAILED;
             break;
         }
 
-        llama_token next_token = api.sampler_sample(sampler, handle->context, -1);
-        if (api.vocab_is_eog(vocab, next_token)) {
+        next_token = llama_sampler_sample(sampler, handle->context, -1);
+        if (llama_vocab_is_eog(vocab, next_token)) {
             break;
         }
         ++generated_tokens;
 
-        const int32_t piece_len = api.token_to_piece(
+        int32_t piece_len = llama_token_to_piece(
             vocab,
             next_token,
             piece_buf.data(),
@@ -507,6 +389,17 @@ local_llm_status local_llm_generate(
             0,
             true
         );
+        if (piece_len < 0) {
+            piece_buf.resize(static_cast<size_t>(-piece_len));
+            piece_len = llama_token_to_piece(
+                vocab,
+                next_token,
+                piece_buf.data(),
+                static_cast<int32_t>(piece_buf.size()),
+                0,
+                true
+            );
+        }
 
         if (piece_len > 0 && callback != nullptr) {
             const bool should_continue = callback(
@@ -520,8 +413,14 @@ local_llm_status local_llm_generate(
             }
         }
 
-        batch = api.batch_get_one(&next_token, 1);
+        batch = llama_batch_get_one(&next_token, 1);
     }
+
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
     const auto decode_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - decode_started
@@ -529,7 +428,7 @@ local_llm_status local_llm_generate(
     handle->last_decode_ms = std::max<int64_t>(0, decode_elapsed.count());
     handle->last_generated_tokens = generated_tokens;
 
-    api.sampler_free(sampler);
+    llama_sampler_free(sampler);
     return status;
 }
 

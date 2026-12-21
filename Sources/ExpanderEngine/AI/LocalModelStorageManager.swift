@@ -1,6 +1,29 @@
 import CryptoKit
 import Foundation
 
+/// Fallback prompt template family used only when a GGUF file lacks embedded chat template metadata.
+public enum LocalModelChatTemplate: String, Equatable, Sendable {
+    /// ChatML (`<|im_start|>...<|im_end|>`), used by Qwen 2.5 Instruct models.
+    case chatML
+    /// Llama 3 / 3.2 Instruct (`<|begin_of_text|><|start_header_id|>...<|eot_id|>`).
+    case llama3
+
+    public func format(systemInstructions: String, userPrompt: String) -> String {
+        switch self {
+        case .chatML:
+            return AITransformPipeline.formatChatMLPrompt(
+                systemInstructions: systemInstructions,
+                userPrompt: userPrompt
+            )
+        case .llama3:
+            return AITransformPipeline.formatLlama3Prompt(
+                systemInstructions: systemInstructions,
+                userPrompt: userPrompt
+            )
+        }
+    }
+}
+
 /// Curated quantized GGUF model offered by DevType's built-in model manager.
 public struct CuratedLocalModel: Identifiable, Equatable, Sendable {
     public let id: String
@@ -14,6 +37,7 @@ public struct CuratedLocalModel: Identifiable, Equatable, Sendable {
     public let sha256: String
     public let filename: String
     public let isRecommended: Bool
+    public let fallbackChatTemplate: LocalModelChatTemplate
 
     public init(
         id: String,
@@ -26,7 +50,8 @@ public struct CuratedLocalModel: Identifiable, Equatable, Sendable {
         downloadURL: URL,
         sha256: String,
         filename: String,
-        isRecommended: Bool = false
+        isRecommended: Bool = false,
+        fallbackChatTemplate: LocalModelChatTemplate = .chatML
     ) {
         self.id = id
         self.displayName = displayName
@@ -39,6 +64,7 @@ public struct CuratedLocalModel: Identifiable, Equatable, Sendable {
         self.sha256 = sha256
         self.filename = filename
         self.isRecommended = isRecommended
+        self.fallbackChatTemplate = fallbackChatTemplate
     }
 
     /// Human-readable disk footprint (e.g. "2.1 GB").
@@ -118,11 +144,12 @@ public final class LocalModelStorageManager: @unchecked Sendable {
                     parameterSummary: "3B",
                     recommendedRAMGB: 8,
                     byteCount: 2_104_932_736,
-                    contextSize: 8192,
+                    contextSize: 8_192,
                     downloadURL: url,
                     sha256: "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb17938847952a7",
                     filename: "qwen2.5-3b-instruct-q4_k_m.gguf",
-                    isRecommended: true
+                    isRecommended: true,
+                    fallbackChatTemplate: .chatML
                 )
             )
         }
@@ -135,11 +162,12 @@ public final class LocalModelStorageManager: @unchecked Sendable {
                     parameterSummary: "1.5B",
                     recommendedRAMGB: 8,
                     byteCount: 1_117_320_736,
-                    contextSize: 8192,
+                    contextSize: 8_192,
                     downloadURL: url,
                     sha256: "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970f434e9407e",
                     filename: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
-                    isRecommended: false
+                    isRecommended: false,
+                    fallbackChatTemplate: .chatML
                 )
             )
         }
@@ -152,11 +180,12 @@ public final class LocalModelStorageManager: @unchecked Sendable {
                     parameterSummary: "3B",
                     recommendedRAMGB: 8,
                     byteCount: 2_019_377_696,
-                    contextSize: 8192,
+                    contextSize: 8_192,
                     downloadURL: url,
                     sha256: "6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff",
                     filename: "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
-                    isRecommended: false
+                    isRecommended: false,
+                    fallbackChatTemplate: .llama3
                 )
             )
         }

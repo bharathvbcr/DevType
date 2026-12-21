@@ -120,6 +120,17 @@ public struct LocalLLMWorkerEvictionMetrics: Equatable, Sendable {
     }
 }
 
+/// A structured chat turn passed to the loaded GGUF model's embedded chat template.
+public struct LocalLLMChatMessage: Equatable, Sendable {
+    public let role: String
+    public let content: String
+
+    public init(role: String, content: String) {
+        self.role = role
+        self.content = content
+    }
+}
+
 /// Pluggable inference engine contract so production uses the isolated XPC worker
 /// (`XPCLocalLLMRuntimeEngine`) or `LlamaCppLocalLLMRuntime`, and unit tests can supply
 /// deterministic fake engines without multi-gigabyte model files.
@@ -139,6 +150,10 @@ public protocol LocalLLMRuntimeEngine: Sendable {
     func terminateWorker() async -> LocalLLMWorkerEvictionMetrics?
     func resourceSnapshot() async -> LocalLLMResourceSnapshot?
     func lastWorkerLaunchLatencyMilliseconds() async -> Int?
+    func formatChatPrompt(
+        systemInstructions: String,
+        userPrompt: String
+    ) async -> String?
     func generate(
         prompt: String,
         config: LocalLLMGenerationConfig,
@@ -177,6 +192,13 @@ public extension LocalLLMRuntimeEngine {
     }
 
     func lastWorkerLaunchLatencyMilliseconds() async -> Int? {
+        nil
+    }
+
+    func formatChatPrompt(
+        systemInstructions _: String,
+        userPrompt _: String
+    ) async -> String? {
         nil
     }
 }
@@ -286,6 +308,92 @@ public final class LlamaCppLocalLLMRuntime: LocalLLMRuntimeEngine, @unchecked Se
         }
     }
 
+    public func formatChatPrompt(
+        systemInstructions: String,
+        userPrompt: String
+    ) async -> String? {
+        await formatChat(
+            messages: [
+                LocalLLMChatMessage(role: "system", content: systemInstructions),
+                LocalLLMChatMessage(role: "user", content: userPrompt)
+            ],
+            addGenerationPrompt: true
+        )
+    }
+
+    public func formatChat(
+        messages: [LocalLLMChatMessage],
+        addGenerationPrompt: Bool = true
+    ) async -> String? {
+        guard !messages.isEmpty else { return nil }
+        return lock.withLock {
+            guard let handle else { return nil }
+
+            var allocatedPointers: [UnsafeMutablePointer<CChar>] = []
+            allocatedPointers.reserveCapacity(messages.count * 2)
+            defer {
+                for pointer in allocatedPointers {
+                    free(pointer)
+                }
+            }
+
+            var cMessages: [local_llm_chat_message] = []
+            cMessages.reserveCapacity(messages.count)
+            for message in messages {
+                guard let rolePtr = strdup(message.role),
+                      let contentPtr = strdup(message.content) else {
+                    return nil
+                }
+                allocatedPointers.append(rolePtr)
+                allocatedPointers.append(contentPtr)
+                cMessages.append(
+                    local_llm_chat_message(
+                        role: UnsafePointer(rolePtr),
+                        content: UnsafePointer(contentPtr)
+                    )
+                )
+            }
+
+            var requiredLength = 0
+            let probeStatus = cMessages.withUnsafeBufferPointer { buffer in
+                local_llm_format_chat(
+                    handle,
+                    buffer.baseAddress,
+                    buffer.count,
+                    addGenerationPrompt,
+                    nil,
+                    0,
+                    &requiredLength
+                )
+            }
+            guard probeStatus == LOCAL_LLM_STATUS_OK, requiredLength > 0 else {
+                return nil
+            }
+
+            var outputBuffer = [CChar](repeating: 0, count: requiredLength + 1)
+            var writtenLength = 0
+            let formatStatus = cMessages.withUnsafeBufferPointer { buffer in
+                outputBuffer.withUnsafeMutableBufferPointer { outBuf in
+                    local_llm_format_chat(
+                        handle,
+                        buffer.baseAddress,
+                        buffer.count,
+                        addGenerationPrompt,
+                        outBuf.baseAddress,
+                        outBuf.count,
+                        &writtenLength
+                    )
+                }
+            }
+            guard formatStatus == LOCAL_LLM_STATUS_OK else {
+                return nil
+            }
+            let clampedLength = min(writtenLength, requiredLength)
+            let bytes = outputBuffer.prefix(clampedLength).map { UInt8(bitPattern: $0) }
+            return String(bytes: bytes, encoding: .utf8)
+        }
+    }
+
     public func generate(
         prompt: String,
         config: LocalLLMGenerationConfig,
@@ -320,7 +428,7 @@ public final class LlamaCppLocalLLMRuntime: LocalLLMRuntimeEngine, @unchecked Se
 
                 let params = local_llm_generation_params(
                     temperature: Float(max(0.0, config.temperature)),
-                    max_tokens: Int32(max(1, min(config.maxTokens, 8192))),
+                    max_tokens: Int32(max(1, min(config.maxTokens, 8_192))),
                     seed: config.seed,
                     threads: 0
                 )

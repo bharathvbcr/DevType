@@ -126,6 +126,10 @@ let package = Package(
             name: "DevTypeLLMWorker",
             dependencies: ["LocalLLMWorkerXPC"]
         ),
+
+        // Note: The pinned `llama` xcframework binaryTarget is declared in
+        // `Packages/LocalLLMRuntime/Package.swift` and linked transitively through the
+        // `LocalLLMRuntime` product below (SwiftPM forbids duplicate binary target names).
         .target(
             name: "ExpanderEngine",
             dependencies: [

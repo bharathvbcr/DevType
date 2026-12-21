@@ -356,5 +356,60 @@ devtype_verify_xpc_service() {
     done
   fi
   rm -f "${xpc_ent_tmp}"
+}
+
+# --- Embedded llama.framework (SwiftPM binary target in Packages/LocalLLMRuntime) --------------
+
+devtype_llama_framework_path() {
+  printf '%s\n' "$1/Contents/Frameworks/llama.framework"
+}
+
+# 0 when the Mach-O links llama.framework (so the packaged app dies in dyld without it).
+devtype_binary_links_llama_framework() {
+  local binary="$1"
+  otool -L "${binary}" 2>/dev/null | grep -q 'llama\.framework/'
+}
+
+# Content fingerprint of llama.framework (relative paths + file bytes, symlink targets).
+devtype_llama_framework_hash() {
+  devtype_whisper_framework_hash "$1"
+}
+
+# Signs the nested llama.framework before the bundle (no --deep), with the bundle's runtime policy.
+devtype_sign_llama_framework() {
+  devtype_sign_whisper_framework "$@"
+}
+
+# Packaged-bundle check: llama.framework must be a real directory (never a symlink out of the
+# bundle), pass a strict signature check, and match the bundle's Hardened Runtime state.
+# required=1 (the executable links it) turns absence into a failure.
+devtype_verify_llama_framework() {
+  local app="$1"
+  local required="${2:-0}"
+  local hardened="${3:-}"
+  local framework
+  framework="$(devtype_llama_framework_path "${app}")"
+
+  if [[ ! -e "${framework}" && ! -L "${framework}" ]]; then
+    if [[ "${required}" == "1" ]]; then
+      echo "error: ${app} links llama.framework but Contents/Frameworks/llama.framework is missing" >&2
+      return 1
+    fi
+    return 0
+  fi
+  if [[ -L "${framework}" || ! -d "${framework}" ]]; then
+    echo "error: ${framework} must be a regular directory inside the bundle" >&2
+    return 1
+  fi
+  if ! codesign --verify --strict "${framework}" >/dev/null 2>&1; then
+    echo "error: ${framework} failed codesign --verify --strict" >&2
+    return 1
+  fi
+  if [[ -n "${hardened}" ]]; then
+    if ! devtype_bundle_hardened_runtime_matches "${framework}" "${hardened}"; then
+      echo "error: ${framework} Hardened Runtime state does not match ${hardened}" >&2
+      return 1
+    fi
+  fi
   return 0
 }
