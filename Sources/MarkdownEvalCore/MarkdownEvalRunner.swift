@@ -164,6 +164,19 @@ public enum MarkdownEvalRunner {
         return false
     }
 
+    /// Counts `<pre><code class="language-mermaid">` blocks emitted by `compilePreviewHTML`,
+    /// matching the `pre > code.language-mermaid` selector used by `preview.js`.
+    public static func countMermaidCodeBlocks(inHTML html: String) -> Int {
+        let marker = #"<pre><code class="language-mermaid">"#
+        var count = 0
+        var searchStart = html.startIndex
+        while let range = html.range(of: marker, range: searchStart..<html.endIndex) {
+            count += 1
+            searchStart = range.upperBound
+        }
+        return count
+    }
+
     public static func run(
         commonMarkCases: [CommonMarkSpecCase],
         gfmCases: [MarkdownExtensionCase],
@@ -172,7 +185,8 @@ public enum MarkdownEvalRunner {
         baseline: MarkdownEvalBaseline,
         categoryFilter: String? = nil,
         metadata: MarkdownEvalRunMetadata = .current(),
-        mermaidWebView: MarkdownMermaidWebViewSummary? = nil
+        mermaidWebView: MarkdownMermaidWebViewSummary? = nil,
+        docsMermaidVerifier: ((MarkdownDocsFile, String, Int) -> [String])? = nil
     ) -> MarkdownEvalScorecard {
         let startNs = DispatchTime.now().uptimeNanoseconds
 
@@ -270,7 +284,9 @@ public enum MarkdownEvalRunner {
 
         let docsSummary: MarkdownDocsCorpusSummary?
         if let docsFiles {
-            let docOutcomes = docsFiles.map(evaluateDocsFile)
+            let docOutcomes = docsFiles.map { file in
+                evaluateDocsFile(file, docsMermaidVerifier: docsMermaidVerifier)
+            }
             docsSummary = MarkdownDocsCorpusSummary(files: docOutcomes)
         } else {
             docsSummary = nil
@@ -335,12 +351,15 @@ public enum MarkdownEvalRunner {
         )
     }
 
-    private static func evaluateDocsFile(_ file: MarkdownDocsFile) -> MarkdownDocOutcome {
+    private static func evaluateDocsFile(
+        _ file: MarkdownDocsFile,
+        docsMermaidVerifier: ((MarkdownDocsFile, String, Int) -> [String])? = nil
+    ) -> MarkdownDocOutcome {
         let startNs = DispatchTime.now().uptimeNanoseconds
         let compiled = MarkdownRichTextCompiler.compile(file.content)
         let preview = MarkdownRichTextCompiler.compilePreview(file.content)
+        let previewHTML = MarkdownRichTextCompiler.compilePreviewHTML(file.content)
         let plainOnly = MarkdownRichTextCompiler.compilePlainText(file.content)
-        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- startNs) / 1_000_000.0
 
         var failures: [String] = []
         let trimmed = file.content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -354,9 +373,15 @@ public enum MarkdownEvalRunner {
             if compiled.rtf.isEmpty {
                 failures.append("compiled RTF is empty")
             }
+            if previewHTML.html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                failures.append("compilePreviewHTML HTML is empty")
+            }
         }
         if preview.plainText != compiled.plainText {
             failures.append("compilePreview plainText diverged from compile")
+        }
+        if previewHTML.plainText != compiled.plainText {
+            failures.append("compilePreviewHTML plainText diverged from compile")
         }
         if plainOnly != compiled.plainText {
             failures.append("compilePlainText diverged from compile")
@@ -368,6 +393,12 @@ public enum MarkdownEvalRunner {
             failures.append("offsetMap non-monotonic or out of bounds")
         }
 
+        let mermaidBlockCount = countMermaidCodeBlocks(inHTML: previewHTML.html)
+        if mermaidBlockCount > 0, let docsMermaidVerifier {
+            failures.append(contentsOf: docsMermaidVerifier(file, previewHTML.html, mermaidBlockCount))
+        }
+
+        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- startNs) / 1_000_000.0
         return MarkdownDocOutcome(
             relativePath: file.relativePath,
             lineCount: file.lineCount,

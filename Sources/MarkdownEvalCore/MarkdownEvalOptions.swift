@@ -3,7 +3,7 @@ import Foundation
 /// Parsed CLI options for `MarkdownEvalHarness`.
 public struct MarkdownEvalCLIOptions: Equatable, Sendable {
     public var baselinePath: String?
-    public var docsDirectoryPath: String?
+    public var docsDirectoryPaths: [String]
     public var jsonOutPath: String?
     public var markdownOutPath: String?
     public var categoryFilter: String?
@@ -11,9 +11,15 @@ public struct MarkdownEvalCLIOptions: Equatable, Sendable {
     public var verifyMermaidWebView: Bool
     public var showHelp: Bool
 
+    /// Convenience accessor for the first configured `--docs-dir` path.
+    public var docsDirectoryPath: String? {
+        get { docsDirectoryPaths.first }
+        set { docsDirectoryPaths = newValue.map { [$0] } ?? [] }
+    }
+
     public init(
         baselinePath: String? = nil,
-        docsDirectoryPath: String? = nil,
+        docsDirectoryPaths: [String] = [],
         jsonOutPath: String? = nil,
         markdownOutPath: String? = nil,
         categoryFilter: String? = nil,
@@ -22,7 +28,7 @@ public struct MarkdownEvalCLIOptions: Equatable, Sendable {
         showHelp: Bool = false
     ) {
         self.baselinePath = baselinePath
-        self.docsDirectoryPath = docsDirectoryPath
+        self.docsDirectoryPaths = docsDirectoryPaths
         self.jsonOutPath = jsonOutPath
         self.markdownOutPath = markdownOutPath
         self.categoryFilter = categoryFilter
@@ -36,7 +42,7 @@ public struct MarkdownEvalCLIOptions: Equatable, Sendable {
 
     Options:
       --baseline PATH            Path to committed baseline JSON (default: permissive zero baseline)
-      --docs-dir PATH            Path to docs/ directory to evaluate all docs/**/*.md files
+      --docs-dir PATH            Path to a Markdown docs/corpus directory to evaluate (repeatable)
       --json-out PATH            Write machine-readable JSON scorecard to PATH
       --markdown-out PATH        Write human-readable Markdown scorecard to PATH
       --category NAME            Filter evaluation to a single category name
@@ -65,7 +71,7 @@ public struct MarkdownEvalCLIOptions: Equatable, Sendable {
             case "--baseline":
                 options.baselinePath = try nextValue(for: arg)
             case "--docs-dir":
-                options.docsDirectoryPath = try nextValue(for: arg)
+                options.docsDirectoryPaths.append(try nextValue(for: arg))
             case "--json-out":
                 options.jsonOutPath = try nextValue(for: arg)
             case "--markdown-out":

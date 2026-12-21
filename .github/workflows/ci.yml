@@ -260,33 +260,18 @@ jobs:
         run: |
           BIN="$(swift build -c debug --show-bin-path)/MarkdownEvalHarness"
           "${BIN}" \
-            --baseline Eval/markdown-baseline.json \
-            --docs-dir docs \
-            --json-out .build/markdown-eval-scorecard.json \
-            --markdown-out .build/markdown-eval-scorecard.md
-
-      # The headless WKWebView Mermaid stage has not yet run green on a hosted runner, so it
-      # reports in its own step and cannot turn the blocking conformance gate above red.
-      - name: Verify Mermaid rendering in headless WKWebView (advisory)
-        continue-on-error: true
-        run: |
-          BIN="$(swift build -c debug --show-bin-path)/MarkdownEvalHarness"
-          "${BIN}" \
             --verify-mermaid-webview \
             --baseline Eval/markdown-baseline.json \
             --docs-dir docs \
-            --json-out .build/markdown-eval-mermaid-webview.json \
-            --markdown-out .build/markdown-eval-mermaid-webview.md
+            --docs-dir Eval/external-docs \
+            --json-out .build/markdown-eval-scorecard.json \
+            --markdown-out .build/markdown-eval-scorecard.md
 
       - name: Publish scorecard to step summary
         if: always()
         run: |
           if [[ -f .build/markdown-eval-scorecard.md ]]; then
             cat .build/markdown-eval-scorecard.md >> "${GITHUB_STEP_SUMMARY}"
-          fi
-          if [[ -f .build/markdown-eval-mermaid-webview.md ]]; then
-            printf '\n## Mermaid WKWebView verification (advisory)\n\n' >> "${GITHUB_STEP_SUMMARY}"
-            cat .build/markdown-eval-mermaid-webview.md >> "${GITHUB_STEP_SUMMARY}"
           fi
 
       - name: Upload Markdown conformance scorecard
@@ -297,19 +282,17 @@ jobs:
           path: |
             .build/markdown-eval-scorecard.json
             .build/markdown-eval-scorecard.md
-            .build/markdown-eval-mermaid-webview.json
-            .build/markdown-eval-mermaid-webview.md
           retention-days: 30
           if-no-files-found: warn
 
   markdown-eval-history:
     name: Archive Markdown eval history
     needs: [markdown-eval]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # Archiving is bookkeeping: a push failure to eval-history must not turn main red.
-    continue-on-error: true
     permissions:
       contents: write
     steps:
@@ -324,6 +307,7 @@ jobs:
           path: .build/scorecard
 
       - name: Checkout eval-history branch
+        id: checkout_history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         continue-on-error: true
         with:
@@ -335,14 +319,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          CHECKOUT_HISTORY_OUTCOME: ${{ steps.checkout_history.outcome }}
         run: |
           set -euo pipefail
           HIST_DIR=".build/eval-history"
-          # First run: the branch does not exist yet, so checkout left no credentials behind.
-          # Pass the token as a per-command http.extraheader rather than embedding it in the
-          # remote URL, so it is never written to .git/config.
+          # First run: the branch does not exist yet, so checkout failed (possibly leaving a
+          # partial .git directory behind). Reset and initialize an orphan eval-history repo,
+          # passing the token via per-command http.extraheader so it is never written to .git/config.
           PUSH_AUTH=()
-          if [[ ! -d "${HIST_DIR}/.git" ]]; then
+          if [[ "${CHECKOUT_HISTORY_OUTCOME}" != "success" || ! -d "${HIST_DIR}/.git" ]]; then
+            rm -rf "${HIST_DIR}"
             mkdir -p "${HIST_DIR}"
             git -C "${HIST_DIR}" init -b eval-history
             git -C "${HIST_DIR}" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
@@ -353,7 +339,8 @@ jobs:
           python3 ./Scripts/publish-markdown-eval-history.py \
             --scorecard .build/scorecard/markdown-eval-scorecard.json \
             --history-dir "${HIST_DIR}" \
-            --summary-out "${GITHUB_STEP_SUMMARY}"
+            --summary-out "${GITHUB_STEP_SUMMARY}" \
+            --require-mermaid-webview
           git -C "${HIST_DIR}" config user.name "github-actions[bot]"
           git -C "${HIST_DIR}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git -C "${HIST_DIR}" add history.json snapshots/
