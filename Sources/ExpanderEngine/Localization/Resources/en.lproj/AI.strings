@@ -177,3 +177,12 @@
 "ai.panel.customPromptLabel" = "Custom AI instruction";
 "ai.undo.restored" = "Restored original text";
 "ai.undo.empty" = "Nothing to undo";
+"ai.error.egressBlocked.recentTouchIDSecret" = "Blocked from cloud AI because the text contains a recently copied Touch ID secret.";
+"ai.error.egressBlocked.privateKey" = "Blocked from cloud AI because the text contains a private key.";
+"ai.error.egressBlocked.highEntropyCredential" = "Blocked from cloud AI because the text appears to contain an API key, token, or credential.";
+"ai.error.egressBlocked.appPolicyLocalOnly" = "Cloud AI is blocked for this app by your App Rules, and no on-device fallback model is available.";
+"ai.error.egressBlocked.appPolicyBlocked" = "AI transforms are blocked for this app by your App Rules.";
+"ai.route.local" = "Local";
+"ai.route.cloud" = "Cloud";
+"ai.preview.redactedCount" = "%d redacted";
+"ai.preview.placeholderWarning" = "Some redacted values could not be restored automatically. Review the output before replacing.";

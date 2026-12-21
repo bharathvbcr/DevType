@@ -408,4 +408,68 @@ final class AppRuleStoreTests: XCTestCase {
         XCTAssertFalse(corruptPlan.hasAppRulesSidecar)
         XCTAssertTrue(corruptPlan.notes.contains(.appRulesUnreadable))
     }
+
+    // MARK: - AI Egress Policy & Backward Compatibility
+
+    func testLegacyAppRulesJSONWithoutAIEgressPolicyDecodesCleanly() throws {
+        let dir = try makeTempDir(prefix: "DevTypeLegacyEgress")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent(LibraryPackage.appRulesFileName)
+        let legacyJSON = """
+        {
+          "version": 1,
+          "filterMode": "allExcept",
+          "globalInjectionPolicy": {
+            "backend": "auto"
+          },
+          "rules": {
+            "com.apple.notes": {
+              "enabled": true
+            }
+          }
+        }
+        """
+        try Data(legacyJSON.utf8).write(to: fileURL)
+
+        let store = AppRuleStore(fileURL: fileURL)
+        let rule = try XCTUnwrap(store.rule(for: "com.apple.Notes"))
+        XCTAssertTrue(rule.enabled)
+        XCTAssertNil(rule.aiEgressPolicy)
+        XCTAssertEqual(store.resolvedAIEgressPolicy(for: "com.apple.Notes"), .allowCloud)
+    }
+
+    func testDefaultLocalOnlyAppsAndDomainsAndExplicitOverrides() throws {
+        let dir = try makeTempDir(prefix: "DevTypeEgressPolicy")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent(LibraryPackage.appRulesFileName)
+        let store = AppRuleStore(fileURL: fileURL)
+
+        // Fresh store remains empty in allRules() while built-in defaults resolve to .localOnly.
+        XCTAssertTrue(store.allRules().isEmpty)
+        XCTAssertEqual(store.resolvedAIEgressPolicy(for: "com.1password.1password"), .localOnly)
+        XCTAssertEqual(store.resolvedAIEgressPolicy(for: "com.apple.Terminal"), .localOnly)
+        XCTAssertEqual(store.resolvedAIEgressPolicy(for: "com.googlecode.iterm2"), .localOnly)
+        XCTAssertEqual(
+            store.resolvedAIEgressPolicy(for: "com.apple.Safari", pageHost: "online.chase.com"),
+            .localOnly
+        )
+        XCTAssertEqual(
+            store.resolvedAIEgressPolicy(for: "com.apple.Safari", pageHost: "portal.mychart.org"),
+            .localOnly
+        )
+        XCTAssertEqual(store.resolvedAIEgressPolicy(for: "com.apple.Notes"), .allowCloud)
+
+        // Explicit override persists and is preserved across unrelated mutations.
+        store.setAIEgressPolicy(.blockAI, for: "com.apple.Terminal")
+        XCTAssertEqual(store.resolvedAIEgressPolicy(for: "com.apple.Terminal"), .blockAI)
+
+        store.setEnabled(false, for: "com.apple.Terminal")
+        XCTAssertEqual(store.aiEgressPolicy(for: "com.apple.Terminal"), .blockAI)
+
+        let reloaded = AppRuleStore(fileURL: fileURL)
+        XCTAssertEqual(reloaded.aiEgressPolicy(for: "com.apple.Terminal"), .blockAI)
+        XCTAssertEqual(reloaded.resolvedAIEgressPolicy(for: "com.apple.Terminal"), .blockAI)
+    }
 }

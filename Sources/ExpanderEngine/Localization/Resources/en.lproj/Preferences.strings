@@ -243,6 +243,7 @@
 "prefs.ai.enable.card" = "On-Device AI";
 "prefs.ai.enable" = "Enable on-device AI transforms";
 "prefs.ai.privacy" = "Runs locally on your Mac. Explicit hotkey, palette, and Home sandbox actions are ready immediately.";
+"prefs.ai.privacy.cloud" = "Sends text to a cloud provider. DevType blocks credentials and redacts emails, phone numbers, payment cards, and government IDs before sending.";
 "prefs.ai.typedTriggers" = "Background selection caching for typed triggers";
 "prefs.ai.typedTriggers.hint" = "Optional. Watches text selections via Accessibility so typed AI triggers can transform selected text.";
 "prefs.ai.localOnly.hint" = "Local transforms (such as Remove Markdown) work immediately on this Mac. Turn this off to disable the AI shortcut and palette actions.";
@@ -255,6 +256,7 @@
 "prefs.ai.localLLM.useSharedModel" = "Use Voice model (%@)";
 "prefs.ai.pill.localLLM" = "Local LLM";
 "prefs.ai.pill.onDevice" = "On-Device";
+"prefs.ai.pill.cloud" = "Cloud";
 "prefs.ai.unsupported.hint" = "On-device AI transforms require macOS 26 or later with Apple Intelligence.";
 "prefs.ai.hotkey" = "AI Palette Hotkey";
 "prefs.ai.hotkey.hint" = "Opens the AI action palette over the current selection. Default is ⌘⌥A.";
@@ -632,6 +634,12 @@
 "prefs.general.appRules.customDelimiters.placeholder" = "e.g. .,:;";
 "prefs.general.appRules.error.emptyCustomDelimiters" = "Enter at least one custom delimiter character.";
 "prefs.general.appRules.saveRule" = "Save Rule";
+"prefs.general.appRules.aiEgress" = "AI Cloud Policy";
+"prefs.general.appRules.aiEgress.help" = "Controls whether AI transforms in this app may use cloud models, must stay on-device, or are blocked.";
+"prefs.general.appRules.aiEgress.inherit" = "Inherit default";
+"prefs.general.appRules.aiEgress.allowCloud" = "Allow Cloud (with redaction)";
+"prefs.general.appRules.aiEgress.localOnly" = "Local AI Only";
+"prefs.general.appRules.aiEgress.blockAI" = "Block AI";
 "prefs.general.deliveryRules.error.emptyBundleID" = "Enter a bundle ID before saving a delivery rule.";
 "prefs.general.deliveryRules.postPasteActions" = "Post-Paste Actions";
 "prefs.general.deliveryRules.globalPostPasteActions" = "Global post-paste actions";

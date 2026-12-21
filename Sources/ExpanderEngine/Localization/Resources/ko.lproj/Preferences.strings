@@ -239,6 +239,7 @@
 "prefs.ai.enable.card" = "온디바이스 AI";
 "prefs.ai.enable" = "온디바이스 AI 변환 사용";
 "prefs.ai.privacy" = "이 Mac에서 로컬로 실행됩니다. 단축키, 팔레트, 홈 샌드박스 동작을 바로 사용할 수 있습니다.";
+"prefs.ai.privacy.cloud" = "텍스트를 클라우드 제공자에 전송합니다. 전송 전에 자격 증명을 차단하고 이메일, 전화번호, 결제 카드, 신분증 번호를 자동으로 가림 처리합니다.";
 "prefs.ai.typedTriggers" = "입력형 트리거용 백그라운드 선택 캐싱";
 "prefs.ai.typedTriggers.hint" = "선택 사항. 손쉬운 사용을 통해 텍스트 선택을 관찰해 입력형 AI 트리거가 선택한 텍스트를 변환할 수 있게 합니다.";
 "prefs.ai.localOnly.hint" = "마크다운 제거 같은 로컬 변환은 이 Mac에서 바로 사용할 수 있습니다. AI 단축키와 팔레트 동작을 끄려면 이 설정을 끄세요.";
@@ -251,6 +252,7 @@
 "prefs.ai.localLLM.useSharedModel" = "음성 모델 사용 (%@)";
 "prefs.ai.pill.localLLM" = "로컬 LLM";
 "prefs.ai.pill.onDevice" = "온디바이스";
+"prefs.ai.pill.cloud" = "클라우드";
 "prefs.ai.unsupported.hint" = "온디바이스 AI 변환에는 Apple Intelligence가 있는 macOS 26 이상이 필요합니다.";
 "prefs.ai.hotkey" = "AI 팔레트 단축키";
 "prefs.ai.hotkey.hint" = "현재 선택 위에 AI 동작 팔레트를 엽니다. 기본값은 ⌘⌥A입니다.";
@@ -628,6 +630,12 @@
 "prefs.general.appRules.customDelimiters.placeholder" = "예: .,:;";
 "prefs.general.appRules.error.emptyCustomDelimiters" = "사용자 지정 구분자 문자를 하나 이상 입력하세요.";
 "prefs.general.appRules.saveRule" = "규칙 저장";
+"prefs.general.appRules.aiEgress" = "AI 클라우드 정책";
+"prefs.general.appRules.aiEgress.help" = "이 앱의 AI 변환에서 클라우드 모델 허용, 로컬 AI 전용 또는 AI 차단을 제어합니다.";
+"prefs.general.appRules.aiEgress.inherit" = "기본값 상속";
+"prefs.general.appRules.aiEgress.allowCloud" = "클라우드 허용 (가림 처리 포함)";
+"prefs.general.appRules.aiEgress.localOnly" = "로컬 AI만 사용";
+"prefs.general.appRules.aiEgress.blockAI" = "AI 차단";
 "prefs.general.deliveryRules.error.emptyBundleID" = "전달 규칙을 저장하기 전에 번들 ID를 입력하세요.";
 "prefs.general.deliveryRules.postPasteActions" = "붙여넣기 후 동작";
 "prefs.general.deliveryRules.globalPostPasteActions" = "전역 붙여넣기 후 동작";

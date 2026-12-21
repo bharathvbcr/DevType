@@ -9,8 +9,21 @@ public enum AppFilterMode: String, Codable, CaseIterable, Equatable, Sendable {
     case onlyListed
 }
 
+/// Per-application policy controlling whether AI transforms may send text to cloud backends.
+public enum AIEgressPolicy: String, Codable, CaseIterable, Equatable, Sendable {
+    /// Inherit built-in safety defaults (password managers, terminals, and sensitive banking/medical
+    /// browser domains default to `.localOnly`; other apps allow the configured AI backend).
+    case inherit
+    /// Explicitly allow cloud AI backends for this app (overrides built-in `.localOnly` defaults).
+    case allowCloud
+    /// Restrict AI transforms to on-device backends only; block external cloud egress.
+    case localOnly
+    /// Block all AI transforms in this app.
+    case blockAI
+}
+
 /// Consolidated per-application rule combining enablement, optional trigger/delimiter override,
-/// and optional text-injection delivery override.
+/// optional text-injection delivery override, and optional AI cloud egress policy.
 public struct AppRule: Codable, Equatable, Sendable {
     /// Whether expansion is enabled in this application.
     /// In `.allExcept` mode, `false` mutes/blocks the app.
@@ -21,23 +34,33 @@ public struct AppRule: Codable, Equatable, Sendable {
     public var expansionPolicy: ExpansionPolicy?
     /// Optional per-app delivery override. `nil` inherits the global `AppInjectionPolicy`.
     public var injectionPolicy: AppInjectionPolicy?
+    /// Optional per-app AI egress policy. `nil` (or `.inherit`) inherits built-in safety defaults.
+    public var aiEgressPolicy: AIEgressPolicy?
 
     public init(
         enabled: Bool = true,
         expansionPolicy: ExpansionPolicy? = nil,
-        injectionPolicy: AppInjectionPolicy? = nil
+        injectionPolicy: AppInjectionPolicy? = nil,
+        aiEgressPolicy: AIEgressPolicy? = nil
     ) {
         self.enabled = enabled
         self.expansionPolicy = expansionPolicy
         self.injectionPolicy = injectionPolicy?.sanitized()
+        self.aiEgressPolicy = aiEgressPolicy
     }
 
     func sanitized() -> AppRule {
         AppRule(
             enabled: enabled,
             expansionPolicy: expansionPolicy,
-            injectionPolicy: injectionPolicy?.sanitized()
+            injectionPolicy: injectionPolicy?.sanitized(),
+            aiEgressPolicy: aiEgressPolicy
         )
+    }
+
+    var hasExplicitAIEgressPolicy: Bool {
+        guard let aiEgressPolicy else { return false }
+        return aiEgressPolicy != .inherit
     }
 }
 
@@ -413,6 +436,124 @@ public final class AppRuleStore {
             .sorted { $0.bundleID.localizedCaseInsensitiveCompare($1.bundleID) == .orderedAscending }
     }
 
+    /// Canonical bundle identifiers that default to `.localOnly` AI egress (password managers
+    /// and terminal emulators) unless explicitly overridden by a user `AppRule`.
+    public static let defaultLocalOnlyBundleIDs: Set<String> = [
+        // Password managers & credential vaults
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
+        "com.keepassxc.keepassxc",
+        "com.apple.keychainaccess",
+        "com.apple.passwords",
+        "com.dashlane.dashlane",
+        "com.lastpass.lastpass",
+        "com.enpass.enpass",
+        "com.nordpass.macos",
+        // Terminal emulators
+        "com.apple.terminal",
+        "com.googlecode.iterm2",
+        "dev.warp.warp-stable",
+        "net.kovidgoyal.kitty",
+        "io.alacritty",
+        "org.alacritty",
+        "com.github.wez.wezterm",
+        "com.mitchellh.ghostty",
+        "co.zeit.hyper"
+    ]
+
+    /// Sensitive banking and medical browser domain suffixes that default to `.localOnly` AI egress.
+    public static let defaultLocalOnlyDomainSuffixes: [String] = [
+        // Banking & financial institutions
+        "chase.com",
+        "bankofamerica.com",
+        "wellsfargo.com",
+        "citibank.com",
+        "citi.com",
+        "capitalone.com",
+        "americanexpress.com",
+        "fidelity.com",
+        "schwab.com",
+        "vanguard.com",
+        "paypal.com",
+        "stripe.com",
+        "usbank.com",
+        "pnc.com",
+        "td.com",
+        "hsbc.com",
+        "barclays.co.uk",
+        // Medical & patient portals
+        "mychart.com",
+        "myhealth.va.gov",
+        "kp.org",
+        "uhc.com",
+        "aetna.com",
+        "cigna.com",
+        "anthem.com",
+        "mayoclinic.org",
+        "clevelandclinic.org",
+        "humana.com"
+    ]
+
+    /// Built-in default AI egress policy for `bundleID` and optional browser `pageHost` when no
+    /// explicit user override is set.
+    public static func defaultAIEgressPolicy(
+        for bundleID: String?,
+        pageHost: String? = nil
+    ) -> AIEgressPolicy {
+        if let bundleID,
+           let canonical = normalizeBundleID(bundleID),
+           defaultLocalOnlyBundleIDs.contains(canonical.lowercased()) {
+            return .localOnly
+        }
+        if let pageHost, isSensitiveDomain(pageHost) {
+            return .localOnly
+        }
+        return .allowCloud
+    }
+
+    /// True when `host` matches a built-in sensitive banking or medical browser domain.
+    public static func isSensitiveDomain(_ host: String) -> Bool {
+        let normalized = host
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !normalized.isEmpty else { return false }
+        for suffix in defaultLocalOnlyDomainSuffixes {
+            if normalized == suffix || normalized.hasSuffix(".\(suffix)") {
+                return true
+            }
+        }
+        let labels = normalized.split(separator: ".")
+        let sensitiveLabels: Set<Substring> = ["banking", "onlinebanking", "mychart", "patientportal"]
+        return labels.contains { sensitiveLabels.contains($0) }
+    }
+
+    /// Returns the explicit per-app `AIEgressPolicy` override for `bundleID`, if set.
+    public func aiEgressPolicy(for bundleID: String) -> AIEgressPolicy? {
+        rule(for: bundleID)?.aiEgressPolicy
+    }
+
+    /// Resolves the effective AI egress policy for `bundleID` (and optional browser `pageHost`).
+    /// Explicit non-`.inherit` user rules take precedence over built-in `.localOnly` defaults.
+    public func resolvedAIEgressPolicy(
+        for bundleID: String?,
+        pageHost: String? = nil
+    ) -> AIEgressPolicy {
+        if let bundleID,
+           !isSelfBundleIdentifier(bundleID),
+           let canonical = Self.normalizeBundleID(bundleID) {
+            lock.lock()
+            let explicit = lockedRule(forCanonical: canonical)?.aiEgressPolicy
+            lock.unlock()
+            if let explicit, explicit != .inherit {
+                return explicit
+            }
+        }
+        return Self.defaultAIEgressPolicy(for: bundleID, pageHost: pageHost)
+    }
+
     /// Resolves the effective injection policy for `bundleID` after merging per-app and global defaults.
     public func resolvedInjectionPolicy(for bundleID: String?) -> ResolvedInjectionPolicy {
         lock.lock()
@@ -537,7 +678,8 @@ public final class AppRuleStore {
             let updated = AppRule(
                 enabled: enabled,
                 expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: existing?.injectionPolicy
+                injectionPolicy: existing?.injectionPolicy,
+                aiEgressPolicy: existing?.aiEgressPolicy
             )
             let isRedundantDefault: Bool
             switch doc.filterMode {
@@ -545,10 +687,12 @@ public final class AppRuleStore {
                 isRedundantDefault = updated.enabled
                     && updated.expansionPolicy == nil
                     && updated.injectionPolicy == nil
+                    && !updated.hasExplicitAIEgressPolicy
             case .onlyListed:
                 isRedundantDefault = !updated.enabled
                     && updated.expansionPolicy == nil
                     && updated.injectionPolicy == nil
+                    && !updated.hasExplicitAIEgressPolicy
             }
             if !isRedundantDefault {
                 doc.rules[canonical] = updated
@@ -564,6 +708,39 @@ public final class AppRuleStore {
         return isBlocked(bundleID)
     }
 
+    public func setAIEgressPolicy(_ policy: AIEgressPolicy?, for bundleID: String) {
+        guard let canonical = Self.normalizeBundleID(bundleID),
+              !isSelfBundleIdentifier(canonical) else {
+            return
+        }
+        let normalizedPolicy: AIEgressPolicy? = policy == .inherit ? nil : policy
+        persistSynchronized { doc in
+            let existing = Self.popMatching(canonical, in: &doc.rules)
+            let updated = AppRule(
+                enabled: existing?.enabled ?? true,
+                expansionPolicy: existing?.expansionPolicy,
+                injectionPolicy: existing?.injectionPolicy,
+                aiEgressPolicy: normalizedPolicy
+            )
+            let isRedundantDefault: Bool
+            switch doc.filterMode {
+            case .allExcept:
+                isRedundantDefault = updated.enabled
+                    && updated.expansionPolicy == nil
+                    && updated.injectionPolicy == nil
+                    && !updated.hasExplicitAIEgressPolicy
+            case .onlyListed:
+                isRedundantDefault = !updated.enabled
+                    && updated.expansionPolicy == nil
+                    && updated.injectionPolicy == nil
+                    && !updated.hasExplicitAIEgressPolicy
+            }
+            if !isRedundantDefault {
+                doc.rules[canonical] = updated
+            }
+        }
+    }
+
     public func setInjectionPolicy(_ policy: AppInjectionPolicy, for bundleID: String) {
         guard let canonical = Self.normalizeBundleID(bundleID),
               !isSelfBundleIdentifier(canonical) else {
@@ -575,7 +752,8 @@ public final class AppRuleStore {
             doc.rules[canonical] = AppRule(
                 enabled: existing?.enabled ?? true,
                 expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: clean
+                injectionPolicy: clean,
+                aiEgressPolicy: existing?.aiEgressPolicy
             )
         }
     }
@@ -588,6 +766,7 @@ public final class AppRuleStore {
             let isRedundantDefault = doc.filterMode == .allExcept
                 && existing.enabled
                 && existing.expansionPolicy == nil
+                && !existing.hasExplicitAIEgressPolicy
             if !isRedundantDefault {
                 doc.rules[canonical] = existing
             }
@@ -613,7 +792,8 @@ public final class AppRuleStore {
                     rule.enabled = true
                     if doc.filterMode == .allExcept,
                        rule.expansionPolicy == nil,
-                       rule.injectionPolicy == nil {
+                       rule.injectionPolicy == nil,
+                       !rule.hasExplicitAIEgressPolicy {
                         doc.rules.removeValue(forKey: key)
                     } else {
                         doc.rules[key] = rule
@@ -625,7 +805,8 @@ public final class AppRuleStore {
                 doc.rules[canonical] = AppRule(
                     enabled: false,
                     expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: existing?.injectionPolicy
+                    injectionPolicy: existing?.injectionPolicy,
+                    aiEgressPolicy: existing?.aiEgressPolicy
                 )
             }
         }
@@ -652,7 +833,8 @@ public final class AppRuleStore {
                 doc.rules[canonical] = AppRule(
                     enabled: false,
                     expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: existing?.injectionPolicy
+                    injectionPolicy: existing?.injectionPolicy,
+                    aiEgressPolicy: existing?.aiEgressPolicy
                 )
             }
         }
@@ -668,7 +850,8 @@ public final class AppRuleStore {
                 rule.injectionPolicy = nil
                 if doc.filterMode == .allExcept,
                    rule.enabled,
-                   rule.expansionPolicy == nil {
+                   rule.expansionPolicy == nil,
+                   !rule.hasExplicitAIEgressPolicy {
                     doc.rules.removeValue(forKey: key)
                 } else {
                     doc.rules[key] = rule
@@ -684,7 +867,8 @@ public final class AppRuleStore {
                 doc.rules[canonical] = AppRule(
                     enabled: existing?.enabled ?? true,
                     expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: rawPolicy.sanitized()
+                    injectionPolicy: rawPolicy.sanitized(),
+                    aiEgressPolicy: existing?.aiEgressPolicy
                 )
             }
         }

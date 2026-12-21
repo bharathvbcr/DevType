@@ -6,6 +6,7 @@ import LocalLLMRuntime
 /// pressure eviction.
 public actor EmbeddedLocalLLMBackend: AITransformBackend {
     public nonisolated let backendID = "local.embedded"
+    public nonisolated let dataLocality: AIDataLocality = .onDevice
 
     private let storage: LocalModelStorageManager
     private let engine: any LocalLLMRuntimeEngine

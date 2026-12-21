@@ -188,6 +188,7 @@ public final class SecretClipboard {
         switch publication {
         case .published(let owned):
             ownedChangeCount = owned
+            RecentSecretFingerprintLedger.shared.record(secret: secret)
         case .writeFailed(let owned):
             // A partial secret must not remain unmarked. The original clear count is
             // the authority; sampling a newer owner's count would erase their copy.

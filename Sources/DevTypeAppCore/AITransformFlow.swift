@@ -89,6 +89,7 @@ enum AITransformFlow {
                 AIActionPanel.present(
                     input: selection.text,
                     source: selection.source,
+                    sourceAppBundleID: selection.bundleID,
                     loc: loc,
                     modelUnavailable: modelUnavailable
                 ) { picked, sourceApp in
@@ -99,6 +100,7 @@ enum AITransformFlow {
                         input: selection.text,
                         picked: picked,
                         sourceApp: sourceApp,
+                        sourceAppBundleID: selection.bundleID ?? sourceApp?.bundleIdentifier,
                         forcePreview: picked.requiresPreview,
                         replacing: selection.replacement,
                         modelAvailable: modelUnavailable == nil,
@@ -213,6 +215,7 @@ enum AITransformFlow {
                     input: selection.text,
                     picked: picked,
                     sourceApp: frontmostApp,
+                    sourceAppBundleID: selection.bundleID ?? frontmostApp?.bundleIdentifier,
                     forcePreview: picked.requiresPreview,
                     replacing: selection.replacement,
                     modelAvailable: modelAvailable ?? (availability == .available),
@@ -257,6 +260,7 @@ enum AITransformFlow {
         input: String,
         picked: AIActionSelection,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String? = nil,
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
@@ -272,6 +276,7 @@ enum AITransformFlow {
         onCancel: (() -> Void)? = nil,
         onInject: @escaping Inject
     ) {
+        let resolvedBundleID = sourceAppBundleID ?? sourceApp?.bundleIdentifier
         let shouldForcePreview = forcePreview || picked.requiresPreview
         let deliver: Inject = { text, app, replacement in
             if let snippetID = picked.snippetID {
@@ -288,6 +293,7 @@ enum AITransformFlow {
                 input: input,
                 kind: picked.kind,
                 sourceApp: sourceApp,
+                sourceAppBundleID: resolvedBundleID,
                 customInstructions: instructions,
                 forcePreview: shouldForcePreview,
                 restoreOnCancel: restoreOnCancel,
@@ -527,6 +533,7 @@ enum AITransformFlow {
                     input: resolved.text,
                     picked: picked,
                     sourceApp: targetApp,
+                    sourceAppBundleID: resolved.bundleID ?? targetApp?.bundleIdentifier,
                     forcePreview: picked.requiresPreview,
                     replacing: resolved.replacement,
                     modelAvailable: availability == .available,
@@ -783,6 +790,7 @@ enum AITransformFlow {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String? = nil,
         customInstructions: String?,
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
@@ -795,6 +803,7 @@ enum AITransformFlow {
         onCancel: (() -> Void)? = nil,
         onInject: @escaping Inject
     ) {
+        let resolvedBundleID = sourceAppBundleID ?? sourceApp?.bundleIdentifier
         let mode: AIOutputMode = forcePreview
             ? .preview
             : AIPreferences.outputMode(for: kind)
@@ -805,6 +814,7 @@ enum AITransformFlow {
                 input: input,
                 kind: kind,
                 sourceApp: sourceApp,
+                sourceAppBundleID: resolvedBundleID,
                 customInstructions: customInstructions,
                 restoreOnCancel: restoreOnCancel,
                 modelAvailable: modelAvailable,
@@ -822,6 +832,7 @@ enum AITransformFlow {
                 input: input,
                 kind: kind,
                 sourceApp: sourceApp,
+                sourceAppBundleID: resolvedBundleID,
                 customInstructions: customInstructions,
                 loc: loc,
                 onInject: { text, app in
@@ -836,6 +847,7 @@ enum AITransformFlow {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String?,
         customInstructions: String?,
         loc: LocalizationManager,
         onInject: @escaping (String, NSRunningApplication?) -> Void
@@ -887,6 +899,7 @@ enum AITransformFlow {
                     kind: kind,
                     input: input,
                     customInstructions: customInstructions,
+                    sourceAppBundleID: sourceAppBundleID,
                     completionQueue: .main,
                     completion: completion
                 )

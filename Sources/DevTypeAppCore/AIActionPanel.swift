@@ -135,6 +135,8 @@ enum AIActionPanel {
     static func present(
         input: String,
         source: SelectionReader.Source,
+        sourceAppBundleID: String? = nil,
+        routeLocality: AIDataLocality? = nil,
         loc: LocalizationManager = .shared,
         modelUnavailable: AIModelAvailability.Reason? = nil,
         savedCommands: [SnippetModel]? = nil,
@@ -158,9 +160,14 @@ enum AIActionPanel {
                 modelAvailable: modelAvailable
             )
         }
+        let resolvedLocality = routeLocality
+            ?? (modelUnavailable != nil
+                ? .onDevice
+                : AITransformRouter.shared.resolvedDataLocality(appBundleID: sourceAppBundleID))
         open(
             input: input,
             source: source,
+            routeLocality: resolvedLocality,
             loc: loc,
             modelUnavailable: modelUnavailable,
             savedCommands: resolvedSavedCommands,
@@ -192,6 +199,7 @@ enum AIActionPanel {
     private static func open(
         input: String,
         source: SelectionReader.Source,
+        routeLocality: AIDataLocality,
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
         savedCommands: [SnippetModel],
@@ -222,6 +230,7 @@ enum AIActionPanel {
         let controller = AIActionController(
             input: input,
             source: source,
+            routeLocality: routeLocality,
             loc: loc,
             modelUnavailable: modelUnavailable,
             savedCommands: savedCommands,
@@ -304,6 +313,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     private let inputPreview: String
     private let rawInput: String
     private let source: SelectionReader.Source
+    private let routeLocality: AIDataLocality
     private let loc: LocalizationManager
     private let onPick: (AIActionSelection) -> Void
     private let onCancel: () -> Void
@@ -330,6 +340,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
     private let searchField = DevTypeTheme.makeSearchField()
     private let customField = ThemedTextField(style: .footnote, minimumHeight: 24)
+    private let routeBadgePill = PillBadgeView(text: "", tint: DevTypeTheme.accent, showsDot: true)
     private var saveCommandButton: NSButton?
     private let tableView = NSTableView()
     private var scrollView = NSScrollView()
@@ -339,6 +350,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     init(
         input: String,
         source: SelectionReader.Source,
+        routeLocality: AIDataLocality,
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
         savedCommands: [SnippetModel],
@@ -360,6 +372,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             ? String(preview.prefix(117)) + "…"
             : preview
         self.source = source
+        self.routeLocality = routeLocality
         self.loc = loc
         self.onSaveCustomPrompt = onSaveCustomPrompt
         self.onPick = onPick
@@ -440,7 +453,23 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             subtitleLabel.toolTip = subtitleText
         }
 
-        let headerText = NSStackView(views: [titleLabel, subtitleLabel])
+        let routeText = routeLocality == .cloud
+            ? loc.s("ai.route.cloud")
+            : loc.s("ai.route.local")
+        let routeTint = routeLocality == .cloud
+            ? DevTypeTheme.statusOrange
+            : DevTypeTheme.accent
+        routeBadgePill.update(text: routeText, tint: routeTint)
+        routeBadgePill.translatesAutoresizingMaskIntoConstraints = false
+        routeBadgePill.setAccessibilityLabel(routeText)
+
+        let titleRow = NSStackView(views: [titleLabel, routeBadgePill])
+        titleRow.orientation = .horizontal
+        titleRow.alignment = .centerY
+        titleRow.spacing = 6
+        titleRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let headerText = NSStackView(views: [titleRow, subtitleLabel])
         headerText.orientation = .vertical
         headerText.alignment = .leading
         headerText.spacing = 1

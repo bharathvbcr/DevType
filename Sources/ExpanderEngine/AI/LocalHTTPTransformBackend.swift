@@ -146,6 +146,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
     public static let shared = LocalHTTPTransformBackend()
 
     public nonisolated let backendID = "local.http"
+    public nonisolated let dataLocality: AIDataLocality = .onDevice
 
     private let endpointProvider: @Sendable () -> URL
     private let modelProvider: @Sendable () -> String
@@ -930,6 +931,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         case .localServerUnreachable: return "localServerUnreachable"
         case .localEndpointInvalid: return "localEndpointInvalid"
         case .localResponseTooLarge: return "localResponseTooLarge"
+        case .egressBlocked(let reason): return "egressBlocked.\(reason.rawValue)"
         case .unknown: return "unknown"
         }
     }

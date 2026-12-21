@@ -1,13 +1,39 @@
 import Foundation
 
+/// Live routing and pre-egress privacy metadata emitted by `AITransformRouter` for UI badges
+/// and preview warnings. Never carries plaintext secrets or PII.
+public struct AITransformRouteMetadata: Equatable, Sendable {
+    public let locality: AIDataLocality
+    public let redactedItemCount: Int
+    public let placeholderIntegrityWarning: Bool
+    public let didFallbackToOnDevice: Bool
+
+    public init(
+        locality: AIDataLocality,
+        redactedItemCount: Int = 0,
+        placeholderIntegrityWarning: Bool = false,
+        didFallbackToOnDevice: Bool = false
+    ) {
+        self.locality = locality
+        self.redactedItemCount = redactedItemCount
+        self.placeholderIntegrityWarning = placeholderIntegrityWarning
+        self.didFallbackToOnDevice = didFallbackToOnDevice
+    }
+}
+
 /// Unified macOS 14+ AI transform router that selects between Apple Foundation Models
-/// (macOS 26+), `EmbeddedLocalLLMBackend` (in-process GGUF runtime), and
-/// `LocalHTTPTransformBackend` (Ollama / OpenAI-compatible loopback servers)
-/// based on `AIPreferences.providerMode`.
+/// (macOS 26+), `EmbeddedLocalLLMBackend` (in-process GGUF runtime),
+/// `LocalHTTPTransformBackend` (Ollama / OpenAI-compatible loopback servers), and
+/// optional cloud backends based on `AIPreferences.providerMode`, while enforcing
+/// `PreEgressPrivacyGuard` and `AppRuleStore` egress policies.
 public actor AITransformRouter: AITransformBackend {
     public static let shared = AITransformRouter()
 
     public nonisolated let backendID = "devtype.ai.router"
+
+    public nonisolated var dataLocality: AIDataLocality {
+        resolvedDataLocality()
+    }
 
     private let appleBackend: (any AITransformBackend)?
     private let embeddedBackend: (any AITransformBackend)?
@@ -16,6 +42,8 @@ public actor AITransformRouter: AITransformBackend {
     private let providerModeProvider: @Sendable () -> AIProviderMode
     private let endpointProvider: @Sendable () -> URL
     private let embeddedStorage: LocalModelStorageManager
+    private let secretLedger: RecentSecretFingerprintLedger
+    private let appRuleStore: AppRuleStore
 
     /// Thread-safe cache of the most recent local endpoint availability probe so synchronous
     /// callers (`AITextTransformSupport.availability`) can observe live local readiness without
@@ -60,6 +88,8 @@ public actor AITransformRouter: AITransformBackend {
         self.providerModeProvider = { AIPreferences.providerMode }
         self.endpointProvider = { VoicePreferences.localLLMEndpoint }
         self.embeddedStorage = .shared
+        self.secretLedger = .shared
+        self.appRuleStore = .shared
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: Self.defaultUnavailableCacheTTL,
             now: Date.init
@@ -76,7 +106,9 @@ public actor AITransformRouter: AITransformBackend {
         isEnabledProvider: @escaping @Sendable () -> Bool = { AIPreferences.isEnabled },
         unavailableCacheTTL: TimeInterval = AITransformRouter.defaultUnavailableCacheTTL,
         nowProvider: @escaping @Sendable () -> Date = Date.init,
-        embeddedStorage: LocalModelStorageManager = .shared
+        embeddedStorage: LocalModelStorageManager = .shared,
+        secretLedger: RecentSecretFingerprintLedger = .shared,
+        appRuleStore: AppRuleStore = .shared
     ) {
         self.appleBackend = appleBackend
         self.embeddedBackend = embeddedBackend
@@ -85,10 +117,47 @@ public actor AITransformRouter: AITransformBackend {
         self.providerModeProvider = providerModeProvider
         self.endpointProvider = endpointProvider
         self.embeddedStorage = embeddedStorage
+        self.secretLedger = secretLedger
+        self.appRuleStore = appRuleStore
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: unavailableCacheTTL,
             now: nowProvider
         )
+    }
+
+    /// Synchronously predicts the effective data locality (`.onDevice` vs `.cloud`) for the
+    /// configured provider mode and optional source app / browser domain, respecting
+    /// `AppRuleStore` `.localOnly` and `.blockAI` rules.
+    public nonisolated func resolvedDataLocality(
+        forMode mode: AIProviderMode? = nil,
+        appBundleID: String? = nil,
+        pageHost: String? = nil
+    ) -> AIDataLocality {
+        let activeMode = mode ?? providerModeProvider()
+        let candidate: AIDataLocality
+        switch activeMode {
+        case .appleIntelligence:
+            candidate = appleBackend?.dataLocality ?? .onDevice
+        case .embeddedLocalLLM:
+            candidate = embeddedBackend?.dataLocality ?? .onDevice
+        case .localLLM:
+            candidate = localBackend.dataLocality
+        case .automatic:
+            if case .available = AITextTransformSupport.appleAvailability, let appleBackend {
+                candidate = appleBackend.dataLocality
+            } else if let embeddedBackend, embeddedStorage.resolvedInstalledModel() != nil {
+                candidate = embeddedBackend.dataLocality
+            } else {
+                candidate = localBackend.dataLocality
+            }
+        }
+        if candidate == .cloud {
+            let policy = appRuleStore.resolvedAIEgressPolicy(for: appBundleID, pageHost: pageHost)
+            if policy == .localOnly || policy == .blockAI {
+                return .onDevice
+            }
+        }
+        return candidate
     }
 
     /// Unloads resident embedded model weights immediately (e.g. after deleting a model).
@@ -518,11 +587,61 @@ public actor AITransformRouter: AITransformBackend {
         )
     }
 
+    public nonisolated func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        sourceAppBundleID: String?,
+        sourcePageHost: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            sourceAppBundleID: sourceAppBundleID,
+            sourcePageHost: sourcePageHost,
+            after: previous,
+            onMetadata: nil,
+            onPartial: nil,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
     public nonisolated func transformStreaming(
         kind: AITransformKind,
         input: String,
         customInstructions: String? = nil,
         after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            sourceAppBundleID: nil,
+            sourcePageHost: nil,
+            after: previous,
+            onMetadata: nil,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        sourceAppBundleID: String?,
+        sourcePageHost: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        onMetadata: (@Sendable (AITransformRouteMetadata) -> Void)? = nil,
         onPartial: (@Sendable (String?) -> Void)?,
         completionQueue: DispatchQueue = .main,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
@@ -543,7 +662,21 @@ public actor AITransformRouter: AITransformBackend {
                 return
             }
 
+            let egressPolicy = self.appRuleStore.resolvedAIEgressPolicy(
+                for: sourceAppBundleID,
+                pageHost: sourcePageHost
+            )
+            if egressPolicy == .blockAI {
+                DevTypeLog.store.info("[AI] pre-egress blocked reason=appPolicyBlocked")
+                once.complete(.failure(.egressBlocked(.appPolicyBlocked)))
+                return
+            }
+
             if let local = AILocalTransform.run(kind: kind, input: input) {
+                if let onMetadata {
+                    let metadata = AITransformRouteMetadata(locality: .onDevice)
+                    partialQueue.async { onMetadata(metadata) }
+                }
                 if case .success(let text) = local {
                     AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
                     if let onPartial {
@@ -565,7 +698,7 @@ public actor AITransformRouter: AITransformBackend {
                 return
             }
 
-            let backend: any AITransformBackend
+            var backend: any AITransformBackend
             switch resolution {
             case .backend(let selected):
                 backend = selected
@@ -574,17 +707,87 @@ public actor AITransformRouter: AITransformBackend {
                 return
             }
 
+            var redactionContext: PreEgressPrivacyGuard.RedactionContext?
+            var didFallbackToOnDevice = false
+
+            // Enforce per-app cloud blocklists and PreEgressPrivacyGuard strictly on `.cloud` backends.
+            // On-device backends bypass scrubbing completely so local latency is unchanged.
+            if backend.dataLocality == .cloud {
+                if egressPolicy == .localOnly {
+                    if let fallback = await self.resolveOnDeviceFallbackBackend() {
+                        backend = fallback
+                        didFallbackToOnDevice = true
+                        DevTypeLog.store.info("[AI] cloud egress restricted by app policy; fell back to on-device")
+                    } else {
+                        DevTypeLog.store.info("[AI] pre-egress blocked reason=appPolicyLocalOnly")
+                        once.complete(.failure(.egressBlocked(.appPolicyLocalOnly)))
+                        return
+                    }
+                } else {
+                    switch PreEgressPrivacyGuard.evaluate(
+                        input: input,
+                        customInstructions: customInstructions,
+                        ledger: self.secretLedger
+                    ) {
+                    case .blocked(let reason):
+                        if let fallback = await self.resolveOnDeviceFallbackBackend() {
+                            backend = fallback
+                            didFallbackToOnDevice = true
+                            DevTypeLog.store.info(
+                                "[AI] pre-egress blocked cloud dispatch reason=\(reason.rawValue, privacy: .public); fell back to on-device"
+                            )
+                        } else {
+                            DevTypeLog.store.info(
+                                "[AI] pre-egress blocked reason=\(reason.rawValue, privacy: .public)"
+                            )
+                            once.complete(.failure(.egressBlocked(reason)))
+                            return
+                        }
+                    case .allowed(let context):
+                        redactionContext = context
+                        if context.redactedCount > 0 {
+                            DevTypeLog.store.info(
+                                "[AI] pre-egress redacted items=\(context.redactedCount, privacy: .public)"
+                            )
+                        }
+                    }
+                }
+            }
+
+            let initialMetadata = AITransformRouteMetadata(
+                locality: backend.dataLocality,
+                redactedItemCount: redactionContext?.redactedCount ?? 0,
+                placeholderIntegrityWarning: false,
+                didFallbackToOnDevice: didFallbackToOnDevice
+            )
+            if let onMetadata {
+                partialQueue.async { onMetadata(initialMetadata) }
+            }
+
+            let dispatchInput = redactionContext?.redactedText ?? input
+            let dispatchInstructions = redactionContext?.redactedCustomInstructions ?? customInstructions
+            let activeRedaction = redactionContext
+            let wrappedOnPartial: (@Sendable (String?) -> Void)?
+            if let onPartial, let activeRedaction, activeRedaction.redactedCount > 0 {
+                wrappedOnPartial = { partial in
+                    let restored = partial.map { activeRedaction.restore($0, isFinal: false).text }
+                    onPartial(restored)
+                }
+            } else {
+                wrappedOnPartial = onPartial
+            }
+
             let requestEndpoint = self.endpointProvider()
             let requestGeneration = self.availabilityCache.currentGeneration()
             let childBox = ChildHandleBox()
-            let result: Result<String, AITransformError> = await withTaskCancellationHandler {
+            let rawResult: Result<String, AITransformError> = await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
                     let child = backend.transformStreaming(
                         kind: kind,
-                        input: input,
-                        customInstructions: customInstructions,
+                        input: dispatchInput,
+                        customInstructions: dispatchInstructions,
                         after: nil,
-                        onPartial: onPartial,
+                        onPartial: wrappedOnPartial,
                         completionQueue: completionQueue,
                         completion: { outcome in
                             continuation.resume(returning: outcome)
@@ -598,7 +801,30 @@ public actor AITransformRouter: AITransformBackend {
             // Wait for the child backend to unwind and release its single-flight latch
             // before this outer handle's `settled()` resolves.
             await childBox.settled()
-            if case .success = result,
+
+            let finalResult: Result<String, AITransformError>
+            if case .success(let text) = rawResult,
+               let activeRedaction,
+               activeRedaction.redactedCount > 0 {
+                let restored = activeRedaction.restore(text, isFinal: true)
+                if restored.placeholderIntegrityWarning {
+                    DevTypeLog.store.warning("[AI] pre-egress placeholder integrity warning detected")
+                    if let onMetadata {
+                        let warningMetadata = AITransformRouteMetadata(
+                            locality: backend.dataLocality,
+                            redactedItemCount: activeRedaction.redactedCount,
+                            placeholderIntegrityWarning: true,
+                            didFallbackToOnDevice: didFallbackToOnDevice
+                        )
+                        partialQueue.async { onMetadata(warningMetadata) }
+                    }
+                }
+                finalResult = .success(restored.text)
+            } else {
+                finalResult = rawResult
+            }
+
+            if case .success = finalResult,
                backend.backendID == self.localBackend.backendID,
                self.endpointProvider().absoluteString == requestEndpoint.absoluteString {
                 self.availabilityCache.set(
@@ -607,7 +833,7 @@ public actor AITransformRouter: AITransformBackend {
                     expectedGeneration: requestGeneration
                 )
             }
-            once.complete(result)
+            once.complete(finalResult)
         }
         handle.attach(task)
         return handle
@@ -673,6 +899,26 @@ public actor AITransformRouter: AITransformBackend {
             }
             return .backend(localBackend)
         }
+    }
+
+    /// Finds an available `.onDevice` backend when cloud egress is blocked by a secret or
+    /// per-app `.localOnly` policy.
+    private func resolveOnDeviceFallbackBackend() async -> (any AITransformBackend)? {
+        if let appleBackend,
+           appleBackend.dataLocality == .onDevice,
+           case .available = await appleBackend.availability() {
+            return appleBackend
+        }
+        if let embeddedBackend,
+           embeddedBackend.dataLocality == .onDevice,
+           case .available = await embeddedBackend.availability() {
+            return embeddedBackend
+        }
+        if localBackend.dataLocality == .onDevice,
+           case .available = await localBackend.availability() {
+            return localBackend
+        }
+        return nil
     }
 }
 

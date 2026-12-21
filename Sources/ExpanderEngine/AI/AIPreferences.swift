@@ -20,6 +20,14 @@ public enum AIProviderMode: String, Sendable, Equatable, CaseIterable {
         case .localLLM: return "prefs.ai.provider.localLLM"
         }
     }
+
+    /// Intrinsic data locality for this provider mode when no cloud backend is configured.
+    public var defaultDataLocality: AIDataLocality {
+        switch self {
+        case .automatic, .appleIntelligence, .embeddedLocalLLM, .localLLM:
+            return .onDevice
+        }
+    }
 }
 
 /// Persistence for the Preferences AI tab and runtime gates (`devtype.ai.*`).
@@ -392,8 +400,22 @@ public extension AITransformError {
             return "ai.error.localEndpointInvalid"
         case .localResponseTooLarge:
             return "ai.error.localResponseTooLarge"
+        case .egressBlocked(let reason):
+            return reason.localizationKey
         case .unknown:
             return "ai.error.unknown"
+        }
+    }
+}
+
+public extension AIEgressBlockReason {
+    var localizationKey: String {
+        switch self {
+        case .recentTouchIDSecret: return "ai.error.egressBlocked.recentTouchIDSecret"
+        case .privateKey: return "ai.error.egressBlocked.privateKey"
+        case .highEntropyCredential: return "ai.error.egressBlocked.highEntropyCredential"
+        case .appPolicyLocalOnly: return "ai.error.egressBlocked.appPolicyLocalOnly"
+        case .appPolicyBlocked: return "ai.error.egressBlocked.appPolicyBlocked"
         }
     }
 }
