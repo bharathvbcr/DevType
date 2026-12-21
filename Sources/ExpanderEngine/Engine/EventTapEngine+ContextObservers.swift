@@ -4,6 +4,46 @@ import Carbon
 import CoreGraphics
 import Foundation
 
+/// Pure policy governing when `EventTapEngine` refreshes `FrontmostContext.browserURL`
+/// and which `BrowserURLBridge.ResolutionMode` it uses.
+public struct BrowserURLResolutionPolicy: Equatable, Sendable {
+    public enum Decision: Equatable, Sendable {
+        case skip
+        case resolve(BrowserURLBridge.ResolutionMode)
+    }
+
+    public init() {}
+
+    /// Resolves whether the active browser tab URL should be refreshed for `bundleID`.
+    ///
+    /// - Returns `.skip` when the app is muted, Secure Event Input is active, or `bundleID` is
+    ///   not a supported browser / installed web app.
+    /// - Returns `.resolve(.snippetScoped)` when `snapshot.requiresBrowserURLResolution(for:)` is true.
+    /// - Returns `.resolve(.nonPromptingAI)` when AI is enabled with zero URL-scoped snippets, so
+    ///   web apps (Gmail, Slack Web, ChatGPT, Claude.ai, etc.) populate `FrontmostContext.browserURL`
+    ///   without triggering an unsolicited macOS Automation prompt.
+    public func decision(
+        bundleID: String?,
+        snapshot: SnippetMatchSnapshot,
+        isAIEnabled: Bool,
+        isMuted: Bool = false,
+        isSecureInputActive: Bool = false
+    ) -> Decision {
+        guard !isMuted, !isSecureInputActive else { return .skip }
+        guard let bundleID,
+              BrowserURLBridge.resolutionStrategy(for: bundleID) != .unsupported else {
+            return .skip
+        }
+        if snapshot.requiresBrowserURLResolution(for: bundleID) {
+            return .resolve(.snippetScoped)
+        }
+        if isAIEnabled {
+            return .resolve(.nonPromptingAI)
+        }
+        return .skip
+    }
+}
+
 /// Cached frontmost context maintenance and observers.
 extension EventTapEngine {
     // MARK: - §2.3 cached-context maintenance
@@ -142,16 +182,28 @@ extension EventTapEngine {
     }
 
     /// Refreshes the active browser tab URL asynchronously on `BrowserURLBridge`'s background queue
-    /// if and only if `snapshot` contains at least one enabled URL-scoped snippet applicable to
-    /// `context.bundleID` and the browser is supported & not denied.
+    /// according to `browserURLResolutionPolicy`: either when `snapshot` has an enabled URL-scoped
+    /// snippet for `context.bundleID` (`.snippetScoped`) or when AI is enabled and requires web-app
+    /// context (`.nonPromptingAI`, which never triggers an unsolicited Automation prompt).
     func scheduleBrowserURLRefreshIfNeeded(
         for context: FrontmostContext,
         snapshot: SnippetMatchSnapshot
     ) {
         guard let key = context.urlCacheKey,
-              let bundleID = context.bundleID,
-              snapshot.requiresBrowserURLResolution(for: bundleID),
-              browserURLBridge.canResolveURL(for: bundleID)
+              let bundleID = context.bundleID
+        else {
+            return
+        }
+
+        let decision = browserURLResolutionPolicy.decision(
+            bundleID: bundleID,
+            snapshot: snapshot,
+            isAIEnabled: isAIContextEnabledProvider(),
+            isMuted: context.isMuted,
+            isSecureInputActive: isSecureInputActiveProvider()
+        )
+        guard case .resolve(let mode) = decision,
+              browserURLBridge.canResolveURL(for: bundleID, mode: mode)
         else {
             return
         }
@@ -165,7 +217,7 @@ extension EventTapEngine {
             return
         }
 
-        browserURLBridge.refreshAsync(key: key, bundleID: bundleID) { [weak self] result in
+        browserURLBridge.refreshAsync(key: key, bundleID: bundleID, mode: mode) { [weak self] result in
             guard let self else { return }
             let resolvedURL = result.resolvedURL
             self.contextLock.lock()

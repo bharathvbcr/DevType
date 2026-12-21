@@ -1171,6 +1171,7 @@ public actor AITextTransformer {
         kind: AITransformKind,
         input: String,
         customInstructions: String? = nil,
+        writingContext: AIWritingContext? = nil,
         after previous: AITransformDiscardHandle? = nil,
         onPartial: (@Sendable (String?) -> Void)?,
         completionQueue: DispatchQueue = .main,
@@ -1189,6 +1190,7 @@ public actor AITextTransformer {
                 kind: kind,
                 input: input,
                 customInstructions: customInstructions,
+                writingContext: writingContext,
                 streamPartials: onPartial != nil,
                 onPartial: { text in
                     guard let onPartial else { return }
@@ -1321,6 +1323,7 @@ public actor AITextTransformer {
         kind: AITransformKind,
         input: String,
         customInstructions: String?,
+        writingContext: AIWritingContext? = nil,
         streamPartials: Bool,
         onPartial: @escaping @Sendable (String?) -> Void,
         once: AITransformOnceCompletion
@@ -1388,7 +1391,8 @@ public actor AITextTransformer {
 
         let instructions = Self.resolvedInstructions(
             kind: kind,
-            customInstructions: customInstructions
+            customInstructions: customInstructions,
+            writingContext: writingContext
         )
         // Resolved once per transform, not per generation: the answer to "may this kind's
         // Markdown be taken off" must not change between the single-shot attempt, its
@@ -1910,12 +1914,14 @@ public actor AITextTransformer {
 
     private static func resolvedInstructions(
         kind: AITransformKind,
-        customInstructions: String?
+        customInstructions: String?,
+        writingContext: AIWritingContext? = nil
     ) -> String {
-        guard let extra = AIActionSelection.normalized(customInstructions ?? "") else {
-            return kind.instructions
-        }
-        return kind.instructions + "\n\nAdditional instructions:\n" + extra
+        AITransformPipeline.resolvedInstructions(
+            kind: kind,
+            customInstructions: customInstructions,
+            writingContext: writingContext
+        )
     }
 
     private func evaluateBudget(
@@ -2164,10 +2170,33 @@ public final class AppleFoundationModelsBackend: AITransformBackend, @unchecked 
         completionQueue: DispatchQueue = .main,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            after: previous,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        writingContext: AIWritingContext?,
+        after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
         transformer.transformStreaming(
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            writingContext: writingContext,
             after: previous,
             onPartial: onPartial,
             completionQueue: completionQueue,

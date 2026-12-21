@@ -511,6 +511,28 @@ public actor AITransformRouter: AITransformBackend {
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            writingContext: nil,
+            after: previous,
+            onPartial: nil,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        writingContext: AIWritingContext?,
+        after previous: AITransformDiscardHandle? = nil,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: writingContext,
             after: previous,
             onPartial: nil,
             completionQueue: completionQueue,
@@ -522,6 +544,28 @@ public actor AITransformRouter: AITransformBackend {
         kind: AITransformKind,
         input: String,
         customInstructions: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            after: previous,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        writingContext: AIWritingContext?,
         after previous: AITransformDiscardHandle? = nil,
         onPartial: (@Sendable (String?) -> Void)?,
         completionQueue: DispatchQueue = .main,
@@ -583,6 +627,7 @@ public actor AITransformRouter: AITransformBackend {
                         kind: kind,
                         input: input,
                         customInstructions: customInstructions,
+                        writingContext: writingContext,
                         after: nil,
                         onPartial: onPartial,
                         completionQueue: completionQueue,
@@ -618,11 +663,26 @@ public actor AITransformRouter: AITransformBackend {
         input: String,
         customInstructions: String? = nil
     ) async -> Result<String, AITransformError> {
+        await transform(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil
+        )
+    }
+
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        writingContext: AIWritingContext?
+    ) async -> Result<String, AITransformError> {
         await withCheckedContinuation { continuation in
             _ = transformStreaming(
                 kind: kind,
                 input: input,
                 customInstructions: customInstructions,
+                writingContext: writingContext,
                 after: nil,
                 onPartial: nil,
                 completionQueue: .global(qos: .userInitiated),

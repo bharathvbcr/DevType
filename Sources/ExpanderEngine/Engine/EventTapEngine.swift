@@ -281,6 +281,12 @@ public final class EventTapEngine {
     var _frontmostContext = FrontmostContext()
     /// Local-first Apple Events browser URL bridge (injectable for tests).
     var browserURLBridge: BrowserURLBridge = .shared
+    /// Demand-driven policy deciding when to refresh `FrontmostContext.browserURL` and in which mode.
+    var browserURLResolutionPolicy = BrowserURLResolutionPolicy()
+    /// Injectable AI enablement seam for `BrowserURLResolutionPolicy` (defaults to `AIPreferences.isEnabled`).
+    var isAIContextEnabledProvider: () -> Bool = { AIPreferences.isEnabled }
+    /// Injectable live Secure Event Input seam for `BrowserURLResolutionPolicy`.
+    var isSecureInputActiveProvider: () -> Bool = { AXContextChecker.isSecureEventInputEnabledLive() }
     /// Main-runloop `AXObserver` tracking focused window and title changes for the frontmost app.
     var axWindowObserver: AXObserver?
     var axObservedPID: pid_t?

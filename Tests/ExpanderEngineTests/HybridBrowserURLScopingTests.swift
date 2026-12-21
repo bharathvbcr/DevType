@@ -456,6 +456,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
 
         let engine = EventTapEngine()
         engine.browserURLBridge = bridge
+        engine.isAIContextEnabledProvider = { false }
         engine.setFrontmostContextForTesting(
             EventTapEngine.FrontmostContext(bundleID: "com.apple.Safari", processID: 500)
         )

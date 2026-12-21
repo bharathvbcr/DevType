@@ -11,6 +11,24 @@ enum AITransformFlow {
     /// trigger's own keystrokes already replaced).
     typealias Inject = (_ text: String, _ sourceApp: NSRunningApplication?, _ replacing: SelectionReplacement?) -> Void
 
+    /// Builds bounded writing context metadata from an optional on-demand caret context and the
+    /// frontmost browser URL, failing closed on browser URL when the frontmost app is muted or
+    /// macOS Secure Input is active.
+    static func currentWritingContext(
+        caretContext: SelectionReader.CaretContext? = nil,
+        frontmostContext: EventTapEngine.FrontmostContext = EventTapEngine.shared.frontmostContext,
+        isSecureInputActive: Bool = EventTapEngine.isSecureEventInputEnabledLive()
+    ) -> AIWritingContext? {
+        let allowedBrowserURL: String? = (frontmostContext.isMuted || isSecureInputActive)
+            ? nil
+            : frontmostContext.browserURL
+        let context = AIWritingContext(
+            caretContext: caretContext,
+            browserURL: allowedBrowserURL
+        )
+        return context.isEmpty ? nil : context
+    }
+
     /// Hotkey path: gate on prefs / OS / selection, then show the action picker.
     static func presentFromHotkey(
         loc: LocalizationManager = .shared,
@@ -43,31 +61,12 @@ enum AITransformFlow {
             return
         }
 
-        // Typed outcome, not `Result?`: the reason decides the message. "Select text first" is
-        // actively misleading when the real cause is a revoked AX grant or Secure Input.
-        //
-        // Clipboard fallback on: this is the one explicit-gesture path where a brokered ⌘C as a
-        // last resort is right — the captured text is shown in the action panel before anything
-        // is written back, so a bad capture is visible and cancellable.
-        //
-        // The read runs off main and can take its whole budget. Blocking main used to serialize
-        // presses for free; now only the latest press may act on its result, so a second press
-        // during the read cannot stack a second picker (or a stale alert) behind the first.
-        SelectionReader.readSelectionForExplicitAIAction { outcome in
-            guard generation == hotkeyReadGeneration else { return }
-            let selection: SelectionReader.Result
-            switch outcome {
-            case .selection(let resolved):
-                selection = resolved
-            case .failure(let failure):
-                softAlert(
-                    title: failure.title(loc: loc),
-                    message: failure.message(loc: loc),
-                    loc: loc
-                )
-                return
-            }
-
+        let presentWithContext: (
+            _ inputText: String,
+            _ source: SelectionReader.Source,
+            _ replacing: SelectionReplacement?,
+            _ writingContext: AIWritingContext?
+        ) -> Void = { inputText, source, replacing, writingContext in
             let presentPicker: @MainActor (AIModelAvailability) -> Void = { availability in
                 guard generation == hotkeyReadGeneration else { return }
                 let modelUnavailable: AIModelAvailability.Reason?
@@ -87,8 +86,8 @@ enum AITransformFlow {
                 }
 
                 AIActionPanel.present(
-                    input: selection.text,
-                    source: selection.source,
+                    input: inputText,
+                    source: source,
                     loc: loc,
                     modelUnavailable: modelUnavailable
                 ) { picked, sourceApp in
@@ -96,11 +95,12 @@ enum AITransformFlow {
                     // kind's own prompt is a wrapper with no direction in it. Dropping it here (this
                     // argument was hard-coded `nil`) ran the model on nothing.
                     resolvePromptAndRun(
-                        input: selection.text,
+                        input: inputText,
                         picked: picked,
                         sourceApp: sourceApp,
                         forcePreview: picked.requiresPreview,
-                        replacing: selection.replacement,
+                        replacing: replacing,
+                        writingContext: writingContext,
                         modelAvailable: modelUnavailable == nil,
                         nestedSnippetLookup: nestedSnippetLookup(),
                         loc: loc,
@@ -123,6 +123,56 @@ enum AITransformFlow {
                     interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
                 )
                 presentPicker(liveAvailability)
+            }
+        }
+
+        // Typed outcome, not `Result?`: the reason decides the message. "Select text first" is
+        // actively misleading when the real cause is a revoked AX grant or Secure Input.
+        //
+        // Clipboard fallback on: this is the one explicit-gesture path where a brokered ⌘C as a
+        // last resort is right — the captured text is shown in the action panel before anything
+        // is written back, so a bad capture is visible and cancellable.
+        //
+        // The read runs off main and can take its whole budget. Blocking main used to serialize
+        // presses for free; now only the latest press may act on its result, so a second press
+        // during the read cannot stack a second picker (or a stale alert) behind the first.
+        SelectionReader.readSelectionForExplicitAIAction { outcome in
+            guard generation == hotkeyReadGeneration else { return }
+            switch outcome {
+            case .selection(let resolved):
+                presentWithContext(
+                    resolved.text,
+                    resolved.source,
+                    resolved.replacement,
+                    currentWritingContext(caretContext: nil)
+                )
+            case .failure(.emptySelection):
+                // Collapsed caret with no highlighted selection: attempt an on-demand bounded
+                // caret-context read off the main thread. Never overwrites a selection
+                // (`replacing: nil`).
+                SelectionReader.readCaretContext { caretContext in
+                    guard generation == hotkeyReadGeneration else { return }
+                    guard let caretContext, !caretContext.isEmpty else {
+                        softAlert(
+                            title: SelectionReader.Failure.emptySelection.title(loc: loc),
+                            message: SelectionReader.Failure.emptySelection.message(loc: loc),
+                            loc: loc
+                        )
+                        return
+                    }
+                    presentWithContext(
+                        caretContext.combinedContextText,
+                        .live,
+                        nil,
+                        currentWritingContext(caretContext: caretContext)
+                    )
+                }
+            case .failure(let failure):
+                softAlert(
+                    title: failure.title(loc: loc),
+                    message: failure.message(loc: loc),
+                    loc: loc
+                )
             }
         }
     }
@@ -215,6 +265,7 @@ enum AITransformFlow {
                     sourceApp: frontmostApp,
                     forcePreview: picked.requiresPreview,
                     replacing: selection.replacement,
+                    writingContext: currentWritingContext(caretContext: nil),
                     modelAvailable: modelAvailable ?? (availability == .available),
                     nestedSnippetLookup: nestedSnippetLookup(),
                     loc: loc,
@@ -260,6 +311,7 @@ enum AITransformFlow {
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
+        writingContext: AIWritingContext? = nil,
         modelAvailable: Bool? = nil,
         nestedSnippetLookup: @escaping (String) -> String?,
         clipboardText: @autoclosure () -> String? = GuardedClipboardReader.readString(),
@@ -292,6 +344,7 @@ enum AITransformFlow {
                 forcePreview: shouldForcePreview,
                 restoreOnCancel: restoreOnCancel,
                 replacing: replacing,
+                writingContext: writingContext,
                 modelAvailable: modelAvailable,
                 loc: loc,
                 checklistStore: checklistStore,
@@ -529,6 +582,7 @@ enum AITransformFlow {
                     sourceApp: targetApp,
                     forcePreview: picked.requiresPreview,
                     replacing: resolved.replacement,
+                    writingContext: currentWritingContext(caretContext: nil),
                     modelAvailable: availability == .available,
                     nestedSnippetLookup: nestedSnippetLookup(),
                     loc: loc,
@@ -678,6 +732,7 @@ enum AITransformFlow {
             forcePreview: true,
             restoreOnCancel: restoreOnCancel,
             replacing: nil,
+            writingContext: currentWritingContext(caretContext: nil),
             loc: loc,
             checklistStore: checklistStore,
             onInject: onInject
@@ -787,6 +842,7 @@ enum AITransformFlow {
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
+        writingContext: AIWritingContext? = nil,
         modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
@@ -806,6 +862,7 @@ enum AITransformFlow {
                 kind: kind,
                 sourceApp: sourceApp,
                 customInstructions: customInstructions,
+                writingContext: writingContext,
                 restoreOnCancel: restoreOnCancel,
                 modelAvailable: modelAvailable,
                 loc: loc,
@@ -823,6 +880,7 @@ enum AITransformFlow {
                 kind: kind,
                 sourceApp: sourceApp,
                 customInstructions: customInstructions,
+                writingContext: writingContext,
                 loc: loc,
                 onInject: { text, app in
                     checklistStore.markAITransformCompleted()
@@ -837,6 +895,7 @@ enum AITransformFlow {
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
         customInstructions: String?,
+        writingContext: AIWritingContext? = nil,
         loc: LocalizationManager,
         onInject: @escaping (String, NSRunningApplication?) -> Void
     ) {
@@ -887,6 +946,7 @@ enum AITransformFlow {
                     kind: kind,
                     input: input,
                     customInstructions: customInstructions,
+                    writingContext: writingContext,
                     completionQueue: .main,
                     completion: completion
                 )
