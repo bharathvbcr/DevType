@@ -51,6 +51,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
     private(set) var appResetShortcutButton: CapsuleButton!
     let appPostPasteActionsPopup = DevTypeTheme.makePopUpButton()
     let appForcePlainTextPopup = DevTypeTheme.makePopUpButton()
+    let appAIEgressPolicyPopup = DevTypeTheme.makePopUpButton()
     let appSettleDelayField = NSTextField()
     private(set) var quickActionButton: CapsuleButton!
     private(set) var chooseAppButton: CapsuleButton!
@@ -557,6 +558,21 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         appForcePlainTextRow.spacing = 8
         appForcePlainTextRow.translatesAutoresizingMaskIntoConstraints = false
 
+        configureAppAIEgressPolicyPopup()
+        let appAIEgressPolicyLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.appRules.aiEgress"),
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+        let appAIEgressPolicyRow = NSStackView(views: [
+            appAIEgressPolicyLabel,
+            appAIEgressPolicyPopup
+        ])
+        appAIEgressPolicyRow.orientation = .horizontal
+        appAIEgressPolicyRow.alignment = .centerY
+        appAIEgressPolicyRow.spacing = 8
+        appAIEgressPolicyRow.translatesAutoresizingMaskIntoConstraints = false
+
         saveRuleButton = CapsuleButton(
             title: loc.s("prefs.general.appRules.saveRule"),
             symbol: "plus",
@@ -611,6 +627,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             appRuleControlsRow,
             appPostPasteRow,
             appForcePlainTextRow,
+            appAIEgressPolicyRow,
             actionRow,
             feedbackBanner
         ])
@@ -1008,6 +1025,44 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             : loc.s("prefs.general.deliveryRules.forcePlainText.off")
     }
 
+    private func configureAppAIEgressPolicyPopup() {
+        appAIEgressPolicyPopup.translatesAutoresizingMaskIntoConstraints = false
+        appAIEgressPolicyPopup.removeAllItems()
+        for policy in AIEgressPolicy.allCases {
+            appAIEgressPolicyPopup.addItem(withTitle: aiEgressPolicyTitle(for: policy))
+            appAIEgressPolicyPopup.lastItem?.representedObject = policy.rawValue
+        }
+        appAIEgressPolicyPopup.setAccessibilityLabel(loc.s("prefs.general.appRules.aiEgress"))
+        appAIEgressPolicyPopup.setAccessibilityHelp(loc.s("prefs.general.appRules.aiEgress.help"))
+        selectAppAIEgressPolicy(nil)
+    }
+
+    private func selectAppAIEgressPolicy(_ policy: AIEgressPolicy?) {
+        let target = policy ?? .inherit
+        for (index, item) in AIEgressPolicy.allCases.enumerated() where item == target {
+            appAIEgressPolicyPopup.selectItem(at: index)
+            return
+        }
+    }
+
+    private func selectedAppAIEgressPolicy() -> AIEgressPolicy? {
+        guard let raw = appAIEgressPolicyPopup.selectedItem?.representedObject as? String,
+              let policy = AIEgressPolicy(rawValue: raw),
+              policy != .inherit else {
+            return nil
+        }
+        return policy
+    }
+
+    private func aiEgressPolicyTitle(for policy: AIEgressPolicy) -> String {
+        switch policy {
+        case .inherit: return loc.s("prefs.general.appRules.aiEgress.inherit")
+        case .allowCloud: return loc.s("prefs.general.appRules.aiEgress.allowCloud")
+        case .localOnly: return loc.s("prefs.general.appRules.aiEgress.localOnly")
+        case .blockAI: return loc.s("prefs.general.appRules.aiEgress.blockAI")
+        }
+    }
+
     private func parseSettleDelayInput() -> (valid: Bool, seconds: TimeInterval?) {
         let trimmed = appSettleDelayField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -1198,7 +1253,8 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         let rule = AppRule(
             enabled: selectedAppEnabled(),
             expansionPolicy: expansionPolicy,
-            injectionPolicy: deliveryPolicy
+            injectionPolicy: deliveryPolicy,
+            aiEgressPolicy: selectedAppAIEgressPolicy()
         )
         ruleStore.setRule(rule, for: canonical)
         if let legacyPolicyStore {
@@ -1228,6 +1284,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         appResetShortcutButton.isEnabled = false
         selectAppPostPasteActionMode(nil)
         selectAppForcePlainText(nil)
+        selectAppAIEgressPolicy(nil)
         appSettleDelayField.stringValue = ""
         updateDelimiterControlsVisibility()
     }
@@ -1274,6 +1331,9 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             if let forcePlainText = delivery.forcePlainText {
                 parts.append(forcePlainTextTitle(for: forcePlainText))
             }
+        }
+        if let aiEgressPolicy = entry.rule.aiEgressPolicy, aiEgressPolicy != .inherit {
+            parts.append(aiEgressPolicyTitle(for: aiEgressPolicy))
         }
         if let settleSeconds = timingStore.persistedPostPasteSettleProfile(forBundleID: entry.bundleID) {
             let settleMs = Int((settleSeconds * 1_000).rounded())
@@ -1324,6 +1384,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         appResetShortcutButton.isEnabled = delivery.pasteShortcut != nil
         selectAppPostPasteActionMode(delivery.postPasteActions)
         selectAppForcePlainText(delivery.forcePlainText)
+        selectAppAIEgressPolicy(entry.rule.aiEgressPolicy)
         if let settleSeconds = timingStore.persistedPostPasteSettleProfile(forBundleID: entry.bundleID) {
             appSettleDelayField.stringValue = "\(Int((settleSeconds * 1_000).rounded()))"
         } else {

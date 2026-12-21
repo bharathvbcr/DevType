@@ -75,6 +75,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private let showExperimentalLappi: Bool
     private let modelStorage: LocalModelStorageManager
     private let styleMemoryStore: WritingStyleMemoryStore
+    private let routeLocalityProvider: (AIProviderMode) -> AIDataLocality
     private var modelObserverToken: UUID?
     private var styleMemoryObserverToken: UUID?
 
@@ -87,6 +88,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private let lappiAskSwitch = NSSwitch()
     private let lappiRecordSwitch = NSSwitch()
     private var providerPill: PillBadgeView?
+    private var privacyNoteLabel: NSTextField?
     private let providerPopup = DevTypeTheme.makePopUpButton()
     private let localLLMConfigContainer = NSStackView()
     private let localLLMEndpointField = NSTextField()
@@ -110,6 +112,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
 
     var localLLMEndpointRowForTesting: AdaptiveFlowRow? { localLLMEndpointRow }
     var localLLMModelPickerRowForTesting: AdaptiveFlowRow? { localLLMModelPickerRow }
+    var providerPillForTesting: PillBadgeView? { providerPill }
+    var privacyNoteLabelForTesting: NSTextField? { privacyNoteLabel }
     private var localModelScanRefresh = EndpointBoundRefreshLifecycle()
     private var localModelScanTask: Task<Void, Never>?
     private var availabilityRefreshTask: Task<Void, Never>?
@@ -184,13 +188,17 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         showExperimentalLappi: Bool = AIPreferencesViewController.shouldShowExperimentalLappi(),
         modelStorage: LocalModelStorageManager = .shared,
         embeddedModelAnnouncementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
-        styleMemoryStore: WritingStyleMemoryStore = .shared
+        styleMemoryStore: WritingStyleMemoryStore = .shared,
+        routeLocalityProvider: @escaping (AIProviderMode) -> AIDataLocality = { mode in
+            AITransformRouter.shared.resolvedDataLocality(forMode: mode)
+        }
     ) {
         self.featureAvailable = featureAvailable
         self.showExperimentalLappi = showExperimentalLappi
         self.modelStorage = modelStorage
         self.embeddedModelAnnouncementCoordinator = embeddedModelAnnouncementCoordinator
         self.styleMemoryStore = styleMemoryStore
+        self.routeLocalityProvider = routeLocalityProvider
         allowlistEditor = Self.makeAllowlistEditor()
         super.init()
         allowlistEditor.onAdd = { [weak self] bundleIDs in
@@ -328,6 +336,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             wrapping: true
         )
         privacyNote.translatesAutoresizingMaskIntoConstraints = false
+        privacyNoteLabel = privacyNote
 
         let typedTriggersDivider = DevTypeTheme.makeHairline()
         let typedTriggersRow = makeToggleRow(
@@ -1445,6 +1454,14 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     }
 
     private func updateProviderPill(for mode: AIProviderMode) {
+        let locality = routeLocalityProvider(mode)
+        if locality == .cloud {
+            providerPill?.update(text: loc.s("prefs.ai.pill.cloud"), tint: DevTypeTheme.statusOrange)
+            privacyNoteLabel?.stringValue = loc.s("prefs.ai.privacy.cloud")
+            return
+        }
+
+        privacyNoteLabel?.stringValue = loc.s("prefs.ai.privacy")
         switch mode {
         case .appleIntelligence:
             providerPill?.update(text: "Apple Intelligence", tint: DevTypeTheme.accent)

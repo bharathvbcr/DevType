@@ -147,6 +147,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
 
     public nonisolated let backendID = "local.http"
     public nonisolated var executionLocality: AITransformBackendLocality { .verifiedLocal }
+    public nonisolated let dataLocality: AIDataLocality = .onDevice
 
     private let endpointProvider: @Sendable () -> URL
     private let modelProvider: @Sendable () -> String
@@ -1049,6 +1050,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         case .cloudRequestTimedOut: return "cloudRequestTimedOut"
         case .cloudProviderUnreachable: return "cloudProviderUnreachable"
         case .cloudResponseTooLarge: return "cloudResponseTooLarge"
+        case .egressBlocked(let reason): return "egressBlocked.\(reason.rawValue)"
         case .unknown: return "unknown"
         }
     }

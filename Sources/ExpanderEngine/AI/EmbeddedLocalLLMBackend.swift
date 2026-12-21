@@ -9,6 +9,7 @@ import LocalLLMWorkerXPC
 public actor EmbeddedLocalLLMBackend: AITransformBackend {
     public nonisolated let backendID = "local.embedded"
     public nonisolated var executionLocality: AITransformBackendLocality { .verifiedLocal }
+    public nonisolated let dataLocality: AIDataLocality = .onDevice
 
     private let storage: LocalModelStorageManager
     private let engine: any LocalLLMRuntimeEngine
@@ -655,6 +656,15 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         case .localEndpointInvalid: return "localEndpointInvalid"
         case .localServerUnreachable: return "localServerUnreachable"
         case .localResponseTooLarge: return "localResponseTooLarge"
+        case .cloudConsentRequired: return "cloudConsentRequired"
+        case .cloudAPIKeyMissing: return "cloudAPIKeyMissing"
+        case .cloudKeychainUnavailable: return "cloudKeychainUnavailable"
+        case .cloudAuthenticationFailed: return "cloudAuthenticationFailed"
+        case .cloudQuotaExhausted: return "cloudQuotaExhausted"
+        case .cloudRequestTimedOut: return "cloudRequestTimedOut"
+        case .cloudProviderUnreachable: return "cloudProviderUnreachable"
+        case .cloudResponseTooLarge: return "cloudResponseTooLarge"
+        case .egressBlocked(let reason): return "egressBlocked.\(reason.rawValue)"
         case .discarded: return "discarded"
         case .unknown: return "unknown"
         }

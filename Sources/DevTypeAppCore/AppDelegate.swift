@@ -512,6 +512,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
+        RecentSecretFingerprintLedger.shared.clear()
         stopResourceGovernance()
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil

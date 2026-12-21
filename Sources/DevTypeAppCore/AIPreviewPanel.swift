@@ -113,6 +113,8 @@ enum AIPreviewPanel {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String? = nil,
+        routeLocality: AIDataLocality? = nil,
         customInstructions: String? = nil,
         writingContext: AIWritingContext? = nil,
         intentContext: AppIntentContext? = nil,
@@ -135,10 +137,13 @@ enum AIPreviewPanel {
         initialResult: String? = nil
     ) {
         if isOpen { close() }
+        let resolvedBundleID = sourceAppBundleID ?? sourceApp?.bundleIdentifier
         open(
             input: input,
             kind: kind,
             deliveryContext: deliveryContext ?? .externalApp(sourceApp),
+            sourceAppBundleID: resolvedBundleID,
+            routeLocality: routeLocality,
             customInstructions: customInstructions,
             writingContext: writingContext,
             intentContext: intentContext,
@@ -201,6 +206,8 @@ enum AIPreviewPanel {
         input: String,
         kind: AITransformKind,
         deliveryContext: AIDeliveryContext,
+        sourceAppBundleID: String?,
+        routeLocality: AIDataLocality?,
         customInstructions: String?,
         writingContext: AIWritingContext?,
         intentContext: AppIntentContext?,
@@ -248,6 +255,8 @@ enum AIPreviewPanel {
             input: input,
             kind: kind,
             sourceApp: sourceApp,
+            sourceAppBundleID: sourceAppBundleID,
+            routeLocality: routeLocality,
             customInstructions: customInstructions,
             writingContext: writingContext,
             intentContext: intentContext,
@@ -1051,8 +1060,13 @@ private final class AIPreviewController: NSViewController {
 
     private var scrollView = NSScrollView()
     private let failureView = AIPreviewFailureView()
+    private let routeBadgePill = PillBadgeView(text: "", tint: DevTypeTheme.accent, showsDot: true)
+    private let redactedCountPill = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange)
     private let wordsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     private let charsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.textTertiary)
+    private let sourceAppBundleID: String?
+    private let initialRouteLocality: AIDataLocality?
+    private var lastRouteMetadata: AITransformRouteMetadata?
 
     private var cancelButton: CapsuleButton!
     private var replaceButton: CapsuleButton!
@@ -1086,6 +1100,8 @@ private final class AIPreviewController: NSViewController {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String? = nil,
+        routeLocality: AIDataLocality? = nil,
         customInstructions: String?,
         writingContext: AIWritingContext? = nil,
         intentContext: AppIntentContext? = nil,
@@ -1107,6 +1123,8 @@ private final class AIPreviewController: NSViewController {
         self.input = input
         self.kind = kind
         self.sourceApp = sourceApp
+        self.sourceAppBundleID = sourceAppBundleID ?? sourceApp?.bundleIdentifier
+        self.initialRouteLocality = routeLocality
         self.authoredInstructions = customInstructions
         self.writingContext = writingContext
         self.initialResult = initialResult
@@ -1185,12 +1203,19 @@ private final class AIPreviewController: NSViewController {
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        routeBadgePill.translatesAutoresizingMaskIntoConstraints = false
+        redactedCountPill.translatesAutoresizingMaskIntoConstraints = false
+        redactedCountPill.isHidden = true
         wordsDeltaPill.translatesAutoresizingMaskIntoConstraints = false
         wordsDeltaPill.isHidden = true
         charsDeltaPill.translatesAutoresizingMaskIntoConstraints = false
         charsDeltaPill.isHidden = true
+        updateRouteBadges(
+            locality: resolvedInitialLocality(),
+            redactedCount: 0
+        )
 
-        let titleRow = NSStackView(views: [titleLabel, wordsDeltaPill, charsDeltaPill])
+        let titleRow = NSStackView(views: [titleLabel, routeBadgePill, redactedCountPill, wordsDeltaPill, charsDeltaPill])
         titleRow.orientation = .horizontal
         titleRow.alignment = .centerY
         titleRow.spacing = 6
@@ -1734,6 +1759,8 @@ private final class AIPreviewController: NSViewController {
         partialCoalescer.cancel()
         speechSession.stop()
         resultText = ""
+        lastRouteMetadata = nil
+        updateRouteBadges(locality: resolvedInitialLocality(), redactedCount: 0)
         showingDiff = false
         diffListView.update(hunks: [], loc: loc, resetScroll: true)
         splitDiffView.update(hunks: [], loc: loc, resetScroll: true)
@@ -1778,18 +1805,59 @@ private final class AIPreviewController: NSViewController {
             )
             return
         }
+        let publishMetadata: @Sendable (AITransformRouteMetadata) -> Void = { [weak self] metadata in
+            DispatchQueue.main.async {
+                self?.applyRouteMetadata(metadata, generation: generation)
+            }
+        }
         discardHandle = AITransformRouter.shared.transformStreaming(
             kind: kind,
             input: input,
             customInstructions: customInstructions,
             writingContext: writingContext,
             intentContext: intentContext,
-            bundleID: sourceApp?.bundleIdentifier,
+            bundleID: sourceAppBundleID ?? sourceApp?.bundleIdentifier,
+            sourceAppBundleID: sourceAppBundleID ?? sourceApp?.bundleIdentifier,
             after: superseded,
+            onMetadata: publishMetadata,
             onPartial: publishPartial,
             completionQueue: .main,
             completion: publishCompletion
         )
+    }
+
+    private func resolvedInitialLocality() -> AIDataLocality {
+        if !kind.requiresModel {
+            return .onDevice
+        }
+        return initialRouteLocality
+            ?? AITransformRouter.shared.resolvedDataLocality(appBundleID: sourceAppBundleID)
+    }
+
+    private func updateRouteBadges(locality: AIDataLocality, redactedCount: Int) {
+        let routeText = locality == .cloud
+            ? loc.s("ai.route.cloud")
+            : loc.s("ai.route.local")
+        let routeTint = locality == .cloud
+            ? DevTypeTheme.statusOrange
+            : DevTypeTheme.accent
+        routeBadgePill.update(text: routeText, tint: routeTint)
+        routeBadgePill.setAccessibilityLabel(routeText)
+
+        if redactedCount > 0 {
+            let redactedText = loc.s("ai.preview.redactedCount", redactedCount)
+            redactedCountPill.update(text: redactedText, tint: DevTypeTheme.statusOrange)
+            redactedCountPill.setAccessibilityLabel(redactedText)
+            redactedCountPill.isHidden = false
+        } else {
+            redactedCountPill.isHidden = true
+        }
+    }
+
+    private func applyRouteMetadata(_ metadata: AITransformRouteMetadata, generation: UInt64) {
+        guard isLive(generation) else { return }
+        lastRouteMetadata = metadata
+        updateRouteBadges(locality: metadata.locality, redactedCount: metadata.redactedItemCount)
     }
 
     /// Whether a callback still speaks for what the panel is showing. Both halves matter:
@@ -1864,9 +1932,16 @@ private final class AIPreviewController: NSViewController {
             if kind.requiresModel {
                 promoteModelAvailabilityIfNeeded()
             }
-            applyPresentationState(.ready)
-            autoExpandIfNeeded(for: text)
-            postAnnouncement(loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)))
+            if lastRouteMetadata?.placeholderIntegrityWarning == true {
+                let warning = loc.s("ai.preview.placeholderWarning")
+                applyPresentationState(.partialFailure(warning))
+                autoExpandIfNeeded(for: text)
+                postAnnouncement(warning, priority: .high)
+            } else {
+                applyPresentationState(.ready)
+                autoExpandIfNeeded(for: text)
+                postAnnouncement(loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)))
+            }
         case .failure(let error):
             if error == .refusal {
                 speechSession.stop()

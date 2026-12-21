@@ -114,7 +114,7 @@ final class AppStringKeyCoverageTests: XCTestCase {
     /// it names must exist in every table. The switch there is exhaustive, so a new case
     /// cannot ship without a key — this list is what checks the key has text behind it.
     func testAITransformErrorKeysResolve() {
-        let errors: [AITransformError] = [
+        var errors: [AITransformError] = [
             .unavailable(.unsupportedOS), .busy, .emptyInput, .missingInstructions,
             .inputTooLarge(estimatedTokens: 1, contextSize: 1), .guardrailViolation,
             .exceededContextWindowSize, .rateLimited, .unsupportedLanguageOrLocale,
@@ -126,6 +126,7 @@ final class AppStringKeyCoverageTests: XCTestCase {
             .cloudRequestTimedOut, .cloudProviderUnreachable, .cloudResponseTooLarge,
             .unknown("x")
         ]
+        errors.append(contentsOf: AIEgressBlockReason.allCases.map(AITransformError.egressBlocked))
         for error in errors {
             assertResolves(error.localizationKey, origin: "AITransformError.\(error)")
         }
@@ -145,6 +146,25 @@ final class AppStringKeyCoverageTests: XCTestCase {
             "prefs.ai.cloud.consent"
         ] {
             assertResolves(key, origin: "AIPreferencesViewController.cloud")
+        }
+    }
+
+    func testPreEgressPrivacyAndRouteKeysResolve() {
+        for key in [
+            "ai.route.local",
+            "ai.route.cloud",
+            "ai.preview.redactedCount",
+            "ai.preview.placeholderWarning",
+            "prefs.ai.pill.cloud",
+            "prefs.ai.privacy.cloud",
+            "prefs.general.appRules.aiEgress",
+            "prefs.general.appRules.aiEgress.help",
+            "prefs.general.appRules.aiEgress.inherit",
+            "prefs.general.appRules.aiEgress.allowCloud",
+            "prefs.general.appRules.aiEgress.localOnly",
+            "prefs.general.appRules.aiEgress.blockAI"
+        ] {
+            assertResolves(key, origin: "PreEgressPrivacyUI")
         }
     }
 

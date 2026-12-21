@@ -186,6 +186,7 @@ enum AITransformFlow {
                 AIActionPanel.present(
                     input: inputText,
                     source: source,
+                    sourceAppBundleID: selection.bundleID,
                     loc: loc,
                     modelUnavailable: modelUnavailable,
                     intentContext: intentContext
@@ -197,6 +198,7 @@ enum AITransformFlow {
                         input: inputText,
                         picked: picked,
                         sourceApp: sourceApp,
+                        sourceAppBundleID: selection.bundleID ?? sourceApp?.bundleIdentifier,
                         forcePreview: picked.requiresPreview,
                         replacing: replacing,
                         writingContext: writingContext,
@@ -377,6 +379,7 @@ enum AITransformFlow {
                         input: selection.text,
                         picked: picked,
                         sourceApp: frontmostApp,
+                        sourceAppBundleID: selection.bundleID ?? frontmostApp?.bundleIdentifier,
                         forcePreview: picked.requiresPreview,
                         replacing: selection.replacement,
                         writingContext: currentWritingContext(caretContext: nil),
@@ -424,6 +427,7 @@ enum AITransformFlow {
         input: String,
         picked: AIActionSelection,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String? = nil,
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
@@ -441,6 +445,7 @@ enum AITransformFlow {
         onCancel: (() -> Void)? = nil,
         onInject: @escaping Inject
     ) {
+        let resolvedBundleID = sourceAppBundleID ?? sourceApp?.bundleIdentifier
         let shouldForcePreview = forcePreview || picked.requiresPreview
         let deliver: Inject = { text, app, replacement in
             if let snippetID = picked.snippetID {
@@ -457,6 +462,7 @@ enum AITransformFlow {
                 input: input,
                 kind: picked.kind,
                 sourceApp: sourceApp,
+                sourceAppBundleID: resolvedBundleID,
                 customInstructions: instructions,
                 intentContext: intentContext,
                 forcePreview: shouldForcePreview,
@@ -700,6 +706,7 @@ enum AITransformFlow {
                         input: resolved.text,
                         picked: picked,
                         sourceApp: targetApp,
+                        sourceAppBundleID: resolved.bundleID ?? targetApp?.bundleIdentifier,
                         forcePreview: picked.requiresPreview,
                         replacing: resolved.replacement,
                         writingContext: currentWritingContext(caretContext: nil),
@@ -966,6 +973,7 @@ enum AITransformFlow {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String? = nil,
         customInstructions: String?,
         intentContext: AppIntentContext? = nil,
         forcePreview: Bool,
@@ -980,6 +988,7 @@ enum AITransformFlow {
         onCancel: (() -> Void)? = nil,
         onInject: @escaping Inject
     ) {
+        let resolvedBundleID = sourceAppBundleID ?? sourceApp?.bundleIdentifier
         let mode: AIOutputMode = forcePreview
             ? .preview
             : AIPreferences.outputMode(for: kind)
@@ -1009,30 +1018,32 @@ enum AITransformFlow {
                         onCancel: onCancel
                     )
                 } else {
-                AIPreviewPanel.present(
-                    input: input,
-                    kind: kind,
-                    sourceApp: sourceApp,
-                    customInstructions: customInstructions,
-                    writingContext: writingContext,
-                    intentContext: resolvedContext,
-                    restoreOnCancel: restoreOnCancel,
-                    modelAvailable: modelAvailable,
-                    loc: loc,
-                    aboveWindow: aboveWindow,
-                    deliveryContext: deliveryContext ?? .externalApp(sourceApp),
-                    onReplace: { text, app in
-                        checklistStore.markAITransformCompleted()
-                        onInject(text, app, replacing)
-                    },
-                    onCancel: onCancel
-                )
+                    AIPreviewPanel.present(
+                        input: input,
+                        kind: kind,
+                        sourceApp: sourceApp,
+                        sourceAppBundleID: resolvedBundleID,
+                        customInstructions: customInstructions,
+                        writingContext: writingContext,
+                        intentContext: resolvedContext,
+                        restoreOnCancel: restoreOnCancel,
+                        modelAvailable: modelAvailable,
+                        loc: loc,
+                        aboveWindow: aboveWindow,
+                        deliveryContext: deliveryContext ?? .externalApp(sourceApp),
+                        onReplace: { text, app in
+                            checklistStore.markAITransformCompleted()
+                            onInject(text, app, replacing)
+                        },
+                        onCancel: onCancel
+                    )
                 }
             case .direct:
                 runDirect(
                     input: input,
                     kind: kind,
                     sourceApp: sourceApp,
+                    sourceAppBundleID: resolvedBundleID,
                     customInstructions: customInstructions,
                     writingContext: writingContext,
                     intentContext: resolvedContext,
@@ -1050,6 +1061,7 @@ enum AITransformFlow {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String?,
         customInstructions: String?,
         writingContext: AIWritingContext? = nil,
         intentContext: AppIntentContext? = nil,
@@ -1105,7 +1117,8 @@ enum AITransformFlow {
                     customInstructions: customInstructions,
                     writingContext: writingContext,
                     intentContext: intentContext,
-                    bundleID: sourceApp?.bundleIdentifier,
+                    bundleID: sourceAppBundleID ?? sourceApp?.bundleIdentifier,
+                    sourceAppBundleID: sourceAppBundleID ?? sourceApp?.bundleIdentifier,
                     after: nil,
                     completionQueue: .main,
                     completion: completion

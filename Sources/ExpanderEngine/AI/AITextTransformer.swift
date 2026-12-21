@@ -37,6 +37,20 @@ public enum AIModelAvailability: Equatable, Sendable {
     }
 }
 
+/// Reason why `PreEgressPrivacyGuard` or `AppRuleStore` refused to dispatch an AI request.
+public enum AIEgressBlockReason: String, Codable, Equatable, Sendable, CaseIterable {
+    /// Input matched an ephemeral Touch ID secret fingerprint in `RecentSecretFingerprintLedger`.
+    case recentTouchIDSecret
+    /// Input contained a private key PEM/OpenSSH/PGP header.
+    case privateKey
+    /// Input contained a high-entropy credential or API token.
+    case highEntropyCredential
+    /// Active app or browser domain enforces `.localOnly` and no on-device backend is available.
+    case appPolicyLocalOnly
+    /// Active app enforces `.blockAI`.
+    case appPolicyBlocked
+}
+
 /// Failures from an AI transform. Cases are localization-key friendly; the UI maps them.
 public enum AITransformError: Error, Equatable, Sendable {
     case unavailable(AIModelAvailability.Reason)
@@ -96,6 +110,8 @@ public enum AITransformError: Error, Equatable, Sendable {
     case cloudProviderUnreachable
     /// The cloud provider response exceeded `CloudEndpointSecurity`'s 2 MiB byte cap.
     case cloudResponseTooLarge
+    /// Pre-egress privacy guard or per-app cloud egress policy blocked dispatch.
+    case egressBlocked(AIEgressBlockReason)
     case unknown(String)
 
     /// `ModelManagerServices.ModelManagerError` 1013, anywhere in the error's wrapped causes.
@@ -1359,6 +1375,7 @@ public actor AITextTransformer {
         case .cloudRequestTimedOut: return "cloudRequestTimedOut"
         case .cloudProviderUnreachable: return "cloudProviderUnreachable"
         case .cloudResponseTooLarge: return "cloudResponseTooLarge"
+        case .egressBlocked(let reason): return "egressBlocked.\(reason.rawValue)"
         case .unknown: return "unknown"
         }
     }
@@ -2179,6 +2196,7 @@ public actor AITextTransformer {
 public final class AppleFoundationModelsBackend: AITransformBackend, @unchecked Sendable {
     public let backendID = "apple.foundationModels"
     public var executionLocality: AITransformBackendLocality { .verifiedLocal }
+    public let dataLocality: AIDataLocality = .onDevice
     private let transformer: AITextTransformer
 
     public init(transformer: AITextTransformer = .shared) {

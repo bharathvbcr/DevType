@@ -244,6 +244,7 @@
 "prefs.ai.enable.card" = "オンデバイス AI";
 "prefs.ai.enable" = "オンデバイス AI 変換を有効にする";
 "prefs.ai.privacy" = "この Mac 上でローカルに実行されます。ショートカット、パレット、ホームのサンドボックス操作はすぐに利用できます。";
+"prefs.ai.privacy.cloud" = "テキストをクラウドプロバイダに送信します。送信前に認証情報をブロックし、メールアドレス・電話番号・カード番号・公的 ID を自動でマスクします。";
 "prefs.ai.typedTriggers" = "入力型トリガー用のバックグラウンド選択キャッシュ";
 "prefs.ai.typedTriggers.hint" = "任意。アクセシビリティ経由で選択テキストを監視し、入力型 AI トリガーが選択中のテキストを変換できるようにします。";
 "prefs.ai.localOnly.hint" = "Markdown の削除などのローカル変換はこの Mac ですぐに使えます。AI ショートカットとパレット操作を無効にするにはオフにしてください。";
@@ -268,6 +269,7 @@
 "prefs.ai.cloud.disclosure" = "クラウドモードでは選択したテキストと変換指示が選択プロバイダへ送信されます。下の同意をオフにすると、保存したキーを削除せずに送信を即時停止します。";
 "prefs.ai.cloud.consent" = "選択したテキストのクラウド AI プロバイダへの送信を許可する";
 "prefs.ai.pill.onDevice" = "オンデバイス";
+"prefs.ai.pill.cloud" = "クラウド";
 "prefs.ai.unsupported.hint" = "オンデバイス AI 変換には Apple Intelligence 対応の macOS 26 以降が必要です。";
 "prefs.ai.hotkey" = "AI パレットのショートカット";
 "prefs.ai.hotkey.hint" = "現在の選択の上に AI アクションパレットを開きます。既定は ⌘⌥A です。";
@@ -673,6 +675,12 @@
 "prefs.general.appRules.saveRule" = "ルールを保存";
 "prefs.general.appRules.announced.saved" = "%@ のルールを保存しました。";
 "prefs.general.appRules.announced.removed" = "%@ のルールを削除しました。";
+"prefs.general.appRules.aiEgress" = "AI クラウドポリシー";
+"prefs.general.appRules.aiEgress.help" = "このアプリでの AI 変換について、クラウドモデルの許可、ローカル AI のみに制限、または AI のブロックを設定します。";
+"prefs.general.appRules.aiEgress.inherit" = "デフォルトを継承";
+"prefs.general.appRules.aiEgress.allowCloud" = "クラウドを許可（マスク付き）";
+"prefs.general.appRules.aiEgress.localOnly" = "ローカル AI のみ";
+"prefs.general.appRules.aiEgress.blockAI" = "AI をブロック";
 "prefs.general.deliveryRules.error.emptyBundleID" = "ルールを保存する前にバンドル ID を入力してください。";
 "prefs.general.deliveryRules.postPasteActions" = "貼り付け後の動作";
 "prefs.general.deliveryRules.globalPostPasteActions" = "全体の貼り付け後の動作";

@@ -194,3 +194,12 @@
 "ai.preview.announce.compact" = "AIプレビューを縮小しました";
 "ai.ghost.tabHint" = "Tab";
 "ai.inlineBar.expand" = "拡大";
+"ai.error.egressBlocked.recentTouchIDSecret" = "最近コピーした Touch ID シークレットが含まれているため、クラウド AI への送信をブロックしました。";
+"ai.error.egressBlocked.privateKey" = "秘密鍵が含まれているため、クラウド AI への送信をブロックしました。";
+"ai.error.egressBlocked.highEntropyCredential" = "API キー、トークン、または認証情報が含まれている可能性があるため、クラウド AI への送信をブロックしました。";
+"ai.error.egressBlocked.appPolicyLocalOnly" = "アプリルールによりこのアプリではクラウド AI がブロックされており、利用可能なオンデバイス代替モデルがありません。";
+"ai.error.egressBlocked.appPolicyBlocked" = "アプリルールによりこのアプリでは AI 変換がブロックされています。";
+"ai.route.local" = "ローカル";
+"ai.route.cloud" = "クラウド";
+"ai.preview.redactedCount" = "%d 件をマスク済み";
+"ai.preview.placeholderWarning" = "マスクされた値の一部を自動復元できませんでした。置換前に出力を確認してください。";

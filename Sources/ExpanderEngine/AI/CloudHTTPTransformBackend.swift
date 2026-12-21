@@ -499,6 +499,7 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
     public static let shared = CloudHTTPTransformBackend()
 
     public nonisolated let backendID = "cloud.http"
+    public nonisolated let dataLocality: AIDataLocality = .cloud
 
     private let providerSelection: @Sendable () -> CloudAIProvider
     private let modelProvider: @Sendable (CloudAIProvider) -> String
