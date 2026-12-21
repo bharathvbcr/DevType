@@ -32,6 +32,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Pending crash incident deferred while Setup or Permission Recovery is open.
     var deferredCrashIncident: CrashIncidentRecord?
     var statusToggleMenuItem: NSMenuItem?
+    var pauseTemporarilyMenuItem: NSMenuItem?
+    var pause5MinutesMenuItem: NSMenuItem?
+    var pause15MinutesMenuItem: NSMenuItem?
+    var pause1HourMenuItem: NSMenuItem?
+    var pauseUntilAppSwitchMenuItem: NSMenuItem?
+    var skipNextExpansionMenuItem: NSMenuItem?
     /// Shown only while speech playback is active. See `refreshStatusItemUI`.
     var pauseResumeSpeakingMenuItem: NSMenuItem?
     /// Shown only while speech playback is active. See `refreshStatusItemUI`.
@@ -623,6 +629,7 @@ extension AppDelegate {
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
     var pauseResumeSpeakingMenuItemForTesting: NSMenuItem? { pauseResumeSpeakingMenuItem }
     var statusToggleMenuItemForTesting: NSMenuItem? { statusToggleMenuItem }
+    var pauseTemporarilyMenuItemForTesting: NSMenuItem? { pauseTemporarilyMenuItem }
     var muteFrontmostMenuItemForTesting: NSMenuItem? { muteFrontmostMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
     var focusVoiceHUDMenuItemForTesting: NSMenuItem? { focusVoiceHUDMenuItem }

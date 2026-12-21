@@ -161,3 +161,17 @@
 
 /* PR #224: devtype-macrod */
 "alert.import.note.providerMacro.other" = "%d 件のシェルまたはスクリプトスニペットを外部マクロプロバイダートークンに変換しました。使用する前に環境設定でローカルマクロプロバイダーを有効にし、devtype-macrod の許可リストにコマンドを追加してください。";
+
+/* Temporary pause controls */
+"menu.pauseTemporarily" = "一時的に停止";
+"menu.pause.5min" = "5分間一時停止";
+"menu.pause.15min" = "15分間一時停止";
+"menu.pause.1hour" = "1時間一時停止";
+"menu.pause.untilAppSwitch" = "アプリを切り替えるまで一時停止";
+"menu.pause.skipNext" = "次の展開をスキップ";
+"status.paused.timed" = "一時停止 (%d分)";
+"status.paused.untilAppSwitch" = "一時停止 (アプリ切替まで)";
+"status.skipNext" = "次をスキップ";
+"status.tooltip.paused.timed" = "DevType は一時停止中です（残り %d 分）。";
+"status.tooltip.paused.untilAppSwitch" = "DevType は別のアプリに切り替えるまで一時停止中です。";
+"status.tooltip.skipNext" = "DevType は次に一致した展開を1回スキップします。";

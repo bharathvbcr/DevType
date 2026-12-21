@@ -339,6 +339,48 @@ extension AppDelegate {
         menu.addItem(toggleItem)
         statusToggleMenuItem = toggleItem
 
+        let pauseTemporarilyItem = NSMenuItem(
+            title: loc.s("menu.pauseTemporarily"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        pauseTemporarilyItem.image = DevTypeTheme.menuIcon("timer")
+        let pauseTemporarilyMenu = NSMenu()
+
+        let pause5MinItem = item(loc.s("menu.pause.5min"), "clock", #selector(pauseFor5Minutes(_:)))
+        pauseTemporarilyMenu.addItem(pause5MinItem)
+        pause5MinutesMenuItem = pause5MinItem
+
+        let pause15MinItem = item(loc.s("menu.pause.15min"), "clock", #selector(pauseFor15Minutes(_:)))
+        pauseTemporarilyMenu.addItem(pause15MinItem)
+        pause15MinutesMenuItem = pause15MinItem
+
+        let pause1HourItem = item(loc.s("menu.pause.1hour"), "clock", #selector(pauseFor1Hour(_:)))
+        pauseTemporarilyMenu.addItem(pause1HourItem)
+        pause1HourMenuItem = pause1HourItem
+
+        pauseTemporarilyMenu.addItem(NSMenuItem.separator())
+
+        let pauseUntilSwitchItem = item(
+            loc.s("menu.pause.untilAppSwitch"),
+            "macwindow.on.rectangle",
+            #selector(pauseUntilAppSwitch(_:))
+        )
+        pauseTemporarilyMenu.addItem(pauseUntilSwitchItem)
+        pauseUntilAppSwitchMenuItem = pauseUntilSwitchItem
+
+        let skipNextItem = item(
+            loc.s("menu.pause.skipNext"),
+            "forward.end",
+            #selector(skipNextExpansion(_:))
+        )
+        pauseTemporarilyMenu.addItem(skipNextItem)
+        skipNextExpansionMenuItem = skipNextItem
+
+        pauseTemporarilyItem.submenu = pauseTemporarilyMenu
+        menu.addItem(pauseTemporarilyItem)
+        pauseTemporarilyMenuItem = pauseTemporarilyItem
+
         // Appears only after an expansion refused or failed silently: one click tears the
         // engine down, clears the failure state, and brings the tap back up. Hidden the rest
         // of the time so the menu stays quiet when nothing is wrong.
@@ -714,6 +756,7 @@ extension AppDelegate {
         focusActivityHUDMenuItem?.keyEquivalentModifierMask = hotkeyManager.focusActivityHUDShortcut?.menuModifierFlags ?? []
         completeSetupMenuItem?.isHidden = !shouldOfferCompleteSetupMenuItem
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
+        let temporaryPauseMode = EventTapEngine.shared.temporaryPauseMode
         let presentation = StatusItemPresentation(
             display: display,
             snapshot: snapshot,
@@ -729,6 +772,7 @@ extension AppDelegate {
             // Urgent, but not a failure: a guard refused and the engine is fine.
             injectIssueIsSafeRefusal: urgentInject && !offersEngineRestart,
             onboardingPosture: ProcessIdentity.onboardingPosture(defaults: onboardingDefaults),
+            temporaryPauseMode: temporaryPauseMode,
             loc: loc
         )
         let name = presentation.statusName
@@ -742,6 +786,7 @@ extension AppDelegate {
         statusToggleMenuItem?.image = DevTypeTheme.menuIcon(
             display == .paused ? "play.circle" : "pause.circle"
         )
+        refreshTemporaryPauseMenuItems(mode: temporaryPauseMode)
         menuHeaderStatusPill?.update(
             text: presentation.headerStatusName,
             tint: presentation.headerStatusColor
@@ -906,6 +951,54 @@ extension AppDelegate {
                 )
                 openPermissionRecovery(nil)
             }
+        }
+        refreshStatusItemUI()
+    }
+
+    private func refreshTemporaryPauseMenuItems(mode: TemporaryPauseMode?) {
+        pause5MinutesMenuItem?.state = .off
+        pause15MinutesMenuItem?.state = .off
+        pause1HourMenuItem?.state = .off
+        if case .untilAppSwitch = mode {
+            pauseUntilAppSwitchMenuItem?.state = .on
+        } else {
+            pauseUntilAppSwitchMenuItem?.state = .off
+        }
+        skipNextExpansionMenuItem?.state = mode == .skipNextExpansion ? .on : .off
+    }
+
+    @objc func pauseFor5Minutes(_ sender: Any?) {
+        EventTapEngine.shared.pauseTemporarily(for: 5 * 60)
+        DevTypeLog.app.info("[App] temporary pause started duration=300s")
+        refreshStatusItemUI()
+    }
+
+    @objc func pauseFor15Minutes(_ sender: Any?) {
+        EventTapEngine.shared.pauseTemporarily(for: 15 * 60)
+        DevTypeLog.app.info("[App] temporary pause started duration=900s")
+        refreshStatusItemUI()
+    }
+
+    @objc func pauseFor1Hour(_ sender: Any?) {
+        EventTapEngine.shared.pauseTemporarily(for: 60 * 60)
+        DevTypeLog.app.info("[App] temporary pause started duration=3600s")
+        refreshStatusItemUI()
+    }
+
+    @objc func pauseUntilAppSwitch(_ sender: Any?) {
+        EventTapEngine.shared.pauseUntilAppSwitch()
+        DevTypeLog.app.info("[App] temporary pause started mode=untilAppSwitch")
+        refreshStatusItemUI()
+    }
+
+    @objc func skipNextExpansion(_ sender: Any?) {
+        let engine = EventTapEngine.shared
+        if engine.temporaryPauseMode == .skipNextExpansion {
+            engine.cancelTemporaryPause(resumeIfPaused: false)
+            DevTypeLog.app.info("[App] skip-next expansion disarmed")
+        } else {
+            engine.armSkipNextExpansion()
+            DevTypeLog.app.info("[App] skip-next expansion armed")
         }
         refreshStatusItemUI()
     }

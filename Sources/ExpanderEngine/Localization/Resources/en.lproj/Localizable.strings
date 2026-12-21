@@ -188,3 +188,17 @@
 /* PR #224: devtype-macrod */
 "alert.import.note.providerMacro.one" = "%d shell or script snippet was translated to an external macro provider token. Enable Local Macro Provider in Preferences and allowlist the command in devtype-macrod before using it.";
 "alert.import.note.providerMacro.other" = "%d shell or script snippets were translated to external macro provider tokens. Enable Local Macro Provider in Preferences and allowlist the commands in devtype-macrod before using them.";
+
+/* Temporary pause controls */
+"menu.pauseTemporarily" = "Pause Temporarily";
+"menu.pause.5min" = "Pause for 5 Minutes";
+"menu.pause.15min" = "Pause for 15 Minutes";
+"menu.pause.1hour" = "Pause for 1 Hour";
+"menu.pause.untilAppSwitch" = "Pause Until App Switch";
+"menu.pause.skipNext" = "Skip Next Expansion";
+"status.paused.timed" = "Paused (%dm)";
+"status.paused.untilAppSwitch" = "Paused (App Switch)";
+"status.skipNext" = "Skip Next";
+"status.tooltip.paused.timed" = "DevType is paused (%d min remaining).";
+"status.tooltip.paused.untilAppSwitch" = "DevType is paused until you switch apps.";
+"status.tooltip.skipNext" = "DevType will skip the next matched expansion.";
