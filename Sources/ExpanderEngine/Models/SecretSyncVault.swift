@@ -207,6 +207,75 @@ public enum SecretSyncVault {
         }
     }
 
+    /// Atomically transfers an unlocked session (cached passphrase, vault digest, and pending
+    /// deletion tombstones) from `previousPackageURL` to `newPackageURL` during Move Library.
+    ///
+    /// Verifies that the destination `secrets.syncvault` on disk matches `expectedDigest` before
+    /// handing over the passphrase so a concurrent swap at the target path falls back to locked
+    /// state. Never acquires `reconciliationLock`, keeping lock ordering safe when called while
+    /// `SnippetStore.rmwLock` is held during `commitRelocationUnlocked`.
+    @discardableResult
+    static func transferUnlockedSession(
+        from previousPackageURL: URL,
+        to newPackageURL: URL,
+        expectedDigest: Data,
+        secretStore: SecretStore
+    ) -> Bool {
+        let oldKey = packageKey(previousPackageURL)
+        let newKey = packageKey(newPackageURL)
+        if oldKey == newKey {
+            return isUnlocked(for: newPackageURL)
+        }
+
+        let actualDigest = currentVaultDigest(in: newPackageURL)
+        let digestMatches = actualDigest == expectedDigest
+        let now = Date()
+
+        sessionLock.lock()
+        let passphrase = unlockedPassphrasesByPackagePath.removeValue(forKey: oldKey)
+        lastKnownVaultDigestByPackagePath.removeValue(forKey: oldKey)
+
+        let transferred: Bool
+        if let passphrase, digestMatches {
+            unlockedPassphrasesByPackagePath[newKey] = passphrase
+            lastKnownVaultDigestByPackagePath[newKey] = expectedDigest
+            if let oldSessionTombstones = localTombstonesByPackagePath.removeValue(forKey: oldKey),
+               !oldSessionTombstones.isEmpty {
+                var merged = localTombstonesByPackagePath[newKey] ?? [:]
+                for (id, date) in oldSessionTombstones where (merged[id].map { $0 < date } ?? true) {
+                    merged[id] = date
+                }
+                localTombstonesByPackagePath[newKey] = boundedTombstones(merged, now: now)
+            }
+            transferred = true
+        } else {
+            unlockedPassphrasesByPackagePath.removeValue(forKey: newKey)
+            lastKnownVaultDigestByPackagePath.removeValue(forKey: newKey)
+            transferred = false
+        }
+        sessionLock.unlock()
+
+        if transferred {
+            let persisted = secretStore.updateSyncTombstones { map in
+                guard let oldEntries = map.removeValue(forKey: oldKey), !oldEntries.isEmpty else {
+                    return
+                }
+                var merged = map[newKey] ?? [:]
+                for (id, date) in oldEntries where (merged[id].map { $0 < date } ?? true) {
+                    merged[id] = date
+                }
+                map[newKey] = boundedTombstones(merged, now: now)
+            }
+            if !persisted {
+                DevTypeLog.store.error(
+                    "[SecretSync] Could not migrate durable deletion tombstones in secrets.enc after moving the library"
+                )
+            }
+        }
+
+        return transferred
+    }
+
     // MARK: - Durable Deletion Tombstones
 
     /// Most tombstones kept per package; the oldest beyond this are dropped (and logged).
@@ -420,7 +489,7 @@ public enum SecretSyncVault {
         sessionLock.unlock()
     }
 
-    private static func sha256Digest(of data: Data) -> Data {
+    static func sha256Digest(of data: Data) -> Data {
         Data(SHA256.hash(data: data))
     }
 

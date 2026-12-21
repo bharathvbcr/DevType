@@ -90,6 +90,7 @@ extension SnippetStore {
         startUbiquitousDownload: @escaping (URL) throws -> Void = SnippetStore.defaultStartUbiquitousDownload,
         imageStager: ((URL, URL) throws -> Void)? = nil,
         afterMaterializationHook: (() -> Void)? = nil,
+        beforeCommitHook: (() -> Void)? = nil,
         progress: ((RelocationStage) -> Void)? = nil,
         completion: @escaping (RelocationResult) -> Void
     ) {
@@ -109,6 +110,7 @@ extension SnippetStore {
                 startUbiquitousDownload: startUbiquitousDownload,
                 imageStager: imageStager,
                 afterMaterializationHook: afterMaterializationHook,
+                beforeCommitHook: beforeCommitHook,
                 progress: progress
             )
             DispatchQueue.main.async {
@@ -623,7 +625,12 @@ extension SnippetStore {
 
     private enum SecretSyncVaultStageOutcome {
         /// `rollback` puts the destination vault back and returns the failure when it could not.
-        case staged(migrated: Bool, removedStale: Bool, rollback: () -> SecretSyncVaultRestoreFailure?)
+        case staged(
+            migrated: Bool,
+            removedStale: Bool,
+            stagedDigest: Data?,
+            rollback: () -> SecretSyncVaultRestoreFailure?
+        )
         case failed(message: String, failureKind: RelocationFailureKind)
     }
 
@@ -758,6 +765,7 @@ extension SnippetStore {
         startUbiquitousDownload: (URL) throws -> Void,
         imageStager: ((URL, URL) throws -> Void)?,
         afterMaterializationHook: (() -> Void)?,
+        beforeCommitHook: (() -> Void)? = nil,
         progress: ((RelocationStage) -> Void)?
     ) -> RelocationResult {
         reportProgress(.preflight, to: progress)
@@ -983,15 +991,17 @@ extension SnippetStore {
         var rollbackVault: () -> SecretSyncVaultRestoreFailure? = { nil }
         var migratedSecretSyncVault = false
         var removedStaleSecretSyncVault = false
+        var stagedSecretSyncVaultDigest: Data?
         if shouldStageSecretSyncVault, let targetPackageURL {
             switch stageSecretSyncVaultMigrationWithRollback(
                 from: sourcePackageURL,
                 to: targetPackageURL,
                 backupKind: backupKind
             ) {
-            case .staged(let migrated, let removedStale, let rollback):
+            case .staged(let migrated, let removedStale, let stagedDigest, let rollback):
                 migratedSecretSyncVault = migrated
                 removedStaleSecretSyncVault = removedStale
+                stagedSecretSyncVaultDigest = stagedDigest
                 rollbackVault = rollback
             case .failed(let message, let failureKind):
                 rollbackRTFD()
@@ -1014,6 +1024,8 @@ extension SnippetStore {
             rollbackImages()
             return vaultRestoreFailure
         }
+
+        beforeCommitHook?()
 
         reportProgress(.committing, to: progress)
         return withRMWLock {
@@ -1142,6 +1154,7 @@ extension SnippetStore {
                     richTextStore: richTextStore,
                     imageMigration: imageResult,
                     migratePackageSidecars: true,
+                    stagedSecretSyncVaultDigest: stagedSecretSyncVaultDigest,
                     migratedSecretSyncVault: migratedSecretSyncVault,
                     removedStaleSecretSyncVault: removedStaleSecretSyncVault
                 )
@@ -1182,7 +1195,7 @@ extension SnippetStore {
 
         let targetHadVault = SecretSyncVault.hasSyncVault(in: targetPackageURL)
         if sourceVaultBytes == nil && !targetHadVault {
-            return .staged(migrated: false, removedStale: false, rollback: { nil })
+            return .staged(migrated: false, removedStale: false, stagedDigest: nil, rollback: { nil })
         }
 
         let targetVaultURL = SecretSyncVault.vaultURL(in: targetPackageURL)
@@ -1247,7 +1260,12 @@ extension SnippetStore {
                     failureKind: .writeFailed
                 )
             }
-            return .staged(migrated: true, removedStale: false, rollback: restoreTargetVault)
+            return .staged(
+                migrated: true,
+                removedStale: false,
+                stagedDigest: SecretSyncVault.sha256Digest(of: sourceVaultBytes),
+                rollback: restoreTargetVault
+            )
         }
 
         do {
@@ -1265,7 +1283,7 @@ extension SnippetStore {
                 failureKind: .writeFailed
             )
         }
-        return .staged(migrated: false, removedStale: true, rollback: restoreTargetVault)
+        return .staged(migrated: false, removedStale: true, stagedDigest: nil, rollback: restoreTargetVault)
     }
 
     private func performStagedLinkRelocation(
@@ -1608,6 +1626,7 @@ extension SnippetStore {
         richTextStore: RichTextDocumentStore = .shared,
         imageMigration: ImageAttachmentStore.ImageMigrationResult?,
         migratePackageSidecars: Bool,
+        stagedSecretSyncVaultDigest: Data? = nil,
         migratedSecretSyncVault: Bool = false,
         removedStaleSecretSyncVault: Bool = false
     ) -> (RelocationResult, (() -> Void)?) {
@@ -1654,9 +1673,21 @@ extension SnippetStore {
         // Switch the active directories without duplicating the migration pass.
         imageStore.adoptLibraryLocation(libraryLocation, migratingFrom: nil, migrate: false)
         richTextStore.adoptLibraryLocation(libraryLocation, migratingFrom: nil, migrate: false)
+        var didTransferUnlockedSecretSyncVault = false
         if let previousPackageURL,
            previousPackageURL.standardizedFileURL != libraryLocation.packageURL?.standardizedFileURL {
-            SecretSyncVault.lock(packageURL: previousPackageURL)
+            if migratePackageSidecars,
+               let newPackageURL = libraryLocation.packageURL,
+               let stagedDigest = stagedSecretSyncVaultDigest {
+                didTransferUnlockedSecretSyncVault = SecretSyncVault.transferUnlockedSession(
+                    from: previousPackageURL,
+                    to: newPackageURL,
+                    expectedDigest: stagedDigest,
+                    secretStore: secretStore
+                )
+            } else {
+                SecretSyncVault.lock(packageURL: previousPackageURL)
+            }
         }
         // Only a `.devtype` package carries the mute list, preferences, and delivery rules. Any other
         // target (a loose synced `.json`, a per-group directory, or the local default) leaves them in
@@ -1671,7 +1702,7 @@ extension SnippetStore {
                 injectionPolicyStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
             }
             if migratePackageSidecars {
-                if migratedSecretSyncVault {
+                if migratedSecretSyncVault && !didTransferUnlockedSecretSyncVault {
                     SecretSyncVault.lock(packageURL: packageURL)
                     if let previousPackageURL,
                        previousPackageURL.standardizedFileURL != packageURL.standardizedFileURL {
@@ -1728,6 +1759,7 @@ extension SnippetStore {
             failureKind: nil,
             imageMigration: imageMigration,
             hasLockedSecretSyncVault: hasLockedSecretSyncVault,
+            secretSyncVaultRemainedUnlocked: didTransferUnlockedSecretSyncVault,
             secretSyncVaultMigrated: migratedSecretSyncVault && hasLockedSecretSyncVault
         )
         return (result, notify)
@@ -1748,6 +1780,7 @@ private extension SnippetStore.RelocationResult {
             failureKind: failureKind,
             imageMigration: imageMigration,
             hasLockedSecretSyncVault: hasLockedSecretSyncVault,
+            secretSyncVaultRemainedUnlocked: secretSyncVaultRemainedUnlocked,
             secretSyncVaultMigrated: secretSyncVaultMigrated,
             secretSyncVaultRestoreFailure: failure
         )

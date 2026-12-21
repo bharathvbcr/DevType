@@ -1170,4 +1170,116 @@ final class SecretVaultSyncUITests: XCTestCase {
         XCTAssertEqual(finishedCount, 1)
         XCTAssertTrue(alertTitles.isEmpty, "an abandoned sheet's result must not raise an alert")
     }
+
+    func testReportRelocationReportsUnlockedSecretSyncVaultWithoutUnlockPrompt() throws {
+        defer { DevTypeAlert.presenterOverride = nil }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let pkg = LibraryPackage.packageURL(in: directory)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let snippetStore = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            watcherFactory: { _ in nil },
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
+        )
+
+        let loc = LocalizationManager.shared
+        let prefsVC = SnippetsPreferencesViewController(store: snippetStore)
+        prefsVC.loadView()
+
+        var capturedButtons: [String] = []
+        var capturedMessage = ""
+        DevTypeAlert.presenterOverride = { _, message, _, buttons, _, handler in
+            capturedMessage = message
+            capturedButtons = buttons
+            handler?(0)
+        }
+
+        let unlockedResult = SnippetStore.RelocationResult(
+            success: true,
+            backupURL: nil,
+            message: nil,
+            activeLocation: LibraryPackage.snippetsFileURL(in: pkg),
+            hasLockedSecretSyncVault: false,
+            secretSyncVaultRemainedUnlocked: true
+        )
+        prefsVC.reportRelocation(unlockedResult)
+
+        XCTAssertEqual(capturedButtons, [loc.s("common.ok")])
+        XCTAssertTrue(capturedMessage.contains(loc.s("prefs.snippets.library.done.secretSyncVaultUnlocked")))
+        XCTAssertFalse(capturedMessage.contains(loc.s("prefs.snippets.library.done.secretSyncVaultLocked")))
+    }
+
+    func testBeginMoveLibraryPromptsBeforeReplacingOrRemovingDestinationSecretSyncVault() throws {
+        defer {
+            DevTypeAlert.presenterOverride = nil
+            SecretSyncVault.resetSessionForTesting()
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let srcDir = directory.appendingPathComponent("src", isDirectory: true)
+        let dstDir = directory.appendingPathComponent("dst", isDirectory: true)
+        try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dstDir, withIntermediateDirectories: true)
+
+        let srcPkg = LibraryPackage.packageURL(in: srcDir)
+        let dstPkg = LibraryPackage.packageURL(in: dstDir)
+        try LibraryPackage.ensurePackageStructure(at: srcPkg)
+        try LibraryPackage.ensurePackageStructure(at: dstPkg)
+
+        let dstVaultBytes = try SecretSyncVault.encrypt(
+            records: [],
+            passphrase: "dest-vault-passphrase",
+            iterations: SecretSyncVault.minimumIterations
+        )
+        try SecretSyncVault.writeEncryptedVault(dstVaultBytes, in: dstPkg)
+
+        let snippetStore = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: srcPkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            watcherFactory: { _ in nil },
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
+        )
+        let loc = LocalizationManager.shared
+        let prefsVC = SnippetsPreferencesViewController(store: snippetStore)
+        prefsVC.loadView()
+
+        // 1. Source has NO vault, destination HAS vault -> prompts to remove; cancelling leaves both unchanged.
+        var capturedTitle = ""
+        var capturedMessage = ""
+        var capturedButtons: [String] = []
+        DevTypeAlert.presenterOverride = { title, message, _, buttons, _, handler in
+            capturedTitle = title
+            capturedMessage = message
+            capturedButtons = buttons
+            handler?(1) // Cancel
+        }
+        prefsVC.beginMoveLibrary(to: dstDir, layout: .monolithicFile)
+        XCTAssertEqual(capturedTitle, loc.s("prefs.snippets.library.move.overwriteVault.title"))
+        XCTAssertEqual(capturedMessage, loc.s("prefs.snippets.library.move.overwriteVault.removeMessage"))
+        XCTAssertEqual(
+            capturedButtons,
+            [loc.s("prefs.snippets.library.move.overwriteVault.removeConfirm"), loc.s("common.cancel")]
+        )
+        XCTAssertEqual(snippetStore.activePackageURL?.standardizedFileURL, srcPkg.standardizedFileURL)
+        XCTAssertEqual(try SecretSyncVault.readEncryptedVault(in: dstPkg), dstVaultBytes)
+
+        // 2. Source HAS vault, destination HAS vault -> prompts to replace; cancelling leaves both unchanged.
+        let srcVaultBytes = try SecretSyncVault.encrypt(
+            records: [],
+            passphrase: "src-vault-passphrase",
+            iterations: SecretSyncVault.minimumIterations
+        )
+        try SecretSyncVault.writeEncryptedVault(srcVaultBytes, in: srcPkg)
+
+        prefsVC.beginMoveLibrary(to: dstDir, layout: .monolithicFile)
+        XCTAssertEqual(capturedMessage, loc.s("prefs.snippets.library.move.overwriteVault.replaceMessage"))
+        XCTAssertEqual(
+            capturedButtons,
+            [loc.s("prefs.snippets.library.move.overwriteVault.replaceConfirm"), loc.s("common.cancel")]
+        )
+        XCTAssertEqual(snippetStore.activePackageURL?.standardizedFileURL, srcPkg.standardizedFileURL)
+        XCTAssertEqual(try SecretSyncVault.readEncryptedVault(in: dstPkg), dstVaultBytes)
+    }
 }

@@ -688,6 +688,7 @@ public final class SnippetStore {
         public let failureKind: RelocationFailureKind?
         public let imageMigration: ImageAttachmentStore.ImageMigrationResult?
         public let hasLockedSecretSyncVault: Bool
+        public let secretSyncVaultRemainedUnlocked: Bool
         public let secretSyncVaultMigrated: Bool
         /// Set when the failed relocation's rollback could not restore the destination's vault.
         public let secretSyncVaultRestoreFailure: SecretSyncVaultRestoreFailure?
@@ -700,6 +701,7 @@ public final class SnippetStore {
             failureKind: RelocationFailureKind? = nil,
             imageMigration: ImageAttachmentStore.ImageMigrationResult? = nil,
             hasLockedSecretSyncVault: Bool = false,
+            secretSyncVaultRemainedUnlocked: Bool = false,
             secretSyncVaultMigrated: Bool = false,
             secretSyncVaultRestoreFailure: SecretSyncVaultRestoreFailure? = nil
         ) {
@@ -710,6 +712,7 @@ public final class SnippetStore {
             self.failureKind = failureKind
             self.imageMigration = imageMigration
             self.hasLockedSecretSyncVault = hasLockedSecretSyncVault
+            self.secretSyncVaultRemainedUnlocked = secretSyncVaultRemainedUnlocked
             self.secretSyncVaultMigrated = secretSyncVaultMigrated
             self.secretSyncVaultRestoreFailure = secretSyncVaultRestoreFailure
         }

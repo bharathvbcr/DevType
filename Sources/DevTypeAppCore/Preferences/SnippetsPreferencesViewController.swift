@@ -808,16 +808,68 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             let selectedLayout: LibraryLocation.PackageLayout = layoutPopup.selectedTag() == 1
                 ? .perGroup
                 : .monolithicFile
+            self.beginMoveLibrary(to: url, layout: selectedLayout)
+        }
+    }
+
+    func beginMoveLibrary(
+        to url: URL,
+        layout: LibraryLocation.PackageLayout
+    ) {
+        let startMove: () -> Void = { [weak self] in
+            guard let self else { return }
             self.runAsyncRelocation { token, progress, completion in
-                SnippetStore.shared.saveSnippetsAsAsync(
+                self.store.saveSnippetsAsAsync(
                     toDirectory: url,
-                    layout: selectedLayout,
+                    layout: layout,
                     cancellation: token,
                     progress: progress,
                     completion: completion
                 )
             }
         }
+
+        let targetPackageURL = LibraryPackage.packageURL(in: url)
+        let isDifferentTargetPackage = targetPackageURL.standardizedFileURL
+            != store.activePackageURL?.standardizedFileURL
+        if isDifferentTargetPackage, SecretSyncVault.hasSyncVault(in: targetPackageURL) {
+            let sourceHasVault: Bool
+            if let activePackageURL = store.activePackageURL {
+                let placeholderURL = activePackageURL.appendingPathComponent(
+                    ".\(SecretSyncVault.fileName).icloud",
+                    isDirectory: false
+                )
+                sourceHasVault = SecretSyncVault.hasSyncVault(in: activePackageURL)
+                    || FileManager.default.fileExists(atPath: placeholderURL.path)
+            } else {
+                sourceHasVault = false
+            }
+
+            let title = loc.s("prefs.snippets.library.move.overwriteVault.title")
+            let message = loc.s(
+                sourceHasVault
+                    ? "prefs.snippets.library.move.overwriteVault.replaceMessage"
+                    : "prefs.snippets.library.move.overwriteVault.removeMessage"
+            )
+            let confirmTitle = loc.s(
+                sourceHasVault
+                    ? "prefs.snippets.library.move.overwriteVault.replaceConfirm"
+                    : "prefs.snippets.library.move.overwriteVault.removeConfirm"
+            )
+            DevTypeAlert.confirm(
+                title: title,
+                message: message,
+                confirmTitle: confirmTitle,
+                destructive: true,
+                style: .warning,
+                window: view.window
+            ) {
+                startMove()
+            }
+            return
+        }
+
+        startMove()
     }
 
     /// Adopts a `.devtype` package or legacy `.json` library that already exists, backing up the
@@ -1037,6 +1089,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                     self.launchRelocationSecretSyncUnlock(in: packageURL)
                 }
                 return
+            }
+            if result.secretSyncVaultRemainedUnlocked {
+                message += "\n\n" + loc.s("prefs.snippets.library.done.secretSyncVaultUnlocked")
             }
             DevTypeAlert.info(
                 title: loc.s("prefs.snippets.library.done.title"),

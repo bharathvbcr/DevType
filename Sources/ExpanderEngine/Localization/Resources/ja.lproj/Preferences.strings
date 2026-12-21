@@ -76,6 +76,11 @@
 "prefs.snippets.library.note" = "iCloud や Dropbox のフォルダにライブラリを置くと、複数の Mac で共有できます。移動前に必ずコピーが保存されます。";
 "prefs.snippets.library.move" = "ライブラリを移動…";
 "prefs.snippets.library.move.message" = "スニペットライブラリを保存するフォルダを選択してください。そこにコピーされ、以降その場所を使用します。";
+"prefs.snippets.library.move.overwriteVault.title" = "移動先に暗号化シークレット同期ボールトがあります";
+"prefs.snippets.library.move.overwriteVault.replaceMessage" = "移動先の .devtype パッケージにはすでに暗号化シークレット同期ボールト (secrets.syncvault) が含まれています。ここへ移動すると現在のライブラリのボールトで置き換えられます。既存のボールトのローカルバックアップが先に保存されます。";
+"prefs.snippets.library.move.overwriteVault.removeMessage" = "移動先の .devtype パッケージにはすでに暗号化シークレット同期ボールト (secrets.syncvault) が含まれています。現在のライブラリでは暗号化シークレット同期が有効でないため、ここへ移動すると移動先のボールトは削除されます。先にローカルバックアップが保存されます。";
+"prefs.snippets.library.move.overwriteVault.replaceConfirm" = "ボールトを置き換えて移動";
+"prefs.snippets.library.move.overwriteVault.removeConfirm" = "ボールトを削除して移動";
 "prefs.snippets.library.link" = "既存のものにリンク…";
 "prefs.snippets.library.link.message" = "使用するライブラリファイルを選択してください。この Mac のスニペットを置き換えます（先にバックアップされます）。";
 "prefs.snippets.library.stop" = "同期を停止";
@@ -124,6 +129,7 @@
 "prefs.snippets.library.done.backup" = "バックアップの保存先:\n%@";
 "prefs.snippets.library.done.images" = "画像添付ファイル %d 件を新しい場所にコピーしました。";
 "prefs.snippets.library.done.secretSyncVaultLocked" = "このパッケージには暗号化シークレット同期ボールトが含まれています。Touch ID と同期パスフレーズでロック解除して、この Mac にシークレットを調整できます。";
+"prefs.snippets.library.done.secretSyncVaultUnlocked" = "暗号化シークレット同期は新しい場所に移動され、このセッション中はロック解除されたままです。";
 "prefs.snippets.library.done.secretSyncVaultMigrated" = "暗号化シークレット同期ボールトもライブラリと一緒に移動しました。新しい場所で Touch ID と同期パスフレーズを使って一度ロック解除すると、シークレットの同期を再開できます。";
 "prefs.snippets.library.failed.title" = "ライブラリの場所を変更できませんでした";
 "prefs.snippets.library.progress.title" = "ライブラリの場所を更新中";
