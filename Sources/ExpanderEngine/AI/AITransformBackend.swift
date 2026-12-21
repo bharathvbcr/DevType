@@ -11,10 +11,27 @@ public enum AIRequestPriority: String, Equatable, Sendable {
     case speculative
 }
 
+/// Execution locality declared by an `AITransformBackend`.
+///
+/// `AITransformRouter` enforces a fail-closed provenance gate using this value: personal
+/// writing-style memory attaches only to `.verifiedLocal` backends and is stripped before
+/// dispatching to any `.externalCloud` backend.
+public enum AITransformBackendLocality: String, Sendable, Equatable {
+    /// Verified on-device execution (Apple Foundation Models, embedded local LLM, or
+    /// validated loopback HTTP server).
+    case verifiedLocal
+    /// External/cloud or unverified execution target. Never receives local style memory.
+    case externalCloud
+}
+
 /// Unified AI text-transform backend contract shared by Apple Foundation Models (macOS 26+),
 /// embedded in-process local LLMs (macOS 14+), and local loopback HTTP LLM servers (macOS 14+).
 public protocol AITransformBackend: Sendable {
     var backendID: String { get }
+
+    /// Fail-closed locality classification. Defaults to `.externalCloud` in the protocol
+    /// extension so unverified or future cloud backends never receive local style context.
+    var executionLocality: AITransformBackendLocality { get }
 
     func availability() async -> AIModelAvailability
 
@@ -64,6 +81,18 @@ public protocol AITransformBackend: Sendable {
         customInstructions: String?,
         writingContext: AIWritingContext?,
         intentContext: AppIntentContext?,
+        styleContext: String?,
+        after previous: AITransformDiscardHandle?,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle
+
+    func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        styleContext: String?,
         after previous: AITransformDiscardHandle?,
         onPartial: (@Sendable (String?) -> Void)?,
         completionQueue: DispatchQueue,
@@ -82,10 +111,18 @@ public protocol AITransformBackend: Sendable {
         customInstructions: String?,
         intentContext: AppIntentContext?
     ) async -> Result<String, AITransformError>
+
+    func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        styleContext: String?
+    ) async -> Result<String, AITransformError>
 }
 
 public extension AITransformBackend {
     static var defaultRequestPriority: AIRequestPriority { .explicit }
+    var executionLocality: AITransformBackendLocality { .externalCloud }
 
     func prewarm(
         kind: AITransformKind = .proofread,
@@ -164,6 +201,43 @@ public extension AITransformBackend {
         )
     }
 
+    func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        writingContext: AIWritingContext?,
+        intentContext: AppIntentContext?,
+        styleContext: String?,
+        after previous: AITransformDiscardHandle?,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        if let styleContext {
+            return transformStreaming(
+                kind: kind,
+                input: input,
+                customInstructions: customInstructions,
+                styleContext: styleContext,
+                after: previous,
+                onPartial: onPartial,
+                completionQueue: completionQueue,
+                completion: completion
+            )
+        }
+        return transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: writingContext,
+            intentContext: intentContext,
+            after: previous,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
     func transform(
         kind: AITransformKind,
         input: String,
@@ -180,6 +254,7 @@ public extension AITransformBackend {
             customInstructions: customInstructions,
             writingContext: writingContext,
             intentContext: intentContext,
+            styleContext: nil,
             after: previous,
             onPartial: nil,
             completionQueue: completionQueue,
@@ -241,6 +316,30 @@ public extension AITransformBackend {
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: intentContext,
+            styleContext: nil,
+            after: previous,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        styleContext _: String?,
+        after previous: AITransformDiscardHandle?,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
             after: previous,
             onPartial: onPartial,
             completionQueue: completionQueue,
@@ -266,6 +365,19 @@ public extension AITransformBackend {
         input: String,
         customInstructions: String? = nil,
         intentContext _: AppIntentContext?
+    ) async -> Result<String, AITransformError> {
+        await transform(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions
+        )
+    }
+
+    func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        styleContext _: String?
     ) async -> Result<String, AITransformError> {
         await transform(
             kind: kind,

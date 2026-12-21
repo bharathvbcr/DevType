@@ -173,19 +173,24 @@ public enum AITransformPipeline {
     }
 
     /// Resolves the canonical system instructions for a transform kind, optional app-intent
-    /// context, optional user custom prompt, and optional bounded writing context metadata.
+    /// context, optional bounded local-only writing style summary, optional user custom prompt,
+    /// and optional bounded writing context metadata.
     /// User `customInstructions` always stay after default intent steering.
     public static func resolvedInstructions(
         kind: AITransformKind,
         customInstructions: String?,
         writingContext: AIWritingContext? = nil,
-        intentContext: AppIntentContext? = nil
+        intentContext: AppIntentContext? = nil,
+        styleContext: String? = nil
     ) -> String {
         var resolved = kind.instructions
         if kind.acceptsIntentSteering,
            let steering = intentContext?.profile.aiSteeringPrompt,
            !steering.isEmpty {
             resolved += "\n\n" + steering
+        }
+        if let boundedStyle = boundedStyleInstructions(styleContext) {
+            resolved += "\n\nLocal writing style preferences:\n" + boundedStyle
         }
         if let extra = AIActionSelection.normalized(customInstructions ?? "") {
             resolved += "\n\nAdditional instructions:\n" + extra
@@ -194,6 +199,26 @@ public enum AITransformPipeline {
             resolved += "\n\n" + contextSection
         }
         return resolved
+    }
+
+    /// Caps any injected style summary to a fixed token and character budget so small local
+    /// models never truncate user text.
+    public static func boundedStyleInstructions(
+        _ rawStyleContext: String?,
+        maxTokens: Int = WritingStyleMemoryStore.defaultPromptTokenBudget,
+        maxCharacters: Int = WritingStyleMemoryStore.maximumPromptCharacters
+    ) -> String? {
+        guard let rawStyleContext else { return nil }
+        let trimmed = rawStyleContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, maxTokens > 0, maxCharacters > 0 else { return nil }
+        var candidate = trimmed.count > maxCharacters
+            ? String(trimmed.prefix(maxCharacters)).trimmingCharacters(in: .whitespacesAndNewlines)
+            : trimmed
+        while !candidate.isEmpty && AITokenBudget.estimateTokensHeuristic(candidate) > maxTokens {
+            let nextLength = max(0, candidate.count - 16)
+            candidate = String(candidate.prefix(nextLength)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return candidate.isEmpty ? nil : candidate
     }
 
     /// Formats a chat-style prompt for raw completion engines using ChatML delimiters
@@ -229,6 +254,7 @@ public enum AITransformPipeline {
         customInstructions: String?,
         writingContext: AIWritingContext? = nil,
         intentContext: AppIntentContext? = nil,
+        styleContext: String? = nil,
         contextSize: Int,
         attempt: Int,
         streamPartials: Bool,
@@ -260,7 +286,8 @@ public enum AITransformPipeline {
             kind: kind,
             customInstructions: customInstructions,
             writingContext: writingContext,
-            intentContext: intentContext
+            intentContext: intentContext,
+            styleContext: styleContext
         )
         let markdownPolicy = AIMarkdownStripper.policy(
             for: kind,

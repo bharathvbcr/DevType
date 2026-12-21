@@ -1105,6 +1105,7 @@ enum AITransformFlow {
                     customInstructions: customInstructions,
                     writingContext: writingContext,
                     intentContext: intentContext,
+                    bundleID: sourceApp?.bundleIdentifier,
                     after: nil,
                     completionQueue: .main,
                     completion: completion
@@ -1205,6 +1206,10 @@ enum AITransformFlow {
                     return
                 }
                 AIUndoStore.stash(input, transformedText: text, sourcePID: sourceApp?.processIdentifier)
+                WritingStyleMemoryStore.shared.recordAcceptedTransform(
+                    output: text,
+                    bundleID: sourceApp?.bundleIdentifier
+                )
                 onInject(text, sourceApp)
             case .failure(let error):
                 if case .discarded = error { return }

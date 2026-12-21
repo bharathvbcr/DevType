@@ -218,6 +218,7 @@ public enum VoicePreferences {
             if let data = try? JSONEncoder().encode(newValue) {
                 UserDefaults.standard.set(data, forKey: customDictionaryKey)
             }
+            WritingStyleMemoryStore.shared.syncVoiceDictionary(newValue)
         }
     }
 

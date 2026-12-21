@@ -146,6 +146,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
     public static let shared = LocalHTTPTransformBackend()
 
     public nonisolated let backendID = "local.http"
+    public nonisolated var executionLocality: AITransformBackendLocality { .verifiedLocal }
 
     private let endpointProvider: @Sendable () -> URL
     private let modelProvider: @Sendable () -> String
@@ -289,6 +290,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             customInstructions: customInstructions,
             writingContext: nil,
             intentContext: nil,
+            styleContext: nil,
             after: previous,
             onPartial: onPartial,
             completionQueue: completionQueue,
@@ -302,6 +304,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         customInstructions: String? = nil,
         writingContext: AIWritingContext?,
         intentContext: AppIntentContext?,
+        styleContext: String?,
         after previous: AITransformDiscardHandle? = nil,
         onPartial: (@Sendable (String?) -> Void)?,
         completionQueue: DispatchQueue = .main,
@@ -322,6 +325,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                 customInstructions: customInstructions,
                 writingContext: writingContext,
                 intentContext: intentContext,
+                styleContext: styleContext,
                 streamPartials: onPartial != nil,
                 onPartial: { text in
                     guard let onPartial else { return }
@@ -362,7 +366,35 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                     kind: kind,
                     input: input,
                     customInstructions: customInstructions,
+                    writingContext: nil,
                     intentContext: intentContext,
+                    styleContext: nil,
+                    streamPartials: false,
+                    onPartial: { _ in },
+                    once: once
+                )
+            }
+        }
+    }
+
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        styleContext: String?
+    ) async -> Result<String, AITransformError> {
+        await withCheckedContinuation { continuation in
+            let once = AITransformOnceCompletion(queue: .global(qos: .userInitiated)) { result in
+                continuation.resume(returning: result)
+            }
+            Task {
+                await self.runTransform(
+                    kind: kind,
+                    input: input,
+                    customInstructions: customInstructions,
+                    writingContext: nil,
+                    intentContext: nil,
+                    styleContext: styleContext,
                     streamPartials: false,
                     onPartial: { _ in },
                     once: once
@@ -450,7 +482,8 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         input: String,
         customInstructions: String?,
         writingContext: AIWritingContext? = nil,
-        intentContext: AppIntentContext?,
+        intentContext: AppIntentContext? = nil,
+        styleContext: String? = nil,
         streamPartials: Bool,
         onPartial: @escaping @Sendable (String?) -> Void,
         once: AITransformOnceCompletion
@@ -507,7 +540,8 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             kind: kind,
             customInstructions: customInstructions,
             writingContext: writingContext,
-            intentContext: intentContext
+            intentContext: intentContext,
+            styleContext: styleContext
         )
         let markdownPolicy = AIMarkdownStripper.policy(
             for: kind,
@@ -723,7 +757,8 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         kind: AITransformKind,
         customInstructions: String?,
         writingContext: AIWritingContext? = nil,
-        intentContext: AppIntentContext? = nil
+        intentContext: AppIntentContext? = nil,
+        styleContext: String? = nil
     ) -> String {
         if kind == .toTable {
             let base = kind.instructions
@@ -737,7 +772,8 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             kind: kind,
             customInstructions: customInstructions,
             writingContext: writingContext,
-            intentContext: intentContext
+            intentContext: intentContext,
+            styleContext: styleContext
         )
     }
 

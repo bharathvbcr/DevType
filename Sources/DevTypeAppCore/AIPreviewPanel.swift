@@ -265,10 +265,19 @@ enum AIPreviewPanel {
                 pendingOnCancel = nil
                 switch deliveryContext {
                 case .externalApp(let contextApp):
-                    AIUndoStore.stash(input, transformedText: text, sourcePID: (app ?? contextApp)?.processIdentifier)
+                    let targetApp = app ?? contextApp
+                    AIUndoStore.stash(input, transformedText: text, sourcePID: targetApp?.processIdentifier)
+                    WritingStyleMemoryStore.shared.recordAcceptedTransform(
+                        output: text,
+                        bundleID: targetApp?.bundleIdentifier
+                    )
                     ToastPanel.show(loc.s("ai.preview.undoToast"), symbol: "arrow.uturn.backward.circle")
                 case .inAppEditor(let undoAction):
                     AIUndoStore.stashInAppEditor(input, undoAction: undoAction)
+                    WritingStyleMemoryStore.shared.recordAcceptedTransform(
+                        output: text,
+                        bundleID: nil
+                    )
                     ToastPanel.show(loc.s("ai.preview.undoToast.inApp"), symbol: "arrow.uturn.backward.circle")
                 }
                 close(resumeMatching: true)
@@ -1775,6 +1784,7 @@ private final class AIPreviewController: NSViewController {
             customInstructions: customInstructions,
             writingContext: writingContext,
             intentContext: intentContext,
+            bundleID: sourceApp?.bundleIdentifier,
             after: superseded,
             onPartial: publishPartial,
             completionQueue: .main,

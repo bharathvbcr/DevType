@@ -8,6 +8,7 @@ public actor AITransformRouter: AITransformBackend {
     public static let shared = AITransformRouter()
 
     public nonisolated let backendID = "devtype.ai.router"
+    public nonisolated var executionLocality: AITransformBackendLocality { .verifiedLocal }
 
     private let appleBackend: (any AITransformBackend)?
     private let embeddedBackend: (any AITransformBackend)?
@@ -25,6 +26,8 @@ public actor AITransformRouter: AITransformBackend {
     private let fallbackCooldownTTL: TimeInterval
     private let diagnosticsStore: AIDiagnosticsStore
     private let laneCoordinator = TransformLaneCoordinator()
+    private let styleMemoryStore: WritingStyleMemoryStore
+    private let frontmostBundleIDProvider: @Sendable () -> String?
 
     /// Thread-safe cache of the most recent local endpoint availability probe so synchronous
     /// callers (`AITextTransformSupport.availability`) can observe live local readiness without
@@ -96,6 +99,8 @@ public actor AITransformRouter: AITransformBackend {
         self.speculativePreemptionTimeout = Self.defaultSpeculativePreemptionTimeout
         self.fallbackCooldownTTL = Self.defaultFallbackCooldownTTL
         self.diagnosticsStore = .shared
+        self.styleMemoryStore = .shared
+        self.frontmostBundleIDProvider = { nil }
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: Self.defaultUnavailableCacheTTL,
             now: Date.init
@@ -121,7 +126,9 @@ public actor AITransformRouter: AITransformBackend {
         prewarmCooldown: TimeInterval = AITransformRouter.defaultPrewarmCooldown,
         speculativePreemptionTimeout: TimeInterval = AITransformRouter.defaultSpeculativePreemptionTimeout,
         diagnosticsStore: AIDiagnosticsStore = .shared,
-        embeddedLibraryAvailableProvider: (@Sendable () -> Bool)? = nil
+        embeddedLibraryAvailableProvider: (@Sendable () -> Bool)? = nil,
+        styleMemoryStore: WritingStyleMemoryStore = .shared,
+        frontmostBundleIDProvider: @escaping @Sendable () -> String? = { nil }
     ) {
         self.appleBackend = appleBackend
         self.embeddedBackend = embeddedBackend
@@ -144,10 +151,33 @@ public actor AITransformRouter: AITransformBackend {
         self.speculativePreemptionTimeout = max(0, speculativePreemptionTimeout)
         self.fallbackCooldownTTL = max(0, fallbackCooldownTTL)
         self.diagnosticsStore = diagnosticsStore
+        self.styleMemoryStore = styleMemoryStore
+        self.frontmostBundleIDProvider = frontmostBundleIDProvider
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: unavailableCacheTTL,
             now: nowProvider
         )
+    }
+
+    /// Fail-closed local-only provenance gate: personal writing-style memory attaches ONLY to
+    /// verified local backends (Apple Foundation Models, embedded local LLM, and loopback
+    /// `LocalHTTPTransformBackend`) and is stripped completely for any external/cloud backend
+    /// or non-loopback endpoint.
+    public static func sanitizedStyleContext(
+        for backend: any AITransformBackend,
+        endpoint: URL?,
+        styleContext: String?
+    ) -> String? {
+        guard backend.executionLocality == .verifiedLocal else {
+            return nil
+        }
+        if backend.backendID == "local.http" || backend is LocalHTTPTransformBackend {
+            guard let endpoint,
+                  (try? LocalLLMEndpointRoute.resolve(endpoint)) != nil else {
+                return nil
+            }
+        }
+        return AITransformPipeline.boundedStyleInstructions(styleContext)
     }
 
     /// Unloads resident embedded model weights immediately (e.g. after deleting a model).
@@ -690,6 +720,33 @@ public actor AITransformRouter: AITransformBackend {
         kind: AITransformKind,
         input: String,
         customInstructions: String? = nil,
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
+        bundleID: String?,
+        after previous: AITransformDiscardHandle? = nil,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: writingContext,
+            intentContext: intentContext,
+            styleContext: nil,
+            bundleID: bundleID,
+            after: previous,
+            priority: .explicit,
+            onPartial: nil,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
         after previous: AITransformDiscardHandle? = nil,
         completionQueue: DispatchQueue = .main,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
@@ -700,7 +757,10 @@ public actor AITransformRouter: AITransformBackend {
             customInstructions: customInstructions,
             writingContext: nil,
             intentContext: nil,
+            styleContext: nil,
+            bundleID: nil,
             after: previous,
+            priority: .explicit,
             onPartial: nil,
             completionQueue: completionQueue,
             completion: completion
@@ -787,6 +847,8 @@ public actor AITransformRouter: AITransformBackend {
             customInstructions: customInstructions,
             writingContext: nil,
             intentContext: nil,
+            styleContext: nil,
+            bundleID: nil,
             after: previous,
             priority: .explicit,
             onPartial: onPartial,
@@ -811,8 +873,36 @@ public actor AITransformRouter: AITransformBackend {
             customInstructions: customInstructions,
             writingContext: nil,
             intentContext: nil,
+            styleContext: nil,
+            bundleID: nil,
             after: previous,
             priority: priority,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        styleContext: String?,
+        after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: nil,
+            styleContext: styleContext,
+            bundleID: nil,
+            after: previous,
+            priority: .explicit,
             onPartial: onPartial,
             completionQueue: completionQueue,
             completion: completion
@@ -835,6 +925,8 @@ public actor AITransformRouter: AITransformBackend {
             customInstructions: customInstructions,
             writingContext: nil,
             intentContext: intentContext,
+            styleContext: nil,
+            bundleID: nil,
             after: previous,
             priority: .explicit,
             onPartial: onPartial,
@@ -847,8 +939,10 @@ public actor AITransformRouter: AITransformBackend {
         kind: AITransformKind,
         input: String,
         customInstructions: String? = nil,
-        writingContext: AIWritingContext?,
+        writingContext: AIWritingContext? = nil,
         intentContext: AppIntentContext? = nil,
+        styleContext: String? = nil,
+        bundleID: String? = nil,
         after previous: AITransformDiscardHandle? = nil,
         priority: AIRequestPriority = .explicit,
         onPartial: (@Sendable (String?) -> Void)?,
@@ -957,6 +1051,9 @@ public actor AITransformRouter: AITransformBackend {
                 once.complete(.failure(.discarded))
                 return
             }
+            let effectiveBundleID = bundleID ?? self.frontmostBundleIDProvider()
+            let candidateStyle = styleContext
+                ?? self.styleMemoryStore.buildPromptContext(for: effectiveBundleID)?.summary
             let mode = self.providerModeProvider()
             let result: Result<String, AITransformError>
             if mode == .automatic {
@@ -966,6 +1063,7 @@ public actor AITransformRouter: AITransformBackend {
                     customInstructions: customInstructions,
                     writingContext: writingContext,
                     intentContext: intentContext,
+                    candidateStyleContext: candidateStyle,
                     onPartial: onPartial,
                     completionQueue: completionQueue
                 )
@@ -984,6 +1082,7 @@ public actor AITransformRouter: AITransformBackend {
                         customInstructions: customInstructions,
                         writingContext: writingContext,
                         intentContext: intentContext,
+                        candidateStyleContext: candidateStyle,
                         onPartial: onPartial,
                         completionQueue: completionQueue
                     )
@@ -1012,6 +1111,8 @@ public actor AITransformRouter: AITransformBackend {
             customInstructions: customInstructions,
             writingContext: nil,
             intentContext: nil,
+            styleContext: nil,
+            bundleID: nil,
             priority: .explicit
         )
     }
@@ -1028,6 +1129,8 @@ public actor AITransformRouter: AITransformBackend {
             customInstructions: customInstructions,
             writingContext: nil,
             intentContext: nil,
+            styleContext: nil,
+            bundleID: nil,
             priority: priority
         )
     }
@@ -1036,8 +1139,28 @@ public actor AITransformRouter: AITransformBackend {
         kind: AITransformKind,
         input: String,
         customInstructions: String? = nil,
-        writingContext: AIWritingContext?,
+        styleContext: String?
+    ) async -> Result<String, AITransformError> {
+        await transform(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: nil,
+            styleContext: styleContext,
+            bundleID: nil,
+            priority: .explicit
+        )
+    }
+
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        writingContext: AIWritingContext? = nil,
         intentContext: AppIntentContext? = nil,
+        styleContext: String? = nil,
+        bundleID: String? = nil,
         priority: AIRequestPriority = .explicit
     ) async -> Result<String, AITransformError> {
         await withCheckedContinuation { continuation in
@@ -1047,14 +1170,15 @@ public actor AITransformRouter: AITransformBackend {
                 customInstructions: customInstructions,
                 writingContext: writingContext,
                 intentContext: intentContext,
+                styleContext: styleContext,
+                bundleID: bundleID,
                 after: nil,
                 priority: priority,
                 onPartial: nil,
-                completionQueue: .global(qos: .userInitiated),
-                completion: { result in
-                    continuation.resume(returning: result)
-                }
-            )
+                completionQueue: .global(qos: .userInitiated)
+            ) { result in
+                continuation.resume(returning: result)
+            }
         }
     }
 
@@ -1195,6 +1319,7 @@ public actor AITransformRouter: AITransformBackend {
         customInstructions: String?,
         writingContext: AIWritingContext? = nil,
         intentContext: AppIntentContext? = nil,
+        candidateStyleContext: String? = nil,
         onPartial: (@Sendable (String?) -> Void)?,
         completionQueue: DispatchQueue
     ) async -> Result<String, AITransformError> {
@@ -1206,6 +1331,9 @@ public actor AITransformRouter: AITransformBackend {
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            writingContext: writingContext,
+            intentContext: intentContext,
+            candidateStyleContext: candidateStyleContext,
             onPartial: onPartial,
             completionQueue: completionQueue,
             lastError: &lastError
@@ -1220,6 +1348,9 @@ public actor AITransformRouter: AITransformBackend {
                kind: kind,
                input: input,
                customInstructions: customInstructions,
+               writingContext: writingContext,
+               intentContext: intentContext,
+               candidateStyleContext: candidateStyleContext,
                onPartial: onPartial,
                completionQueue: completionQueue,
                lastError: &lastError
@@ -1239,6 +1370,9 @@ public actor AITransformRouter: AITransformBackend {
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            writingContext: writingContext,
+            intentContext: intentContext,
+            candidateStyleContext: candidateStyleContext,
             onPartial: onPartial,
             completionQueue: completionQueue
         )
@@ -1249,6 +1383,9 @@ public actor AITransformRouter: AITransformBackend {
         kind: AITransformKind,
         input: String,
         customInstructions: String?,
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
+        candidateStyleContext: String? = nil,
         onPartial: (@Sendable (String?) -> Void)?,
         completionQueue: DispatchQueue,
         lastError: inout AITransformError?
@@ -1269,6 +1406,9 @@ public actor AITransformRouter: AITransformBackend {
                 kind: kind,
                 input: input,
                 customInstructions: customInstructions,
+                writingContext: writingContext,
+                intentContext: intentContext,
+                candidateStyleContext: candidateStyleContext,
                 onPartial: onPartial,
                 completionQueue: completionQueue
             )
@@ -1294,11 +1434,19 @@ public actor AITransformRouter: AITransformBackend {
         kind: AITransformKind,
         input: String,
         customInstructions: String?,
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
+        candidateStyleContext: String? = nil,
         onPartial: (@Sendable (String?) -> Void)?,
         completionQueue: DispatchQueue
     ) async -> Result<String, AITransformError> {
         let requestEndpoint = endpointProvider()
         let requestGeneration = availabilityCache.currentGeneration()
+        let gatedStyleContext = Self.sanitizedStyleContext(
+            for: backend,
+            endpoint: requestEndpoint,
+            styleContext: candidateStyleContext
+        )
         let childBox = ChildHandleBox()
         let result: Result<String, AITransformError> = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -1308,6 +1456,7 @@ public actor AITransformRouter: AITransformBackend {
                     customInstructions: customInstructions,
                     writingContext: writingContext,
                     intentContext: intentContext,
+                    styleContext: gatedStyleContext,
                     after: nil,
                     onPartial: onPartial,
                     completionQueue: completionQueue,
