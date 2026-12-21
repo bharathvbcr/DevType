@@ -1,22 +1,21 @@
 #!/usr/bin/env bash
 # Verify that a published GitHub release contains exactly the intended DMG,
-# its companion SHA-256 checksum file, checksummed contract assets
-# (devtype-claims.json + .sha256, devtype-capabilities.json + .sha256), and any
-# optional verified release artifacts (--with-benchmark-report for
-# benchmark-report.json + .sha256, --with-benchmark for
-# macos-text-replacement-baseline.json, --with-resource-soak for
-# resource-soak-report.json, --with-ai-eval-scorecard for ai-eval-scorecard.json).
+# its companion SHA-256 checksum file, checksummed contract and benchmark assets
+# (devtype-claims.json + .sha256, devtype-capabilities.json + .sha256,
+# benchmark-report.json + .sha256), and any optional verified release artifacts
+# (--with-benchmark for macos-text-replacement-baseline.json,
+# --with-resource-soak for resource-soak-report.json,
+# --with-ai-eval-scorecard for ai-eval-scorecard.json).
 # Asset names are read one per line from stdin (the shape emitted by gh --jq).
 set -euo pipefail
 
 die() { echo "error: $*" >&2; exit 1; }
 
 WITH_BENCHMARK=0
-WITH_BENCHMARK_REPORT=0
 WITH_RESOURCE_SOAK=0
 WITH_AI_EVAL_SCORECARD=0
 if [[ $# -lt 1 ]]; then
-  echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-benchmark-report] [--with-resource-soak] [--with-ai-eval-scorecard]" >&2
+  echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-resource-soak] [--with-ai-eval-scorecard]" >&2
   exit 64
 fi
 
@@ -29,7 +28,7 @@ while (( $# > 0 )); do
       shift
       ;;
     --with-benchmark-report)
-      WITH_BENCHMARK_REPORT=1
+      # Accepted for backward compatibility; benchmark-report.json + .sha256 are always required.
       shift
       ;;
     --with-resource-soak)
@@ -41,7 +40,7 @@ while (( $# > 0 )); do
       shift
       ;;
     *)
-      echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-benchmark-report] [--with-resource-soak] [--with-ai-eval-scorecard]" >&2
+      echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-resource-soak] [--with-ai-eval-scorecard]" >&2
       exit 64
       ;;
   esac
@@ -73,10 +72,9 @@ EXPECTED_LIST=(
   "${EXPECTED_CLAIMS_CHECKSUM}"
   "${EXPECTED_CAPABILITIES}"
   "${EXPECTED_CAPABILITIES_CHECKSUM}"
+  "${EXPECTED_BENCHMARK_REPORT}"
+  "${EXPECTED_BENCHMARK_REPORT_CHECKSUM}"
 )
-if [[ "${WITH_BENCHMARK_REPORT}" -eq 1 ]]; then
-  EXPECTED_LIST+=("${EXPECTED_BENCHMARK_REPORT}" "${EXPECTED_BENCHMARK_REPORT_CHECKSUM}")
-fi
 if [[ "${WITH_BENCHMARK}" -eq 1 ]]; then
   EXPECTED_LIST+=("${EXPECTED_BENCHMARK}")
 fi

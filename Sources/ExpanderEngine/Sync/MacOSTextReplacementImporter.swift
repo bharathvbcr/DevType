@@ -138,7 +138,7 @@ public enum MacOSTextReplacementImporter {
         try importFile(url, budget: SnippetImporter.ResourceBudget(limits: limits))
     }
 
-    internal static func importFile(
+    static func importFile(
         _ url: URL,
         budget: SnippetImporter.ResourceBudget
     ) throws -> ImportResult {
@@ -194,7 +194,7 @@ public enum MacOSTextReplacementImporter {
         )
     }
 
-    internal static func importLive(
+    static func importLive(
         keyboardServicesDatabaseURL: URL? = nil,
         domainProvider: () -> [String: Any]? = {
             UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)

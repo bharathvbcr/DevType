@@ -24,4 +24,13 @@ enum WindowOrdering {
             """
         )
     }
+
+    /// Orders a non-activating keyable panel in front and makes it key without activating `NSApp`.
+    /// Both AppKit calls go through the ObjC `@catch` trampolines so third-party `NSRemoteView`
+    /// observers cannot abort DevType.
+    static func orderNonActivatingKey(_ window: NSWindow?, context: String) {
+        guard let window else { return }
+        logCaught(DTOrderFrontRegardlessCatchingException(window), context: context)
+        logCaught(DTMakeKeyCatchingException(window), context: context)
+    }
 }

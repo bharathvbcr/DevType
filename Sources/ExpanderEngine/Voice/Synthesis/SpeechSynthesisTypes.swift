@@ -107,6 +107,7 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
     case exceedsByteLimit(byteCount: Int, limit: Int)
     case secretRefused
     case secureInputActive
+    case accessibilityUntrusted
     case privacyRouteDenied
     case noPermittedVoice
     case voiceNotPermitted
@@ -114,6 +115,38 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
     case outputDeviceUnavailable
     case routeRecoveryExhausted
     case invalidState
+
+    /// Content-free diagnostic label for admission and failure logs.
+    public var diagnosticLabel: String {
+        switch self {
+        case .disabled:
+            return "disabled"
+        case .emptyText:
+            return "emptyText"
+        case .exceedsByteLimit:
+            return "exceedsByteLimit"
+        case .secretRefused:
+            return "secretRefused"
+        case .secureInputActive:
+            return "secureInputActive"
+        case .accessibilityUntrusted:
+            return "accessibilityUntrusted"
+        case .privacyRouteDenied:
+            return "privacyRouteDenied"
+        case .noPermittedVoice:
+            return "noPermittedVoice"
+        case .voiceNotPermitted:
+            return "voiceNotPermitted"
+        case .synthesizerUnavailable:
+            return "synthesizerUnavailable"
+        case .outputDeviceUnavailable:
+            return "outputDeviceUnavailable"
+        case .routeRecoveryExhausted:
+            return "routeRecoveryExhausted"
+        case .invalidState:
+            return "invalidState"
+        }
+    }
 
     public var failureCode: FailureCode {
         switch self {
@@ -123,6 +156,8 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
             return .synthesisSecretRefused
         case .secureInputActive:
             return .secureInputActive
+        case .accessibilityUntrusted:
+            return .accessibilityPermissionDenied
         case .exceedsByteLimit:
             return .synthesisInputTooLarge
         case .privacyRouteDenied, .noPermittedVoice, .voiceNotPermitted:
@@ -136,7 +171,7 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
 
     public var recoverability: VoiceTerminalDiagnostic.Recoverability {
         switch self {
-        case .disabled, .noPermittedVoice, .voiceNotPermitted, .outputDeviceUnavailable:
+        case .disabled, .accessibilityUntrusted, .noPermittedVoice, .voiceNotPermitted, .outputDeviceUnavailable:
             return .userActionRequired
         case .secretRefused, .secureInputActive, .exceedsByteLimit, .emptyText,
              .privacyRouteDenied, .synthesizerUnavailable, .routeRecoveryExhausted, .invalidState:
@@ -152,6 +187,8 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
             return "voice.error.synthesisSecretRefused"
         case .secureInputActive:
             return "voice.error.synthesisSecureInput"
+        case .accessibilityUntrusted:
+            return "ai.selection.fail.axUntrusted"
         case .exceedsByteLimit:
             return "voice.error.synthesisInputTooLarge"
         case .privacyRouteDenied, .noPermittedVoice, .voiceNotPermitted:

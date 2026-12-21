@@ -5,7 +5,7 @@ import Foundation
 /// Mirrors `InMemoryZipReader`: never spawns external processes, never touches the filesystem,
 /// validates every entry path before writing, and produces standard ZIP32 archives readable
 /// by `InMemoryZipReader` and macOS Archive Utility.
-internal enum InMemoryZipWriter {
+enum InMemoryZipWriter {
 
     struct Entry: Equatable {
         let name: String
@@ -19,9 +19,9 @@ internal enum InMemoryZipWriter {
         }
     }
 
-    private static let localFileHeaderSignature: UInt32 = 0x0403_4b50
-    private static let centralDirectorySignature: UInt32 = 0x0201_4b50
-    private static let eocdSignature: UInt32 = 0x0605_4b50
+    private static let localFileHeaderSignature: UInt32 = 0x04034B50
+    private static let centralDirectorySignature: UInt32 = 0x02014B50
+    private static let eocdSignature: UInt32 = 0x06054B50
     private static let versionNeeded: UInt16 = 20
     private static let versionMadeBy: UInt16 = (3 << 8) | 20 // Unix + ZIP 2.0
     private static let regularFileExternalAttributes: UInt32 = 0o100644 << 16

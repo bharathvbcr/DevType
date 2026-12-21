@@ -1,0 +1,245 @@
+{
+  "schemaVersion": 1,
+  "description": "Offline deterministic transcript cleanup evaluation corpus covering spoken self-corrections, multilingual hesitations, spoken punctuation, custom dictionary substitutions, and protected spans.",
+  "cases": [
+    {
+      "id": "self_correction_comma_sorry",
+      "category": "spoken_self_correction",
+      "input": "the meeting is on Tuesday, sorry, Thursday",
+      "expected": "The meeting is on Thursday",
+      "protectedTokens": ["Thursday"]
+    },
+    {
+      "id": "self_correction_comma_i_mean",
+      "category": "spoken_self_correction",
+      "input": "set the retry count to three, I mean, five",
+      "expected": "Set the retry count to five",
+      "protectedTokens": ["five"]
+    },
+    {
+      "id": "self_correction_emdash_no_wait",
+      "category": "spoken_self_correction",
+      "input": "deploy to staging — no wait — production",
+      "expected": "Deploy to production",
+      "protectedTokens": ["production"]
+    },
+    {
+      "id": "self_correction_double_hyphen_scratch_that",
+      "category": "spoken_self_correction",
+      "input": "assign it to Alice -- scratch that -- Bob",
+      "expected": "Assign it to Bob",
+      "protectedTokens": ["Bob"]
+    },
+    {
+      "id": "self_correction_make_that",
+      "category": "spoken_self_correction",
+      "input": "schedule for Monday, make that, Wednesday",
+      "expected": "Schedule for Wednesday",
+      "protectedTokens": ["Wednesday"]
+    },
+    {
+      "id": "self_correction_negative_ordinary_i_mean",
+      "category": "spoken_self_correction",
+      "input": "you know what I mean about the parser",
+      "expected": "You know what I mean about the parser",
+      "protectedTokens": ["You", "know", "what", "I", "mean", "parser"]
+    },
+    {
+      "id": "self_correction_negative_ordinary_no_wait",
+      "category": "spoken_self_correction",
+      "input": "there is no wait time on the queue",
+      "expected": "There is no wait time on the queue",
+      "protectedTokens": ["no", "wait", "time", "queue"]
+    },
+    {
+      "id": "self_correction_negative_ordinary_sorry",
+      "category": "spoken_self_correction",
+      "input": "I'm sorry I'll be late to the standup",
+      "expected": "I'm sorry I'll be late to the standup",
+      "protectedTokens": ["sorry", "late", "standup"]
+    },
+    {
+      "id": "english_hesitation_leading_and_mid",
+      "category": "english_hesitation",
+      "input": "Um, I think we should uh ship the fix hmm today",
+      "expected": "I think we should ship the fix today",
+      "protectedTokens": ["ship", "fix", "today"]
+    },
+    {
+      "id": "english_hesitation_parenthetical_you_know",
+      "category": "english_hesitation",
+      "input": "the benchmark result, you know, was stable",
+      "expected": "The benchmark result, was stable",
+      "protectedTokens": ["benchmark", "result", "stable"]
+    },
+    {
+      "id": "english_hesitation_parenthetical_sort_of",
+      "category": "english_hesitation",
+      "input": "the cache policy — sort of — bounds memory",
+      "expected": "The cache policy, bounds memory",
+      "protectedTokens": ["cache", "policy", "bounds", "memory"]
+    },
+    {
+      "id": "english_hesitation_negative_acronyms_preserved",
+      "category": "english_hesitation",
+      "input": "take the patient to the ER and log AH and MM metrics",
+      "expected": "Take the patient to the ER and log AH and MM metrics",
+      "protectedTokens": ["ER", "AH", "MM"]
+    },
+    {
+      "id": "english_hesitation_negative_substrings_preserved",
+      "category": "english_hesitation",
+      "input": "ship the umbrella logo to Uber after checking error logs",
+      "expected": "Ship the umbrella logo to Uber after checking error logs",
+      "protectedTokens": ["umbrella", "Uber", "error"]
+    },
+    {
+      "id": "korean_hesitation_removed",
+      "category": "korean_hesitation",
+      "input": "음 오늘 배포를 으음 진행하고 에엥 확인해 주세요",
+      "expected": "오늘 배포를 진행하고 확인해 주세요",
+      "protectedTokens": ["오늘", "배포를", "진행하고", "확인해", "주세요"]
+    },
+    {
+      "id": "korean_hesitation_negative_real_words_preserved",
+      "category": "korean_hesitation",
+      "input": "그 파일은 저 디렉터리에 어 바로 있습니다",
+      "expected": "그 파일은 저 디렉터리에 어 바로 있습니다",
+      "protectedTokens": ["그", "저", "어", "파일은", "디렉터리에"]
+    },
+    {
+      "id": "japanese_hesitation_removed",
+      "category": "japanese_hesitation",
+      "input": "えーと ビルドを えっと 確認して うーん あのー 完了しました あの〜",
+      "expected": "ビルドを 確認して 完了しました",
+      "protectedTokens": ["ビルドを", "確認して", "完了しました"]
+    },
+    {
+      "id": "japanese_hesitation_negative_ano_preserved",
+      "category": "japanese_hesitation",
+      "input": "あの リリースノートを確認してください",
+      "expected": "あの リリースノートを確認してください",
+      "protectedTokens": ["あの", "リリースノートを確認してください"]
+    },
+    {
+      "id": "spoken_punctuation_sentence_marks",
+      "category": "spoken_punctuation",
+      "input": "hello comma world period is it ready question mark yes exclamation mark",
+      "expected": "Hello, world. is it ready? yes!",
+      "protectedTokens": ["Hello", "world", "ready", "yes"]
+    },
+    {
+      "id": "spoken_punctuation_colon_semicolon_newlines",
+      "category": "spoken_punctuation",
+      "input": "agenda colon first item semicolon second item new line next line new paragraph closing note period",
+      "expected": "Agenda: first item; second item\nNext line\n\nClosing note.",
+      "protectedTokens": ["Agenda", "first", "second", "Next", "Closing"]
+    },
+    {
+      "id": "custom_dictionary_longest_key_and_boundaries",
+      "category": "custom_dictionary",
+      "input": "run dev type cli and dev type while preserving devtypes",
+      "expected": "Run DevType CLI and DevType while preserving devtypes",
+      "vocabularyReplacements": {
+        "dev type": "DevType",
+        "dev type cli": "DevType CLI"
+      },
+      "vocabularyTerms": ["DevType", "DevType CLI"],
+      "protectedTokens": ["DevType CLI", "DevType", "devtypes"]
+    },
+    {
+      "id": "custom_dictionary_metacharacters_and_case",
+      "category": "custom_dictionary",
+      "input": "we use c++ and c# with gemini integration",
+      "expected": "We use C++ and C# with Gemini integration",
+      "vocabularyReplacements": {
+        "c++": "C++",
+        "c#": "C#",
+        "gemini": "Gemini"
+      },
+      "vocabularyTerms": ["C++", "C#", "Gemini"],
+      "protectedTokens": ["C++", "C#", "Gemini"]
+    },
+    {
+      "id": "custom_dictionary_skipped_in_exact_tone",
+      "category": "custom_dictionary",
+      "input": "keep gemini and dev type untouched",
+      "expected": "Keep gemini and dev type untouched",
+      "tone": "exact",
+      "vocabularyReplacements": {
+        "gemini": "Gemini",
+        "dev type": "DevType"
+      },
+      "vocabularyTerms": ["Gemini", "DevType"],
+      "protectedTokens": ["gemini", "dev type"]
+    },
+    {
+      "id": "protected_spans_url_email_path_never_mutated_by_dictionary",
+      "category": "protected_spans",
+      "input": "open https://api.devtype.local/v1/docs or mail ops@devtype.local and edit /usr/local/bin/devtype",
+      "expected": "Open https://api.devtype.local/v1/docs or mail ops@devtype.local and edit /usr/local/bin/devtype",
+      "vocabularyReplacements": {
+        "api": "REPLACED_API",
+        "docs": "REPLACED_DOCS",
+        "devtype": "REPLACED_APP",
+        "local": "REPLACED_LOCAL"
+      },
+      "protectedTokens": [
+        "https://api.devtype.local/v1/docs",
+        "ops@devtype.local",
+        "/usr/local/bin/devtype"
+      ]
+    },
+    {
+      "id": "protected_spans_cli_flags_version_units_currency",
+      "category": "protected_spans",
+      "input": "um run kubectl apply --no-verify --output=json for v2.1.0-beta.1 with 250ms timeout at $49.99",
+      "expected": "Run kubectl apply --no-verify --output=json for v2.1.0-beta.1 with 250ms timeout at $49.99",
+      "vocabularyReplacements": {
+        "verify": "REPLACED_VERIFY",
+        "json": "REPLACED_JSON",
+        "beta": "REPLACED_BETA",
+        "ms": "REPLACED_MS"
+      },
+      "protectedTokens": [
+        "--no-verify",
+        "--output=json",
+        "v2.1.0-beta.1",
+        "250ms",
+        "$49.99"
+      ]
+    },
+    {
+      "id": "protected_spans_code_identifiers_and_acronyms",
+      "category": "protected_spans",
+      "input": "uh update VoiceSessionCoordinator and NSRegularExpression for FLAC and JSON API output",
+      "expected": "Update VoiceSessionCoordinator and NSRegularExpression for FLAC and JSON API output",
+      "protectedTokens": [
+        "VoiceSessionCoordinator",
+        "NSRegularExpression",
+        "FLAC",
+        "JSON",
+        "API"
+      ]
+    },
+    {
+      "id": "combined_cleanup_pipeline_with_protected_spans_and_dictionary",
+      "category": "protected_spans",
+      "input": "Um, deploy gemini to staging, sorry, production at https://status.example.com/v2/health with --strict-new in 120ms period",
+      "expected": "Deploy Gemini to production at https://status.example.com/v2/health with --strict-new in 120ms.",
+      "vocabularyReplacements": {
+        "gemini": "Gemini",
+        "health": "REPLACED_HEALTH",
+        "strict": "REPLACED_STRICT"
+      },
+      "vocabularyTerms": ["Gemini"],
+      "protectedTokens": [
+        "Gemini",
+        "production",
+        "https://status.example.com/v2/health",
+        "--strict-new",
+        "120ms"
+      ]
+    }
+  ]
+}

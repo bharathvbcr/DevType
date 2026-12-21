@@ -71,7 +71,7 @@ final class VaultHealthStoreTests: XCTestCase {
         super.tearDown()
     }
 
-    func testProbeDetectsMasterKeyACLMismatchAndPopulatesAuthorizationNeed() {
+    func testProbeDetectsVaultKeyACLMismatchAndPopulatesAuthorizationNeed() {
         let tier = VaultHealthFakeTier()
         tier.unreadableAccounts.insert(ConsolidatedSecretBackingStore.masterKeyAccount)
         let archiveURL = directory.appendingPathComponent(ConsolidatedSecretBackingStore.archiveFileName)
@@ -79,7 +79,7 @@ final class VaultHealthStoreTests: XCTestCase {
         let store = SecretStore(backing: backing)
 
         let snapshot = store.probeVaultHealth()
-        XCTAssertTrue(snapshot.masterKeyACLMismatch)
+        XCTAssertTrue(snapshot.vaultKeyACLMismatch)
         XCTAssertTrue(snapshot.hasIssues)
         XCTAssertTrue(snapshot.isBlocking)
         XCTAssertEqual(snapshot.totalAccountsNeedingAuthorization, 1)
@@ -128,7 +128,7 @@ final class VaultHealthStoreTests: XCTestCase {
         XCTAssertTrue(store.quarantinedArchives().isEmpty)
     }
 
-    func testProbeDetectsPendingLegacyAccountsSeparatelyFromMasterKey() {
+    func testProbeDetectsPendingLegacyAccountsSeparatelyFromVaultKey() {
         let tier = VaultHealthFakeTier()
         let legacyID = UUID().uuidString
         tier.legacyAccounts = [legacyID]
@@ -138,7 +138,7 @@ final class VaultHealthStoreTests: XCTestCase {
         let store = SecretStore(backing: backing)
 
         let snapshot = store.probeVaultHealth()
-        XCTAssertFalse(snapshot.masterKeyACLMismatch)
+        XCTAssertFalse(snapshot.vaultKeyACLMismatch)
         XCTAssertEqual(snapshot.pendingLegacyAccountCount, 1)
         XCTAssertEqual(snapshot.totalAccountsNeedingAuthorization, 1)
         XCTAssertTrue(snapshot.hasIssues)

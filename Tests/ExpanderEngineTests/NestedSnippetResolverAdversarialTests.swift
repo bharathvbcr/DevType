@@ -480,7 +480,7 @@ final class NestedSnippetResolverAdversarialTests: XCTestCase {
                     excludeApps: scope.exclude
                 ))
             }
-            var bundle: String? = nil
+            var bundle: String?
             let resolver = NestedSnippetResolver(snippets: library) { bundle }
             for candidate in bundles {
                 bundle = candidate

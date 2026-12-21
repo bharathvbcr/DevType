@@ -1,4 +1,5 @@
 import BenchmarkTestSupport
+import Carbon.HIToolbox
 import CoreGraphics
 import XCTest
 @testable import ExpanderEngine
@@ -33,7 +34,11 @@ final class AuditBenchmarkTests: XCTestCase {
         static let preDeliveryURLResolveStub100: Double = 50       // 100 BrowserURLBridge.resolveBlocking cold misses with injected queryExecutor
         static let preDeliveryScriptSpawn10: Double = 500          // 10 ScriptMacroRunner.runSync /bin/sh -c "printf ok" spawns
         static let tapCallbackScoped1000: Double = 50              // 1,000 synthetic CGEvent keystrokes through handleTapEvent with scope/window/exec rules
+        static let tapCallbackRepetition1000: Double = 100         // 1,000 synthetic CGEvent keystrokes with repetition detection active across Return/Tab endings
+        static let repetitionDetectorEviction500: Double = 60      // 100 distinct eligible phrases recorded into a full 500-entry TypedRepetitionDetector
+        static let repeatedPhraseLookup2000: Double = 100          // worst-case non-matching RepeatedPhraseLookup scan over 2,000 snippets
         static let b1SaveToSnapshot2000: Double = 3_000
+        static let b1DirectorySaveToSnapshot2000: Double = 3_000
     }
 
     private func library(_ count: Int) -> [SnippetGroup] {
@@ -451,6 +456,84 @@ final class AuditBenchmarkTests: XCTestCase {
                        "the waited production hop must build the matcher off the main thread")
     }
 
+    /// B1 (per-group `LibraryDirectoryFormat`): a 2,000-snippet library partitioned across 10 groups
+    /// persisted in a real `.devtype` per-group directory, measuring differential save + off-main
+    /// snapshot rebuild alongside legacy monolithic `snippets.json`.
+    func testB1DirectoryLibrarySaveToSnapshotRebuild() throws {
+        try BenchmarkGate.requireBenchMode()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AuditBenchmark-dir-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let suite = "AuditBenchmark.dir.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let seedFile = directory.appendingPathComponent("snippets.json")
+        let seedStore = SnippetStore(
+            location: .init(fileURL: seedFile, expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            watcherFactory: { _ in nil },
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
+        )
+        let allSnippets = library(2_000)[0].snippets
+        var groups: [SnippetGroup] = (0..<10).map { groupIndex in
+            let start = groupIndex * 200
+            let slice = Array(allSnippets[start..<(start + 200)])
+            return SnippetGroup(name: "Group \(groupIndex)", snippets: slice)
+        }
+        XCTAssertTrue(seedStore.saveGroups(groups).didSave)
+
+        let packageURL = directory.appendingPathComponent("Library.devtype", isDirectory: true)
+        let migration = seedStore.migrateToDirectoryLibrary(at: packageURL)
+        XCTAssertTrue(migration.success, migration.message ?? "Per-group migration failed")
+        XCTAssertTrue(LibraryDirectoryFormat.isDirectoryLibrary(at: packageURL))
+
+        let dirStore = SnippetStore(
+            location: .init(fileURL: packageURL, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            watcherFactory: { _ in nil },
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
+        )
+        groups = dirStore.loadGroups()
+        XCTAssertEqual(groups.count, 10)
+
+        let engine = EventTapEngine()
+        var rebuilds = 0
+        dirStore.addListener { snippets in
+            let semaphore = DispatchSemaphore(value: 0)
+            engine.applySnippetSnapshot(snippets) { semaphore.signal() }
+            semaphore.wait()
+            rebuilds += 1
+        }
+
+        var toggle = false
+        let ms = BenchmarkGate.assertWithin(
+            "B1 directory save -> listener -> snapshot @ 2000 (10 groups)",
+            metricID: "audit.b1_directory_save_to_snapshot_2000",
+            ceilingMs: Ceiling.b1DirectorySaveToSnapshot2000,
+            runs: 7
+        ) {
+            toggle.toggle()
+            groups[0].snippets[0].enabled = toggle
+            let outcome = dirStore.saveGroups(groups)
+            XCTAssertTrue(
+                outcome == .saved || { if case .savedWithoutBackup = outcome { return true }; return false }(),
+                "directory save must reach disk: \(outcome)"
+            )
+        }
+        XCTAssertGreaterThan(rebuilds, 1, "listener must have fired on directory save (took \(ms) ms)")
+        XCTAssertEqual(engine.matchSnapshot.snippets.count, 2_000)
+        XCTAssertFalse(
+            engine.lastSnippetSnapshotBuiltOnMain,
+            "the waited production hop must build the matcher off the main thread"
+        )
+    }
+
     /// B6: folding newlines on a multi-megabyte clipboard, then taking 80 characters, scans the
     /// whole paste. The clipped window does not. Interleaved so load hits both sides.
     /// Release 2026-10-14, min of 5: clip window 0.01 ms vs full fold 27.91 ms. Ceiling 15 ms.
@@ -632,6 +715,183 @@ final class AuditBenchmarkTests: XCTestCase {
                 let result = engine.handleTapEvent(type: .keyDown, event: event)
                 XCTAssertNotNil(result)
             }
+        }
+    }
+
+    /// Real `EventTapEngine.handleTapEvent` hot path with typed-repetition detection active.
+    /// Sends 1,000 synthetic `CGEvent` keystrokes (50 distinct eligible 18-character phrases
+    /// terminated alternately by `kVK_Return` and `kVK_Tab`, followed by a buffer-reset key)
+    /// through an isolated `TypedRepetitionDetector` with `liveSecureInputProbe = { false }`.
+    func testTapCallbackRepetition1000() throws {
+        try BenchmarkGate.requireBenchMode()
+        let savedEnabled = UserDefaults.standard.object(forKey: TypedRepetitionPreferences.enabledKey)
+        let savedConsent = UserDefaults.standard.object(forKey: TypedRepetitionPreferences.consentKey)
+        addTeardownBlock {
+            if let savedEnabled {
+                UserDefaults.standard.set(savedEnabled, forKey: TypedRepetitionPreferences.enabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: TypedRepetitionPreferences.enabledKey)
+            }
+            if let savedConsent {
+                UserDefaults.standard.set(savedConsent, forKey: TypedRepetitionPreferences.consentKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: TypedRepetitionPreferences.consentKey)
+            }
+        }
+        TypedRepetitionPreferences.isEnabled = true
+        TypedRepetitionPreferences.grantedConsentVersion = TypedRepetitionPreferences.currentConsentVersion
+        XCTAssertTrue(TypedRepetitionPreferences.isActive)
+
+        let engine = EventTapEngine()
+        engine.typeAheadReplayPoster = { _ in }
+        engine.swallowedKeyPoster = { _ in }
+        engine.liveSecureInputProbe = { false }
+        let detector = TypedRepetitionDetector()
+        engine.repetitionDetector = detector
+        engine.onRepetitionNoticed = { _ in }
+        engine.snippets = []
+
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        engine.contextLock.lock()
+        engine._frontmostContext = EventTapEngine.FrontmostContext(
+            bundleID: "com.example.repetition",
+            processID: 4_243,
+            executablePath: "/Applications/RepetitionApp.app/Contents/MacOS/RepetitionApp",
+            windowTitle: "Repetition Benchmark",
+            isMuted: false,
+            isTerminal: false
+        )
+        engine.contextLock.unlock()
+
+        let alphabet = Array("abcdefghijklmnopqrstuvwxyz")
+        let source = CGEventSource(stateID: .privateState)
+        var events: [CGEvent] = []
+        events.reserveCapacity(1_000)
+        for phraseIndex in 0..<50 {
+            let tag = "\(alphabet[phraseIndex / 26])\(alphabet[phraseIndex % 26])"
+            let phrase = "please review \(tag) x"
+            for character in phrase {
+                let event = try XCTUnwrap(
+                    CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
+                )
+                let units = Array(String(character).utf16)
+                units.withUnsafeBufferPointer {
+                    event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress)
+                }
+                events.append(event)
+            }
+
+            let isReturn = phraseIndex.isMultiple(of: 2)
+            let endKeyCode = CGKeyCode(isReturn ? kVK_Return : kVK_Tab)
+            let endText = isReturn ? "\r" : "\t"
+            let endEvent = try XCTUnwrap(
+                CGEvent(keyboardEventSource: source, virtualKey: endKeyCode, keyDown: true)
+            )
+            let endUnits = Array(endText.utf16)
+            endUnits.withUnsafeBufferPointer {
+                endEvent.keyboardSetUnicodeString(stringLength: endUnits.count, unicodeString: $0.baseAddress)
+            }
+            events.append(endEvent)
+
+            let resetEvent = try XCTUnwrap(
+                CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_RightArrow), keyDown: true)
+            )
+            events.append(resetEvent)
+        }
+        XCTAssertEqual(events.count, 1_000)
+
+        BenchmarkGate.assertWithin(
+            "Tap callback handleTapEvent repetition x1000",
+            metricID: "audit.tap_callback_repetition_1000",
+            ceilingMs: Ceiling.tapCallbackRepetition1000
+        ) {
+            engine.resetBuffer()
+            detector.forgetAll()
+            let baseTimestamp = DispatchTime.now().uptimeNanoseconds
+            for (index, event) in events.enumerated() {
+                event.timestamp = CGEventTimestamp(baseTimestamp &+ UInt64(index) &* 1_000)
+                let result = engine.handleTapEvent(type: .keyDown, event: event)
+                XCTAssertNotNil(result)
+            }
+        }
+        XCTAssertEqual(detector.trackedPhraseCount, 50)
+    }
+
+    /// Pre-fills a fresh `TypedRepetitionDetector` to `maximumTrackedPhrases` (500) before each
+    /// round, then times recording 100 additional distinct eligible phrases so every timed call
+    /// exercises `normalize(_:)`, `digest(_:)`, and lock-held `evictOldestLocked()`.
+    func testRepetitionDetectorEviction500() throws {
+        try BenchmarkGate.requireBenchMode()
+        let alphabet = Array("abcdefghijklmnopqrstuvwxyz")
+        let capacity = TypedRepetitionDetector.maximumTrackedPhrases
+        let evictionBatchCount = 100
+        let allPhrases = (0..<(capacity + evictionBatchCount)).map { index in
+            let tag = "\(alphabet[index / 26])\(alphabet[index % 26])"
+            return "please review item \(tag) today"
+        }
+        let seedPhrases = Array(allPhrases.prefix(capacity))
+        let overflowPhrases = Array(allPhrases.suffix(evictionBatchCount))
+
+        let warmup = 1
+        let runs = 5
+        var bestMs = Double.infinity
+        for round in 0..<(warmup + runs) {
+            let detector = TypedRepetitionDetector()
+            for phrase in seedPhrases {
+                _ = detector.record(phrase: phrase, bundleID: "com.example.repetition")
+            }
+            XCTAssertEqual(detector.trackedPhraseCount, capacity)
+
+            let start = DispatchTime.now().uptimeNanoseconds
+            for phrase in overflowPhrases {
+                _ = detector.record(phrase: phrase, bundleID: "com.example.repetition")
+            }
+            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- start) / 1_000_000
+            XCTAssertEqual(detector.trackedPhraseCount, capacity)
+            if round >= warmup {
+                bestMs = min(bestMs, elapsedMs)
+            }
+        }
+
+        let label = "Repetition detector eviction @ 500 x100"
+        print(String(
+            format: "  %-46@ %8.2f ms (ceiling %.0f ms)",
+            label as NSString, bestMs, Ceiling.repetitionDetectorEviction500
+        ))
+        BenchmarkGate.recordMetric(
+            id: "audit.repetition_detector_eviction_500",
+            suite: "AuditBenchmarkTests",
+            measuredMs: bestMs,
+            ceilingMs: Ceiling.repetitionDetectorEviction500,
+            label: label
+        )
+        let result = BenchmarkGate.verdict(
+            measuredMs: bestMs, ceilingMs: Ceiling.repetitionDetectorEviction500
+        )
+        if !result.passed {
+            XCTFail(String(
+                format: "%@: min-of-%d %.2f ms exceeds ceiling %.0f ms",
+                label, runs, bestMs, Ceiling.repetitionDetectorEviction500
+            ))
+        }
+    }
+
+    /// Worst-case non-matching linear scan in `RepeatedPhraseLookup.existingSnippet(for:in:)`
+    /// across a 2,000-snippet library, matching the main-thread work triggered by
+    /// `AppDelegate.wireRepetitionSuggestions()`.
+    func testRepeatedPhraseLookup2000() throws {
+        try BenchmarkGate.requireBenchMode()
+        let groups = library(2_000)
+        let phrase = "Please check the deployment status before merging"
+        XCTAssertNil(RepeatedPhraseLookup.existingSnippet(for: phrase, in: groups))
+
+        BenchmarkGate.assertWithin(
+            "RepeatedPhraseLookup miss @ 2000",
+            metricID: "audit.repeated_phrase_lookup_2000",
+            ceilingMs: Ceiling.repeatedPhraseLookup2000
+        ) {
+            let match = RepeatedPhraseLookup.existingSnippet(for: phrase, in: groups)
+            XCTAssertNil(match)
         }
     }
 

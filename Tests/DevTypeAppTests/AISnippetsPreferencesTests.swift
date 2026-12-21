@@ -86,7 +86,7 @@ final class AISnippetsPreferencesTests: XCTestCase {
                 loc.s("prefs.ai.hotkey"),
                 loc.s("prefs.ai.behavior"),
                 loc.s("prefs.ai.outputModes"),
-                loc.s("prefs.ai.allowlist"),
+                loc.s("prefs.ai.allowlist")
             ]
         )
 
@@ -195,7 +195,7 @@ final class AISnippetsPreferencesTests: XCTestCase {
         XCTAssertTrue(SnippetTagSuggester.isEnabled)
     }
 
-    func testTypedTriggersSwitchPersistsAndFollowsMasterAIEnablement() throws {
+    func testTypedTriggersSwitchPersistsAndFollowsGlobalAIEnablement() throws {
         AIPreferences.isEnabled = true
         AIPreferences.isTypedTriggersEnabled = false
 
@@ -204,10 +204,10 @@ final class AISnippetsPreferencesTests: XCTestCase {
         pane.reload()
 
         let switches = allSubviews(of: pane.view).compactMap { $0 as? NSSwitch }
-        let masterSwitch = try XCTUnwrap(switches.first { $0.accessibilityLabel() == loc.s("prefs.ai.enable") })
+        let enableSwitch = try XCTUnwrap(switches.first { $0.accessibilityLabel() == loc.s("prefs.ai.enable") })
         let typedTriggersSwitch = try XCTUnwrap(switches.first { $0.accessibilityLabel() == loc.s("prefs.ai.typedTriggers") })
 
-        XCTAssertEqual(masterSwitch.state, .on)
+        XCTAssertEqual(enableSwitch.state, .on)
         XCTAssertEqual(typedTriggersSwitch.state, .off)
         XCTAssertTrue(typedTriggersSwitch.isEnabled)
 
@@ -215,8 +215,8 @@ final class AISnippetsPreferencesTests: XCTestCase {
         trigger(typedTriggersSwitch)
         XCTAssertTrue(AIPreferences.isTypedTriggersEnabled)
 
-        masterSwitch.state = .off
-        trigger(masterSwitch)
+        enableSwitch.state = .off
+        trigger(enableSwitch)
         XCTAssertFalse(AIPreferences.isEnabled)
         XCTAssertFalse(typedTriggersSwitch.isEnabled)
     }

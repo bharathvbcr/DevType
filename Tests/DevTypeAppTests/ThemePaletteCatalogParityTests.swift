@@ -10,11 +10,12 @@ final class ThemePaletteCatalogParityTests: XCTestCase {
     private struct Components: Equatable, CustomStringConvertible {
         let r: Int, g: Int, b: Int, a: Int
         init(r: Double, g: Double, b: Double, a: Double) {
-            self.r = Int((r * 1000).rounded())
-            self.g = Int((g * 1000).rounded())
-            self.b = Int((b * 1000).rounded())
-            self.a = Int((a * 1000).rounded())
+            self.r = Int((r * 1_000).rounded())
+            self.g = Int((g * 1_000).rounded())
+            self.b = Int((b * 1_000).rounded())
+            self.a = Int((a * 1_000).rounded())
         }
+
         init(_ color: NSColor) throws {
             let srgb = try XCTUnwrap(color.usingColorSpace(.sRGB))
             self.init(
@@ -24,6 +25,7 @@ final class ThemePaletteCatalogParityTests: XCTestCase {
                 a: Double(srgb.alphaComponent)
             )
         }
+
         var description: String { "(\(r), \(g), \(b), \(a))" }
     }
 

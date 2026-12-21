@@ -233,6 +233,18 @@ CANONICAL_RETIRED_CLAIM_PATTERNS: list[dict[str, str]] = [
 def build_measurement_coverage(metrics: dict[str, dict]) -> dict[str, dict]:
     """Declare which measurement domains have verified metrics in this contract."""
     has_microbenchmarks = bool(metrics)
+    has_dictation_finish_metrics = any(
+        metric_id.startswith("voice_finish.") for metric_id in metrics
+    )
+    dictation_notes = (
+        "Headless stop-to-insert voice finish pipeline and component benchmarks (voice_finish.*) "
+        "are recorded in benchmarks.metrics; live microphone capture and external cloud ASR "
+        "network latency remain excluded."
+        if has_dictation_finish_metrics
+        else "Headless stop-to-insert voice finish benchmarks (voice_finish.*) are not yet "
+        "recorded in this contract; live microphone capture and external cloud ASR network "
+        "latency remain excluded."
+    )
     return {
         "microbenchmarks": {
             "measured": has_microbenchmarks,
@@ -255,9 +267,9 @@ def build_measurement_coverage(metrics: dict[str, dict]) -> dict[str, dict]:
             "notes": "Live Apple Foundation Models latency and quality evaluations are not recorded in this contract.",
         },
         "dictationLatency": {
-            "measured": False,
-            "source": None,
-            "notes": "No verified end-to-end voice dictation latency measurement is recorded in this contract.",
+            "measured": has_dictation_finish_metrics,
+            "source": "Scripts/run-benchmarks.sh" if has_dictation_finish_metrics else None,
+            "notes": dictation_notes,
         },
     }
 
@@ -320,29 +332,67 @@ def load_manifest(repo_root: Path) -> dict | None:
     return manifest if isinstance(manifest, dict) else None
 
 
-def manifest_version(repo_root: Path) -> str | None:
-    """The release version declared in docs/capabilities.json, when that manifest exists."""
+def _semver_tuple(ver: str) -> tuple[int, int, int]:
+    major, minor, patch = ver.split(".")
+    return (int(major), int(minor), int(patch))
+
+
+def manifest_versions(repo_root: Path) -> tuple[str, str | None] | None:
+    """Return (publishedVersion, nextVersion) declared in docs/capabilities.json, when present."""
     manifest = load_manifest(repo_root)
     if manifest is None:
         return None
-    version = manifest.get("version")
-    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise ValueError(f"{CAPABILITIES_REL} has no strict SemVer 'version' (got {version!r})")
-    return version
+    published = manifest.get("publishedVersion")
+    if not isinstance(published, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", published):
+        raise ValueError(f"{CAPABILITIES_REL} has no strict SemVer 'publishedVersion' (got {published!r})")
+    next_version = manifest.get("nextVersion")
+    if next_version is not None:
+        if not isinstance(next_version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", next_version):
+            raise ValueError(f"{CAPABILITIES_REL} has invalid 'nextVersion' (got {next_version!r})")
+        if _semver_tuple(next_version) <= _semver_tuple(published):
+            raise ValueError(
+                f"{CAPABILITIES_REL} nextVersion '{next_version}' must be greater than "
+                f"publishedVersion '{published}'"
+            )
+    return published, next_version
 
 
-def resolve_tag_and_version(repo_root: Path, explicit_tag: str | None) -> tuple[str, str]:
-    """Release tag for the claims document.
+def resolve_version_metadata(
+    repo_root: Path,
+    explicit_tag: str | None,
+    explicit_next_version: str | None = None,
+) -> tuple[str, str, str | None]:
+    """Return (tag, published_version, next_version) for the claims document.
 
-    docs/capabilities.json is the one declared release version: a release bumps it with the
-    notes, regenerates these claims, commits, and only then tags. Deriving the tag from the
-    manifest avoids the old `git describe --exact-match` lookup, which could only find the tag
-    after tagging, when the committed claims could no longer change.
+    docs/capabilities.json tracks publishedVersion (live GitHub Release + Homebrew Cask)
+    separately from nextVersion (unreleased target on main, or null). The claims document's
+    `tag` always tracks `v{publishedVersion}` so unreleased tags are never advertised as live.
     """
-    declared = manifest_version(repo_root)
+    declared = manifest_versions(repo_root)
+    if declared is not None:
+        published, next_version = declared
+        if explicit_next_version is not None:
+            if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", explicit_next_version):
+                raise ValueError(f"Next version '{explicit_next_version}' is not strict SemVer MAJOR.MINOR.PATCH")
+            if explicit_next_version != next_version:
+                raise ValueError(
+                    f"Next version '{explicit_next_version}' disagrees with {CAPABILITIES_REL} "
+                    f"nextVersion '{next_version}'"
+                )
+        if explicit_tag is not None:
+            if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", explicit_tag):
+                raise ValueError(f"Release tag '{explicit_tag}' is not strict SemVer vMAJOR.MINOR.PATCH")
+            allowed_tags = {f"v{published}"}
+            if next_version is not None:
+                allowed_tags.add(f"v{next_version}")
+            if explicit_tag not in allowed_tags:
+                raise ValueError(
+                    f"Release tag '{explicit_tag}' disagrees with {CAPABILITIES_REL} "
+                    f"publishedVersion '{published}' / nextVersion {next_version!r}"
+                )
+        return f"v{published}", published, next_version
+
     tag = explicit_tag
-    if not tag and declared:
-        tag = f"v{declared}"
     if not tag:
         exact = git_output(repo_root, "describe", "--tags", "--exact-match", "--match", "v[0-9]*.[0-9]*.[0-9]*")
         if exact:
@@ -353,9 +403,16 @@ def resolve_tag_and_version(repo_root: Path, explicit_tag: str | None) -> tuple[
 
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise ValueError(f"Release tag '{tag}' is not strict SemVer vMAJOR.MINOR.PATCH")
-    if declared and tag != f"v{declared}":
-        raise ValueError(f"Release tag '{tag}' disagrees with {CAPABILITIES_REL} version '{declared}'")
-    return tag, tag[1:]
+    published = tag[1:]
+    next_version = explicit_next_version
+    if next_version is not None:
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", next_version):
+            raise ValueError(f"Next version '{next_version}' is not strict SemVer MAJOR.MINOR.PATCH")
+        if _semver_tuple(next_version) <= _semver_tuple(published):
+            raise ValueError(
+                f"Next version '{next_version}' must be greater than publishedVersion '{published}'"
+            )
+    return tag, published, next_version
 
 
 def load_benchmark_report(report_path: Path) -> tuple[dict[str, dict], dict, str | None]:
@@ -427,6 +484,7 @@ def build_claims_document(
     repo_root: Path,
     *,
     tag: str | None = None,
+    next_version: str | None = None,
     commit: str | None = None,
     report_path: Path | None = None,
     existing_path: Path | None = None,
@@ -447,7 +505,11 @@ def build_claims_document(
         )
 
     local_transforms, model_transforms = parse_requires_model(swift_path.read_text(encoding="utf-8"))
-    resolved_tag, resolved_version = resolve_tag_and_version(repo_root, tag)
+    resolved_tag, published_version, resolved_next_version = resolve_version_metadata(
+        repo_root,
+        tag,
+        explicit_next_version=next_version,
+    )
     metrics: dict[str, dict] = {}
     provenance: dict | None = None
     resolved_recorded_date = recorded_date
@@ -510,7 +572,8 @@ def build_claims_document(
 
     return {
         "schemaVersion": SCHEMA_VERSION,
-        "version": resolved_version,
+        "publishedVersion": published_version,
+        "nextVersion": resolved_next_version,
         "tag": resolved_tag,
         "commit": resolved_commit,
         "generatedAt": now_iso,
@@ -529,6 +592,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", type=Path, default=None, help="JSON report written by Scripts/run-benchmarks.sh")
     parser.add_argument("--output", type=Path, default=None, help="Destination JSON path")
     parser.add_argument("--tag", default=None, help="Explicit SemVer release tag (vMAJOR.MINOR.PATCH)")
+    parser.add_argument("--next-version", default=None, help="Optional unreleased target version (MAJOR.MINOR.PATCH)")
     parser.add_argument("--commit", default=None, help="Explicit git commit SHA")
     parser.add_argument("--recorded-date", default=None, help="YYYY-MM-DD benchmark date")
     parser.add_argument("--generated-at", default=None, help="ISO-8601 UTC timestamp")
@@ -545,6 +609,7 @@ def main(argv: list[str] | None = None) -> int:
     doc = build_claims_document(
         repo_root,
         tag=args.tag,
+        next_version=args.next_version,
         commit=args.commit,
         report_path=args.report,
         existing_path=output_path,

@@ -471,4 +471,426 @@ final class AdaptiveLayoutsAndVoiceOverTests: XCTestCase {
             "navScrollView must stay pinned above sidebarHairline with a 10pt gap"
         )
     }
+
+    // MARK: - AdaptiveButtonBar multi-row & AdaptiveFlowRow layout tests
+
+    private func collectSubviews<T: NSView>(ofType type: T.Type, in root: NSView) -> [T] {
+        var result: [T] = []
+        func walk(_ view: NSView) {
+            if let match = view as? T {
+                result.append(match)
+            }
+            for child in view.subviews {
+                walk(child)
+            }
+        }
+        walk(root)
+        return result
+    }
+
+    private func enclosingCardContentView(for view: NSView) -> NSView? {
+        var current = view.superview
+        while let candidate = current {
+            if let card = candidate as? GlassCardView {
+                return card.contentView
+            }
+            current = candidate.superview
+        }
+        return nil
+    }
+
+    private func assertNoHorizontalOverflowOrOverlap(
+        views: [NSView],
+        within container: NSView,
+        context: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let visible = views.filter { !$0.isHidden }
+        var rects: [(NSView, NSRect)] = []
+        for view in visible {
+            let rect = view.convert(view.bounds, to: container)
+            XCTAssertGreaterThanOrEqual(
+                rect.minX,
+                -0.5,
+                "\(context): control \(type(of: view)) overflowed leading edge (minX=\(rect.minX))",
+                file: file,
+                line: line
+            )
+            XCTAssertLessThanOrEqual(
+                rect.maxX,
+                container.bounds.width + 0.5,
+                "\(context): control \(type(of: view)) overflowed trailing edge (maxX=\(rect.maxX), width=\(container.bounds.width))",
+                file: file,
+                line: line
+            )
+            rects.append((view, rect))
+        }
+        for i in 0..<rects.count {
+            for j in (i + 1)..<rects.count {
+                let insetA = rects[i].1.insetBy(dx: 0.5, dy: 0.5)
+                let insetB = rects[j].1.insetBy(dx: 0.5, dy: 0.5)
+                XCTAssertFalse(
+                    insetA.intersects(insetB),
+                    "\(context): controls overlapped (\(rects[i].1) vs \(rects[j].1))",
+                    file: file,
+                    line: line
+                )
+            }
+        }
+    }
+
+    func testAdaptiveButtonBarLeadingFlowWrapsIntoMultipleRowsAndPreservesReadingOrder() {
+        DevTypeAccessibility.textScaleOverride = 1.0
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        let buttons = [
+            CapsuleButton(title: "Collect Orphaned Images", symbol: "trash", style: .secondary),
+            CapsuleButton(title: "Retry Secret Cleanup", symbol: "key", style: .secondary),
+            CapsuleButton(title: "Repair Secret Storage", symbol: "wrench.and.screwdriver", style: .secondary),
+            CapsuleButton(title: "Vault Recovery", symbol: "lock.shield", style: .secondary),
+            CapsuleButton(title: "Reset Library", symbol: "arrow.counterclockwise", style: .destructive)
+        ]
+        let bar = AdaptiveButtonBar(buttons: buttons, horizontalSpacing: 8, rowSpacing: 8)
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 1_100, height: 300))
+        host.addSubview(bar)
+        let widthConstraint = bar.widthAnchor.constraint(equalToConstant: 1_100)
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: host.topAnchor),
+            bar.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            widthConstraint
+        ])
+
+        // Wide single-row baseline at 1.0x.
+        host.layoutSubtreeIfNeeded()
+        bar.layoutSubtreeIfNeeded()
+        XCTAssertFalse(bar.isWrapped)
+        XCTAssertEqual(bar.rowCountForTesting, 1)
+        XCTAssertEqual(bar.subviews, buttons)
+
+        // Narrow card width at 1.5x wraps onto 3+ leading-aligned rows with zero overflow.
+        DevTypeAccessibility.textScaleOverride = 1.5
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+        widthConstraint.constant = 360
+        host.frame.size.width = 360
+        host.layoutSubtreeIfNeeded()
+        bar.layoutSubtreeIfNeeded()
+        host.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(bar.isWrapped)
+        XCTAssertGreaterThanOrEqual(bar.rowCountForTesting, 3)
+        XCTAssertEqual(bar.subviews, buttons, "Subviews must remain permanently attached in reading order")
+        assertNoHorizontalOverflowOrOverlap(views: buttons, within: bar, context: "AdaptiveButtonBar leadingFlow 1.5x")
+
+        // Hiding buttons and calling invalidateLayout() reflows cleanly.
+        buttons[1].isHidden = true
+        buttons[2].isHidden = true
+        bar.invalidateLayout()
+        host.layoutSubtreeIfNeeded()
+        bar.layoutSubtreeIfNeeded()
+        assertNoHorizontalOverflowOrOverlap(views: buttons, within: bar, context: "AdaptiveButtonBar leadingFlow after hide")
+        XCTAssertEqual(bar.subviews, buttons)
+    }
+
+    func testAdaptiveFlowRowWrapsMixedControlsPreservesMinWidthAndReadingOrder() {
+        DevTypeAccessibility.textScaleOverride = 1.0
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        let label = DevTypeTheme.makeLabel("Endpoint:", style: .caption, color: DevTypeTheme.textSecondary)
+        let popup = DevTypeTheme.makePopUpButton()
+        popup.addItem(withTitle: "Automatic")
+        let field = NSTextField()
+        field.dtBindFont(style: .footnote)
+        field.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
+        let recorder = ShortcutRecorderView(shortcut: nil, accessibilityLabel: "Shortcut")
+        let button = CapsuleButton(title: "Scan Models", symbol: "arrow.clockwise", style: .secondary)
+        let pill = PillBadgeView(text: "Localhost only", tint: DevTypeTheme.statusGray, showsDot: false)
+
+        let controls: [NSView] = [label, popup, field, recorder, button, pill]
+        let flowRow = AdaptiveFlowRow(views: controls, horizontalSpacing: 8, rowSpacing: 8)
+
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 960, height: 300))
+        host.addSubview(flowRow)
+        let widthConstraint = flowRow.widthAnchor.constraint(equalToConstant: 960)
+        NSLayoutConstraint.activate([
+            flowRow.topAnchor.constraint(equalTo: host.topAnchor),
+            flowRow.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            widthConstraint
+        ])
+
+        host.layoutSubtreeIfNeeded()
+        flowRow.layoutSubtreeIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        XCTAssertFalse(flowRow.isWrapped)
+        XCTAssertEqual(flowRow.rowCountForTesting, 1)
+        XCTAssertEqual(flowRow.subviews, controls)
+
+        // Narrow to 395pt at 1.5x Dynamic Type.
+        DevTypeAccessibility.textScaleOverride = 1.5
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+        widthConstraint.constant = 395
+        host.frame.size.width = 395
+        host.layoutSubtreeIfNeeded()
+        flowRow.layoutSubtreeIfNeeded()
+        host.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(flowRow.isWrapped)
+        XCTAssertGreaterThanOrEqual(flowRow.rowCountForTesting, 2)
+        XCTAssertGreaterThanOrEqual(field.bounds.width, 180 - 0.5, "Flexible text field must preserve minimum width")
+        XCTAssertEqual(flowRow.subviews, controls, "Subviews must remain attached in reading order")
+        assertNoHorizontalOverflowOrOverlap(views: controls, within: flowRow, context: "AdaptiveFlowRow 1.5x")
+
+        // Toggling hidden state and calling invalidateLayout() updates layout cleanly.
+        recorder.isHidden = true
+        flowRow.invalidateLayout()
+        host.layoutSubtreeIfNeeded()
+        flowRow.layoutSubtreeIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        assertNoHorizontalOverflowOrOverlap(views: controls, within: flowRow, context: "AdaptiveFlowRow after hide")
+        XCTAssertEqual(flowRow.subviews, controls)
+    }
+
+    func testPreferencesPanesWrapButtonBarsAndFlowRowsWithoutOverflowAt720ptAnd15x() throws {
+        DevTypeAccessibility.textScaleOverride = 1.0
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        let controller = PreferencesViewController(hotkeyManager: nil)
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.minSize = NSSize(width: 720, height: 560)
+        let contentView = try XCTUnwrap(window.contentView)
+
+        let previousProviderMode = AIPreferences.providerMode
+        AIPreferences.providerMode = .localLLM
+        defer { AIPreferences.providerMode = previousProviderMode }
+
+        let tabs: [PreferencesTab] = [.general, .snippets, .advanced, .hotkeys, .ai, .voice]
+
+        for tab in tabs {
+            controller.select(tab)
+            guard let pane = controller.children
+                .compactMap({ $0 as? PreferencesPaneViewController })
+                .first(where: { !$0.view.isHidden }) else {
+                XCTFail("Expected active visible PreferencesPaneViewController for tab \(tab)")
+                continue
+            }
+
+            if let voicePane = pane as? VoicePreferencesViewController {
+                voicePane.voiceSpeechUnavailableContainer.isHidden = false
+                voicePane.voiceSpeechUnavailableButtonBarForTesting?.invalidateLayout()
+            }
+
+            // 1.0x baseline at 800pt width.
+            DevTypeAccessibility.textScaleOverride = 1.0
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+            window.setContentSize(NSSize(width: 800, height: 600))
+            contentView.layoutSubtreeIfNeeded()
+            pane.view.layoutSubtreeIfNeeded()
+            contentView.layoutSubtreeIfNeeded()
+            let focusOrderAt1x = PreferencesPaneViewController.collectFocusableViews(in: pane.view)
+
+            // 1.5x Dynamic Type at 720pt minimum width.
+            DevTypeAccessibility.textScaleOverride = 1.5
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+            window.setContentSize(NSSize(width: 720, height: 560))
+            contentView.layoutSubtreeIfNeeded()
+            pane.view.layoutSubtreeIfNeeded()
+            contentView.layoutSubtreeIfNeeded()
+
+            let buttonBars = collectSubviews(ofType: AdaptiveButtonBar.self, in: pane.view)
+            let flowRows = collectSubviews(ofType: AdaptiveFlowRow.self, in: pane.view)
+            XCTAssertFalse(
+                buttonBars.isEmpty && flowRows.isEmpty,
+                "Expected at least one AdaptiveButtonBar or AdaptiveFlowRow in tab \(tab)"
+            )
+
+            for bar in buttonBars where !bar.isHiddenOrHasHiddenAncestor {
+                bar.layoutSubtreeIfNeeded()
+                contentView.layoutSubtreeIfNeeded()
+                let boundsOwner = enclosingCardContentView(for: bar) ?? bar
+                assertNoHorizontalOverflowOrOverlap(
+                    views: bar.arrangedButtons,
+                    within: boundsOwner,
+                    context: "Tab \(tab) AdaptiveButtonBar"
+                )
+            }
+
+            for row in flowRows where !row.isHiddenOrHasHiddenAncestor {
+                row.layoutSubtreeIfNeeded()
+                contentView.layoutSubtreeIfNeeded()
+                let boundsOwner = enclosingCardContentView(for: row) ?? row
+                assertNoHorizontalOverflowOrOverlap(
+                    views: row.arrangedViews,
+                    within: boundsOwner,
+                    context: "Tab \(tab) AdaptiveFlowRow"
+                )
+            }
+
+            let focusOrderAt15x = PreferencesPaneViewController.collectFocusableViews(in: pane.view)
+            XCTAssertEqual(
+                focusOrderAt15x.map(ObjectIdentifier.init),
+                focusOrderAt1x.map(ObjectIdentifier.init),
+                "Key-view tab order must stay invariant between 1.0x and 1.5x in tab \(tab)"
+            )
+        }
+    }
+
+    func testDictationHistoryRetranscribeRowAndFooterWrapAt680ptAnd15xWithoutOverflow() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-history-layout-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let store = VoiceSessionStore(baseDirectory: base)
+        let sessionID = VoiceSessionID()
+        let snapshot = VoiceSessionSnapshot(
+            sessionID: sessionID,
+            generation: SessionGeneration(rawValue: 1),
+            createdAt: Date(),
+            speechProvider: SpeechProviderDescriptor(
+                id: VoiceSessionSnapshotFactory.ProviderID.appleSpeechLegacy,
+                displayName: "Apple Speech",
+                modelVersion: "1",
+                privacyRoute: .onDeviceOnly
+            ),
+            correctionProvider: CorrectionProviderDescriptor(
+                id: VoiceSessionSnapshotFactory.ProviderID.deterministicCorrector,
+                displayName: "Built-in",
+                modelVersion: "1",
+                privacyRoute: .onDeviceOnly
+            ),
+            privacyRoute: .onDeviceOnly,
+            targetLease: TargetLease(bundleIdentifier: "com.example.App", processIdentifier: 42)
+        )
+        let dir = try store.createSession(snapshot: snapshot)
+        try Data(repeating: 0x01, count: 512).write(to: dir.appendingPathComponent("capture.caf"))
+        let raw = RawTranscript(
+            text: "Sample dictation transcript for layout test.",
+            localeIdentifier: "en_US",
+            providerID: snapshot.speechProvider.id,
+            modelVersion: "1"
+        )
+        try store.saveRawTranscript(raw, for: sessionID)
+        try store.saveFinalTranscript(
+            FinalTranscript(
+                text: raw.text,
+                rawTranscript: raw,
+                correctionCandidate: nil,
+                validationOutcome: .notApplicable
+            ),
+            for: sessionID
+        )
+
+        let controller = DictationHistoryWindowController(
+            recoveryService: VoiceRecoveryService(),
+            baseDirectory: base
+        )
+        defer { controller.close() }
+
+        let window = try XCTUnwrap(controller.window)
+        let contentView = try XCTUnwrap(window.contentView)
+        let retranscribeRow = try XCTUnwrap(controller.retranscribeFlowRowForTesting)
+        let footerBar = try XCTUnwrap(controller.footerButtonBarForTesting)
+
+        // 1.0x wide baseline.
+        DevTypeAccessibility.textScaleOverride = 1.0
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        window.setContentSize(NSSize(width: 960, height: 560))
+        contentView.layoutSubtreeIfNeeded()
+        retranscribeRow.layoutSubtreeIfNeeded()
+        footerBar.layoutSubtreeIfNeeded()
+        contentView.layoutSubtreeIfNeeded()
+
+        let initialFirst = try XCTUnwrap(window.initialFirstResponder as? NSView)
+        let loopAt1x = walkClosedKeyViewLoop(startingAt: initialFirst)
+
+        // 680pt minimum window width at 1.5x Dynamic Type.
+        DevTypeAccessibility.textScaleOverride = 1.5
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+        window.setContentSize(NSSize(width: 680, height: 520))
+        contentView.layoutSubtreeIfNeeded()
+        retranscribeRow.layoutSubtreeIfNeeded()
+        footerBar.layoutSubtreeIfNeeded()
+        contentView.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(retranscribeRow.isWrapped, "retranscribeRow should wrap at 680pt and 1.5x")
+        XCTAssertTrue(footerBar.isWrapped, "footerBar should wrap at 680pt and 1.5x")
+
+        let retranscribeContainer = try XCTUnwrap(retranscribeRow.superview)
+        assertNoHorizontalOverflowOrOverlap(
+            views: retranscribeRow.arrangedViews,
+            within: retranscribeContainer,
+            context: "DictationHistory retranscribeRow 1.5x"
+        )
+
+        let footerContainer = try XCTUnwrap(footerBar.superview)
+        assertNoHorizontalOverflowOrOverlap(
+            views: footerBar.arrangedButtons,
+            within: footerContainer,
+            context: "DictationHistory footerButtonBar 1.5x"
+        )
+
+        let loopAt15x = walkClosedKeyViewLoop(startingAt: initialFirst)
+        XCTAssertEqual(
+            loopAt15x.map(ObjectIdentifier.init),
+            loopAt1x.map(ObjectIdentifier.init),
+            "DictationHistory key-view tab order must stay invariant across 1.0x and 1.5x"
+        )
+    }
+
+    func testDeliveryRulesEditorViewReactsToIncreaseContrastAndTextScale() throws {
+        DevTypeAccessibility.textScaleOverride = 1.0
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0, increaseContrast: false))
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-delivery-theme-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let policyStore = AppInjectionPolicyStore(fileURL: tempDir.appendingPathComponent("policies.json"))
+        let editor = DeliveryRulesEditorView(
+            policyStore: policyStore,
+            excludedSelfBundleID: { "com.devtype.DevType" },
+            announcement: { _ in },
+            feedbackSound: {}
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 520),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let contentView = try XCTUnwrap(window.contentView)
+        contentView.addSubview(editor)
+        NSLayoutConstraint.activate([
+            editor.topAnchor.constraint(equalTo: contentView.topAnchor),
+            editor.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            editor.trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
+        ])
+        contentView.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(editor.tableContainerForTesting.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(editor.feedbackBannerForTesting.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(editor.tableHeightConstraintForTesting?.constant ?? 0, 110, accuracy: 0.5)
+        XCTAssertEqual(editor.settleDelayWidthConstraintForTesting?.constant ?? 0, 110, accuracy: 0.5)
+
+        // Toggle Increase Contrast + 1.5x Dynamic Type live.
+        DevTypeAccessibility.textScaleOverride = 1.5
+        let highContrastSnapshot = ThemeSnapshot(textScale: 1.5, increaseContrast: true)
+        ThemeEngine.shared.applySimulatedSnapshot(highContrastSnapshot)
+        contentView.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(editor.tableContainerForTesting.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(editor.feedbackBannerForTesting.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(
+            editor.tableHeightConstraintForTesting?.constant ?? 0,
+            highContrastSnapshot.scaled(110),
+            accuracy: 0.5
+        )
+        XCTAssertEqual(
+            editor.settleDelayWidthConstraintForTesting?.constant ?? 0,
+            highContrastSnapshot.scaled(110),
+            accuracy: 0.5
+        )
+    }
 }

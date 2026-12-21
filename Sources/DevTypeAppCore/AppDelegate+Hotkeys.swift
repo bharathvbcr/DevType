@@ -191,6 +191,9 @@ extension AppDelegate {
                 _ = coordinator.handleCancelActiveTaskHotkey()
             }
         }
+        hotkeyManager.onFocusActivityHUD = { [weak self] in
+            self?.focusActivityHUD(nil)
+        }
         hotkeyManager.onVoiceDictationReleased = {
             VoiceDictationController.shared.handleCarbonVoiceHotkeyReleased()
         }
@@ -266,6 +269,19 @@ extension AppDelegate {
     /// reachable without the mouse. A no-op when the HUD is not on screen.
     @objc func focusVoiceHUD(_ sender: Any?) {
         _ = voiceHUDKeyboardFocuser()
+    }
+
+    /// Status-menu and global hotkey action: moves keyboard focus into the visible Activity HUD
+    /// so its Cancel buttons are reachable without activating DevType. A no-op when no cancellable
+    /// HUD operation is visible.
+    @objc func focusActivityHUD(_ sender: Any?) {
+        if let customFocuser = activityHUDKeyboardFocuser {
+            _ = customFocuser()
+            return
+        }
+        MainActor.assumeIsolated {
+            _ = feedbackCoordinator.focusActivityHUDForKeyboardInteraction()
+        }
     }
 
     /// Global hotkey: captures the active selection off the main thread and opens the
@@ -429,15 +445,21 @@ extension AppDelegate {
     func speakAdmittedSelection(_ resolved: SelectionReader.Result) {
         let generation = speechSelectionGeneration
         let gate = speechAdmissionGate
+        let context = SpeechSynthesisAdmissionGate.AdmissionContext.externalSelection(resolved.source)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let validation = gate.validate(selection: resolved)
+            let validation = gate.validateExternal(selection: resolved)
+            let diagnosticNote = SpeechSynthesisAdmissionGate.diagnosticNote(
+                context: context,
+                outcome: validation
+            )
+            DevTypeLog.voice.info("[SpeakSelection] admission \(diagnosticNote, privacy: .public)")
             DispatchQueue.main.async {
                 guard let self, self.speechSelectionGeneration == generation else { return }
                 switch validation {
                 case .success(let validatedText):
                     guard !SelectionReader.isBlankSelection(validatedText) else { return }
                     // This check only decides the toast. The coordinator's speak(selection:) re-validates
-                    // the same result and is what actually refuses a concealed or secure-input selection.
+                    // the same result through the external admission boundary before any audio plays.
                     self.speechController.speak(selection: resolved)
                 case .failure(.emptyText):
                     return

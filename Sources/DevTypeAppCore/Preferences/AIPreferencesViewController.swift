@@ -65,8 +65,13 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private let localLLMEndpointField = NSTextField()
     private var localLLMScanButton: CapsuleButton?
     private var localLLMStatusPill: PillBadgeView?
+    private var localLLMEndpointRow: AdaptiveFlowRow?
     private let localLLMModelPopup = DevTypeTheme.makePopUpButton()
     private let localLLMModelField = NSTextField()
+    private var localLLMModelPickerRow: AdaptiveFlowRow?
+
+    var localLLMEndpointRowForTesting: AdaptiveFlowRow? { localLLMEndpointRow }
+    var localLLMModelPickerRowForTesting: AdaptiveFlowRow? { localLLMModelPickerRow }
     private var localModelScanRefresh = EndpointBoundRefreshLifecycle()
     private var localModelScanTask: Task<Void, Never>?
     private var availabilityRefreshTask: Task<Void, Never>?
@@ -248,6 +253,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         )
         if let cardStack = typedTriggersDivider.superview {
             typedTriggersDivider.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
+            localLLMConfigContainer.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
         }
 
         // Palette hotkey
@@ -660,11 +666,12 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         statusPill.translatesAutoresizingMaskIntoConstraints = false
         localLLMStatusPill = statusPill
 
-        let endpointRow = NSStackView(views: [localLLMEndpointField, scanBtn, statusPill])
-        endpointRow.orientation = .horizontal
-        endpointRow.spacing = 8
-        endpointRow.alignment = .centerY
-        endpointRow.translatesAutoresizingMaskIntoConstraints = false
+        let endpointRow = AdaptiveFlowRow(
+            views: [localLLMEndpointField, scanBtn, statusPill],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        localLLMEndpointRow = endpointRow
 
         let localModelLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.ai.localLLM.modelLabel"),
@@ -690,11 +697,12 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         localLLMModelField.setAccessibilityLabel(loc.s("prefs.ai.localLLM.modelLabel"))
         localLLMModelField.setAccessibilityTitleUIElement(localModelLabel)
 
-        let modelPickerRow = NSStackView(views: [localLLMModelPopup, localLLMModelField])
-        modelPickerRow.orientation = .horizontal
-        modelPickerRow.spacing = 8
-        modelPickerRow.alignment = .centerY
-        modelPickerRow.translatesAutoresizingMaskIntoConstraints = false
+        let modelPickerRow = AdaptiveFlowRow(
+            views: [localLLMModelPopup, localLLMModelField],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        localLLMModelPickerRow = modelPickerRow
 
         let localSubHint = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.cleanupModels.hint"),
@@ -708,6 +716,11 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         localLLMConfigContainer.addArrangedSubview(localModelLabel)
         localLLMConfigContainer.addArrangedSubview(modelPickerRow)
         localLLMConfigContainer.addArrangedSubview(localSubHint)
+        NSLayoutConstraint.activate([
+            endpointRow.widthAnchor.constraint(equalTo: localLLMConfigContainer.widthAnchor),
+            modelPickerRow.widthAnchor.constraint(equalTo: localLLMConfigContainer.widthAnchor),
+            localSubHint.widthAnchor.constraint(equalTo: localLLMConfigContainer.widthAnchor)
+        ])
     }
 
     private func updateProviderPill(for mode: AIProviderMode) {
@@ -778,6 +791,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
                 text: loc.s("prefs.voice.localLLM.endpointInvalid.pill"),
                 tint: DevTypeTheme.statusOrange
             )
+            localLLMEndpointRow?.invalidateLayout()
             DevTypeAlert.warn(
                 title: loc.s("prefs.voice.localLLM.endpointInvalid.title"),
                 message: loc.s("prefs.voice.localLLM.endpointInvalid.message"),
@@ -790,6 +804,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             text: loc.s("prefs.voice.localLLM.endpointStatus"),
             tint: DevTypeTheme.statusGray
         )
+        localLLMEndpointRow?.invalidateLayout()
         return true
     }
 
@@ -813,6 +828,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             AIPreferences.localModelOverride = raw
             localLLMModelField.stringValue = raw
         }
+        localLLMModelPickerRow?.invalidateLayout()
     }
 
     @objc private func scanLocalModelsClicked() {
@@ -823,6 +839,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             text: loc.s("prefs.voice.cleanupModels.scanning"),
             tint: DevTypeTheme.accent
         )
+        localLLMEndpointRow?.invalidateLayout()
 
         let endpoint = VoicePreferences.localLLMEndpoint
         let request = localModelScanRefresh.begin(endpoint: endpoint)
@@ -860,6 +877,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             )
         }
         statusAnnouncer.announce(statusMessage, priority: .medium, deduplicate: false)
+        localLLMEndpointRow?.invalidateLayout()
         refreshLocalLLMModelsPopup(additionalDiscoveredModels: discovered)
         refreshLiveAvailability()
     }
@@ -875,6 +893,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             text: loc.s("prefs.voice.localLLM.endpointStatus"),
             tint: DevTypeTheme.statusGray
         )
+        localLLMEndpointRow?.invalidateLayout()
     }
 
     private func refreshLocalLLMModelsPopup(additionalDiscoveredModels: [String] = []) {
@@ -921,6 +940,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         guard let overrideModel else {
             localLLMModelPopup.selectItem(at: 0)
             localLLMModelField.isHidden = true
+            localLLMModelPickerRow?.invalidateLayout()
             return
         }
 
@@ -934,6 +954,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             localLLMModelField.isHidden = false
             localLLMModelField.stringValue = overrideModel
         }
+        localLLMModelPickerRow?.invalidateLayout()
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {

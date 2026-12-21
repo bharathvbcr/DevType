@@ -27,6 +27,7 @@ final class AVDictationAudioBackend: NSObject, DictationAudioPlaybackBackend, AV
         get { player.currentTime }
         set { player.currentTime = max(0, min(newValue, player.duration)) }
     }
+
     var isPlaying: Bool { player.isPlaying }
 
     init(url: URL) throws {

@@ -1,5 +1,6 @@
 {
-  "version": "1.6.1",
+  "publishedVersion": "1.2.0",
+  "nextVersion": "1.6.1",
   "preferencesTabs": {
     "count": 8,
     "cases": [
@@ -14,7 +15,7 @@
     ]
   },
   "globalHotkeys": {
-    "count": 11,
+    "count": 12,
     "items": [
       { "id": "inlineSearch", "title": "Command Palette", "defaultShortcut": "⌘/" },
       { "id": "aiPalette", "title": "AI Action Palette", "defaultShortcut": "⌘⌥A" },
@@ -26,7 +27,8 @@
       { "id": "newSnippetFromSelection", "title": "New Snippet from Selection", "defaultShortcut": null },
       { "id": "newSnippetFromClipboard", "title": "New Snippet from Clipboard", "defaultShortcut": null },
       { "id": "editLastExpandedSnippet", "title": "Edit Last Expanded Snippet", "defaultShortcut": null },
-      { "id": "cancelActiveTask", "title": "Cancel Active Task", "defaultShortcut": null }
+      { "id": "cancelActiveTask", "title": "Cancel Active Task", "defaultShortcut": "⌃⌥⌘X" },
+      { "id": "focusActivityHUD", "title": "Focus Activity HUD", "defaultShortcut": null }
     ]
   },
   "importers": {
@@ -46,7 +48,7 @@
     ]
   },
   "exporters": {
-    "count": 7,
+    "count": 8,
     "formats": [
       { "id": "devTypePackage", "name": "DevType Package" },
       { "id": "devTypePackageZip", "name": "DevType Package Archive" },
@@ -54,7 +56,8 @@
       { "id": "json", "name": "DevType JSON" },
       { "id": "espansoYAML", "name": "Espanso YAML" },
       { "id": "espansoDirectory", "name": "Espanso Folder" },
-      { "id": "csv", "name": "CSV" }
+      { "id": "csv", "name": "CSV" },
+      { "id": "macOSTextReplacement", "name": "macOS Text Replacements" }
     ]
   },
   "onboardingSteps": {

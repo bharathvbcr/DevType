@@ -160,7 +160,7 @@ final class VoiceDictionaryPipelineTests: XCTestCase {
         )
     }
 
-    func testDeterministicCorrectorAndPipelineBypassDictionaryInVerbatimMode() async throws {
+    func testDeterministicCorrectorAndPipelineBypassDictionaryInVerbatimMode() async {
         let corrector = DeterministicCorrector()
         let vocabulary = VocabularySnapshot(
             terms: ["DevType", "Kubernetes"],
@@ -330,8 +330,8 @@ final class VoiceDictionaryPipelineTests: XCTestCase {
         )
         for try await _ in adapter.transcribe(withVocab) {}
         let bodyWithVocab = try XCTUnwrap(capturedBody.value)
-        let bodyStringWithVocab = String(decoding: bodyWithVocab, as: UTF8.self)
-        XCTAssertTrue(bodyStringWithVocab.contains("name=\"prompt\"\r\n\r\nDevType, Kubernetes, SwiftPM\r\n"))
+        // The multipart body carries binary WAV bytes, so match the ASCII form field on raw bytes.
+        XCTAssertNotNil(bodyWithVocab.range(of: Data("name=\"prompt\"\r\n\r\nDevType, Kubernetes, SwiftPM\r\n".utf8)))
 
         // 2. Empty vocabulary omits the `prompt` multipart field.
         let withoutVocab = makeSpeechRequest(
@@ -341,8 +341,7 @@ final class VoiceDictionaryPipelineTests: XCTestCase {
         )
         for try await _ in adapter.transcribe(withoutVocab) {}
         let bodyWithoutVocab = try XCTUnwrap(capturedBody.value)
-        let bodyStringWithoutVocab = String(decoding: bodyWithoutVocab, as: UTF8.self)
-        XCTAssertFalse(bodyStringWithoutVocab.contains("name=\"prompt\""))
+        XCTAssertNil(bodyWithoutVocab.range(of: Data("name=\"prompt\"".utf8)))
 
         // 3. Large dictionaries are capped within `maximumPromptCharacters`.
         let largeTerms = (0..<200).map { "CustomTermNumber\($0)" }
@@ -360,7 +359,7 @@ final class VoiceDictionaryPipelineTests: XCTestCase {
         let pcm = Data(repeating: 0, count: sampleCount * MemoryLayout<Int16>.size)
         try WhisperAudioPayload.wavContainer(
             pcm: pcm,
-            sampleRate: 16000,
+            sampleRate: 16_000,
             channels: 1,
             bitsPerSample: 16
         ).write(to: url)

@@ -38,11 +38,9 @@ struct LinearRegexCharClass: Equatable, Sendable {
 
     func matches(_ character: Character, caseInsensitive: Bool) -> Bool {
         var matched = false
-        for item in items {
-            if itemMatches(item, character: character, caseInsensitive: caseInsensitive) {
-                matched = true
-                break
-            }
+        for item in items where itemMatches(item, character: character, caseInsensitive: caseInsensitive) {
+            matched = true
+            break
         }
         return negated ? !matched : matched
     }
@@ -105,7 +103,7 @@ struct LinearRegexProgram: Equatable, Sendable {
 /// compile time and $O(n \cdot m)$ match time remain strictly bounded on `CGEventTap`.
 struct LinearRegexParser {
     static let maxPatternLength = 512
-    static let maxInstructions = 4096
+    static let maxInstructions = 4_096
     static let maxQuantifierRepeat = 128
 
     private struct Flags {

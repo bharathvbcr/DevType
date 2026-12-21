@@ -25,6 +25,9 @@ public enum TextCaseTransform: String, Equatable, CaseIterable, Sendable {
     case kebab
     case camel
     case pascal
+    case trim
+    case percentEncoded = "percent-encoded"
+    case jsonEncoded = "json-encoded"
 
     /// Case-insensitive lookup used by both parsers. Also accepts a few friendly aliases.
     public static func named(_ raw: String) -> TextCaseTransform? {
@@ -37,8 +40,43 @@ public enum TextCaseTransform: String, Equatable, CaseIterable, Sendable {
         case "kebab", "kebab-case": return .kebab
         case "camel", "camelcase": return .camel
         case "pascal", "pascalcase": return .pascal
+        case "trim": return .trim
+        case "percent-encoded", "percent-encode", "percentencoded", "percentencode",
+             "urlencode", "url-encode", "url-encoded":
+            return .percentEncoded
+        case "json-encoded", "json-encode", "jsonencoded", "jsonencode", "json":
+            return .jsonEncoded
         default: return nil
         }
+    }
+
+    /// Parses a single transform name or a pipe-delimited ordered chain
+    /// (for example `trim | lower | percent-encoded`). Returns `nil` when empty or
+    /// when any modifier in the chain is unrecognized.
+    public static func chain(named raw: String) -> [TextCaseTransform]? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(separator: "|", omittingEmptySubsequences: false)
+        var transforms: [TextCaseTransform] = []
+        transforms.reserveCapacity(parts.count)
+        for part in parts {
+            guard let transform = named(String(part)) else { return nil }
+            transforms.append(transform)
+        }
+        return transforms.isEmpty ? nil : transforms
+    }
+
+    /// Applies an ordered chain of transforms strictly from left to right.
+    public static func apply(
+        _ transforms: [TextCaseTransform],
+        to text: String,
+        locale: Locale = .current
+    ) -> String {
+        var current = text
+        for transform in transforms {
+            current = transform.apply(to: current, locale: locale)
+        }
+        return current
     }
 
     public func apply(to text: String, locale: Locale = .current) -> String {
@@ -50,6 +88,12 @@ public enum TextCaseTransform: String, Equatable, CaseIterable, Sendable {
         case .sentence: return Self.sentenceCased(text, locale: locale)
         case .snake, .kebab, .camel, .pascal:
             return identifierTransform(text, cursorOffsets: []).text
+        case .trim:
+            return Self.trimBoundsUTF16(in: text).trimmed
+        case .percentEncoded:
+            return Self.percentEncode(text, cursorOffsets: []).text
+        case .jsonEncoded:
+            return Self.jsonEncode(text, cursorOffsets: []).text
         }
     }
 
@@ -57,9 +101,149 @@ public enum TextCaseTransform: String, Equatable, CaseIterable, Sendable {
         switch self {
         case .snake, .kebab, .camel, .pascal:
             return identifierTransform(text, cursorOffsets: offsets).cursors
+        case .trim:
+            let bounds = Self.trimBoundsUTF16(in: text)
+            return offsets.map { min(max($0 - bounds.leadingUTF16, 0), bounds.trimmedLengthUTF16) }
+        case .percentEncoded:
+            return Self.percentEncode(text, cursorOffsets: offsets).cursors
+        case .jsonEncoded:
+            return Self.jsonEncode(text, cursorOffsets: offsets).cursors
         default:
             return offsets.map { apply(to: (text as NSString).substring(to: $0), locale: locale).utf16.count }
         }
+    }
+
+    /// Trims leading and trailing Unicode whitespace and newlines while returning the
+    /// UTF-16 span needed to map cursor, key, and fill-in field offsets accurately.
+    private static func trimBoundsUTF16(
+        in text: String
+    ) -> (trimmed: String, leadingUTF16: Int, trimmedLengthUTF16: Int) {
+        let scalars = text.unicodeScalars
+        var start = scalars.startIndex
+        var leadingUTF16 = 0
+        while start < scalars.endIndex, CharacterSet.whitespacesAndNewlines.contains(scalars[start]) {
+            leadingUTF16 += scalars[start].utf16.count
+            start = scalars.index(after: start)
+        }
+        var end = scalars.endIndex
+        while end > start {
+            let prev = scalars.index(before: end)
+            if CharacterSet.whitespacesAndNewlines.contains(scalars[prev]) {
+                end = prev
+            } else {
+                break
+            }
+        }
+        let trimmed = String(scalars[start..<end])
+        return (trimmed, leadingUTF16, trimmed.utf16.count)
+    }
+
+    /// RFC 3986 unreserved characters (`ALPHA / DIGIT / "-" / "." / "_" / "~"`).
+    private static func isRFC3986Unreserved(_ scalar: UnicodeScalar) -> Bool {
+        let value = scalar.value
+        return (value >= 0x41 && value <= 0x5A)
+            || (value >= 0x61 && value <= 0x7A)
+            || (value >= 0x30 && value <= 0x39)
+            || value == 0x2D
+            || value == 0x2E
+            || value == 0x5F
+            || value == 0x7E
+    }
+
+    /// Percent-encodes UTF-8 bytes of all non-unreserved scalars while mapping UTF-16 anchors.
+    private static func percentEncode(_ text: String, cursorOffsets: [Int]) -> (text: String, cursors: [Int]) {
+        // swiftlint:disable:next unused_enumerated - `anchors[i].offset` is read below; the index maps each cursor back.
+        let anchors = cursorOffsets.enumerated().sorted { $0.element < $1.element }
+        var mapped = Array(repeating: 0, count: cursorOffsets.count)
+        var anchorIndex = 0
+        var sourceOffset = 0
+        var result = ""
+        result.reserveCapacity(text.utf8.count)
+        var resultLength = 0
+        let hex = Array("0123456789ABCDEF")
+
+        for scalar in text.unicodeScalars {
+            while anchorIndex < anchors.count && anchors[anchorIndex].element <= sourceOffset {
+                mapped[anchors[anchorIndex].offset] = resultLength
+                anchorIndex += 1
+            }
+            sourceOffset += scalar.utf16.count
+            if isRFC3986Unreserved(scalar) {
+                result.unicodeScalars.append(scalar)
+                resultLength += 1
+            } else {
+                for byte in scalar.utf8 {
+                    result.append("%")
+                    result.append(hex[Int(byte >> 4)])
+                    result.append(hex[Int(byte & 0x0F)])
+                    resultLength += 3
+                }
+            }
+        }
+        while anchorIndex < anchors.count {
+            mapped[anchors[anchorIndex].offset] = resultLength
+            anchorIndex += 1
+        }
+        return (result, mapped)
+    }
+
+    /// Escapes backslashes, double quotes, and RFC 8259 control characters (`U+0000...U+001F`)
+    /// for safe insertion inside a JSON string literal without adding surrounding quotes.
+    private static func jsonEncode(_ text: String, cursorOffsets: [Int]) -> (text: String, cursors: [Int]) {
+        // swiftlint:disable:next unused_enumerated - `anchors[i].offset` is read below; the index maps each cursor back.
+        let anchors = cursorOffsets.enumerated().sorted { $0.element < $1.element }
+        var mapped = Array(repeating: 0, count: cursorOffsets.count)
+        var anchorIndex = 0
+        var sourceOffset = 0
+        var result = ""
+        result.reserveCapacity(text.utf8.count)
+        var resultLength = 0
+        let hex = Array("0123456789abcdef")
+
+        for scalar in text.unicodeScalars {
+            while anchorIndex < anchors.count && anchors[anchorIndex].element <= sourceOffset {
+                mapped[anchors[anchorIndex].offset] = resultLength
+                anchorIndex += 1
+            }
+            sourceOffset += scalar.utf16.count
+            switch scalar.value {
+            case 0x22:
+                result += "\\\""
+                resultLength += 2
+            case 0x5C:
+                result += "\\\\"
+                resultLength += 2
+            case 0x08:
+                result += "\\b"
+                resultLength += 2
+            case 0x0C:
+                result += "\\f"
+                resultLength += 2
+            case 0x0A:
+                result += "\\n"
+                resultLength += 2
+            case 0x0D:
+                result += "\\r"
+                resultLength += 2
+            case 0x09:
+                result += "\\t"
+                resultLength += 2
+            case 0x00...0x1F:
+                let value = Int(scalar.value)
+                result += "\\u00"
+                result.append(hex[(value >> 4) & 0x0F])
+                result.append(hex[value & 0x0F])
+                resultLength += 6
+            default:
+                result.unicodeScalars.append(scalar)
+                resultLength += scalar.utf16.count
+            }
+        }
+        while anchorIndex < anchors.count {
+            mapped[anchors[anchorIndex].offset] = resultLength
+            anchorIndex += 1
+        }
+        return (result, mapped)
     }
 
     /// Split separators, transitions into uppercase and acronym boundaries in one pass.
@@ -68,6 +252,7 @@ public enum TextCaseTransform: String, Equatable, CaseIterable, Sendable {
     private func identifierTransform(_ text: String, cursorOffsets: [Int]) -> (text: String, cursors: [Int]) {
         let characters = Array(text)
         let locale = Locale(identifier: "en_US_POSIX")
+        // swiftlint:disable:next unused_enumerated - `anchors[i].offset` is read below; the index maps each cursor back.
         let anchors = cursorOffsets.enumerated().sorted { $0.element < $1.element }
         var mapped = Array(repeating: 0, count: cursorOffsets.count)
         var anchorIndex = 0
@@ -416,6 +601,9 @@ public struct MacroEnvironment {
     /// never typed into the user's document as its own source text. True only for
     /// `MacroRenderer.preview`, which shows the macro's source as a placeholder.
     public var rendersScriptPlaceholders: Bool = false
+    /// Optional explicit clipboard provider used when `clipboardText` is omitted by a caller.
+    /// Nil by default so template rendering never reads `NSPasteboard.general` implicitly.
+    public var clipboardProvider: (() -> String?)?
 
     public init(
         locale: Locale = .current,
@@ -425,7 +613,8 @@ public struct MacroEnvironment {
         memoSalt: String = UUID().uuidString,
         peekCounters: Bool = false,
         regexCaptures: [String: String] = [:],
-        scriptResolver: ((ScriptMacroKind, String) -> Result<String, ScriptExecutionFailure>)? = nil
+        scriptResolver: ((ScriptMacroKind, String) -> Result<String, ScriptExecutionFailure>)? = nil,
+        clipboardProvider: (() -> String?)? = nil
     ) {
         self.locale = locale
         self.timeZone = timeZone
@@ -435,6 +624,7 @@ public struct MacroEnvironment {
         self.peekCounters = peekCounters
         self.regexCaptures = regexCaptures
         self.scriptResolver = scriptResolver
+        self.clipboardProvider = clipboardProvider
     }
 
     public static var `default`: MacroEnvironment { MacroEnvironment() }

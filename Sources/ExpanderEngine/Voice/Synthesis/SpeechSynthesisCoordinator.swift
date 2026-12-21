@@ -74,8 +74,10 @@ public actor SpeechSynthesisCoordinator {
     private var activeOutputLease: VoiceAudioArbitrator.OutputLease?
     private var pendingLeaseTask: Task<VoiceAudioArbitrator.OutputLease, Error>?
     private var routeRecoveryTask: Task<Void, Never>?
+    private var routeRecoveryToken: UInt64 = 0
     private var pendingRouteChange: AudioDeviceRoute?
     private var idleRouteResetTask: Task<Void, Never>?
+    private var idleRouteResetToken: UInt64 = 0
     private var pendingIdleRouteChange: AudioDeviceRoute?
     private var needsBackendResetBeforeNextSpeak = false
     private var outputRouteObserverID: UUID?
@@ -146,6 +148,10 @@ public actor SpeechSynthesisCoordinator {
     public var currentVoiceName: String { activeVoiceName }
     var hasRetainedUtteranceForTesting: Bool { activeUtterance != nil }
     var registeredUtteranceObserverCountForTesting: Int { perUtteranceObservers.count }
+
+    func handleArbitratorPreemptionForTesting(for leasedGeneration: SessionGeneration) async {
+        await handleArbitratorPreemption(for: leasedGeneration)
+    }
 
     public func setOnStateChange(_ handler: (@Sendable (SpeechSynthesisState, String) -> Void)?) {
         onStateChange = handler
@@ -237,7 +243,9 @@ public actor SpeechSynthesisCoordinator {
         secret: SecretModel,
         utteranceID: UUID = UUID()
     ) async throws -> SessionGeneration {
-        if case .failure(let failure) = admissionGate.validate(secret: secret) {
+        let validation = admissionGate.validateLocal(secret: secret)
+        recordAdmissionOutcome(context: .local(.secret), outcome: validation)
+        if case .failure(let failure) = validation {
             recordFailure(failure)
             failUtterance(utteranceID, failure: failure)
             throw failure
@@ -257,7 +265,8 @@ public actor SpeechSynthesisCoordinator {
         return renderer.render(snippet: snippet, snippetLookup: lookup)
     }
 
-    /// Speaks a non-secret snippet body. Refuses any snippet where `isSecret == true` before synthesis.
+    /// Speaks a non-secret snippet body through the local admission boundary. Refuses any snippet
+    /// where `isSecret == true` before synthesis without querying Accessibility focus.
     @discardableResult
     public func speak(
         snippet: SnippetModel,
@@ -266,13 +275,17 @@ public actor SpeechSynthesisCoordinator {
         pitchMultiplier: Float? = nil,
         volume: Float? = nil,
         privacyRoute: PrivacyRoute = .onDeviceOnly,
-        utteranceID: UUID = UUID()
+        utteranceID: UUID = UUID(),
+        source: SpeechSynthesisAdmissionGate.AdmissionContext.LocalSource = .snippetPlayback
     ) async throws -> SessionGeneration {
-        switch admissionGate.validate(
+        let validation = admissionGate.validateLocal(
             snippet: snippet,
+            source: source,
             speechRenderer: speechRenderer,
             snippetLookup: snippetLookup
-        ) {
+        )
+        recordAdmissionOutcome(context: .local(source), outcome: validation)
+        switch validation {
         case .failure(let failure):
             recordFailure(failure)
             failUtterance(utteranceID, failure: failure)
@@ -290,8 +303,9 @@ public actor SpeechSynthesisCoordinator {
         }
     }
 
-    /// Speaks a resolved selection after enforcing clipboard privacy markers, secure input,
-    /// preferences, privacy route, and voice filtering.
+    /// Speaks a resolved external selection after enforcing clipboard privacy markers, OS Secure
+    /// Event Input, live AX focus checks (when `selection.source == .live`), preferences, privacy
+    /// route, and voice filtering.
     @discardableResult
     public func speak(
         selection: SelectionReader.Result,
@@ -302,7 +316,9 @@ public actor SpeechSynthesisCoordinator {
         privacyRoute: PrivacyRoute = .onDeviceOnly,
         utteranceID: UUID = UUID()
     ) async throws -> SessionGeneration {
-        switch admissionGate.validate(selection: selection) {
+        let validation = admissionGate.validateExternal(selection: selection)
+        recordAdmissionOutcome(context: .externalSelection(selection.source), outcome: validation)
+        switch validation {
         case .failure(let failure):
             recordFailure(failure)
             failUtterance(utteranceID, failure: failure)
@@ -320,7 +336,8 @@ public actor SpeechSynthesisCoordinator {
         }
     }
 
-    /// Speaks plain text after enforcing preferences, privacy route, admission gate, and voice filtering.
+    /// Speaks local plain text after enforcing OS Secure Event Input, preferences, privacy route,
+    /// and voice filtering without querying Accessibility focus.
     @discardableResult
     public func speak(
         _ text: String,
@@ -329,9 +346,12 @@ public actor SpeechSynthesisCoordinator {
         pitchMultiplier: Float? = nil,
         volume: Float? = nil,
         privacyRoute: PrivacyRoute = .onDeviceOnly,
-        utteranceID: UUID = UUID()
+        utteranceID: UUID = UUID(),
+        source: SpeechSynthesisAdmissionGate.AdmissionContext.LocalSource = .utterance
     ) async throws -> SessionGeneration {
-        switch admissionGate.validate(text: text) {
+        let validation = admissionGate.validateLocal(text: text, source: source)
+        recordAdmissionOutcome(context: .local(source), outcome: validation)
+        switch validation {
         case .failure(let failure):
             recordFailure(failure)
             failUtterance(utteranceID, failure: failure)
@@ -359,6 +379,15 @@ public actor SpeechSynthesisCoordinator {
         utteranceID: UUID
     ) async throws -> SessionGeneration {
         await ensureBackendWired()
+
+        // A caller cancelled before it reached the actor has already been superseded or stopped
+        // (`AVSpeechOutputService` cancels the start Task of every utterance it replaces). Taking
+        // over below would preempt the utterance that replaced it and then unwind to idle, leaving
+        // nothing playing. There is no suspension point between this check and the takeover, so a
+        // caller that passes it owns the coordinator until a later call supersedes it.
+        if Task.isCancelled {
+            throw CancellationError()
+        }
 
         guard isEnabledProvider() else {
             recordFailure(.disabled)
@@ -396,9 +425,11 @@ public actor SpeechSynthesisCoordinator {
 
         pendingLeaseTask?.cancel()
         pendingLeaseTask = nil
+        routeRecoveryToken &+= 1
         routeRecoveryTask?.cancel()
         routeRecoveryTask = nil
         pendingRouteChange = nil
+        idleRouteResetToken &+= 1
         idleRouteResetTask?.cancel()
         idleRouteResetTask = nil
         pendingIdleRouteChange = nil
@@ -872,7 +903,10 @@ public actor SpeechSynthesisCoordinator {
     // MARK: - Arbitration & Output Route Recovery
 
     private func handleArbitratorPreemption(for leasedGeneration: SessionGeneration) async {
-        guard activeOutputLease?.generation == leasedGeneration || state.isActive else { return }
+        guard activeOutputLease?.generation == leasedGeneration
+            || state == .preparing(generation: leasedGeneration) else {
+            return
+        }
         pendingLeaseTask?.cancel()
         pendingLeaseTask = nil
         cancelTransitionWatchdog()
@@ -895,21 +929,39 @@ public actor SpeechSynthesisCoordinator {
         }
     }
 
-    private func handleOutputRouteChange(_ route: AudioDeviceRoute) {
+    private func handleOutputRouteChange(_ route: AudioDeviceRoute) async {
         if state == .idle {
             diagnosticsRecorder.record(
                 "synthesis.idleRouteChangeReceived",
                 note: "transport=\(route.transportLabel) hasDevice=\(route.deviceID != nil)"
             )
-            idleRouteResetTask?.cancel()
-            guard route.deviceID != nil else {
-                idleRouteResetTask = nil
-                pendingIdleRouteChange = nil
-                needsBackendResetBeforeNextSpeak = false
-                return
+            let effectiveRoute: AudioDeviceRoute
+            if route.deviceID == nil {
+                let expectedGeneration = generation
+                let expectedIdleToken = idleRouteResetToken
+                let liveRoute = await audioArbitrator.currentOutputRoute()
+                guard state == .idle,
+                      generation == expectedGeneration,
+                      idleRouteResetToken == expectedIdleToken else {
+                    return
+                }
+                guard liveRoute.deviceID != nil else {
+                    idleRouteResetToken &+= 1
+                    idleRouteResetTask?.cancel()
+                    idleRouteResetTask = nil
+                    pendingIdleRouteChange = nil
+                    needsBackendResetBeforeNextSpeak = false
+                    return
+                }
+                effectiveRoute = liveRoute
+            } else {
+                effectiveRoute = route
             }
 
-            pendingIdleRouteChange = route
+            idleRouteResetToken &+= 1
+            let resetToken = idleRouteResetToken
+            idleRouteResetTask?.cancel()
+            pendingIdleRouteChange = effectiveRoute
             needsBackendResetBeforeNextSpeak = true
             let debounceNanos = routeRecoveryDebounceNanoseconds
             idleRouteResetTask = Task { [weak self] in
@@ -917,7 +969,7 @@ public actor SpeechSynthesisCoordinator {
                     try? await Task.sleep(nanoseconds: debounceNanos)
                 }
                 guard !Task.isCancelled else { return }
-                await self?.performIdleRouteReset()
+                await self?.performIdleRouteReset(token: resetToken)
             }
             return
         }
@@ -929,6 +981,8 @@ public actor SpeechSynthesisCoordinator {
 
         guard state.isActive, activeUtterance != nil, activeOutputLease != nil else { return }
         pendingRouteChange = route
+        routeRecoveryToken &+= 1
+        let recoveryToken = routeRecoveryToken
         routeRecoveryTask?.cancel()
 
         diagnosticsRecorder.record(
@@ -942,11 +996,12 @@ public actor SpeechSynthesisCoordinator {
                 try? await Task.sleep(nanoseconds: debounceNanos)
             }
             guard !Task.isCancelled else { return }
-            await self?.performRouteRecovery()
+            await self?.performRouteRecovery(token: recoveryToken)
         }
     }
 
-    private func performIdleRouteReset() {
+    private func performIdleRouteReset(token: UInt64) {
+        guard idleRouteResetToken == token else { return }
         idleRouteResetTask = nil
         guard let route = pendingIdleRouteChange else { return }
         pendingIdleRouteChange = nil
@@ -966,30 +1021,51 @@ public actor SpeechSynthesisCoordinator {
         )
     }
 
-    private func performRouteRecovery() async {
+    private func performRouteRecovery(token: UInt64) async {
+        guard routeRecoveryToken == token else { return }
         routeRecoveryTask = nil
         guard isEnabledProvider() else {
             pendingRouteChange = nil
             await stop()
             return
         }
-        guard let route = pendingRouteChange,
-              var utterance = activeUtterance,
+        guard pendingRouteChange != nil,
+              activeUtterance != nil,
               state.isActive,
               activeOutputLease != nil else {
             pendingRouteChange = nil
             return
         }
         pendingRouteChange = nil
+        let expectedGeneration = generation
 
-        guard route.deviceID != nil else {
+        let liveRoute = await audioArbitrator.currentOutputRoute()
+
+        guard routeRecoveryToken == token,
+              routeRecoveryTask == nil,
+              generation == expectedGeneration else {
+            return
+        }
+        guard isEnabledProvider() else {
+            await stop()
+            return
+        }
+        guard var utterance = activeUtterance,
+              state.isActive,
+              activeOutputLease != nil else {
+            return
+        }
+
+        guard liveRoute.deviceID != nil else {
             diagnosticsRecorder.record(
                 "synthesis.outputDeviceMissing",
-                note: "transport=\(route.transportLabel)"
+                note: "transport=\(liveRoute.transportLabel)"
             )
             await abortForRouteFailure(.outputDeviceUnavailable)
             return
         }
+
+        let route = liveRoute
 
         cancelTransitionWatchdog()
         let deferredIntent = pendingControlIntent
@@ -1224,6 +1300,7 @@ public actor SpeechSynthesisCoordinator {
     }
 
     private func clearVolatileState() {
+        routeRecoveryToken &+= 1
         routeRecoveryTask?.cancel()
         routeRecoveryTask = nil
         pendingRouteChange = nil
@@ -1309,6 +1386,24 @@ public actor SpeechSynthesisCoordinator {
         for observer in utteranceStateObservers.values {
             observer(newState, activeVoiceName, activeUtteranceID)
         }
+    }
+
+    private func recordAdmissionOutcome(
+        context: SpeechSynthesisAdmissionGate.AdmissionContext,
+        outcome: Result<String, SpeechSynthesisFailure>
+    ) {
+        let note = SpeechSynthesisAdmissionGate.diagnosticNote(context: context, outcome: outcome)
+        diagnosticsRecorder.record("synthesis.admission", note: note)
+        DevTypeLog.voice.info("[Speech] admission \(note, privacy: .public)")
+    }
+
+    private func recordAdmissionOutcome(
+        context: SpeechSynthesisAdmissionGate.AdmissionContext,
+        outcome: Result<Void, SpeechSynthesisFailure>
+    ) {
+        let note = SpeechSynthesisAdmissionGate.diagnosticNote(context: context, outcome: outcome)
+        diagnosticsRecorder.record("synthesis.admission", note: note)
+        DevTypeLog.voice.info("[Speech] admission \(note, privacy: .public)")
     }
 
     private func recordFailure(_ failure: SpeechSynthesisFailure) {

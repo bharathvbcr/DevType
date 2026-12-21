@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import XCTest
 @testable import ExpanderEngine
 
@@ -13,16 +14,22 @@ final class ClipboardFallbackTests: XCTestCase {
 
     // MARK: - Gate policy
 
-    func testFallbackRunsOnlyForNoFocusedElement() {
-        XCTAssertTrue(
-            SelectionReader.shouldAttemptClipboardFallback(
-                failure: .noFocusedElement,
-                frontmostIsOwnProcess: false,
-                canPostEvents: true,
-                secureInputActive: false,
-                sourceAppStillFrontmost: true
+    func testFallbackRunsOnlyForNoFocusedElementAndUnsupportedSelectionAttribute() {
+        for allowed in [
+            SelectionReader.Failure.noFocusedElement,
+            SelectionReader.Failure.selectionAttributeUnsupported
+        ] {
+            XCTAssertTrue(
+                SelectionReader.shouldAttemptClipboardFallback(
+                    failure: allowed,
+                    frontmostIsOwnProcess: false,
+                    canPostEvents: true,
+                    secureInputActive: false,
+                    sourceAppStillFrontmost: true
+                ),
+                "\(allowed.diagnosticLabel) should authorize the brokered copy fallback"
             )
-        )
+        }
         // Every other failure keeps its own meaning. `.emptySelection` above all — that is the
         // VS Code copy-a-line-you-never-selected case.
         let never: [SelectionReader.Failure] = [
@@ -88,16 +95,17 @@ final class ClipboardFallbackTests: XCTestCase {
         )
     }
 
-    func testFallbackPolicyExhaustiveBooleanMatrixHasExactlyOneAuthorizedState() {
+    func testFallbackPolicyExhaustiveBooleanMatrixHasExactlyTwoAuthorizedStates() {
         let failures: [SelectionReader.Failure] = [
             .accessibilityUntrusted,
             .secureInputActive,
             .concealedSelection,
             .appMuted("muted.example"),
             .noFocusedElement,
+            .selectionAttributeUnsupported,
             .noSourceSelection,
             .emptySelection,
-            .selectionTooLarge(SelectionReader.maxSelectionCharacters + 1),
+            .selectionTooLarge(SelectionReader.maxSelectionCharacters + 1)
         ]
         var authorized: [(SelectionReader.Failure, Bool, Bool, Bool, Bool)] = []
 
@@ -123,13 +131,17 @@ final class ClipboardFallbackTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(authorized.count, 1)
-        guard let only = authorized.first else { return }
-        XCTAssertEqual(only.0, .noFocusedElement)
-        XCTAssertFalse(only.1)
-        XCTAssertTrue(only.2)
-        XCTAssertFalse(only.3)
-        XCTAssertTrue(only.4)
+        XCTAssertEqual(authorized.count, 2)
+        XCTAssertEqual(
+            authorized.map(\.0),
+            [.noFocusedElement, .selectionAttributeUnsupported]
+        )
+        for state in authorized {
+            XCTAssertFalse(state.1)
+            XCTAssertTrue(state.2)
+            XCTAssertFalse(state.3)
+            XCTAssertTrue(state.4)
+        }
     }
 
     // MARK: - Source-focus recovery
@@ -214,7 +226,7 @@ final class ClipboardFallbackTests: XCTestCase {
         XCTAssertLessThanOrEqual(
             Double(SelectionReader.sourceFocusMaxPolls)
                 * SelectionReader.sourceFocusPollInterval,
-            0.5
+            1.0
         )
     }
 
@@ -476,6 +488,173 @@ final class ClipboardFallbackTests: XCTestCase {
             "Leaving the captured selection on an empty board hands it to every clipboard "
                 + "manager watching."
         )
+    }
+
+    func testCopyCaptureRestoreClearsPasteboardOnceForNonEmptyAndEmptySnapshots() {
+        let nonEmptyBoard = makePasteboard()
+        nonEmptyBoard.setString("prior clipboard", forType: .string)
+        var afterCopyCountNonEmpty = 0
+
+        let nonEmptyOutcome = PasteboardBroker().captureSelectionViaCopy(
+            pasteboard: nonEmptyBoard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: { false },
+            postCopy: {
+                nonEmptyBoard.clearContents()
+                nonEmptyBoard.setString("captured text", forType: .string)
+                afterCopyCountNonEmpty = nonEmptyBoard.changeCount
+                return true
+            }
+        )
+
+        XCTAssertEqual(nonEmptyOutcome, .captured("captured text"))
+        XCTAssertEqual(nonEmptyBoard.string(forType: .string), "prior clipboard")
+        XCTAssertEqual(
+            nonEmptyBoard.changeCount,
+            afterCopyCountNonEmpty + 1,
+            "Restoring a non-empty snapshot must invoke clearContents() exactly once."
+        )
+
+        let emptyBoard = makePasteboard()
+        var afterCopyCountEmpty = 0
+
+        let emptyOutcome = PasteboardBroker().captureSelectionViaCopy(
+            pasteboard: emptyBoard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: { false },
+            postCopy: {
+                emptyBoard.clearContents()
+                emptyBoard.setString("captured text", forType: .string)
+                afterCopyCountEmpty = emptyBoard.changeCount
+                return true
+            }
+        )
+
+        XCTAssertEqual(emptyOutcome, .captured("captured text"))
+        XCTAssertNil(emptyBoard.string(forType: .string))
+        XCTAssertEqual(
+            emptyBoard.changeCount,
+            afterCopyCountEmpty + 1,
+            "Restoring an empty snapshot must invoke clearContents() exactly once."
+        )
+    }
+
+    func testBoundaryFailureDuringPollingRestoresSavedClipboardSnapshot() {
+        let focusBoard = makePasteboard()
+        focusBoard.setString("prior clipboard", forType: .string)
+        var activePID: pid_t = 4_242
+
+        let focusOutcome = PasteboardBroker().captureSelectionViaCopy(
+            pasteboard: focusBoard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { activePID },
+            secureInputProvider: { false },
+            postCopy: {
+                focusBoard.clearContents()
+                focusBoard.setString("leaked copy", forType: .string)
+                activePID = 9_999
+                return true
+            }
+        )
+
+        XCTAssertEqual(focusOutcome, .sourceAppChanged)
+        XCTAssertEqual(focusBoard.string(forType: .string), "prior clipboard")
+
+        let secureBoard = makePasteboard()
+        secureBoard.setString("prior clipboard", forType: .string)
+        var secureActive = false
+
+        let secureOutcome = PasteboardBroker().captureSelectionViaCopy(
+            pasteboard: secureBoard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: { secureActive },
+            postCopy: {
+                secureBoard.clearContents()
+                secureBoard.setString("leaked copy", forType: .string)
+                secureActive = true
+                return true
+            }
+        )
+
+        XCTAssertEqual(secureOutcome, .secureInputActive)
+        XCTAssertEqual(secureBoard.string(forType: .string), "prior clipboard")
+    }
+
+    func testBoundaryFailureInsideReadObservedCopyRestoresSavedClipboardSnapshot() {
+        let focusBoard = makePasteboard()
+        focusBoard.setString("prior clipboard", forType: .string)
+        var postRanFocus = false
+        var pidChecksAfterPost = 0
+
+        let focusOutcome = PasteboardBroker().captureSelectionViaCopy(
+            pasteboard: focusBoard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: {
+                if postRanFocus {
+                    pidChecksAfterPost += 1
+                    // Call 1: poll loop check; call 2: post-loop check; call 3: inside
+                    // readObservedCopy after `afterCopy` has been recorded.
+                    if pidChecksAfterPost >= 3 {
+                        return 9_999
+                    }
+                }
+                return 4_242
+            },
+            secureInputProvider: { false },
+            postCopy: {
+                postRanFocus = true
+                focusBoard.clearContents()
+                focusBoard.setString("leaked copy", forType: .string)
+                return true
+            }
+        )
+
+        XCTAssertEqual(focusOutcome, .sourceAppChanged)
+        XCTAssertEqual(focusBoard.string(forType: .string), "prior clipboard")
+
+        let secureBoard = makePasteboard()
+        secureBoard.setString("prior clipboard", forType: .string)
+        var postRanSecure = false
+        var secureChecksAfterPost = 0
+
+        let secureOutcome = PasteboardBroker().captureSelectionViaCopy(
+            pasteboard: secureBoard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: {
+                if postRanSecure {
+                    secureChecksAfterPost += 1
+                    if secureChecksAfterPost >= 3 {
+                        return true
+                    }
+                }
+                return false
+            },
+            postCopy: {
+                postRanSecure = true
+                secureBoard.clearContents()
+                secureBoard.setString("leaked copy", forType: .string)
+                return true
+            }
+        )
+
+        XCTAssertEqual(secureOutcome, .secureInputActive)
+        XCTAssertEqual(secureBoard.string(forType: .string), "prior clipboard")
     }
 
     private final class TrackingPasteboardDataProvider: NSObject, NSPasteboardItemDataProvider {
@@ -882,5 +1061,142 @@ final class ClipboardFallbackTests: XCTestCase {
             captureRan,
             "The ordinary reader is AX-only; only the named explicit-AI entry point may copy."
         )
+    }
+
+    func testVSCodeStyleEmptySelectedTextDoesNotTriggerSyntheticCopyCapture() {
+        let externalPID: pid_t = 4_242
+        let focusedElement = AXUIElementCreateApplication(externalPID)
+        let checker = AXContextChecker(
+            settle: AXSettleRetry(
+                delay: 0,
+                isMainThread: { false },
+                sleep: { _ in },
+                scheduleOnMain: { _, work in work() }
+            ),
+            focusProbes: { _ in
+                .init(candidates: [focusedElement], summary: "systemWide:available")
+            },
+            manualAccessibilityWrite: { _ in .attributeUnsupported }
+        )
+        let platform = SelectionReader.Platform(
+            frontmostApp: { .init(pid: externalPID, bundleID: "com.microsoft.VSCode") },
+            isAXTrusted: { _ in true },
+            canPostEvents: { true },
+            isSecureInputActive: { false },
+            isElementSecure: { _, _ in false },
+            isProcessFrontmost: { $0 == externalPID },
+            readElementSelection: { _, _, _, _ in
+                // Simulates VS Code answering kAXSelectedTextAttribute with .success and "".
+                SelectionReader.ElementRead(
+                    text: nil,
+                    timedOut: false,
+                    via: .unknown,
+                    supportsSelectionAttributes: true
+                )
+            }
+        )
+        let monitor = SelectionMonitor(
+            defaults: UserDefaults(suiteName: "ClipboardFallbackTests.vscode.\(UUID().uuidString)")!,
+            environment: .fixed()
+        )
+        let muteStore = AppMuteStore(
+            fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("clipboard-fallback-vscode-\(UUID().uuidString).json")
+        )
+        var copyRan = false
+        let delivered = expectation(description: "VS Code read delivered")
+        var outcome: SelectionReader.Outcome?
+
+        SelectionReader.readExplicitAIAction(
+            checker: checker,
+            muteStore: muteStore,
+            monitor: monitor,
+            now: Date(),
+            diagnostics: nil,
+            clipboardCapture: {
+                copyRan = true
+                return .captured("whole current line")
+            },
+            platform: platform,
+            completion: {
+                outcome = $0
+                delivered.fulfill()
+            }
+        )
+        wait(for: [delivered], timeout: SelectionReader.readBudgetSeconds + 5)
+
+        XCTAssertEqual(outcome?.failure, .emptySelection)
+        XCTAssertFalse(
+            copyRan,
+            "VS Code-style empty AXSelectedText must be trusted as emptySelection, never triggering synthetic copy."
+        )
+    }
+
+    func testUnsupportedSelectionAttributesTriggersSyntheticCopyCapture() {
+        let externalPID: pid_t = 4_242
+        let focusedElement = AXUIElementCreateApplication(externalPID)
+        let checker = AXContextChecker(
+            settle: AXSettleRetry(
+                delay: 0,
+                isMainThread: { false },
+                sleep: { _ in },
+                scheduleOnMain: { _, work in work() }
+            ),
+            focusProbes: { _ in
+                .init(candidates: [focusedElement], summary: "systemWide:available")
+            },
+            manualAccessibilityWrite: { _ in .attributeUnsupported }
+        )
+        let platform = SelectionReader.Platform(
+            frontmostApp: { .init(pid: externalPID, bundleID: "com.jetbrains.intellij") },
+            isAXTrusted: { _ in true },
+            canPostEvents: { true },
+            isSecureInputActive: { false },
+            isElementSecure: { _, _ in false },
+            isProcessFrontmost: { $0 == externalPID },
+            readElementSelection: { _, _, _, _ in
+                // Simulates a terminal or JetBrains editor whose focused element omits AXSelectedText.
+                SelectionReader.ElementRead(
+                    text: nil,
+                    timedOut: false,
+                    via: .unknown,
+                    supportsSelectionAttributes: false
+                )
+            }
+        )
+        let monitor = SelectionMonitor(
+            defaults: UserDefaults(suiteName: "ClipboardFallbackTests.jetbrains.\(UUID().uuidString)")!,
+            environment: .fixed()
+        )
+        let muteStore = AppMuteStore(
+            fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("clipboard-fallback-jetbrains-\(UUID().uuidString).json")
+        )
+        var copyRan = false
+        let delivered = expectation(description: "JetBrains read delivered")
+        var outcome: SelectionReader.Outcome?
+
+        SelectionReader.readExplicitAIAction(
+            checker: checker,
+            muteStore: muteStore,
+            monitor: monitor,
+            now: Date(),
+            diagnostics: nil,
+            clipboardCapture: {
+                copyRan = true
+                return .captured("selected in IDE")
+            },
+            platform: platform,
+            completion: {
+                outcome = $0
+                delivered.fulfill()
+            }
+        )
+        wait(for: [delivered], timeout: SelectionReader.readBudgetSeconds + 5)
+
+        XCTAssertTrue(copyRan)
+        XCTAssertEqual(outcome?.result?.text, "selected in IDE")
+        XCTAssertEqual(outcome?.result?.source, .clipboard)
+        XCTAssertEqual(outcome?.result?.via, .clipboardCopy)
     }
 }

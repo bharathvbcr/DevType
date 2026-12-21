@@ -45,7 +45,6 @@ final class PostPasteActionCoordinatorBenchmarkTests: XCTestCase {
         return (dir, AppInjectionPolicyStore(fileURL: dir.appendingPathComponent("injection-policies.json")))
     }
 
-
     func testCoordinatorDispatch1000Benchmark() throws {
         try BenchmarkGate.requireBenchMode()
         let (dir, policyStore) = try makeTempPolicyStore()

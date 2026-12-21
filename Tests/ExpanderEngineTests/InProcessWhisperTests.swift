@@ -130,8 +130,8 @@ final class InProcessWhisperTests: XCTestCase {
                     sha256: String(repeating: "a", count: 64)
                 )
             },
-            minimumRAMProvider: { _ in 1024 },
-            availableMemoryProvider: { 1024 * 1024 }
+            minimumRAMProvider: { _ in 1_024 },
+            availableMemoryProvider: { 1_024 * 1_024 }
         )
 
         do {
@@ -162,8 +162,8 @@ final class InProcessWhisperTests: XCTestCase {
             backend: backend,
             modelDirectory: tempDir,
             artifactProvider: { _ in artifact },
-            minimumRAMProvider: { _ in 1024 },
-            availableMemoryProvider: { 1024 * 1024 }
+            minimumRAMProvider: { _ in 1_024 },
+            availableMemoryProvider: { 1_024 * 1_024 }
         )
 
         do {
@@ -259,8 +259,8 @@ final class InProcessWhisperTests: XCTestCase {
                 if modelID == "base.en" { waiterArrived.signal() }
                 return artifacts[modelID]
             },
-            minimumRAMProvider: { _ in 1024 },
-            availableMemoryProvider: { 1024 * 1024 },
+            minimumRAMProvider: { _ in 1_024 },
+            availableMemoryProvider: { 1_024 * 1_024 },
             idleTimeoutSeconds: 60
         )
         let loadStarted = DispatchSemaphore(value: 0)
@@ -299,8 +299,8 @@ final class InProcessWhisperTests: XCTestCase {
             backend: backend,
             modelDirectory: tempDir,
             artifactProvider: { artifacts[$0] },
-            minimumRAMProvider: { _ in 1024 },
-            availableMemoryProvider: { 1024 * 1024 },
+            minimumRAMProvider: { _ in 1_024 },
+            availableMemoryProvider: { 1_024 * 1_024 },
             idleTimeoutSeconds: 60
         )
 
@@ -341,8 +341,8 @@ final class InProcessWhisperTests: XCTestCase {
             backend: backend,
             modelDirectory: tempDir,
             artifactProvider: { artifacts[$0] },
-            minimumRAMProvider: { _ in 1024 },
-            availableMemoryProvider: { 1024 * 1024 },
+            minimumRAMProvider: { _ in 1_024 },
+            availableMemoryProvider: { 1_024 * 1_024 },
             idleTimeoutSeconds: 60
         )
 
@@ -373,8 +373,8 @@ final class InProcessWhisperTests: XCTestCase {
             backend: backend,
             modelDirectory: tempDir,
             artifactProvider: { _ in artifact },
-            minimumRAMProvider: { _ in 1024 },
-            availableMemoryProvider: { 1024 * 1024 },
+            minimumRAMProvider: { _ in 1_024 },
+            availableMemoryProvider: { 1_024 * 1_024 },
             idleTimeoutSeconds: 0.05
         )
 
@@ -396,8 +396,8 @@ final class InProcessWhisperTests: XCTestCase {
             backend: backend,
             modelDirectory: tempDir,
             artifactProvider: { _ in artifact },
-            minimumRAMProvider: { _ in 1024 },
-            availableMemoryProvider: { 1024 * 1024 },
+            minimumRAMProvider: { _ in 1_024 },
+            availableMemoryProvider: { 1_024 * 1_024 },
             idleTimeoutSeconds: 60
         )
 
@@ -420,7 +420,7 @@ final class InProcessWhisperTests: XCTestCase {
             audio: AudioArtifact(
                 fileURL: tempDir.appendingPathComponent("dummy.caf"),
                 format: "caf",
-                sampleRate: 16000,
+                sampleRate: 16_000,
                 channelCount: 1,
                 frameCount: 4,
                 durationSeconds: 1.0,
@@ -454,8 +454,8 @@ final class InProcessWhisperTests: XCTestCase {
             backend: backend,
             modelDirectory: tempDir,
             artifactProvider: { $0 == "base" ? baseArtifact : nil },
-            minimumRAMProvider: { _ in 1024 },
-            availableMemoryProvider: { 1024 * 1024 },
+            minimumRAMProvider: { _ in 1_024 },
+            availableMemoryProvider: { 1_024 * 1_024 },
             idleTimeoutSeconds: 60
         )
         // The user switched Preferences to another model after this session's manifest was written.
@@ -471,7 +471,7 @@ final class InProcessWhisperTests: XCTestCase {
             audio: AudioArtifact(
                 fileURL: tempDir.appendingPathComponent("dummy.caf"),
                 format: "caf",
-                sampleRate: 16000,
+                sampleRate: 16_000,
                 channelCount: 1,
                 frameCount: 2,
                 durationSeconds: 1.0,

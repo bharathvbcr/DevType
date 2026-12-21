@@ -5,7 +5,6 @@ import Foundation
 /// failures as booleans; ignoring those values turns a cleared clipboard into a false “Copied”.
 protocol SecretPasteboardWriting: AnyObject {
     var changeCount: Int { get }
-    @discardableResult func clearContents() -> Int
     @discardableResult func prepareForNewContents(with options: NSPasteboard.ContentsOptions) -> Int
     func setString(_ string: String, forType dataType: NSPasteboard.PasteboardType) -> Bool
     func setData(_ data: Data?, forType dataType: NSPasteboard.PasteboardType) -> Bool
@@ -177,10 +176,11 @@ public final class SecretClipboard {
 
         let writer = pasteboardWriter
         let publication = PasteboardBroker.publishClipboard(
-            clearContents: { writer.prepareForNewContents(with: .currentHostOnly) },
-            currentChangeCount: { writer.changeCount },
-            writes: PasteboardBroker.concealedPublication(
+            on: writer,
+            policy: .secret,
+            writes: PasteboardBroker.markedPublication(
                 on: writer,
+                policy: .secret,
                 payload: [{ writer.setString(secret, forType: .string) }]
             )
         )
@@ -201,11 +201,11 @@ public final class SecretClipboard {
                     break
                 case .failed:
                     if Self.mayClear(ownedChangeCount: owned, currentChangeCount: writer.changeCount) {
-                        writer.prepareForNewContents(with: .currentHostOnly)
+                        writer.prepareForNewContents(with: PasteboardWritePolicy.secret.contentsOptions)
                     }
                 }
             } else if Self.mayClear(ownedChangeCount: owned, currentChangeCount: writer.changeCount) {
-                writer.prepareForNewContents(with: .currentHostOnly)
+                writer.prepareForNewContents(with: PasteboardWritePolicy.secret.contentsOptions)
             }
             operationLock.unlock()
             DevTypeLog.inject.error("[Secret] clipboard publication failed")
@@ -345,14 +345,18 @@ public final class SecretClipboard {
                         ownedChangeCount: ownership.changeCount,
                         currentChangeCount: pasteboardWriter.changeCount
                     ) {
-                        pasteboardWriter.prepareForNewContents(with: .currentHostOnly)
+                        pasteboardWriter.prepareForNewContents(
+                            with: PasteboardWritePolicy.clipboardRestore.contentsOptions
+                        )
                         outcome = .cleared
                     } else {
                         outcome = .supersededByUser
                     }
                 }
             } else {
-                pasteboardWriter.prepareForNewContents(with: .currentHostOnly)
+                pasteboardWriter.prepareForNewContents(
+                    with: PasteboardWritePolicy.clipboardRestore.contentsOptions
+                )
                 outcome = .cleared
             }
         } else {
@@ -411,7 +415,7 @@ public final class SecretClipboard {
         PasteboardBroker.restoreUserClipboardSnapshot(
             snapshot,
             ownedChangeCount: ownedChangeCount,
-            clearContents: { writer.prepareForNewContents(with: .currentHostOnly) },
+            prepareForNewContents: { writer.prepareForNewContents(with: $0) },
             currentChangeCount: { writer.changeCount },
             writeObjects: { publishRestoredItems($0, to: writer) }
         )

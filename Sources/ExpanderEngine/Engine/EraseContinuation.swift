@@ -67,10 +67,10 @@ struct EraseContinuationFacts: Equatable {
     /// What a full element compare would have reported. Consulted only when
     /// `elementIdentityChecked` is false and `mismatch` is nil. Nil means the live element
     /// still `CFEqual`s the captured one — sufficient, and not required.
-    var observedElementMismatch: PasteboardBroker.PasteTarget.Mismatch? = nil
+    var observedElementMismatch: PasteboardBroker.PasteTarget.Mismatch?
     /// True only when both screen frames are usable and they differ. Nil means a frame was
     /// missing, which does not prove a different control. False means both frames match.
-    var framesDisagree: Bool? = nil
+    var framesDisagree: Bool?
 }
 
 struct EraseContinuationRefusal: Equatable {
