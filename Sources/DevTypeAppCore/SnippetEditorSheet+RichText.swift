@@ -876,11 +876,8 @@ extension SnippetEditorController {
         )
         let wrapper = FileWrapper(regularFileWithContents: data)
         wrapper.preferredFilename = uniqueName
-        let attachment = NSTextAttachment(fileWrapper: wrapper)
-        if let image = NSImage(data: data) {
-            image.accessibilityDescription = description
-            attachment.image = image
-        }
+        let attachment = RichTextDocumentStore.attachmentWithDisplayImage(NSTextAttachment(fileWrapper: wrapper))
+        attachment.image?.accessibilityDescription = description
         let attachmentString = NSMutableAttributedString(attachment: attachment)
         attachmentString.addAttribute(
             .toolTip,
@@ -894,10 +891,9 @@ extension SnippetEditorController {
         let mutable = NSMutableAttributedString(attributedString: document)
         let fullRange = NSRange(location: 0, length: mutable.length)
         mutable.enumerateAttribute(.attachment, in: fullRange, options: []) { value, range, _ in
-            guard let attachment = value as? NSTextAttachment else { return }
-            if attachment.image == nil, let data = attachment.fileWrapper?.regularFileContents {
-                attachment.image = NSImage(data: data)
-            }
+            guard let original = value as? NSTextAttachment else { return }
+            let attachment = RichTextDocumentStore.attachmentWithDisplayImage(original)
+            mutable.addAttribute(.attachment, value: attachment, range: range)
             let existingDesc = attachment.image?.accessibilityDescription?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let toolTipDesc = (mutable.attribute(.toolTip, at: range.location, effectiveRange: nil) as? String)?

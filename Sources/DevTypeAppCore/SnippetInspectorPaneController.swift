@@ -1537,10 +1537,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         }
         let wrapper = FileWrapper(regularFileWithContents: data)
         wrapper.preferredFilename = filename
-        let attachment = NSTextAttachment(fileWrapper: wrapper)
-        if let image = NSImage(data: data) {
-            attachment.image = image
-        }
+        let attachment = RichTextDocumentStore.attachmentWithDisplayImage(NSTextAttachment(fileWrapper: wrapper))
         let attachmentString = NSAttributedString(attachment: attachment)
         return insertValidatedAttributedString(attachmentString, at: range)
     }

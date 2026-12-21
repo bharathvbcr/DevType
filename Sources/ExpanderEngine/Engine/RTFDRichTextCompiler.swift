@@ -832,6 +832,8 @@ public enum RTFDRichTextCompiler {
         return "<img src=\"data:\(encoded.mimeType);base64,\(base64)\" alt=\"\"\(sizeAttrs) style=\"max-width:100%;height:auto;\" />"
     }
 
+    private static let webImageMIMETypes: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+
     private static func validatedInlineImage(
         for attachment: NSTextAttachment
     ) -> (data: Data, mimeType: String, displaySize: CGSize?)? {
@@ -844,6 +846,14 @@ public enum RTFDRichTextCompiler {
             let displaySize = attachment.bounds.size.width > 0 && attachment.bounds.size.height > 0
                 ? attachment.bounds.size
                 : nil
+            if webImageMIMETypes.contains(mime) {
+                return (rawData, mime, displaySize)
+            }
+            // Web hosts cannot show TIFF or HEIC, so only the HTML copy is converted.
+            if let pngData = NSBitmapImageRep(data: rawData)?.representation(using: .png, properties: [:]),
+               RichTextDocumentStore.validateAttachmentImageData(pngData) {
+                return (pngData, "image/png", displaySize)
+            }
             return (rawData, mime, displaySize)
         }
         if let image = attachment.image,
