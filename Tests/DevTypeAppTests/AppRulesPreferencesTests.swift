@@ -284,7 +284,9 @@ final class AppRulesPreferencesTests: XCTestCase {
             "prefs.general.appRules.customDelimiters",
             "prefs.general.appRules.customDelimiters.placeholder",
             "prefs.general.appRules.error.emptyCustomDelimiters",
-            "prefs.general.appRules.saveRule"
+            "prefs.general.appRules.saveRule",
+            "prefs.general.appRules.announced.saved",
+            "prefs.general.appRules.announced.removed"
         ]
         let loc = LocalizationManager.shared
         let previous = loc.language

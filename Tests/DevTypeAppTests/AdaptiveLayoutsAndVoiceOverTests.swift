@@ -838,24 +838,28 @@ final class AdaptiveLayoutsAndVoiceOverTests: XCTestCase {
         )
     }
 
-    func testDeliveryRulesEditorViewReactsToIncreaseContrastAndTextScale() throws {
+    func testAppRulesEditorViewReactsToIncreaseContrastAndTextScale() throws {
         DevTypeAccessibility.textScaleOverride = 1.0
         ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0, increaseContrast: false))
 
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("devtype-delivery-theme-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("devtype-app-rules-theme-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let policyStore = AppInjectionPolicyStore(fileURL: tempDir.appendingPathComponent("policies.json"))
-        let editor = DeliveryRulesEditorView(
-            policyStore: policyStore,
+        var announcements: [String] = []
+        let ruleStore = AppRuleStore(
+            fileURL: tempDir.appendingPathComponent(LibraryPackage.appRulesFileName),
+            selfBundleIdentifierProvider: { "com.devtype.DevType" }
+        )
+        let editor = AppRulesEditorView(
+            ruleStore: ruleStore,
             excludedSelfBundleID: { "com.devtype.DevType" },
-            announcement: { _ in },
+            announcement: { announcements.append($0) },
             feedbackSound: {}
         )
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 520),
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 640),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -869,12 +873,14 @@ final class AdaptiveLayoutsAndVoiceOverTests: XCTestCase {
         ])
         contentView.layoutSubtreeIfNeeded()
 
+        XCTAssertEqual(editor.flowRowsForTesting.count, 6)
         XCTAssertEqual(editor.tableContainerForTesting.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
         XCTAssertEqual(editor.feedbackBannerForTesting.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
-        XCTAssertEqual(editor.tableHeightConstraintForTesting?.constant ?? 0, 110, accuracy: 0.5)
+        XCTAssertEqual(editor.tableHeightConstraintForTesting?.constant ?? 0, 120, accuracy: 0.5)
         XCTAssertEqual(editor.settleDelayWidthConstraintForTesting?.constant ?? 0, 110, accuracy: 0.5)
 
-        // Toggle Increase Contrast + 1.5x Dynamic Type live.
+        // Toggle Increase Contrast + 1.5x Dynamic Type live at a constrained width so flow rows wrap.
+        window.setContentSize(NSSize(width: 320, height: 640))
         DevTypeAccessibility.textScaleOverride = 1.5
         let highContrastSnapshot = ThemeSnapshot(textScale: 1.5, increaseContrast: true)
         ThemeEngine.shared.applySimulatedSnapshot(highContrastSnapshot)
@@ -884,13 +890,76 @@ final class AdaptiveLayoutsAndVoiceOverTests: XCTestCase {
         XCTAssertEqual(editor.feedbackBannerForTesting.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
         XCTAssertEqual(
             editor.tableHeightConstraintForTesting?.constant ?? 0,
-            highContrastSnapshot.scaled(110),
+            highContrastSnapshot.scaled(120),
             accuracy: 0.5
         )
         XCTAssertEqual(
             editor.settleDelayWidthConstraintForTesting?.constant ?? 0,
             highContrastSnapshot.scaled(110),
             accuracy: 0.5
+        )
+        XCTAssertTrue(
+            editor.flowRowsForTesting.contains { $0.rowCountForTesting > 1 },
+            "Constrained card width at 1.5x text scale must wrap multi-control AdaptiveFlowRow rows"
+        )
+
+        // Validation feedback sets accessibilityLabel without duplicating accessibilityHelp.
+        editor.bundleIDField.stringValue = "   "
+        editor.saveRuleTapped()
+        let expectedEmptyError = LocalizationManager.shared.s("prefs.general.deliveryRules.error.emptyBundleID")
+        XCTAssertEqual(editor.feedbackLabelForTesting.accessibilityLabel(), expectedEmptyError)
+        XCTAssertNil(editor.feedbackLabelForTesting.accessibilityHelp())
+        XCTAssertEqual(announcements.last, expectedEmptyError)
+
+        // Saving and removing a rule each post a localized VoiceOver confirmation.
+        editor.bundleIDField.stringValue = "com.example.Editor"
+        editor.saveRuleTapped()
+        XCTAssertEqual(
+            announcements.last,
+            LocalizationManager.shared.s("prefs.general.appRules.announced.saved", "com.example.Editor")
+        )
+
+        editor.rulesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        editor.removeSelectedRuleTapped()
+        XCTAssertEqual(
+            announcements.last,
+            LocalizationManager.shared.s("prefs.general.appRules.announced.removed", "com.example.Editor")
+        )
+    }
+
+    func testGeneralPreferencesPinsAppRulesEditorToCardWidth() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-general-pin-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let ruleStore = AppRuleStore(fileURL: tempDir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        let controller = GeneralPreferencesViewController(ruleStore: ruleStore)
+        let rootView = controller.view
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 700),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = rootView
+        rootView.layoutSubtreeIfNeeded()
+
+        let editor = controller.appRulesEditor
+        let parentStack = try XCTUnwrap(editor.superview)
+        let hasEqualWidthConstraint = parentStack.constraints.contains { constraint in
+            constraint.isActive
+                && constraint.relation == .equal
+                && constraint.firstAttribute == .width
+                && constraint.secondAttribute == .width
+                && (
+                    (constraint.firstItem === editor && constraint.secondItem === parentStack)
+                        || (constraint.firstItem === parentStack && constraint.secondItem === editor)
+                )
+        }
+        XCTAssertTrue(
+            hasEqualWidthConstraint,
+            "PreferencesPaneViewController.stackInCard must pin AppRulesEditorView to stack.widthAnchor"
         )
     }
 }
