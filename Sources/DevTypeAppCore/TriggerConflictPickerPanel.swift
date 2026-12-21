@@ -372,8 +372,8 @@ final class TriggerConflictPickerController: AccessiblePanelController,
     }
 
     func handleShortcut(_ shortcut: ModalSheetShortcut) -> Bool {
-        guard case .quickPick(let digit) = shortcut else { return false }
-        let index = digit - 1
+        // `quickPick` carries a zero-based row index (digit 1 arrives as 0).
+        guard case .quickPick(let index) = shortcut else { return false }
         guard index >= 0, index < candidates.count else { return false }
         selectRow(at: index, announce: false)
         onSelect(candidates[index])

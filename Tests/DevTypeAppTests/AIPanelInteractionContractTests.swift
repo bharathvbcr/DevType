@@ -747,7 +747,14 @@ final class AIPanelInteractionContractTests: XCTestCase {
             footerLabels.contains { $0.stringValue == loc.s("ai.palette.hint.pick") },
             "Footer must not embed verbose ai.palette.hint.pick copy"
         )
-        for label in footerLabels {
+        // Keycap glyphs never truncate (they resist compression); the hint text beside them does.
+        let capLabels = descendants(of: footerRow)
+            .compactMap { $0 as? KeyCapView }
+            .flatMap { descendants(of: $0).compactMap { $0 as? NSTextField } }
+        XCTAssertEqual(capLabels.count, 3)
+        let hintLabels = footerLabels.filter { label in !capLabels.contains { $0 === label } }
+        XCTAssertEqual(hintLabels.count, 3)
+        for label in hintLabels {
             XCTAssertEqual(label.lineBreakMode, .byTruncatingTail)
         }
         let footerSuperview = try XCTUnwrap(footerRow.superview)

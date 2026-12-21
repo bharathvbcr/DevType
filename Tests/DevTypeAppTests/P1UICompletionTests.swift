@@ -97,7 +97,7 @@ final class P1UICompletionTests: XCTestCase {
 
         let preview = try source("Sources/DevTypeAppCore/AIPreviewPanel.swift")
         XCTAssertTrue(preview.contains(
-            "let secondaryActions = NSStackView(views: [diffButton, retryButton, copyButton])"
+            "let secondaryActions = NSStackView(views: [expandButton, diffButton, retryButton, copyButton])"
         ))
         XCTAssertTrue(preview.contains(
             "secondaryActions.bottomAnchor.constraint(equalTo: primaryActions.topAnchor"

@@ -560,7 +560,9 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         refreshSpeakingEscHintIfNeeded()
         cancelAutoDismiss()
         updateKeyViewLoop()
-        return focusController.focusPanel(self)
+        return focusController.focusPanel(self) {
+            WindowOrdering.logCaught(DTMakeKeyCatchingException(self), context: "VoiceHUD.focus")
+        }
     }
 
     public override func becomeKey() {

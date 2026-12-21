@@ -19,8 +19,8 @@ final class NonActivatingHUDFocusController {
     private let frontmostApplicationProvider: () -> NSRunningApplication?
     private let appActivator: (NSRunningApplication) -> Void
     private let ownProcessIdentifierProvider: () -> pid_t
-    private let orderFrontRegardless: (NSWindow, String) -> Void
-    private let makeKey: (NSWindow, String) -> Void
+    private let orderFrontCaught: (NSWindow, String) -> Void
+    private let takeKeyCaught: (NSWindow, String) -> Void
     private let orderOut: (NSWindow) -> Void
     private let isKeyWindowProvider: (NSWindow) -> Bool
     private let isVisibleProvider: (NSWindow) -> Bool
@@ -39,10 +39,10 @@ final class NonActivatingHUDFocusController {
         ownProcessIdentifierProvider: @escaping () -> pid_t = {
             ProcessInfo.processInfo.processIdentifier
         },
-        orderFrontRegardless: @escaping (NSWindow, String) -> Void = { window, context in
+        orderFrontCaught: @escaping (NSWindow, String) -> Void = { window, context in
             WindowOrdering.logCaught(DTOrderFrontRegardlessCatchingException(window), context: context)
         },
-        makeKey: @escaping (NSWindow, String) -> Void = { window, context in
+        takeKeyCaught: @escaping (NSWindow, String) -> Void = { window, context in
             WindowOrdering.logCaught(DTMakeKeyCatchingException(window), context: context)
         },
         orderOut: @escaping (NSWindow) -> Void = { window in
@@ -55,8 +55,8 @@ final class NonActivatingHUDFocusController {
         self.frontmostApplicationProvider = frontmostApplicationProvider
         self.appActivator = appActivator
         self.ownProcessIdentifierProvider = ownProcessIdentifierProvider
-        self.orderFrontRegardless = orderFrontRegardless
-        self.makeKey = makeKey
+        self.orderFrontCaught = orderFrontCaught
+        self.takeKeyCaught = takeKeyCaught
         self.orderOut = orderOut
         self.isKeyWindowProvider = isKeyWindowProvider
         self.isVisibleProvider = isVisibleProvider
@@ -75,12 +75,23 @@ final class NonActivatingHUDFocusController {
 
     /// Explicitly focuses a visible non-activating HUD panel for keyboard navigation without
     /// activating DevType.
+    ///
+    /// `takeKey` replaces the default key-taking step for a HUD that must keep that call at its
+    /// own site (`VoiceHUDPanel`).
     @discardableResult
-    func focusPanel(_ panel: NSWindow, initialFirstResponder: NSView? = nil) -> Bool {
+    func focusPanel(
+        _ panel: NSWindow,
+        initialFirstResponder: NSView? = nil,
+        takeKey: (() -> Void)? = nil
+    ) -> Bool {
         guard isVisibleProvider(panel) else { return false }
         capturePriorFrontmostApplicationIfNeeded()
-        orderFrontRegardless(panel, "\(logContext).focus")
-        makeKey(panel, "\(logContext).focus")
+        orderFrontCaught(panel, "\(logContext).focus")
+        if let takeKey {
+            takeKey()
+        } else {
+            takeKeyCaught(panel, "\(logContext).focus")
+        }
         if let target = initialFirstResponder ?? panel.initialFirstResponder {
             panel.makeFirstResponder(target)
         }
@@ -114,7 +125,7 @@ final class NonActivatingHUDFocusController {
             let wasVisible = isVisibleProvider(panel)
             orderOut(panel)
             if keepVisibleIfShowing, wasVisible {
-                orderFrontRegardless(panel, "\(logContext).releaseFocus")
+                orderFrontCaught(panel, "\(logContext).releaseFocus")
             }
         }
         restorePriorFrontmostApplication()

@@ -339,9 +339,18 @@ final class AuditFollowUpTests: XCTestCase {
     func testToastsAnnounceThemselvesToVoiceOver() throws {
         let toast = try source("Sources/DevTypeAppCore/ToastPanel.swift")
         XCTAssertTrue(
-            toast.contains("DevTypeAccessibility.announce("),
+            toast.contains("ExpansionFeedbackCoordinator.shared.announceToast("),
             "toasts are the app's primary transient feedback and must reach VoiceOver"
         )
+        let coordinator = try source("Sources/DevTypeAppCore/ExpansionFeedbackCoordinator.swift")
+        XCTAssertTrue(
+            coordinator.contains("DevTypeAccessibility.announce("),
+            "the coordinator's default speech poster must be the VoiceOver announcement"
+        )
+        var spoken: [String] = []
+        ExpansionFeedbackCoordinator(speechPoster: { message, _ in spoken.append(message) })
+            .announceToast(message: "Copied", detail: nil, tone: .info, preempt: false, observers: [])
+        XCTAssertEqual(spoken, ["Copied"])
         XCTAssertTrue(
             toast.contains("DevTypeAccessibility.reduceMotion"),
             "the fade was the only animation in the app ignoring Reduce Motion"

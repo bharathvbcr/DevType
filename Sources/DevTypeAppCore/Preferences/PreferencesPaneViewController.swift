@@ -282,7 +282,11 @@ class PreferencesPaneViewController: NSViewController,
             trailingAccessory.setContentHuggingPriority(.required, for: .horizontal)
             card.contentView.addSubview(trailingAccessory)
             constraints.append(contentsOf: [
-                header.trailingAnchor.constraint(lessThanOrEqualTo: trailingAccessory.leadingAnchor, constant: -8),
+                // Anchors bind alignment rects; a label's frame reaches past its own by the insets.
+                header.trailingAnchor.constraint(
+                    lessThanOrEqualTo: trailingAccessory.leadingAnchor,
+                    constant: -(8 + header.alignmentRectInsets.right)
+                ),
                 trailingAccessory.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -14),
                 trailingAccessory.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
             ])

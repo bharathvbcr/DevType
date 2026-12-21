@@ -782,7 +782,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
     @discardableResult
     public func stop(utteranceID: UUID) async -> Bool {
         guard activeUtteranceID == utteranceID else { return false }
-        await stop()
+        await stop(sparingNewerSessions: true)
         return true
     }
 
@@ -794,11 +794,19 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
     @discardableResult
     public func stop(ifCurrentGeneration expected: SessionGeneration) async -> Bool {
         guard generation == expected else { return false }
-        await stop()
+        await stop(sparingNewerSessions: true)
         return true
     }
 
     public func stop() async {
+        await stop(sparingNewerSessions: false)
+    }
+
+    /// - Parameter sparingNewerSessions: `true` for a stop aimed at one utterance. A newer
+    ///   `speak` can claim its output session while this stop is suspended, and releasing the
+    ///   engine's session unconditionally would cancel that newer utterance.
+    private func stop(sparingNewerSessions: Bool) async {
+        let stoppedSession = generation
         cancelTransitionWatchdog()
         pendingControlIntent = nil
 
@@ -820,6 +828,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
 
         await outputCoordinator.finishOutputSession(
             for: self,
+            expectedGeneration: sparingNewerSessions ? stoppedSession : nil,
             minimumGeneration: minimumGeneration
         )
     }

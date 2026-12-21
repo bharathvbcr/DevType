@@ -1258,6 +1258,12 @@ public final class VoiceSpeechController: @unchecked Sendable {
         case .idle:
             let (finishedHandle, shouldHideHUD) = lock.withLock { () -> (SpeechPlaybackHandle?, Bool) in
                 let current = activeHandle
+                // A handle that never reached `.speaking` is resolved by its own start task. The
+                // coordinator goes idle before a failed start throws, and finishing the handle
+                // here would report that failure as a normal finish.
+                if current?.state == .pending {
+                    return (nil, false)
+                }
                 let hideHUD = current.map { hudPresentedHandleID == $0.id || !shouldSuppressHUDLocked(for: $0) } ?? false
                 activeHandle = nil
                 clearHUDPresentationLocked()
@@ -1514,6 +1520,18 @@ private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, SpeechPre
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
+        // Let go of the previous handle before starting: `startPlayback` preempts a pending one
+        // synchronously, and its observer would otherwise report the preview as ended.
+        let (previousHandle, previousToken) = lock.withLock { () -> (SpeechPlaybackHandle?, UUID?) in
+            let previous = (activeHandle, handleObserverToken)
+            activeHandle = nil
+            handleObserverToken = nil
+            return previous
+        }
+        if let previousHandle, let previousToken {
+            previousHandle.removeStateObserver(previousToken)
+        }
+
         let handle = controller.startPlayback(
             trimmed,
             voiceIdentifier: configuration.voiceIdentifier,
@@ -1524,25 +1542,12 @@ private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, SpeechPre
             source: .voicePreview
         )
 
-        let (previousHandle, previousToken, handler, lifecycleHandler) = lock.withLock {
-            () -> (
-                SpeechPlaybackHandle?,
-                UUID?,
-                ((Bool) -> Void)?,
-                ((SpeechUtteranceLifecycleState) -> Void)?
-            ) in
-            let oldHandle = activeHandle
-            let oldToken = handleObserverToken
+        let (handler, lifecycleHandler) = lock.withLock {
+            () -> (((Bool) -> Void)?, ((SpeechUtteranceLifecycleState) -> Void)?) in
             activeHandle = handle
-            handleObserverToken = nil
-            return (oldHandle, oldToken, stateHandler, lifecycleStateHandler)
+            return (stateHandler, lifecycleStateHandler)
         }
-        if let previousHandle {
-            if let previousToken {
-                previousHandle.removeStateObserver(previousToken)
-            }
-            previousHandle.stop()
-        }
+        previousHandle?.stop()
 
         notifyStateChanged(true, handler: handler)
         notifyLifecycleStateChanged(.pending, handler: lifecycleHandler)

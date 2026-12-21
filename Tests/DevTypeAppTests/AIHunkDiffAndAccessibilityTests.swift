@@ -155,6 +155,8 @@ final class AIHunkDiffAndAccessibilityTests: XCTestCase {
             input: "Original input text",
             kind: .rewrite,
             sourceApp: nil,
+            // The tone menu exists only in the full layout; a short input opens compact.
+            layoutMode: .expanded,
             onReplace: { _, _ in },
             generationRunner: { _, _, _, _, _, _, completion in
                 deliverCompletion = completion
@@ -458,6 +460,11 @@ final class AIHunkDiffAndAccessibilityTests: XCTestCase {
         announcements.removeAll()
         AIUndoStore.stashInAppEditor("Original sentence before AI rewrite") {}
         appDelegate.performUndoLastAI(sourceApp: nil)
+        // A toast is spoken when it is shown, and this one queues behind the previous outcome.
+        let deadline = Date().addingTimeInterval(8)
+        while !announcements.contains(loc.s("ai.undo.restored")), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
         XCTAssertTrue(
             announcements.contains(loc.s("ai.undo.restored")),
             "Restoring from AI undo stack must emit localized spoken feedback"

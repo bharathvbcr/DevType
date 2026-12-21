@@ -95,7 +95,13 @@ final class AITransformExtrasTests: XCTestCase {
 
     func testTheEarlierPrewarmOnPanelOpenRemains() throws {
         let panel = try source("Sources/DevTypeAppCore/AIActionPanel.swift")
-        XCTAssertTrue(panel.contains("prewarm(kind: .proofread)"))
+        XCTAssertNotNil(
+            panel.range(
+                of: #"prewarm\(\s*kind: \.proofread,\s*customInstructions: nil,\s*intentContext: intentContext"#,
+                options: .regularExpression
+            ),
+            "The panel must prewarm the proofread session, with the app intent, when it opens"
+        )
     }
 
     /// The preview panel starts generating in the same `open` call, so a prewarm there is the
