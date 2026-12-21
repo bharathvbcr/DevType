@@ -2279,6 +2279,11 @@ final class PillBadgeView: NSView, ThemeReactive {
 
     private var maxWidthConstraint: NSLayoutConstraint?
 
+    /// Current text displayed inside the pill badge.
+    var text: String {
+        label.stringValue
+    }
+
     /// True when the non-color status icon is currently shown in place of the color-only dot.
     var isShowingNonColorGlyph: Bool {
         showsDot && !statusIconView.isHidden
