@@ -75,8 +75,8 @@ final class SynthesisRegistryAndSafetyTests: XCTestCase {
         let backend = LocalNeuralTTSSynthesisBackend(
             registry: registry,
             player: player,
-            voiceProvider: { "af_heart" },
-            modelProvider: { "kokoro" }
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
         )
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
@@ -172,8 +172,8 @@ final class SynthesisRegistryAndSafetyTests: XCTestCase {
         let backend = LocalNeuralTTSSynthesisBackend(
             registry: registry,
             player: player,
-            voiceProvider: { "af_heart" },
-            modelProvider: { "kokoro" }
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
         )
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,

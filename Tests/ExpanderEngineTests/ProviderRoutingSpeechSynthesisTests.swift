@@ -21,8 +21,8 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
         let localBackend = LocalNeuralTTSSynthesisBackend(
             registry: SynthesisProviderRegistry(providers: [localSynthesizer]),
             player: localPlayer,
-            voiceProvider: { "af_heart" },
-            modelProvider: { "kokoro" }
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
         )
 
         let router = ProviderRoutingSpeechSynthesisBackend(
@@ -58,8 +58,8 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
         let localBackend = LocalNeuralTTSSynthesisBackend(
             registry: SynthesisProviderRegistry(providers: [localSynthesizer]),
             player: localPlayer,
-            voiceProvider: { "af_sky" },
-            modelProvider: { "kokoro-v1" }
+            modelProvider: { "kokoro-v1" },
+            voiceProvider: { "af_sky" }
         )
         let router = ProviderRoutingSpeechSynthesisBackend(
             appleBackend: appleBackend,
@@ -117,8 +117,8 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
         let localBackend = LocalNeuralTTSSynthesisBackend(
             registry: SynthesisProviderRegistry(providers: [localSynthesizer]),
             player: RecordingSynthesisPlayer(),
-            voiceProvider: { "af_heart" },
-            modelProvider: { "kokoro" }
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
         )
         let router = ProviderRoutingSpeechSynthesisBackend(
             appleBackend: FakeSpeechSynthesizerBackend(),
@@ -156,8 +156,8 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
         let localBackend = LocalNeuralTTSSynthesisBackend(
             registry: SynthesisProviderRegistry(providers: [localSynthesizer]),
             player: localPlayer,
-            voiceProvider: { "af_heart" },
-            modelProvider: { "kokoro" }
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
         )
         let router = ProviderRoutingSpeechSynthesisBackend(
             appleBackend: FakeSpeechSynthesizerBackend(),
@@ -211,8 +211,8 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
         let localBackend = LocalNeuralTTSSynthesisBackend(
             registry: SynthesisProviderRegistry(providers: [failingSynthesizer]),
             player: RecordingSynthesisPlayer(),
-            voiceProvider: { "af_heart" },
-            modelProvider: { "kokoro" }
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
         )
         let router = ProviderRoutingSpeechSynthesisBackend(
             appleBackend: FakeSpeechSynthesizerBackend(),
@@ -253,8 +253,8 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
         let localBackend = LocalNeuralTTSSynthesisBackend(
             registry: SynthesisProviderRegistry(providers: [hangingSynthesizer]),
             player: localPlayer,
-            voiceProvider: { "af_heart" },
-            modelProvider: { "kokoro" }
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
         )
         let router = ProviderRoutingSpeechSynthesisBackend(
             appleBackend: FakeSpeechSynthesizerBackend(),
@@ -289,8 +289,8 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
         let localBackend = LocalNeuralTTSSynthesisBackend(
             registry: SynthesisProviderRegistry(providers: [localSynthesizer]),
             player: RecordingSynthesisPlayer(),
-            voiceProvider: { "af_heart" },
-            modelProvider: { "kokoro" }
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
         )
         let router = ProviderRoutingSpeechSynthesisBackend(
             appleBackend: appleBackend,

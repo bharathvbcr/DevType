@@ -107,8 +107,8 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
         let localBackend = LocalNeuralTTSSynthesisBackend(
             registry: registry,
             player: NoOpSynthesisPlayer(),
-            voiceProvider: { "af_heart" },
-            modelProvider: { "kokoro" }
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
         )
         let router = ProviderRoutingSpeechSynthesisBackend(
             localNeuralBackend: localBackend
@@ -633,8 +633,8 @@ private final class CountingSynthesisPlayer: SynthesisPlaybackEngine, @unchecked
         let localBackend = LocalNeuralTTSSynthesisBackend(
             registry: SynthesisProviderRegistry(providers: [slowSynthesizer]),
             player: NoOpSynthesisPlayer(),
-            voiceProvider: { "af_heart" },
-            modelProvider: { "kokoro" }
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
         )
         let synthesisCoordinator = SpeechSynthesisCoordinator(
             backend: ProviderRoutingSpeechSynthesisBackend(localNeuralBackend: localBackend),

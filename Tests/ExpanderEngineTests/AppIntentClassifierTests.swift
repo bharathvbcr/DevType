@@ -109,7 +109,7 @@ final class AppIntentClassifierTests: XCTestCase {
             bundleID: safariBundleID,
             browserURL: claudeURL,
             appRuleStore: store,
-            legacyToneOverrides: [safariBundleID: .email]
+            legacyToneOverrides: [safariBundleID: ToneCategory.email.rawValue]
         )
         XCTAssertEqual(fromLegacy.profile, .email)
         XCTAssertEqual(fromLegacy.source, .legacyVoiceOverride)
@@ -120,7 +120,7 @@ final class AppIntentClassifierTests: XCTestCase {
             bundleID: safariBundleID,
             browserURL: claudeURL,
             appRuleStore: store,
-            legacyToneOverrides: [safariBundleID: .email]
+            legacyToneOverrides: [safariBundleID: ToneCategory.email.rawValue]
         )
         XCTAssertEqual(fromAppRule.profile, .code)
         XCTAssertEqual(fromAppRule.source, .appRuleOverride)
