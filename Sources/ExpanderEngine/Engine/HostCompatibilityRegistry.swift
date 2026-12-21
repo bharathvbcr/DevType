@@ -226,7 +226,7 @@ public enum HostCompatibilityRegistry {
             isTerminal: true
         ),
 
-        // MARK: Browsers — Tier 1 (Apple Events)
+        // MARK: Browsers — WebKit & Chromium (Accessibility URL Resolution)
 
         HostProfile(
             id: "safari",
@@ -235,7 +235,7 @@ public enum HostCompatibilityRegistry {
                 .exact("com.apple.safaritechnologypreview")
             ],
             postPasteHostClass: .safari,
-            browser: BrowserProfile(browser: .safari, urlStrategy: .appleEvents)
+            browser: BrowserProfile(browser: .safari, urlStrategy: .accessibilityFallback)
         ),
         HostProfile(
             id: "orion",
@@ -244,7 +244,7 @@ public enum HostCompatibilityRegistry {
                 .prefix("com.kagi.orion.")
             ],
             postPasteHostClass: .safari,
-            browser: BrowserProfile(browser: .orion, urlStrategy: .appleEvents)
+            browser: BrowserProfile(browser: .orion, urlStrategy: .accessibilityFallback)
         ),
         HostProfile(
             id: "chrome",
@@ -253,13 +253,13 @@ public enum HostCompatibilityRegistry {
                 .prefix("com.google.chrome.")
             ],
             postPasteHostClass: .chromium,
-            browser: BrowserProfile(browser: .chrome, urlStrategy: .appleEvents)
+            browser: BrowserProfile(browser: .chrome, urlStrategy: .accessibilityFallback)
         ),
         HostProfile(
             id: "arc",
             matchers: [.exact("company.thebrowser.browser")],
             postPasteHostClass: .chromium,
-            browser: BrowserProfile(browser: .arc, urlStrategy: .appleEvents)
+            browser: BrowserProfile(browser: .arc, urlStrategy: .accessibilityFallback)
         ),
         HostProfile(
             id: "brave",
@@ -268,7 +268,7 @@ public enum HostCompatibilityRegistry {
                 .prefix("com.brave.browser.")
             ],
             postPasteHostClass: .chromium,
-            browser: BrowserProfile(browser: .brave, urlStrategy: .appleEvents)
+            browser: BrowserProfile(browser: .brave, urlStrategy: .accessibilityFallback)
         ),
         HostProfile(
             id: "edge",
@@ -277,7 +277,7 @@ public enum HostCompatibilityRegistry {
                 .prefix("com.microsoft.edgemac.")
             ],
             postPasteHostClass: .chromium,
-            browser: BrowserProfile(browser: .edge, urlStrategy: .appleEvents)
+            browser: BrowserProfile(browser: .edge, urlStrategy: .accessibilityFallback)
         ),
         HostProfile(
             id: "vivaldi",
@@ -286,7 +286,7 @@ public enum HostCompatibilityRegistry {
                 .prefix("com.vivaldi.vivaldi.")
             ],
             postPasteHostClass: .chromium,
-            browser: BrowserProfile(browser: .vivaldi, urlStrategy: .appleEvents)
+            browser: BrowserProfile(browser: .vivaldi, urlStrategy: .accessibilityFallback)
         ),
         HostProfile(
             id: "opera",
@@ -295,7 +295,7 @@ public enum HostCompatibilityRegistry {
                 .prefix("com.operasoftware.opera.")
             ],
             postPasteHostClass: .chromium,
-            browser: BrowserProfile(browser: .opera, urlStrategy: .appleEvents)
+            browser: BrowserProfile(browser: .opera, urlStrategy: .accessibilityFallback)
         ),
         HostProfile(
             id: "chromium-oss",

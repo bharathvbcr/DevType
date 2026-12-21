@@ -315,7 +315,8 @@ final class AuditBenchmarkTests: XCTestCase {
         let stubURL = "https://github.com/bharathvbcr/DevType/pull/1"
         let bridge = BrowserURLBridge(
             queryExecutor: { _ in .url(stubURL) },
-            permissionProbe: { _ in .authorized }
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { _, _ in .url(stubURL) }
         )
         let hitKey = BrowserURLCacheKey(processID: 4_201, windowTitle: "Pull Request #1 - GitHub")
         bridge.storeURL(stubURL, for: hitKey)
@@ -335,8 +336,9 @@ final class AuditBenchmarkTests: XCTestCase {
             BrowserURLCacheKey(processID: 4_202, windowTitle: "Tab \(index)")
         }
         let chromeBundleID = BrowserURLBridge.SupportedBrowser.chrome.bundleID
+        let warmupKey = BrowserURLCacheKey(processID: 4_203, windowTitle: "Warmup")
         XCTAssertEqual(
-            bridge.resolveBlocking(key: nil, bundleID: chromeBundleID),
+            bridge.resolveBlocking(key: warmupKey, bundleID: chromeBundleID),
             .url(stubURL)
         )
 

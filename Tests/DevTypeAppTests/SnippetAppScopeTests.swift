@@ -150,40 +150,70 @@ final class SnippetAppScopeSummaryTests: XCTestCase {
     }
 
 
-    func testTheSheetOffersNoURLRulesOrAutomationProbeWithoutAppleEventsApprovalButKeepsImportedOnes() {
-        var probes = 0
-        let imported = SnippetAppScope(includeURLs: ["github.com/*/pull/*"], excludeURLs: ["github.com/settings*"])
+    func testURLAccessibilityStatusResolvesTrustedAndUntrustedStatesWithoutUnresolvedKeys() {
+        let ready = SnippetAppScopeSummary.urlAccessibilityStatus(isTrusted: true, loc: loc)
+        let required = SnippetAppScopeSummary.urlAccessibilityStatus(isTrusted: false, loc: loc)
+        XCTAssertNotEqual(ready, required)
+        XCTAssertFalse(ready.hasPrefix("appscope."))
+        XCTAssertFalse(required.hasPrefix("appscope."))
+    }
+
+    func testTheSheetOffersURLRulesWithAccessibilityStatusAndPersistsEditsOnSave() {
+        var savedScope: SnippetAppScope?
+        var trusted = true
+        let initial = SnippetAppScope(includeURLs: ["github.com/*/pull/*"], excludeURLs: ["github.com/settings*"])
         let controller = AppScopeController(
-            scope: imported,
+            scope: initial,
             loc: loc,
             announcement: { _ in },
             feedbackSound: {},
-            automationStatusProvider: { _ in probes += 1; return .authorized },
-            onFinish: { _ in }
+            accessibilityTrustedProvider: { trusted },
+            onFinish: { savedScope = $0 }
         )
         _ = controller.view
-        controller.selectTargetForTesting(.urls)
 
-        XCTAssertFalse(SnippetAppScopeSheet.offersURLRules)
-        XCTAssertEqual(controller.targetSegmentCountForTesting, 2, "no URL segment without Apple Events approval")
-        XCTAssertNotEqual(controller.currentTargetForTesting, .urls)
-        XCTAssertEqual(probes, 0, "the Automation status probe is an Apple Event check and must not run")
-        XCTAssertEqual(controller.scope, imported, "imported URL rules survive an edit of the other lists")
+        XCTAssertTrue(SnippetAppScopeSheet.offersURLRules)
+        XCTAssertEqual(controller.targetSegmentCountForTesting, 3, "Apps, Window Titles, and URLs segments must all be shown")
+        XCTAssertEqual(controller.currentTargetForTesting, .urls, "Opening a URL-scoped item should focus the URLs tab")
+        XCTAssertEqual(
+            controller.urlAccessibilityStatusTextForTesting,
+            SnippetAppScopeSummary.urlAccessibilityStatus(isTrusted: true, loc: loc)
+        )
+
+        // Add an include URL rule and an exclude URL rule, then save.
+        controller.addEntries(["mail.google.com/*"])
+        controller.selectExcludeModeForTesting(true)
+        trusted = false
+        controller.addEntries(["github.com/notifications*"])
+        XCTAssertEqual(
+            controller.urlAccessibilityStatusTextForTesting,
+            SnippetAppScopeSummary.urlAccessibilityStatus(isTrusted: false, loc: loc)
+        )
+
+        controller.submitFromKeyboard()
+        XCTAssertEqual(
+            savedScope,
+            SnippetAppScope(
+                includeURLs: ["github.com/*/pull/*", "mail.google.com/*"],
+                excludeURLs: ["github.com/settings*", "github.com/notifications*"]
+            )
+        )
     }
 
     @MainActor
-    func testAppScopeControllerRendersAppIdentityRowViewForAppsAndPlainLabelForWindowTitles() throws {
+    func testAppScopeControllerRendersAppIdentityRowViewForAppsAndPlainLabelForWindowTitlesAndURLs() throws {
         _ = NSApplication.shared
         let scope = SnippetAppScope(
             includeApps: ["com.uninstalled.ExampleApp"],
-            includeWindowTitles: ["Pull Request *"]
+            includeWindowTitles: ["Pull Request *"],
+            includeURLs: ["github.com/*/pull/*"]
         )
         let controller = AppScopeController(
             scope: scope,
             loc: loc,
             announcement: { _ in },
             feedbackSound: {},
-            automationStatusProvider: { _ in .authorized },
+            accessibilityTrustedProvider: { true },
             onFinish: { _ in }
         )
         _ = controller.view
@@ -201,6 +231,11 @@ final class SnippetAppScopeSummaryTests: XCTestCase {
         let titleCell = controller.tableView(table, viewFor: table.tableColumns.first, row: 0)
         let titleLabel = try XCTUnwrap(titleCell as? NSTextField)
         XCTAssertEqual(titleLabel.stringValue, "Pull Request *")
+
+        controller.selectTargetForTesting(.urls)
+        let urlCell = controller.tableView(table, viewFor: table.tableColumns.first, row: 0)
+        let urlLabel = try XCTUnwrap(urlCell as? NSTextField)
+        XCTAssertEqual(urlLabel.stringValue, "github.com/*/pull/*")
     }
 
     private func findTableView(in view: NSView) -> NSTableView? {

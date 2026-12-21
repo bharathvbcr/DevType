@@ -425,6 +425,8 @@
 "appscope.automation.notDetermined" = "Not asked";
 "appscope.automation.notRunning" = "Not running";
 "appscope.automation.unsupported" = "Unsupported";
+"appscope.url.accessibility.ready" = "Browser URL matching uses Accessibility (Ready). No Automation permission required.";
+"appscope.url.accessibility.required" = "Browser URL matching uses Accessibility (Grant Accessibility in System Settings).";
 "editor.tags.add.placeholder" = "add tag";
 "editor.tags.existing.help" = "A tag on this snippet. Switch it off to remove it when you save.";
 "editor.tags.suggested.help" = "Suggested by the on-device model. Switch it on to add this tag when you save; nothing is added unless you do.";

@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import ExpanderEngine
 
 final class AppScopeKeyablePanel: FormKeyablePanel {
@@ -53,13 +54,10 @@ typealias SnippetAppScopeEntryPlan = AppListEntryPlan
 /// apps, window titles, and URLs simultaneously; exclude lists always take precedence over include
 /// lists, and switching tabs or modes never discards entries from other lists.
 enum SnippetAppScopeSheet {
-    /// Whether the sheet offers browser-URL rules. Off until the owner approves Apple Events: a
-    /// URL rule needs the `com.apple.security.automation.apple-events` entitlement and an
-    /// `NSAppleEventsUsageDescription`, and `PermissionsSecurityRegressionTests` pins the
-    /// current entitlement set. Without both, every browser-URL query fails and a URL-scoped
-    /// snippet never fires, so the sheet does not let anyone write one. URL rules that arrive
-    /// by import are still kept on save and still enforced (failing closed).
-    static let offersURLRules = false
+    /// Whether the sheet offers browser-URL rules. Enabled via bounded Accessibility-based URL
+    /// resolution across all supported browsers and installed web apps, requiring no Apple Events
+    /// entitlement or macOS Automation prompts.
+    static let offersURLRules = true
 
     /// Sized once here so the panel, its glass container and the size lock can never disagree.
     static let panelSize = NSSize(width: 440, height: 470)
@@ -150,7 +148,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     private let loc: LocalizationManager
     private let announcement: (String) -> Void
     private let feedbackSound: () -> Void
-    private let automationStatusProvider: (BrowserURLBridge.SupportedBrowser) -> BrowserURLBridge.AutomationPermissionStatus
+    private let accessibilityTrustedProvider: () -> Bool
     private let offersURLRules: Bool
     private let onFinish: (SnippetAppScope?) -> Void
     private var validationFeedback: String?
@@ -179,9 +177,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         loc: LocalizationManager,
         announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
         feedbackSound: @escaping () -> Void = { NSSound.beep() },
-        automationStatusProvider: @escaping (BrowserURLBridge.SupportedBrowser) -> BrowserURLBridge.AutomationPermissionStatus = {
-            BrowserURLBridge.shared.automationStatus(for: $0)
-        },
+        accessibilityTrustedProvider: @escaping () -> Bool = { AXIsProcessTrusted() },
         offersURLRules: Bool = SnippetAppScopeSheet.offersURLRules,
         onFinish: @escaping (SnippetAppScope?) -> Void
     ) {
@@ -195,7 +191,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         self.loc = loc
         self.announcement = announcement
         self.feedbackSound = feedbackSound
-        self.automationStatusProvider = automationStatusProvider
+        self.accessibilityTrustedProvider = accessibilityTrustedProvider
         self.offersURLRules = offersURLRules
         self.onFinish = onFinish
         super.init(nibName: nil, bundle: nil)
@@ -522,12 +518,21 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
 
     var targetSegmentCountForTesting: Int { targetControl.segmentCount }
     var currentTargetForTesting: Target { target }
+    var urlAccessibilityStatusTextForTesting: String { automationStatusLabel.stringValue }
 
     /// Test helper to switch the active scope target without simulating a segmented control click.
     func selectTargetForTesting(_ newTarget: Target) {
         guard offersURLRules || newTarget != .urls else { return }
         target = newTarget
         targetControl.selectedSegment = newTarget.rawValue
+        validationFeedback = nil
+        refresh()
+    }
+
+    /// Test helper to switch between include ("Only in") and exclude ("Never in") lists.
+    func selectExcludeModeForTesting(_ exclude: Bool) {
+        mode = exclude ? .never : .only
+        modeControl.selectedSegment = mode.rawValue
         validationFeedback = nil
         refresh()
     }
@@ -590,17 +595,13 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
             summaryLabel.setAccessibilityHelp(nil)
         }
 
-        // The status probe is itself an Apple Event check, so it runs only where URL rules can be made.
-        let showAutomationStatus = offersURLRules && (target == .urls || scope.hasURLScope)
-        automationStatusLabel.isHidden = !showAutomationStatus
-        if showAutomationStatus {
-            let statuses = BrowserURLBridge.SupportedBrowser.allCases
-                .filter(\.usesAppleEvents)
-                .map { browser in
-                    (browser, automationStatusProvider(browser))
-                }
-            let statusText = SnippetAppScopeSummary.automationStatusSummary(
-                statuses: statuses,
+        // Browser URL resolution uses Accessibility rather than Apple Events, so never invoke
+        // `AEDeterminePermissionToAutomateTarget` when opening or editing the URLs tab.
+        let showAccessibilityStatus = offersURLRules && (target == .urls || scope.hasURLScope)
+        automationStatusLabel.isHidden = !showAccessibilityStatus
+        if showAccessibilityStatus {
+            let statusText = SnippetAppScopeSummary.urlAccessibilityStatus(
+                isTrusted: accessibilityTrustedProvider(),
                 loc: loc
             )
             automationStatusLabel.stringValue = statusText
@@ -706,6 +707,14 @@ enum SnippetAppScopeSummary {
             case (false, false): return loc.s("appscope.explain.url.both")
             }
         }
+    }
+
+    /// Formats the Accessibility readiness status shown for browser URL scoping.
+    static func urlAccessibilityStatus(
+        isTrusted: Bool,
+        loc: LocalizationManager
+    ) -> String {
+        loc.s(isTrusted ? "appscope.url.accessibility.ready" : "appscope.url.accessibility.required")
     }
 
     /// Formats non-prompting macOS Automation permission statuses for supported browsers.
