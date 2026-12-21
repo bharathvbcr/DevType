@@ -140,6 +140,37 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         XCTAssertTrue(controller.formState.isSaveEnabled)
     }
 
+    func testClearingTriggerHidesAliasStripAndClearsAliasesOnSave() {
+        let target = SnippetModel(
+            title: "Template",
+            triggerKeyword: ":tpl",
+            triggerAliases: [":tmpl"],
+            replacementText: "Search-only body"
+        )
+        let group = SnippetGroup(name: "General", snippets: [target])
+        let savedExpectation = expectation(description: "Triggerless snippet saved")
+        var persistedSnippet: SnippetModel?
+        let controller = makeController(existing: target, groups: [group]) { snippet, _ in
+            persistedSnippet = snippet
+            savedExpectation.fulfill()
+        }
+
+        controller.triggerField.stringValue = ""
+        controller.triggerDidChange()
+
+        XCTAssertTrue(controller.aliasScrollView?.isHidden ?? false)
+        XCTAssertEqual(controller.formState.triggerValidation, .empty)
+        XCTAssertTrue(controller.formState.isSaveEnabled)
+
+        controller.saveTapped()
+        wait(for: [savedExpectation], timeout: 2.0)
+
+        XCTAssertEqual(persistedSnippet?.triggerKeyword, "")
+        XCTAssertEqual(persistedSnippet?.triggerAliases, [])
+        XCTAssertEqual(persistedSnippet?.isRegexTrigger, false)
+        XCTAssertEqual(persistedSnippet?.isParameterizedTrigger, false)
+    }
+
     func testTriggerAuthoringValidatorChecksAliases() {
         let existing = SnippetModel(
             title: "Existing",

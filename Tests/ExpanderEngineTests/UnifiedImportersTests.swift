@@ -408,6 +408,9 @@ final class UnifiedImportersTests: XCTestCase {
         )
 
         let snippets = plan.groups.flatMap(\.snippets)
+        let searchOnly = try XCTUnwrap(snippets.first { $0.title == "No Keyword" })
+        XCTAssertEqual(searchOnly.triggerKeyword, "")
+        XCTAssertEqual(searchOnly.replacementText, "Imported as search only")
         let standup = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":standup" })
         XCTAssertEqual(standup.replacementText, "Clipboard: {{clipboard}}\nNotes: {{cursor}}")
         let due = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":due" })
@@ -1181,7 +1184,7 @@ final class UnifiedImportersTests: XCTestCase {
 
         // 5. Raycast JSON
         let raycastURL = dir.appendingPathComponent("raycast.json")
-        try #"[{"name":"Due","text":"{date +1d}","keyword":":due"},{"name":"NoKey","text":"Skip","keyword":""}]"#
+        try #"[{"name":"Due","text":"{date +1d}","keyword":":due"},{"name":"NoKey","text":"","keyword":""}]"#
             .write(to: raycastURL, atomically: true, encoding: .utf8)
         plans.append(try SnippetImporter.prepareImport(from: raycastURL))
 

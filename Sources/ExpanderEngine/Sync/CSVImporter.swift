@@ -114,8 +114,8 @@ public enum CSVImporter {
                 let trimmedTrigger = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
                 let title = unescapeDevTypeField(cell(row, at: 2))
                 let label = unescapeDevTypeField(cell(row, at: 3))
-                let diagnosticTitle = !label.isEmpty ? label : title
                 let replacement = unescapeDevTypeField(cell(row, at: 4))
+                let diagnosticTitle = !label.isEmpty ? label : title
                 let caseSensitive = parseBool(unescapeDevTypeField(cell(row, at: 5)), defaultValue: false)
                 let wordBoundary = parseBool(unescapeDevTypeField(cell(row, at: 6)), defaultValue: true)
                 let plainText = parseBool(unescapeDevTypeField(cell(row, at: 7)), defaultValue: true)
@@ -211,11 +211,14 @@ public enum CSVImporter {
                     ))
                     continue
                 }
+                let resolvedTitle = title.isEmpty
+                    ? (label.isEmpty ? (trigger.isEmpty ? RaycastJSONImporter.derivedTitle(from: replacement) : trigger) : label)
+                    : title
                 if SnippetImporter.SnippetImportLimits.isOversized(trigger: trigger, replacement: replacement) {
                     skippedOversized += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
                         trigger: trigger,
-                        title: diagnosticTitle.isEmpty ? trigger : diagnosticTitle,
+                        title: resolvedTitle,
                         groupName: groupName,
                         severity: .skipped,
                         reason: .oversizedItem
@@ -224,9 +227,6 @@ public enum CSVImporter {
                 }
                 try budget.consumeSnippets(1)
 
-                let resolvedTitle = title.isEmpty
-                    ? (label.isEmpty ? (trigger.isEmpty ? RaycastJSONImporter.derivedTitle(from: replacement) : trigger) : label)
-                    : title
                 let snippet = SnippetModel(
                     title: resolvedTitle,
                     label: label,
@@ -256,11 +256,14 @@ public enum CSVImporter {
                     ))
                     continue
                 }
+                let resolvedTitle = label.isEmpty
+                    ? (trigger.isEmpty ? RaycastJSONImporter.derivedTitle(from: replacement) : trigger)
+                    : label
                 if SnippetImporter.SnippetImportLimits.isOversized(trigger: trigger, replacement: replacement) {
                     skippedOversized += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
                         trigger: trigger,
-                        title: label.isEmpty ? trigger : label,
+                        title: resolvedTitle,
                         groupName: fallbackGroupName,
                         severity: .skipped,
                         reason: .oversizedItem
@@ -269,9 +272,6 @@ public enum CSVImporter {
                 }
                 try budget.consumeSnippets(1)
 
-                let resolvedTitle = label.isEmpty
-                    ? (trigger.isEmpty ? RaycastJSONImporter.derivedTitle(from: replacement) : trigger)
-                    : label
                 let snippet = SnippetModel(
                     title: resolvedTitle,
                     label: label,

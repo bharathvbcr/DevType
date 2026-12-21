@@ -232,17 +232,18 @@ final class IndependentSecretTests: XCTestCase {
         XCTAssertEqual(hits.map(\.snippet.id), [secret.id])
     }
 
-    func testBlankPaletteListsTriggerFreeSecretsButNotIncompleteSnippets() {
+    func testBlankPaletteListsTriggerFreeSecretsAndEnabledSearchOnlySnippets() {
         let secret = SecretModel(title: "Work login")
-        let incomplete = SnippetModel(title: "Draft", triggerKeyword: "", replacementText: "draft")
-        let groups = SnippetDocument(groups: [SnippetGroup(name: "General", snippets: [incomplete])],
+        let searchOnly = SnippetModel(title: "Draft", triggerKeyword: "", replacementText: "draft")
+        let disabled = SnippetModel(title: "Hidden", triggerKeyword: "", replacementText: "hidden", enabled: false)
+        let groups = SnippetDocument(groups: [SnippetGroup(name: "General", snippets: [searchOnly, disabled])],
                                      secrets: [secret]).transactionGroups
         let rows = CommandPaletteCatalog.buildRows(query: "", groups: groups, commandLimit: 0)
         let ids = rows.compactMap { row -> UUID? in
             if case .snippet(let hit) = row { return hit.snippet.id }
             return nil
         }
-        XCTAssertEqual(ids, [secret.id])
+        XCTAssertEqual(Set(ids), Set([secret.id, searchOnly.id]))
     }
     func testLibrarySerializesSecretsOutsideSnippetGroupsWithoutTriggers() throws {
         let secret = SnippetModel(title: "Work login", triggerKeyword: ";old-password",

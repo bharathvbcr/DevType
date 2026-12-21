@@ -306,14 +306,6 @@ final class TriggerConflictResolutionTests: XCTestCase {
         )
         let beforeInvalid = try Data(contentsOf: fileURL)
 
-        // Empty trigger is refused without writing.
-        if case .refused(.failed) = store.resolveTriggerConflict(target: conflictTarget, action: .renameTrigger("   ")) {
-            // expected
-        } else {
-            XCTFail("Expected empty renameTrigger to be refused")
-        }
-        XCTAssertEqual(try Data(contentsOf: fileURL), beforeInvalid)
-
         // Over-length trigger is refused without writing.
         let overLength = ":" + String(repeating: "a", count: AbbreviationMatcher.matchableTriggerLimit)
         if case .refused(.failed) = store.resolveTriggerConflict(target: conflictTarget, action: .renameTrigger(overLength)) {
@@ -333,6 +325,32 @@ final class TriggerConflictResolutionTests: XCTestCase {
             .refused(.blockedByRemoteChange)
         )
         XCTAssertEqual(try Data(contentsOf: fileURL), externalBytes)
+    }
+
+    func testRenameTriggerToEmptyConvertsConflictingSnippetToSearchOnly() {
+        let (store, directory) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var target = snippet(":same", title: "Target")
+        target.triggerAliases = [":alias"]
+        let peer = snippet(":same", title: "Peer")
+        let group = SnippetGroup(name: "Local", snippets: [target, peer])
+        XCTAssertEqual(store.saveGroups([group]), .saved)
+        let conflictTarget = SnippetStore.TriggerConflictTarget(
+            groupID: group.id,
+            snippet: target,
+            occurrence: 0
+        )
+
+        XCTAssertEqual(
+            store.resolveTriggerConflict(target: conflictTarget, action: .renameTrigger("   ")),
+            .persisted
+        )
+        let updated = store.loadGroups().flatMap(\.snippets).first { $0.id == target.id }
+        XCTAssertEqual(updated?.triggerKeyword, "")
+        XCTAssertEqual(updated?.triggerAliases, [])
+        XCTAssertEqual(updated?.isRegexTrigger, false)
+        XCTAssertEqual(updated?.isParameterizedTrigger, false)
+        XCTAssertTrue(store.triggerConflicts().isEmpty)
     }
 
     func testTriggerConflictsEmitAccurateTriggerSlotsForPrimaryPlainAffixedAndMultiAliasSnippets() throws {

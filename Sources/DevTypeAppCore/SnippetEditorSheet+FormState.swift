@@ -4,9 +4,9 @@ import ExpanderEngine
 
 /// Structured live and submit-time validation state for the trigger field.
 enum SnippetEditorTriggerValidation: Equatable {
-    /// Initial or cleared trigger before submit — not saveable, no error shown.
+    /// Empty trigger — valid for search-only snippets; no typed abbreviation will expand.
     case empty
-    /// Submit was attempted with an empty trigger.
+    /// Submit was attempted with a disallowed empty trigger (for example, aliases without a primary trigger).
     case emptySubmitted
     /// Trigger is non-empty, within the matcher's length cap, and conflict-free.
     case valid
@@ -30,7 +30,7 @@ enum SnippetEditorTriggerValidation: Equatable {
     case parameterizedRequiresDelimiter
 
     var isValid: Bool {
-        self == .valid
+        self == .valid || self == .empty
     }
 
     var isError: Bool {
@@ -271,8 +271,8 @@ struct SnippetEditorFormState: Equatable {
             clearFailedSavePhaseIfNeeded()
 
             let resolvedTrigger: SnippetEditorTriggerValidation
-            if evaluatedTrigger == .empty {
-                resolvedTrigger = invocationMode == .searchOnly ? .valid : .emptySubmitted
+            if evaluatedTrigger == .empty, invocationMode == .searchOnly {
+                resolvedTrigger = .valid
             } else {
                 resolvedTrigger = evaluatedTrigger
             }

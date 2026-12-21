@@ -319,19 +319,17 @@ extension SnippetStore {
         var statuses: [ImportPreview.Status]
     }
 
-    private struct SearchOnlyMergeKey: Hashable {
+    private struct TriggerlessMergeKey: Hashable {
         let normalizedTitle: String
         let normalizedReplacement: String
-    }
 
-    private static func searchOnlyMergeKey(for snippet: SnippetModel) -> SearchOnlyMergeKey? {
-        guard snippet.invocationMode == .searchOnly, snippet.triggerKeyword.isEmpty else {
-            return nil
+        init(snippet: SnippetModel) {
+            self.normalizedTitle = snippet.title
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            self.normalizedReplacement = snippet.replacementText
+                .trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return SearchOnlyMergeKey(
-            normalizedTitle: snippet.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-            normalizedReplacement: snippet.replacementText.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
     }
 
     static func mergeSnippets(
@@ -343,7 +341,7 @@ extension SnippetStore {
         var result = local
         var exactIndex: [String: Int] = [:]
         var foldedIndex: [String: Int] = [:]
-        var searchOnlyIndex: [SearchOnlyMergeKey: Int] = [:]
+        var triggerlessIndex: [TriggerlessMergeKey: Int] = [:]
         for (i, snippet) in result.enumerated() {
             if !snippet.triggerKeyword.isEmpty {
                 if exactIndex[snippet.triggerKeyword] == nil {
@@ -353,8 +351,11 @@ extension SnippetStore {
                 if foldedIndex[folded] == nil {
                     foldedIndex[folded] = i
                 }
-            } else if let key = searchOnlyMergeKey(for: snippet), searchOnlyIndex[key] == nil {
-                searchOnlyIndex[key] = i
+            } else {
+                let key = TriggerlessMergeKey(snippet: snippet)
+                if triggerlessIndex[key] == nil {
+                    triggerlessIndex[key] = i
+                }
             }
         }
 
@@ -368,9 +369,9 @@ extension SnippetStore {
             let folded = trigger.lowercased()
             let exactMatch = trigger.isEmpty ? nil : exactIndex[trigger]
             let foldedMatch = trigger.isEmpty ? nil : foldedIndex[folded]
-            let searchOnlyKey = searchOnlyMergeKey(for: candidate)
-            let searchOnlyMatch = searchOnlyKey.flatMap { searchOnlyIndex[$0] }
-            let match = exactMatch ?? foldedMatch ?? searchOnlyMatch
+            let triggerlessKey = trigger.isEmpty ? TriggerlessMergeKey(snippet: candidate) : nil
+            let triggerlessMatch = triggerlessKey.flatMap { triggerlessIndex[$0] }
+            let match = exactMatch ?? foldedMatch ?? triggerlessMatch
 
             guard let idx = match else {
                 result.append(candidate)
@@ -378,8 +379,8 @@ extension SnippetStore {
                 if !trigger.isEmpty {
                     if exactIndex[trigger] == nil { exactIndex[trigger] = position }
                     if foldedIndex[folded] == nil { foldedIndex[folded] = position }
-                } else if let searchOnlyKey, searchOnlyIndex[searchOnlyKey] == nil {
-                    searchOnlyIndex[searchOnlyKey] = position
+                } else if let triggerlessKey, triggerlessIndex[triggerlessKey] == nil {
+                    triggerlessIndex[triggerlessKey] = position
                 }
                 added += 1
                 statuses.append(.isNew)
@@ -392,7 +393,6 @@ extension SnippetStore {
                 unchanged += 1
                 continue
             }
-
             var merged = mergedSnippet(
                 local: localSnippet,
                 incoming: candidate,
@@ -409,7 +409,7 @@ extension SnippetStore {
                 result[idx] = merged
                 updated += 1
                 statuses.append(
-                    exactMatch != nil || searchOnlyMatch != nil || localSnippet.id == candidate.id
+                    exactMatch != nil || triggerlessMatch != nil || localSnippet.id == candidate.id
                         ? .isUpdate
                         : .isConflict
                 )

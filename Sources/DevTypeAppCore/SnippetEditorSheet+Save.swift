@@ -68,14 +68,21 @@ extension SnippetEditorController {
             : title
         snippet.triggerKeyword = trigger
         snippet.invocationMode = invocationMode
-        // Literal, parameterized and regex are exclusive: with the Regex chip on, braces are
-        // regex quantifiers, so brace syntax never makes a regex trigger parameterized.
-        snippet.isRegexTrigger = regexChip.isOn
-        snippet.isParameterizedTrigger = triggerEvaluation.isParameterizedTrigger
-        snippet.triggerAliases = Self.allowsTriggerAliases(
-            isRegexTrigger: snippet.isRegexTrigger,
-            isParameterizedTrigger: snippet.isParameterizedTrigger
-        ) ? currentTriggerAliases : []
+        if trigger.isEmpty {
+            snippet.isRegexTrigger = false
+            snippet.isParameterizedTrigger = false
+            snippet.triggerAliases = []
+        } else {
+            // Literal, parameterized and regex are exclusive: with the Regex chip on, braces are
+            // regex quantifiers, so brace syntax never makes a regex trigger parameterized.
+            snippet.isRegexTrigger = regexChip.isOn
+            snippet.isParameterizedTrigger = triggerEvaluation.isParameterizedTrigger
+            snippet.triggerAliases = Self.allowsTriggerAliases(
+                isRegexTrigger: snippet.isRegexTrigger,
+                isParameterizedTrigger: snippet.isParameterizedTrigger,
+                hasTrigger: true
+            ) ? currentTriggerAliases : []
+        }
 
         // Tags are rebuilt from the chips rather than appended to, so switching one off
         // actually removes it. Suggestions are then normalized against what survived, so an

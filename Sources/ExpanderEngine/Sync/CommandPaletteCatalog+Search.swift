@@ -473,8 +473,7 @@ extension CommandPaletteCatalog {
                 .flatMap { group in
                     group.snippets
                         .filter { snippet in
-                            guard snippet.enabled
-                                && (snippet.isSecret || snippet.invocationMode == .searchOnly || !snippet.triggerKeyword.isEmpty) else {
+                            guard snippet.enabled else {
                                 return false
                             }
                             if let scopeContext {

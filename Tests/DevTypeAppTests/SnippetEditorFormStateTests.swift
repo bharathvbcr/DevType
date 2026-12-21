@@ -19,8 +19,8 @@ final class SnippetEditorFormStateTests: XCTestCase {
         var state = SnippetEditorFormState()
 
         XCTAssertEqual(state.triggerValidation, .empty)
-        XCTAssertFalse(state.isTriggerValid)
-        XCTAssertFalse(state.isSaveEnabled)
+        XCTAssertTrue(state.isTriggerValid)
+        XCTAssertTrue(state.isSaveEnabled)
         XCTAssertNil(state.triggerErrorMessage(loc: loc))
         XCTAssertNil(state.pendingAnnouncement)
 
@@ -83,7 +83,7 @@ final class SnippetEditorFormStateTests: XCTestCase {
         XCTAssertNil(state.triggerErrorMessage(loc: loc))
     }
 
-    func testSubmitWithInvalidTriggerRoutesFocusAndShakeToTriggerField() {
+    func testSubmitWithEmptyTriggerProceedsToSavingForSearchOnlySnippet() {
         let loc = self.loc
         var state = SnippetEditorFormState()
 
@@ -96,12 +96,81 @@ final class SnippetEditorFormStateTests: XCTestCase {
             ),
             loc: loc
         )
+        XCTAssertEqual(state.triggerValidation, .empty)
+        XCTAssertNil(state.focusTarget)
+        XCTAssertNil(state.shakeTarget)
+        XCTAssertEqual(state.savePhase, .saving)
+        XCTAssertNil(state.triggerErrorMessage(loc: loc))
+        XCTAssertNil(state.footerErrorMessage)
+    }
+
+    func testSubmitWithInvalidTriggerRoutesFocusAndShakeToTriggerField() {
+        let loc = self.loc
+        var state = SnippetEditorFormState()
+
+        state.reduce(
+            .submitAttempted(
+                triggerValidation: .emptySubmitted,
+                hasImage: false,
+                replacement: "Hello",
+                aiTransformKind: nil
+            ),
+            loc: loc
+        )
         XCTAssertEqual(state.triggerValidation, .emptySubmitted)
         XCTAssertEqual(state.focusTarget, .triggerField)
         XCTAssertEqual(state.shakeTarget, .triggerField)
         XCTAssertEqual(state.savePhase, .idle)
         XCTAssertEqual(state.pendingAnnouncement, loc.s("editor.error.emptyTrigger"))
         XCTAssertNil(state.footerErrorMessage)
+    }
+
+    func testTriggerEvaluatorAllowsEmptyTriggerUnlessRegexOrAliasesPresent() {
+        let group = SnippetGroup(name: "General", snippets: [])
+
+        let searchOnly = SnippetTriggerAuthoringEvaluator.evaluate(
+            rawTrigger: "   ",
+            triggerAliases: [],
+            isCaseSensitive: false,
+            requireWordBoundary: true,
+            isRegexTrigger: false,
+            excludingID: nil,
+            groupID: group.id,
+            ignoreGroupAffixes: false,
+            groups: [group]
+        )
+        XCTAssertEqual(searchOnly.trimmedTrigger, "")
+        XCTAssertEqual(searchOnly.effectiveTrigger, "")
+        XCTAssertEqual(searchOnly.validation, .empty)
+        XCTAssertTrue(searchOnly.validation.isValid)
+
+        let emptyRegex = SnippetTriggerAuthoringEvaluator.evaluate(
+            rawTrigger: "",
+            triggerAliases: [],
+            isCaseSensitive: false,
+            requireWordBoundary: true,
+            isRegexTrigger: true,
+            excludingID: nil,
+            groupID: group.id,
+            ignoreGroupAffixes: false,
+            groups: [group]
+        )
+        XCTAssertFalse(emptyRegex.validation.isValid)
+        XCTAssertTrue(emptyRegex.validation.isError)
+
+        let emptyWithAlias = SnippetTriggerAuthoringEvaluator.evaluate(
+            rawTrigger: "",
+            triggerAliases: [":alias"],
+            isCaseSensitive: false,
+            requireWordBoundary: true,
+            isRegexTrigger: false,
+            excludingID: nil,
+            groupID: group.id,
+            ignoreGroupAffixes: false,
+            groups: [group]
+        )
+        XCTAssertEqual(emptyWithAlias.validation, .emptySubmitted)
+        XCTAssertFalse(emptyWithAlias.validation.isValid)
     }
 
     func testSubmitWithEmptyReplacementRoutesFocusToReplacementAndClearsOnEdit() {
@@ -824,8 +893,8 @@ final class SnippetEditorFormStateTests: XCTestCase {
             ),
             loc: loc
         )
-        XCTAssertEqual(typedState.triggerValidation, .emptySubmitted)
-        XCTAssertEqual(typedState.savePhase, .idle)
+        XCTAssertEqual(typedState.triggerValidation, .empty)
+        XCTAssertEqual(typedState.savePhase, .saving)
     }
 
     @MainActor
@@ -856,12 +925,7 @@ final class SnippetEditorFormStateTests: XCTestCase {
         controller.replacementView.string = "Step 1: Check status"
         controller.triggerDidChange()
 
-        // Attempting to save without a trigger in typed mode reveals the one-click switch button.
-        controller.saveTapped()
-        XCTAssertEqual(controller.switchToSearchOnlyButton?.isHidden, false)
-        XCTAssertNil(savedSnippet)
-
-        // Switching to Search Only clears the error, hides the button, and allows saving.
+        // Switching to Search Only sets invocationMode and keeps the triggerless snippet valid.
         controller.switchToSearchOnlyTapped()
         XCTAssertTrue(controller.searchOnlyChip.isOn)
         XCTAssertEqual(controller.switchToSearchOnlyButton?.isHidden, true)

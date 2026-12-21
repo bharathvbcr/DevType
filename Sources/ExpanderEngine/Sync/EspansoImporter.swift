@@ -1186,7 +1186,6 @@ public enum EspansoImporter {
                 validTriggers.append(trimmed)
             }
         }
-
         let isSearchOnly = validTriggers.isEmpty
         if isSearchOnly {
             if skippedAnyOversized { return }

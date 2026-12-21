@@ -178,6 +178,11 @@ struct SnippetInspectorDraft: Equatable {
             ? SnippetEditorSheet.derivedTitle(from: effectiveReplacement, localization: loc)
             : cleanTitle
         updated.triggerKeyword = trimmedTrigger()
+        if updated.triggerKeyword.isEmpty {
+            updated.isRegexTrigger = false
+            updated.isParameterizedTrigger = false
+            updated.triggerAliases = []
+        }
         updated.replacementText = effectiveReplacement
         updated.updatedAt = Date()
         return updated
@@ -235,7 +240,7 @@ enum SnippetInspectorValidator {
         let effectiveMode = baseline.resolvedDelimiterMode(in: group)
         let evaluation = SnippetTriggerAuthoringEvaluator.evaluate(
             rawTrigger: draft.triggerKeyword,
-            triggerAliases: baseline.triggerAliases,
+            triggerAliases: draft.trimmedTrigger().isEmpty ? [] : baseline.triggerAliases,
             isCaseSensitive: baseline.isCaseSensitive,
             requireWordBoundary: effectiveMode.requiresDelimiter,
             delimiterModeOverride: baseline.delimiterModeOverride,
@@ -252,9 +257,7 @@ enum SnippetInspectorValidator {
         let triggerValidation: SnippetEditorTriggerValidation
         var bodyIssue: SnippetInspectorValidationResult.InlineBodyIssue?
 
-        if evaluation.validation == .empty {
-            triggerValidation = baseline.invocationMode == .searchOnly ? .valid : .emptySubmitted
-        } else if case .tooLong = evaluation.validation {
+        if case .tooLong = evaluation.validation {
             triggerValidation = evaluation.validation
         } else if ParameterizedTriggerParser.containsPlaceholderSyntax(evaluation.effectiveTrigger) {
             triggerValidation = .valid
