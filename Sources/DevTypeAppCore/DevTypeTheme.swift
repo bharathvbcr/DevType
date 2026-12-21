@@ -3359,6 +3359,14 @@ final class GlassTokenField: NSTokenField, ThemeReactive {
 
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
+    /// Highlights the token field border with the crimson validation tint when `true`.
+    var isInvalid = false {
+        didSet {
+            guard isInvalid != oldValue else { return }
+            updateChromeColors()
+        }
+    }
+
     init(
         style: DevTypeTextStyle = .caption2,
         weight: NSFont.Weight = .medium,
@@ -3482,7 +3490,10 @@ final class GlassTokenField: NSTokenField, ThemeReactive {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             self.textColor = DevTypeTheme.textPrimary
             self.layer?.backgroundColor = DevTypeTheme.subtleControlFill.cgColor
-            self.layer?.borderColor = DevTypeTheme.subtleControlBorder.cgColor
+            let borderColor = self.isInvalid
+                ? DevTypeTheme.accentBright.withAlphaComponent(0.70)
+                : DevTypeTheme.subtleControlBorder
+            self.layer?.borderColor = borderColor.cgColor
         }
         needsDisplay = true
     }

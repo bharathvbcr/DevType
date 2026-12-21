@@ -145,7 +145,12 @@
 "ax.fillin.builder.insertDynamicDefault" = "Insert dynamic default macro";
 "ax.fillin.builder.resolvedDefaultPreview" = "Resolved default preview";
 "ax.fillin.resetField" = "Reset %@ to dynamic default";
-"ax.announce.editor.tagRejected" = "Tag not added. Enter a unique tag without commas.";
+"ax.announce.editor.tagRejected" = "Tag not added. Use up to 24 characters, up to 3 words, and no semicolons, commas, or quotes.";
+"ax.editor.tagError" = "Tag validation";
+"editor.error.tag.empty" = "Enter a tag with letters or numbers.";
+"editor.error.tag.tooLong" = "Tags can be at most %d characters.";
+"editor.error.tag.tooManyWords" = "Tags can have at most %d words.";
+"editor.error.tag.forbiddenPunctuation" = "Tags cannot contain semicolons, commas, or quotes.";
 
 /* §6.1: onboarding. */
 "onboarding.title" = "DevType Setup";

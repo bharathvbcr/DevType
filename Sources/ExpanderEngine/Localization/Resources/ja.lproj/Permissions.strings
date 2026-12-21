@@ -140,7 +140,12 @@
 "ax.fillin.builder.insertDynamicDefault" = "動的デフォルトマクロを挿入";
 "ax.fillin.builder.resolvedDefaultPreview" = "デフォルト値の展開プレビュー";
 "ax.fillin.resetField" = "%@ を動的デフォルトにリセット";
-"ax.announce.editor.tagRejected" = "タグを追加できませんでした。カンマを含まない一意のタグを入力してください。";
+"ax.announce.editor.tagRejected" = "タグを追加できませんでした。24文字以内・3語以内で、セミコロン・カンマ・引用符を含めずに入力してください。";
+"ax.editor.tagError" = "タグの検証";
+"editor.error.tag.empty" = "文字または数字を含むタグを入力してください。";
+"editor.error.tag.tooLong" = "タグは %d 文字以内にしてください。";
+"editor.error.tag.tooManyWords" = "タグは %d 語以内にしてください。";
+"editor.error.tag.forbiddenPunctuation" = "タグにはセミコロン・カンマ・引用符を含められません。";
 "onboarding.title" = "DevType セットアップ";
 "onboarding.subtitle" = "アクセスを許可して即時展開を有効にします";
 "onboarding.step" = "ステップ %d / %d";

@@ -405,7 +405,6 @@ extension SnippetEditorController {
     }
 
     private func applyShake(_ target: SnippetEditorFocusTarget) {
-        guard !DevTypeAccessibility.reduceMotion else { return }
         let targetView: NSView
         switch target {
         case .triggerField:
@@ -413,6 +412,11 @@ extension SnippetEditorController {
         case .replacementView:
             targetView = editorContainer
         }
+        shakeAttentionView(targetView)
+    }
+
+    func shakeAttentionView(_ targetView: NSView) {
+        guard !DevTypeAccessibility.reduceMotion else { return }
         let animation = CAKeyframeAnimation(keyPath: "transform.translation.x")
         animation.values = [0, -6, 5, -3, 2, 0]
         animation.duration = 0.32
