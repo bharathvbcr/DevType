@@ -297,8 +297,10 @@ extension EventTapEngine {
         // open. Outside `lock`: the coordinator has its own lock, and the established ordering
         // is `lock` → coordinator, never nested — keep it that way.
         heldCoordinator.cancelAll(reason: .bufferReset)
+        cancelProactiveCompletionSchedule(reason: .manual)
         lock.lock()
         ringBuffer.removeAll()
+        proactiveContextBuffer.removeAll()
         layoutBuffer.clear()
         lastEventUTF16Count = 1
         deadKeyComposition.reset()

@@ -66,8 +66,12 @@ extension EventTapEngine {
         contextLock.unlock()
         if muted != previousMuted {
             notifyMutedContextChanged(muted)
+            if muted {
+                clearProactiveContextBuffer(reason: .muted)
+            }
         }
         if !sameApp {
+            clearProactiveContextBuffer(reason: .focusChanged)
             if let previousPID, previousPID > 0 {
                 browserURLBridge.invalidate(processID: previousPID)
             }

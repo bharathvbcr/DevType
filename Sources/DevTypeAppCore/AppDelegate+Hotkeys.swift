@@ -152,6 +152,7 @@ extension AppDelegate {
         EventTapEngine.shared.onEscapeKey = {
             ExpansionFeedbackCoordinator.shared.handleEscapeKey()
         }
+        wireProactiveCompletion()
     }
 
     func registerHotkeys() {
