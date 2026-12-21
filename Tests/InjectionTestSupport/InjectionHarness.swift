@@ -341,10 +341,10 @@ final class InjectionHarness {
         var index = 0
         var releasedAt: TimeInterval?
         scriptedLeaseReadingsLeft = readings.count
-        brokerNow = { [unowned self] in
+        brokerNow = { [weak self] in
             if index < readings.count {
                 defer { index += 1 }
-                self.scriptedLeaseReadingsLeft = readings.count - index - 1
+                self?.scriptedLeaseReadingsLeft = readings.count - index - 1
                 return deadline - readings[index]
             }
             let real = InputClock.monotonicNow()

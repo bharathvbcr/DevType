@@ -81,7 +81,9 @@ final class RTFDRichTextTests: XCTestCase {
         let tiff = try XCTUnwrap(NSBitmapImageRep(data: png)?.representation(using: .tiff, properties: [:]))
         let doc = NSAttributedString(attachment: makeImageAttachment(pngData: tiff, filename: "scan.tiff"))
 
-        let html = String(decoding: RTFDRichTextCompiler.compile(attributedString: doc).html, as: UTF8.self)
+        let html = try XCTUnwrap(
+            String(bytes: RTFDRichTextCompiler.compile(attributedString: doc).html, encoding: .utf8)
+        )
 
         XCTAssertTrue(html.contains("data:image/png;base64,"), html)
         XCTAssertFalse(html.contains("data:image/tiff"), html)

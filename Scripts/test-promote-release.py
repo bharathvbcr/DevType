@@ -25,6 +25,11 @@ def load_module(name: str, filename: str):
 
 PROMOTE = load_module("promote_release_test", "promote-release.py")
 
+# Promotion clears nextVersion only when it names the promoted version, so follow the live
+# manifest instead of pinning a number that every release would have to edit here.
+VERSION = json.loads((ROOT / "docs/capabilities.json").read_text(encoding="utf-8")).get("nextVersion") or "99.0.0"
+TAG = f"v{VERSION}"
+
 
 class PromoteReleaseTests(unittest.TestCase):
     def test_dry_run_builds_atomic_three_file_plan(self):
@@ -36,7 +41,7 @@ class PromoteReleaseTests(unittest.TestCase):
                     "--repo-root",
                     str(ROOT),
                     "--release-tag",
-                    "v1.6.1",
+                    TAG,
                     "--dmg-sha256",
                     sha,
                     "--dry-run",
@@ -46,7 +51,7 @@ class PromoteReleaseTests(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
             plan = json.loads(out_path.read_text(encoding="utf-8"))
-            self.assertEqual(plan["headBranch"], "chore/promote-v1.6.1")
+            self.assertEqual(plan["headBranch"], f"chore/promote-{TAG}")
             paths = [f["path"] for f in plan["files"]]
             self.assertEqual(
                 paths,
@@ -57,16 +62,16 @@ class PromoteReleaseTests(unittest.TestCase):
                 ],
             )
             cask_text = plan["files"][0]["content"]
-            self.assertIn('version "1.6.1"', cask_text)
+            self.assertIn(f'version "{VERSION}"', cask_text)
             self.assertIn(f'sha256 "{sha}"', cask_text)
 
             caps = json.loads(plan["files"][1]["content"])
-            self.assertEqual(caps["publishedVersion"], "1.6.1")
+            self.assertEqual(caps["publishedVersion"], VERSION)
             self.assertIsNone(caps["nextVersion"])
 
             claims = json.loads(plan["files"][2]["content"])
-            self.assertEqual(claims["publishedVersion"], "1.6.1")
-            self.assertEqual(claims["tag"], "v1.6.1")
+            self.assertEqual(claims["publishedVersion"], VERSION)
+            self.assertEqual(claims["tag"], TAG)
             self.assertIsNone(claims["nextVersion"])
 
     def test_missing_promotion_token_fails_hard(self):
@@ -74,7 +79,7 @@ class PromoteReleaseTests(unittest.TestCase):
             rc = PROMOTE.main(
                 [
                     "--release-tag",
-                    "v1.6.1",
+                    TAG,
                     "--dmg-sha256",
                     "b" * 64,
                 ]
@@ -85,7 +90,7 @@ class PromoteReleaseTests(unittest.TestCase):
         plan = PROMOTE.build_promotion_plan(
             repo="bharathvbcr/DevType",
             base_branch="main",
-            release_tag="v1.6.1",
+            release_tag=TAG,
             dmg_sha256="c" * 64,
             cask_text=(ROOT / "Casks/devtype.rb").read_text(encoding="utf-8"),
             capabilities_text=(ROOT / "docs/capabilities.json").read_text(encoding="utf-8"),
@@ -110,7 +115,7 @@ class PromoteReleaseTests(unittest.TestCase):
             if method == "POST" and path.endswith("/git/commits"):
                 self.assertEqual(body["parents"], ["1" * 40])
                 return 201, {"sha": "4" * 40}
-            if method == "GET" and path.endswith("/git/ref/heads/chore/promote-v1.6.1"):
+            if method == "GET" and path.endswith(f"/git/ref/heads/chore/promote-{TAG}"):
                 return 404, {"message": "Not Found"}
             if method == "POST" and path.endswith("/git/refs"):
                 self.assertEqual(body["sha"], "4" * 40)
