@@ -198,6 +198,8 @@ class ExtractXCTMetricsTests(unittest.TestCase):
             "ResourceMetricBenchmarks/testMarkdownRichTextCompilerResourceMetrics",
             "ResourceMetricBenchmarks/testSnippetStoreResourceMetrics",
             "ResourceMetricBenchmarks/testMacroRendererResourceMetrics",
+            "ResourceMetricBenchmarks/testNeuralTTSWAVValidationAndDecodeResourceMetrics",
+            "ResourceMetricBenchmarks/testNeuralTTSSynthesisAndCancellationCycleResourceMetrics",
             "VoiceStreamingResourceMetricBenchmarks/testVoiceStreamingResourceMetrics",
             "ThumbnailResourceMetricBenchmarks/testThumbnailDecodingResourceMetrics",
         }
@@ -267,7 +269,7 @@ class ExtractXCTMetricsTests(unittest.TestCase):
             )
             self.assertEqual(exit_code, 0)
             written = json.loads(output_json.read_text(encoding="utf-8"))
-            self.assertEqual(written["metricCount"], 24)
+            self.assertEqual(written["metricCount"], 30)
             self.assertEqual(written["regressionCount"], 0)
             self.assertEqual(written["missingBaselineCount"], 0)
 

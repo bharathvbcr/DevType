@@ -413,6 +413,7 @@ class PublicationTests(unittest.TestCase):
             "TriggerConflictTests",
             "VoiceDictationFinishBenchmarkTests",
             "VoiceStreamingBenchmarkTests",
+            "VoiceSynthesisBenchmarkTests",
         ]
         report_payload = (
             json.dumps(

@@ -44,6 +44,7 @@ SUITE_TO_TEST_FILTER: dict[str, str] = {
     "TriggerConflictTests": "TriggerConflictBenchmarkTests",
     "VoiceDictationFinishBenchmarkTests": "VoiceDictationFinishBenchmarkTests",
     "VoiceStreamingBenchmarkTests": "VoiceStreamingBenchmarkTests",
+    "VoiceSynthesisBenchmarkTests": "VoiceSynthesisBenchmarkTests",
 }
 
 

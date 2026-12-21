@@ -442,6 +442,7 @@ class DocClaimsTests(unittest.TestCase):
                 "TriggerConflictTests",
                 "VoiceDictationFinishBenchmarkTests",
                 "VoiceStreamingBenchmarkTests",
+                "VoiceSynthesisBenchmarkTests",
             },
         )
 

@@ -1,4 +1,5 @@
 import AppKit
+import AVFAudio
 import CryptoKit
 import Foundation
 import LocalLLMRuntime
@@ -318,6 +319,228 @@ final class ResourceMetricBenchmarks: XCTestCase {
 
         XCTAssertFalse(diagnostics.recentTransformRuns().isEmpty)
         XCTAssertFalse(diagnostics.recentWorkerEvictions().isEmpty)
+    }
+
+    func testNeuralTTSWAVValidationAndDecodeResourceMetrics() throws {
+        try requireXCTMetricMode()
+
+        // Build a deterministic 24 kHz mono 16-bit PCM WAV just under the 16 MiB
+        // `LocalEndpointSecurity.maximumSynthesisResponseBytes` ceiling so XCTMemoryMetric
+        // captures worst-case in-memory WAV + AVAudioPCMBuffer allocation.
+        let targetPCMBytes = min(
+            15 * 1_024 * 1_024,
+            LocalEndpointSecurity.maximumSynthesisResponseBytes - 44
+        )
+        let alignedPCMBytes = targetPCMBytes - (targetPCMBytes % MemoryLayout<Int16>.size)
+        let sampleCount = alignedPCMBytes / MemoryLayout<Int16>.size
+        var pcm = Data(capacity: alignedPCMBytes)
+        for index in 0..<sampleCount {
+            let sample = Int16(truncatingIfNeeded: (index % 256) * 64)
+            withUnsafeBytes(of: sample.littleEndian) { pcm.append(contentsOf: $0) }
+        }
+        let nearCeilingWAV = WavTestData.createWavData(
+            fromPCM: pcm,
+            sampleRate: 24_000,
+            channels: 1,
+            bitsPerSample: 16
+        )
+        XCTAssertLessThanOrEqual(nearCeilingWAV.count, LocalEndpointSecurity.maximumSynthesisResponseBytes)
+
+        measure(metrics: [XCTMemoryMetric(), XCTCPUMetric()], options: metricOptions()) {
+            do {
+                let layout = try SynthesisAudioValidator.validate(
+                    data: nearCeilingWAV,
+                    format: .wav,
+                    maximumBytes: LocalEndpointSecurity.maximumSynthesisResponseBytes
+                )
+                let audio = SynthesizedAudio(
+                    data: nearCeilingWAV,
+                    format: .wav,
+                    sampleRate: layout.sampleRate,
+                    channelCount: layout.channelCount,
+                    bitsPerSample: layout.bitsPerSample,
+                    isFloatPCM: layout.isFloatPCM,
+                    pcmDataRange: layout.pcmDataRange,
+                    frameCount: layout.frameCount,
+                    providerID: SynthesisProviderRegistry.ProviderID.localNeuralTTS,
+                    modelVersion: "kokoro",
+                    voiceID: "af_heart",
+                    latencyMs: 1.0
+                )
+                let buffer = try AVAudioSynthesisPlayer.makePCMBuffer(from: audio)
+                XCTAssertEqual(buffer.frameLength, AVAudioFrameCount(layout.frameCount))
+            } catch {
+                XCTFail("Neural TTS WAV validate+decode failed during benchmark: \(error)")
+            }
+        }
+    }
+
+    func testNeuralTTSSynthesisAndCancellationCycleResourceMetrics() throws {
+        try requireXCTMetricMode()
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-xctmetric-tts-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sampleCount = 24_000 * 2 // 2s 24 kHz mono 16-bit PCM
+        var pcm = Data(capacity: sampleCount * MemoryLayout<Int16>.size)
+        for index in 0..<sampleCount {
+            let sample = Int16(truncatingIfNeeded: (index % 128) * 96)
+            withUnsafeBytes(of: sample.littleEndian) { pcm.append(contentsOf: $0) }
+        }
+        let wavPayload = WavTestData.createWavData(
+            fromPCM: pcm,
+            sampleRate: 24_000,
+            channels: 1,
+            bitsPerSample: 16
+        )
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:8880/v1/audio/speech"))
+
+        measure(metrics: [XCTMemoryMetric(), XCTCPUMetric()], options: metricOptions()) {
+            let done = DispatchSemaphore(value: 0)
+            let recorder = VoiceDiagnosticsRecorder(
+                traceURL: tempDir.appendingPathComponent("voice-trace-\(UUID().uuidString).jsonl")
+            )
+            let provider = LocalNeuralTTSProvider(
+                endpointURL: endpoint,
+                safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+                transport: { request, _ in
+                    let url = request.url ?? endpoint
+                    if request.httpMethod == "GET" {
+                        let ok = HTTPURLResponse(
+                            url: url,
+                            statusCode: 200,
+                            httpVersion: "HTTP/1.1",
+                            headerFields: nil
+                        )!
+                        return (Data("{}".utf8), ok)
+                    }
+                    let ok = HTTPURLResponse(
+                        url: url,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "audio/wav"]
+                    )!
+                    return (wavPayload, ok)
+                }
+            )
+            let player = HeadlessSynthesisMetricPlayer()
+            let coordinator = VoiceSynthesisCoordinator(
+                registry: SynthesisProviderRegistry(providers: [provider]),
+                player: player,
+                safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+                diagnosticsRecorder: recorder
+            )
+
+            Task.detached {
+                for cycle in 0..<12 {
+                    do {
+                        try await coordinator.speak(
+                            text: "Resource metric neural TTS cycle \(cycle).",
+                            privacyRoute: .localNetworkOnly,
+                            preferredProviderID: SynthesisProviderRegistry.ProviderID.localNeuralTTS
+                        )
+                    } catch {
+                        XCTFail("Synthesis cycle \(cycle) failed: \(error)")
+                    }
+                    await coordinator.cancelActiveSynthesis()
+                }
+                done.signal()
+            }
+
+            let waitResult = done.wait(timeout: .now() + 30)
+            XCTAssertEqual(waitResult, .success, "Neural TTS resource metric cycles timed out")
+            XCTAssertEqual(player.playCount, 12)
+            XCTAssertEqual(recorder.recentSynthesisLatencyTraces().count, 12)
+        }
+    }
+}
+
+private final class HeadlessSynthesisMetricPlayer: SynthesisPlaybackEngine, @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var _playCount = 0
+
+    var playCount: Int { lock.withLock { _playCount } }
+
+    func play(_ audio: SynthesizedAudio) async throws {
+        try Task.checkCancellation()
+        _ = try AVAudioSynthesisPlayer.makePCMBuffer(from: audio)
+        lock.withLock { _playCount += 1 }
+    }
+
+    func stop() async {}
+}
+
+/// `XCTMemoryMetric` and `XCTCPUMetric` benchmark for the live voice streaming path
+/// (`VoiceInsertionService` + `VoiceTranscriptReconciler`), gated by `DEVTYPE_XCTMETRIC=1`.
+final class VoiceStreamingResourceMetricBenchmarks: XCTestCase {
+    private func requireXCTMetricMode() throws {
+        guard ProcessInfo.processInfo.environment["DEVTYPE_XCTMETRIC"] == "1" else {
+            throw XCTSkip("set DEVTYPE_XCTMETRIC=1 or run ResourceMetrics.xctestplan")
+        }
+    }
+
+    private func metricOptions(iterations: Int = 5) -> XCTMeasureOptions {
+        let options = XCTMeasureOptions.default
+        options.iterationCount = iterations
+        return options
+    }
+
+    private static func makeSegmentStream(segmentCount: Int = 150, revisionsPerSegment: Int = 3) -> [SpeechSegment] {
+        var out: [SpeechSegment] = []
+        out.reserveCapacity(segmentCount * revisionsPerSegment)
+        for index in 0..<segmentCount {
+            for revision in 1...revisionsPerSegment {
+                let words = (0..<(4 * revision)).map { "w\(index)x\($0)" }.joined(separator: " ")
+                out.append(
+                    SpeechSegment(
+                        segmentID: "s\(index)",
+                        revision: UInt64(revision),
+                        text: words,
+                        finality: revision == revisionsPerSegment ? .final : .volatile
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    @MainActor
+    func testVoiceStreamingResourceMetrics() throws {
+        try requireXCTMetricMode()
+        let stream = Self.makeSegmentStream()
+        let tracingKey = VoicePreferences.voiceTracingKey
+        let previousTracing = UserDefaults.standard.object(forKey: tracingKey)
+        VoicePreferences.isVoiceTracingEnabled = false
+        defer {
+            if let previousTracing {
+                UserDefaults.standard.set(previousTracing, forKey: tracingKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: tracingKey)
+            }
+        }
+
+        measure(metrics: [XCTMemoryMetric(), XCTCPUMetric()], options: metricOptions()) {
+            var sink = 0
+            let service = VoiceInsertionService(
+                submit: { _, completion in completion(.succeeded) },
+                liveMode: .previewInHUD
+            )
+            service.beginSession()
+            let reconciler = VoiceTranscriptReconciler(maxOwnedLength: Int.max)
+            for segment in stream {
+                service.applyLiveSegment(segment)
+                let target = service.recognizedText
+                let edit = reconciler.reconcile(target: target)
+                if segment.finality == .final {
+                    reconciler.sealPrefix(target)
+                }
+                sink &+= edit.textToInject.utf8.count &+ target.utf8.count
+            }
+            XCTAssertGreaterThan(sink, 0)
+            XCTAssertEqual(service.diagnosticsTextBuildCount, 0)
+        }
     }
 }
 

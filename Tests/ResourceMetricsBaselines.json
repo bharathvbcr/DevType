@@ -6,7 +6,7 @@
     "status": "provisional-tightened-pending-macos-14-trend-calibration",
     "headroomPolicy": "workload average plus bounded shared-runner variance; refine from uploaded resource-metrics-trend-<sha>.json artifacts"
   },
-  "notes": "Upper-bound regression budgets for ResourceMetrics.xctestplan on macos-14. Ceilings cover all eight headless XCTMemoryMetric and XCTCPUMetric workloads while bounding shared-runner variance.",
+  "notes": "Upper-bound regression budgets for ResourceMetrics.xctestplan on macos-14. Ceilings cover all ten headless XCTMemoryMetric and XCTCPUMetric workloads while bounding shared-runner variance.",
   "baselines": {
     "ResourceMetricBenchmarks/testSnippetSearchResourceMetrics": {
       "com.apple.dt.XCTMetric_Memory.physical": {
@@ -89,6 +89,34 @@
       },
       "com.apple.dt.XCTMetric_CPU.time": {
         "maxAverage": 1.5,
+        "units": "s"
+      }
+    },
+    "ResourceMetricBenchmarks/testNeuralTTSWAVValidationAndDecodeResourceMetrics": {
+      "com.apple.dt.XCTMetric_Memory.physical": {
+        "maxAverage": 48000,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_Memory.physical-peak": {
+        "maxAverage": 140000,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_CPU.time": {
+        "maxAverage": 2.5,
+        "units": "s"
+      }
+    },
+    "ResourceMetricBenchmarks/testNeuralTTSSynthesisAndCancellationCycleResourceMetrics": {
+      "com.apple.dt.XCTMetric_Memory.physical": {
+        "maxAverage": 24000,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_Memory.physical-peak": {
+        "maxAverage": 95000,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_CPU.time": {
+        "maxAverage": 2.0,
         "units": "s"
       }
     },

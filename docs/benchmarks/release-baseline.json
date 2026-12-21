@@ -607,6 +607,34 @@
       "ceiling_ms": 3000.0,
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=15.0 ms, noise_floor=0.5 ms)"
+    },
+    "voice_synthesis.dictation_preemption": {
+      "suite": "VoiceSynthesisBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial release baseline for dictation preemption awaiting VoiceSynthesisCoordinator.cancelActiveSynthesis() pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "voice_synthesis.time_to_first_audio": {
+      "suite": "VoiceSynthesisBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial release baseline for headless VoiceSynthesisCoordinator.speak(_:) time-to-first-audio pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "voice_synthesis.wav_validate_decode_float32": {
+      "suite": "VoiceSynthesisBenchmarkTests",
+      "baseline_ms": 12.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial release baseline for 5s 24kHz 32-bit float WAV validation and AVAudioSynthesisPlayer.makePCMBuffer(from:) decode pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "voice_synthesis.wav_validate_decode_pcm16": {
+      "suite": "VoiceSynthesisBenchmarkTests",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 120.0,
+      "provenance": "Calibrated initial release baseline for 5s 24kHz 16-bit PCM WAV validation and AVAudioSynthesisPlayer.makePCMBuffer(from:) decode pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
     }
   },
   "calibration": {
