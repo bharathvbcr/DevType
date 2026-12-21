@@ -494,7 +494,7 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertEqual(baseline.kinds.count, 24)
         XCTAssertNotNil(baseline.kinds[AITransformKind.custom.rawValue])
         XCTAssertEqual(baseline.pipelines?.count, 3)
-        XCTAssertEqual(baseline.latencyBenchmarks?.count, 5)
+        XCTAssertEqual(baseline.latencyBenchmarks?.count, StreamingLatencyMetricID.all.count)
 
         let provenance = try XCTUnwrap(baseline.provenance)
         XCTAssertFalse(provenance.gitSHA.isEmpty)
@@ -661,6 +661,8 @@ final class AIEvalCoreTests: XCTestCase {
             judgeEnabled: false
         )
         XCTAssertTrue(passVerdict.passed)
+        XCTAssertTrue(fastResults.contains { $0.id == StreamingLatencyMetricID.proactivePrewarmedTTFT })
+        XCTAssertTrue(fastResults.contains { $0.id == StreamingLatencyMetricID.speculativeKeystrokeCancelMs })
 
         // Regressed cold TTFT (2x baseline) must fail the gate.
         let slowExecutor = MockStreamingBenchmarkExecutor(
@@ -997,6 +999,72 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertEqual(EvalRunner.errorLabel(.localEndpointInvalid), "localEndpointInvalid")
         XCTAssertEqual(EvalRunner.errorLabel(.localResponseTooLarge), "localResponseTooLarge")
     }
+
+    func testProactiveDualLaneMetricsEmitBenchResultsAndEnforceMemoryCeiling() async throws {
+        let withinBudgetExecutor = MockStreamingBenchmarkExecutor(
+            coldTTFTMs: 500.0,
+            coldTotalMs: 1_200.0,
+            warmTTFTMs: 220.0,
+            warmTotalMs: 900.0,
+            multiLineTotalMs: 2_200.0,
+            deferFirstCall: false,
+            keystrokeCancelMs: 8.5,
+            peakMemoryOverheadMB: 96.0
+        )
+        let withinBudgetRunner = StreamingLatencyBenchmarkRunner(
+            executor: withinBudgetExecutor,
+            sleep: { _ in }
+        )
+        let passingResults = await withinBudgetRunner.run(
+            baseline: EvalBaseline.strictDefault,
+            singleShotRounds: 1,
+            multiLineRounds: 1,
+            proactiveRounds: 1,
+            maxDeferralRetries: 0,
+            deferralBackoffNanoseconds: 0
+        )
+
+        let proactiveTTFT = try XCTUnwrap(
+            passingResults.first { $0.id == StreamingLatencyMetricID.proactivePrewarmedTTFT }
+        )
+        let cancelMetric = try XCTUnwrap(
+            passingResults.first { $0.id == StreamingLatencyMetricID.speculativeKeystrokeCancelMs }
+        )
+        XCTAssertTrue(proactiveTTFT.passed)
+        XCTAssertTrue(cancelMetric.passed)
+        XCTAssertEqual(proactiveTTFT.measuredMs, 220.0, accuracy: 0.001)
+        XCTAssertEqual(cancelMetric.measuredMs, 8.5, accuracy: 0.001)
+        XCTAssertTrue(proactiveTTFT.formatBenchResultLine().hasPrefix("DEVTYPE_BENCH_RESULT "))
+        XCTAssertTrue(cancelMetric.formatBenchResultLine().hasPrefix("DEVTYPE_BENCH_RESULT "))
+
+        let overMemoryExecutor = MockStreamingBenchmarkExecutor(
+            coldTTFTMs: 500.0,
+            coldTotalMs: 1_200.0,
+            warmTTFTMs: 220.0,
+            warmTotalMs: 900.0,
+            multiLineTotalMs: 2_200.0,
+            deferFirstCall: false,
+            keystrokeCancelMs: 8.5,
+            peakMemoryOverheadMB: 145.0
+        )
+        let overMemoryRunner = StreamingLatencyBenchmarkRunner(
+            executor: overMemoryExecutor,
+            sleep: { _ in }
+        )
+        let failingResults = await overMemoryRunner.run(
+            baseline: EvalBaseline.strictDefault,
+            singleShotRounds: 1,
+            multiLineRounds: 1,
+            proactiveRounds: 1,
+            maxDeferralRetries: 0,
+            deferralBackoffNanoseconds: 0
+        )
+        let failedProactive = try XCTUnwrap(
+            failingResults.first { $0.id == StreamingLatencyMetricID.proactivePrewarmedTTFT }
+        )
+        XCTAssertFalse(failedProactive.passed)
+        XCTAssertTrue(failedProactive.failureReason?.contains("120.0 MB") ?? false)
+    }
 }
 
 // MARK: - Test Doubles
@@ -1293,6 +1361,8 @@ private actor MockStreamingBenchmarkExecutor: AIStreamingBenchmarkExecutor {
     let warmTTFTMs: Double
     let warmTotalMs: Double
     let multiLineTotalMs: Double
+    let keystrokeCancelMs: Double
+    let peakMemoryOverheadMB: Double?
     private var shouldDeferNext: Bool
 
     init(
@@ -1301,14 +1371,33 @@ private actor MockStreamingBenchmarkExecutor: AIStreamingBenchmarkExecutor {
         warmTTFTMs: Double,
         warmTotalMs: Double,
         multiLineTotalMs: Double,
-        deferFirstCall: Bool
+        deferFirstCall: Bool,
+        keystrokeCancelMs: Double = 5.0,
+        peakMemoryOverheadMB: Double? = nil
     ) {
         self.coldTTFTMs = coldTTFTMs
         self.coldTotalMs = coldTotalMs
         self.warmTTFTMs = warmTTFTMs
         self.warmTotalMs = warmTotalMs
         self.multiLineTotalMs = multiLineTotalMs
+        self.keystrokeCancelMs = keystrokeCancelMs
+        self.peakMemoryOverheadMB = peakMemoryOverheadMB
         self.shouldDeferNext = deferFirstCall
+    }
+
+    func runDualLanePreemption(
+        kind: AITransformKind,
+        speculativeInput: String,
+        explicitInput: String
+    ) async -> Result<DualLanePreemptionSample, AITransformError> {
+        let explicit = await runStreaming(kind: kind, input: explicitInput, prewarm: true)
+        return explicit.map { sample in
+            DualLanePreemptionSample(
+                explicitSample: sample,
+                keystrokeCancelMs: keystrokeCancelMs,
+                peakMemoryOverheadMB: peakMemoryOverheadMB
+            )
+        }
     }
 
     func runStreaming(

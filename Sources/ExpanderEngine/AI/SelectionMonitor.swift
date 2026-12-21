@@ -139,17 +139,22 @@ public final class SelectionMonitor {
         }
         /// The AX reads a notification triggers. They run on `refreshQueue`, never on main.
         var axReads: AXReads = .live
+        /// Off-main, non-blocking hook invoked when focus lands on an eligible non-secure element
+        /// to prewarm the speculative AI lane.
+        var onFocusSpeculativePrewarm: @Sendable () -> Void = {}
 
         public init(
             isSecureInputActive: @escaping () -> Bool,
             isOwnProcessFrontmost: @escaping () -> Bool,
             isMuted: @escaping (String) -> Bool,
-            isTypedPathAllowed: @escaping (String) -> Bool
+            isTypedPathAllowed: @escaping (String) -> Bool,
+            onFocusSpeculativePrewarm: @escaping @Sendable () -> Void = {}
         ) {
             self.isSecureInputActive = isSecureInputActive
             self.isOwnProcessFrontmost = isOwnProcessFrontmost
             self.isMuted = isMuted
             self.isTypedPathAllowed = isTypedPathAllowed
+            self.onFocusSpeculativePrewarm = onFocusSpeculativePrewarm
         }
 
         /// What the app runs with: every fact read live at the moment it matters.
@@ -157,7 +162,10 @@ public final class SelectionMonitor {
             isSecureInputActive: { AXContextChecker.isSecureEventInputEnabledLive() },
             isOwnProcessFrontmost: { SelectionMonitor.isOwnProcessFrontmost() },
             isMuted: { AppMuteStore.shared.isMuted($0) },
-            isTypedPathAllowed: { AIPreferences.isTypedPathAllowed(bundleID: $0) }
+            isTypedPathAllowed: { AIPreferences.isTypedPathAllowed(bundleID: $0) },
+            onFocusSpeculativePrewarm: {
+                AITransformRouter.shared.prewarmSpeculativeIfEligible(kind: .proofread)
+            }
         )
 
         /// A pinned desktop and pinned preferences, for tests that are about the cache rather
@@ -168,13 +176,15 @@ public final class SelectionMonitor {
             secureInput: Bool = false,
             ownProcessFrontmost: Bool = false,
             muted: Set<String> = [],
-            typedPathAllowlist: Set<String> = []
+            typedPathAllowlist: Set<String> = [],
+            onFocusSpeculativePrewarm: @escaping @Sendable () -> Void = {}
         ) -> Environment {
             Environment(
                 isSecureInputActive: { secureInput },
                 isOwnProcessFrontmost: { ownProcessFrontmost },
                 isMuted: { muted.contains($0) },
-                isTypedPathAllowed: { typedPathAllowlist.isEmpty || typedPathAllowlist.contains($0) }
+                isTypedPathAllowed: { typedPathAllowlist.isEmpty || typedPathAllowlist.contains($0) },
+                onFocusSpeculativePrewarm: onFocusSpeculativePrewarm
             )
         }
     }
@@ -815,6 +825,10 @@ public final class SelectionMonitor {
             clearCache(ifEpoch: context.epoch)
             return
         }
+
+        // Focus landed on an eligible, non-secure, non-muted element: trigger throttled
+        // speculative AI prewarming off-main (enforced by `AITransformRouter`).
+        environment.onFocusSpeculativePrewarm()
 
         // Cheap attribute first: this runs from an AX notification that many apps fire on every
         // keystroke, and the extra round-trips are wasted whenever the primary one answers.

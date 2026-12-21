@@ -25,6 +25,15 @@ public actor AITransformRouter: AITransformBackend {
     /// Coalesces concurrent local availability probes for the same endpoint and cache generation.
     private var inFlightLocalProbe: InFlightLocalProbe?
 
+    /// Active `.speculative` transform handle for non-blocking keystroke and `.explicit` preemption.
+    private let speculativeSlot = SpeculativeHandleSlot()
+
+    /// 1-second throttle protecting speculative `prewarm` calls from typing bursts.
+    private let speculativePrewarmThrottle: SpeculativePrewarmThrottle
+
+    /// Minimum interval between `.speculative` prewarm invocations (1 second).
+    public static let speculativePrewarmThrottleNanoseconds: UInt64 = 1_000_000_000
+
     private struct InFlightLocalProbe {
         let endpointKey: String
         let generation: UInt64
@@ -64,6 +73,10 @@ public actor AITransformRouter: AITransformBackend {
             unavailableTTL: Self.defaultUnavailableCacheTTL,
             now: Date.init
         )
+        self.speculativePrewarmThrottle = SpeculativePrewarmThrottle(
+            minIntervalNanoseconds: Self.speculativePrewarmThrottleNanoseconds,
+            nowNanoseconds: { DispatchTime.now().uptimeNanoseconds }
+        )
     }
 
     /// Injectable initializer for deterministic unit tests (routing, fallback, cancellation, warm-up, TTL).
@@ -76,6 +89,7 @@ public actor AITransformRouter: AITransformBackend {
         isEnabledProvider: @escaping @Sendable () -> Bool = { AIPreferences.isEnabled },
         unavailableCacheTTL: TimeInterval = AITransformRouter.defaultUnavailableCacheTTL,
         nowProvider: @escaping @Sendable () -> Date = Date.init,
+        nowNanosecondsProvider: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
         embeddedStorage: LocalModelStorageManager = .shared
     ) {
         self.appleBackend = appleBackend
@@ -88,6 +102,10 @@ public actor AITransformRouter: AITransformBackend {
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: unavailableCacheTTL,
             now: nowProvider
+        )
+        self.speculativePrewarmThrottle = SpeculativePrewarmThrottle(
+            minIntervalNanoseconds: Self.speculativePrewarmThrottleNanoseconds,
+            nowNanoseconds: nowNanosecondsProvider
         )
     }
 
@@ -477,25 +495,111 @@ public actor AITransformRouter: AITransformBackend {
         kind: AITransformKind = .proofread,
         customInstructions: String? = nil
     ) async {
+        await prewarm(lane: .explicit, kind: kind, customInstructions: customInstructions)
+    }
+
+    public func prewarm(
+        lane: AITransformLane,
+        kind: AITransformKind = .proofread,
+        customInstructions: String? = nil
+    ) async {
+        if lane == .speculative {
+            guard isEnabledProvider() else { return }
+            guard speculativePrewarmThrottle.tryAcquire() else { return }
+        }
+        await prewarmResolvedBackend(
+            lane: lane,
+            kind: kind,
+            customInstructions: customInstructions
+        )
+    }
+
+    private func prewarmResolvedBackend(
+        lane: AITransformLane,
+        kind: AITransformKind,
+        customInstructions: String?
+    ) async {
         switch providerModeProvider() {
         case .appleIntelligence:
             if let appleBackend, case .available = await appleBackend.availability() {
-                await appleBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                await appleBackend.prewarm(
+                    lane: lane,
+                    kind: kind,
+                    customInstructions: customInstructions
+                )
             }
         case .embeddedLocalLLM:
             if let embeddedBackend, case .available = await embeddedBackend.availability() {
-                await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                await embeddedBackend.prewarm(
+                    lane: lane,
+                    kind: kind,
+                    customInstructions: customInstructions
+                )
             }
         case .localLLM:
-            return
+            await localBackend.prewarm(
+                lane: lane,
+                kind: kind,
+                customInstructions: customInstructions
+            )
         case .automatic:
             if let appleBackend, case .available = await appleBackend.availability() {
-                await appleBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                await appleBackend.prewarm(
+                    lane: lane,
+                    kind: kind,
+                    customInstructions: customInstructions
+                )
                 return
             }
             if let embeddedBackend, case .available = await embeddedBackend.availability() {
-                await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                await embeddedBackend.prewarm(
+                    lane: lane,
+                    kind: kind,
+                    customInstructions: customInstructions
+                )
+                return
             }
+            await localBackend.prewarm(
+                lane: lane,
+                kind: kind,
+                customInstructions: customInstructions
+            )
+        }
+    }
+
+    public func cancelSpeculative() async {
+        _ = speculativeSlot.cancelActive(reason: "keystroke")
+        if let appleBackend {
+            await appleBackend.cancelSpeculative()
+        }
+        if let embeddedBackend {
+            await embeddedBackend.cancelSpeculative()
+        }
+        await localBackend.cancelSpeculative()
+    }
+
+    /// Off-main, non-blocking cancellation hook for keystrokes and focus changes.
+    /// Discards any active speculative transform handle immediately without blocking the caller.
+    public nonisolated func cancelSpeculativeOnKeystroke(reason: String = "keystroke") {
+        _ = speculativeSlot.cancelActive(reason: reason)
+    }
+
+    /// Off-main, non-blocking throttled `.speculative` prewarm trigger for typing-start and
+    /// focus-change events. Enforces AI enablement, Secure Input, mute state, and the 1-second
+    /// throttle synchronously before dispatching background work.
+    public nonisolated func prewarmSpeculativeIfEligible(
+        kind: AITransformKind = .proofread,
+        isSecureInput: Bool = false,
+        isMuted: Bool = false
+    ) {
+        guard isEnabledProvider(), !isSecureInput, !isMuted else { return }
+        guard speculativePrewarmThrottle.tryAcquire() else { return }
+        Task.detached(priority: .utility) {
+            await self.prewarmResolvedBackend(
+                lane: .speculative,
+                kind: kind,
+                customInstructions: nil
+            )
         }
     }
 
@@ -508,6 +612,7 @@ public actor AITransformRouter: AITransformBackend {
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
         transformStreaming(
+            lane: .explicit,
             kind: kind,
             input: input,
             customInstructions: customInstructions,
@@ -527,10 +632,53 @@ public actor AITransformRouter: AITransformBackend {
         completionQueue: DispatchQueue = .main,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
+        transformStreaming(
+            lane: .explicit,
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: previous,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        lane: AITransformLane,
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        if lane == .explicit {
+            _ = speculativeSlot.cancelActive(reason: "explicitPreempt")
+        }
         let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
         let handle = AITransformDiscardHandle(once: once)
+        let speculativeGeneration: UInt64?
+        if lane == .speculative {
+            speculativeGeneration = speculativeSlot.register(handle).generation
+        } else {
+            speculativeGeneration = nil
+        }
         let partialQueue = completionQueue
         let task = Task {
+            defer {
+                if let speculativeGeneration,
+                   let cancelInfo = self.speculativeSlot.complete(generation: speculativeGeneration) {
+                    AIDiagnosticsStore.shared.recordSpeculativeCancellation(
+                        AIDiagnosticsStore.SpeculativeCancellation(
+                            reason: cancelInfo.reason,
+                            latencyMilliseconds: cancelInfo.latencyMilliseconds,
+                            backendID: self.backendID
+                        )
+                    )
+                }
+            }
             await previous?.settled()
             guard !Task.isCancelled else {
                 once.complete(.failure(.discarded))
@@ -580,6 +728,7 @@ public actor AITransformRouter: AITransformBackend {
             let result: Result<String, AITransformError> = await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
                     let child = backend.transformStreaming(
+                        lane: lane,
                         kind: kind,
                         input: input,
                         customInstructions: customInstructions,
@@ -595,7 +744,7 @@ public actor AITransformRouter: AITransformBackend {
             } onCancel: {
                 childBox.discard()
             }
-            // Wait for the child backend to unwind and release its single-flight latch
+            // Wait for the child backend to unwind and release its lane latch
             // before this outer handle's `settled()` resolves.
             await childBox.settled()
             if case .success = result,
@@ -793,6 +942,34 @@ private final class ChildHandleBox: @unchecked Sendable {
     func settled() async {
         guard let current = lock.withLock({ handle }) else { return }
         await current.settled()
+    }
+}
+
+private final class SpeculativePrewarmThrottle: @unchecked Sendable {
+    private let lock = UnfairLock()
+    private let minIntervalNanoseconds: UInt64
+    private let nowNanoseconds: @Sendable () -> UInt64
+    private var lastAttemptNanoseconds: UInt64 = 0
+
+    init(
+        minIntervalNanoseconds: UInt64,
+        nowNanoseconds: @escaping @Sendable () -> UInt64
+    ) {
+        self.minIntervalNanoseconds = minIntervalNanoseconds
+        self.nowNanoseconds = nowNanoseconds
+    }
+
+    func tryAcquire() -> Bool {
+        let now = nowNanoseconds()
+        return lock.withLock {
+            if lastAttemptNanoseconds != 0,
+               now >= lastAttemptNanoseconds,
+               now - lastAttemptNanoseconds < minIntervalNanoseconds {
+                return false
+            }
+            lastAttemptNanoseconds = now
+            return true
+        }
     }
 }
 

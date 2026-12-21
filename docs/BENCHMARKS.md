@@ -24,7 +24,9 @@ When the repository variable `BASELINE_BENCH_RUNNER` is `true`, every tagged rel
 |---|---|---|
 | DevType delivery rate (overall & per surface) | `>= 99.0%` | Fails release preflight (exit `2`) |
 | p95 latency ratio (DevType / macOS built-in) | `<= 2.00x` | Fails release preflight (exit `2`) |
-| Resident memory (RSS) overhead above macOS baseline daemon | `<= 120.0 MB` | Fails release preflight (exit `2`) |
+| Resident memory (RSS) overhead above macOS baseline daemon (including dual-lane explicit + speculative AI sessions) | `<= 120.0 MB` | Fails release preflight (exit `2`) |
+| Proactive prewarmed streaming TTFT (`ai_proactive.prewarmed_ttft`) | `<= 15000.0 ms` (provisional ceiling; `<= baseline + 35%` once measured) | Fails AI eval gate (`EvalGateEvaluator`) |
+| Speculative keystroke-cancellation latency (`ai_proactive.keystroke_cancel_ms`) | `<= 50.0 ms` | Fails AI eval gate (`EvalGateEvaluator`) |
 
 ## Published Artifact Schema (`macos-text-replacement-baseline.json`)
 

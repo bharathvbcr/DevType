@@ -205,7 +205,7 @@ enum AIActionPanel {
 
         // No point warming a session for a panel that is about to offer only local work.
         if modelUnavailable == nil {
-            Task { await AITransformRouter.shared.prewarm(kind: .proofread) }
+            Task { await AITransformRouter.shared.prewarm(lane: .explicit, kind: .proofread) }
         }
 
         let panelTitle = loc.s("ai.palette.title")

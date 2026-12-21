@@ -152,7 +152,8 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
     private let sessionProvider: (@Sendable () -> URLSession?)?
     private let maximumResponseBytes: Int
     private let timeoutInterval: TimeInterval
-    private var inFlight = false
+    private var explicitInFlight = false
+    private let speculativeSlot = SpeculativeHandleSlot()
     private var repeats = AIRepeatTracker()
 
     public init(
@@ -233,6 +234,16 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         )
     }
 
+    public func prewarm(
+        lane _: AITransformLane,
+        kind _: AITransformKind = .proofread,
+        customInstructions _: String? = nil
+    ) async {}
+
+    public func cancelSpeculative() async {
+        speculativeSlot.cancelActive(reason: "keystroke")
+    }
+
     public nonisolated func transform(
         kind: AITransformKind,
         input: String,
@@ -242,6 +253,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
         transformStreaming(
+            lane: .explicit,
             kind: kind,
             input: input,
             customInstructions: customInstructions,
@@ -261,16 +273,59 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         completionQueue: DispatchQueue = .main,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
+        transformStreaming(
+            lane: .explicit,
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: previous,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        lane: AITransformLane,
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
         let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
         let handle = AITransformDiscardHandle(once: once)
         let partialQueue = completionQueue
+        let speculativeGeneration: UInt64?
+        switch lane {
+        case .explicit:
+            speculativeSlot.cancelActive(reason: "explicitPreempt")
+            speculativeGeneration = nil
+        case .speculative:
+            speculativeGeneration = speculativeSlot.register(handle).generation
+        }
         let task = Task {
+            defer {
+                if let speculativeGeneration,
+                   let cancelInfo = self.speculativeSlot.complete(generation: speculativeGeneration) {
+                    AIDiagnosticsStore.shared.recordSpeculativeCancellation(
+                        AIDiagnosticsStore.SpeculativeCancellation(
+                            reason: cancelInfo.reason,
+                            latencyMilliseconds: cancelInfo.latencyMilliseconds,
+                            backendID: self.backendID
+                        )
+                    )
+                }
+            }
             await previous?.settled()
             guard !Task.isCancelled else {
                 once.complete(.failure(.discarded))
                 return
             }
             await self.runTransform(
+                lane: lane,
                 kind: kind,
                 input: input,
                 customInstructions: customInstructions,
@@ -297,6 +352,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             }
             Task {
                 await self.runTransform(
+                    lane: .explicit,
                     kind: kind,
                     input: input,
                     customInstructions: customInstructions,
@@ -312,6 +368,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
 
     private struct TransformMetrics {
         let startedAtNanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds
+        let lane: AITransformLane
         let inputCharacters: Int
         var timeToFirstTokenMilliseconds: Int?
         var generationCalls = 0
@@ -371,18 +428,20 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             chunkCount: metrics.chunkCount,
             usedLineRepair: false,
             wasPrewarmed: false,
+            lane: metrics.lane.rawValue,
             inputCharacters: metrics.inputCharacters,
             outputCharacters: outputCharacters
         )
         AIDiagnosticsStore.shared.recordTransformRun(run)
         let ttftLabel = metrics.timeToFirstTokenMilliseconds.map(String.init) ?? "none"
         DevTypeLog.store.debug(
-            "[AI] local transform run kind=\(kind.rawValue, privacy: .public) outcome=\(outcome, privacy: .public) elapsedMs=\(elapsedMs, privacy: .public) ttftMs=\(ttftLabel, privacy: .public) calls=\(metrics.generationCalls, privacy: .public) chunks=\(metrics.chunkCount, privacy: .public) inChars=\(metrics.inputCharacters, privacy: .public) outChars=\(outputCharacters, privacy: .public)"
+            "[AI] local transform run kind=\(kind.rawValue, privacy: .public) lane=\(metrics.lane.rawValue, privacy: .public) outcome=\(outcome, privacy: .public) elapsedMs=\(elapsedMs, privacy: .public) ttftMs=\(ttftLabel, privacy: .public) calls=\(metrics.generationCalls, privacy: .public) chunks=\(metrics.chunkCount, privacy: .public) inChars=\(metrics.inputCharacters, privacy: .public) outChars=\(outputCharacters, privacy: .public)"
         )
         once.complete(result)
     }
 
     private func runTransform(
+        lane: AITransformLane,
         kind: AITransformKind,
         input: String,
         customInstructions: String?,
@@ -390,7 +449,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         onPartial: @escaping @Sendable (String?) -> Void,
         once: AITransformOnceCompletion
     ) async {
-        var metrics = TransformMetrics(inputCharacters: input.count)
+        var metrics = TransformMetrics(lane: lane, inputCharacters: input.count)
 
         guard !Task.isCancelled else {
             finishTransform(kind: kind, result: .failure(.discarded), metrics: metrics, once: once)
@@ -417,13 +476,22 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             return
         }
 
-        guard !inFlight else {
-            finishTransform(kind: kind, result: .failure(.busy), metrics: metrics, once: once)
-            return
+        switch lane {
+        case .explicit:
+            speculativeSlot.cancelActive(reason: "explicitPreempt")
+            guard !explicitInFlight else {
+                finishTransform(kind: kind, result: .failure(.busy), metrics: metrics, once: once)
+                return
+            }
+            explicitInFlight = true
+        case .speculative:
+            break
         }
-
-        inFlight = true
-        defer { inFlight = false }
+        defer {
+            if lane == .explicit {
+                explicitInFlight = false
+            }
+        }
 
         let endpoint = endpointProvider()
         let model = modelProvider().trimmingCharacters(in: .whitespacesAndNewlines)

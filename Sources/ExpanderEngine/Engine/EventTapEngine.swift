@@ -558,6 +558,22 @@ public final class EventTapEngine {
     /// end-to-end benchmarks and tests.
     var expansionEnvironment: ExpansionEnvironment = .live
 
+    /// Off-main, non-blocking hook invoked on real keystrokes and focus changes to cancel any
+    /// in-flight speculative AI work.
+    var speculativeCancelHandler: @Sendable (String) -> Void = { reason in
+        AITransformRouter.shared.cancelSpeculativeOnKeystroke(reason: reason)
+    }
+
+    /// Off-main, non-blocking hook invoked on typing start and focus changes when the frontmost
+    /// context is eligible to prewarm the speculative AI lane.
+    var speculativePrewarmHandler: @Sendable (_ isSecureInput: Bool, _ isMuted: Bool) -> Void = { isSecureInput, isMuted in
+        AITransformRouter.shared.prewarmSpeculativeIfEligible(
+            kind: .proofread,
+            isSecureInput: isSecureInput,
+            isMuted: isMuted
+        )
+    }
+
     let matchDropLock = UnfairLock()
     var _matchDrops = MatchDropCounters()
 

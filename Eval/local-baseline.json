@@ -203,6 +203,17 @@
       "baselineMs": 5000.0,
       "maxRegressionPercent": 40.0,
       "ceilingMs": 60000.0
+    },
+    "ai_proactive.prewarmed_ttft": {
+      "baselineMs": 1000.0,
+      "maxRegressionPercent": 35.0,
+      "ceilingMs": 15000.0,
+      "maxMemoryOverheadMB": 120.0
+    },
+    "ai_proactive.keystroke_cancel_ms": {
+      "baselineMs": 10.0,
+      "maxRegressionPercent": 50.0,
+      "ceilingMs": 50.0
     }
   }
 }

@@ -2,18 +2,25 @@ import Foundation
 import LocalLLMRuntime
 
 /// In-process local LLM backend with on-demand loading, token streaming, cooperative
-/// cancellation, single-flight execution, automatic idle unloading, and macOS memory
+/// cancellation, lane-aware priority preemption, automatic idle unloading, and macOS memory
 /// pressure eviction.
 public actor EmbeddedLocalLLMBackend: AITransformBackend {
     public nonisolated let backendID = "local.embedded"
+
+    /// Minimum interval between `.speculative` prewarm calls (1 second).
+    public static let speculativePrewarmMinIntervalNanoseconds: UInt64 = 1_000_000_000
 
     private let storage: LocalModelStorageManager
     private let engine: any LocalLLMRuntimeEngine
     private let idleTimeoutProvider: @Sendable () -> TimeInterval
     private let selectedModelIDProvider: @Sendable () -> String?
+    private let nowNanosecondsProvider: @Sendable () -> UInt64
     private let memoryPressureSource: DispatchSourceMemoryPressure?
 
-    private var inFlight = false
+    private var explicitInFlight = false
+    private var speculativeInFlight = false
+    private let speculativeSlot = SpeculativeHandleSlot()
+    private var lastSpeculativePrewarmAtNanoseconds: UInt64?
     private var loadedModelID: String?
     private var idleUnloadTask: Task<Void, Never>?
     private var repeats = AIRepeatTracker()
@@ -28,12 +35,16 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         selectedModelIDProvider: @escaping @Sendable () -> String? = {
             AIPreferences.selectedLocalModelID
         },
-        observeMemoryPressure: Bool = true
+        observeMemoryPressure: Bool = true,
+        nowNanosecondsProvider: @escaping @Sendable () -> UInt64 = {
+            DispatchTime.now().uptimeNanoseconds
+        }
     ) {
         self.storage = storage
         self.engine = engine
         self.idleTimeoutProvider = idleTimeoutProvider
         self.selectedModelIDProvider = selectedModelIDProvider
+        self.nowNanosecondsProvider = nowNanosecondsProvider
 
         if observeMemoryPressure {
             let source = DispatchSource.makeMemoryPressureSource(
@@ -43,7 +54,10 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
             self.memoryPressureSource = source
             source.setEventHandler { [weak self] in
                 guard let self else { return }
-                Task { await self.handleMemoryPressure() }
+                let level = source.data.contains(.critical)
+                    ? "memoryPressureCritical"
+                    : "memoryPressureWarning"
+                Task { await self.handleMemoryPressure(source: level) }
             }
             source.resume()
         } else {
@@ -67,8 +81,25 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         await engine.isLoaded()
     }
 
-    public func prewarm(kind _: AITransformKind = .proofread, customInstructions _: String? = nil) async {
-        guard !inFlight else { return }
+    public func prewarm(kind: AITransformKind = .proofread, customInstructions: String? = nil) async {
+        await prewarm(lane: .explicit, kind: kind, customInstructions: customInstructions)
+    }
+
+    public func prewarm(
+        lane: AITransformLane,
+        kind _: AITransformKind = .proofread,
+        customInstructions _: String? = nil
+    ) async {
+        guard !explicitInFlight, !speculativeInFlight else { return }
+        if lane == .speculative {
+            let now = nowNanosecondsProvider()
+            if let last = lastSpeculativePrewarmAtNanoseconds,
+               now >= last,
+               now - last < Self.speculativePrewarmMinIntervalNanoseconds {
+                return
+            }
+            lastSpeculativePrewarmAtNanoseconds = now
+        }
         guard let model = storage.resolvedInstalledModel(preferredID: selectedModelIDProvider()) else {
             return
         }
@@ -82,6 +113,10 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         }
     }
 
+    public func cancelSpeculative() async {
+        speculativeSlot.cancelActive(reason: "keystroke", nowNanoseconds: nowNanosecondsProvider())
+    }
+
     /// Immediately releases resident model weights (called on idle timeout, memory pressure,
     /// or model deletion).
     public func unloadWeights() async {
@@ -91,11 +126,23 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         loadedModelID = nil
     }
 
-    /// Responds to macOS `.warning` or `.critical` memory pressure by immediately releasing
-    /// model weights. Exposed for deterministic unit tests simulating memory pressure.
-    public func handleMemoryPressure() async {
+    /// Responds to macOS `.warning` or `.critical` memory pressure by immediately cancelling
+    /// any speculative work and releasing model weights. Exposed for deterministic unit tests.
+    public func handleMemoryPressure(source: String = "memoryPressureWarning") async {
         DevTypeLog.store.info("[AI] embedded runtime received memory pressure — unloading weights")
+        let cancelled = speculativeSlot.cancelActive(
+            reason: "memoryPressure",
+            nowNanoseconds: nowNanosecondsProvider()
+        )
+        await cancelled?.settled()
         await unloadWeights()
+        AIDiagnosticsStore.shared.recordMemoryPressureEviction(
+            AIDiagnosticsStore.MemoryPressureEviction(
+                source: source,
+                lane: AITransformLane.speculative.rawValue,
+                backendID: backendID
+            )
+        )
     }
 
     public nonisolated func transform(
@@ -107,6 +154,7 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
         transformStreaming(
+            lane: .explicit,
             kind: kind,
             input: input,
             customInstructions: customInstructions,
@@ -126,20 +174,67 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         completionQueue: DispatchQueue = .main,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
+        transformStreaming(
+            lane: .explicit,
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: previous,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        lane: AITransformLane,
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
         let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
         let handle = AITransformDiscardHandle(once: once)
         let partialQueue = completionQueue
+        let speculativeGeneration: UInt64?
+        let preemptedSpeculative: AITransformDiscardHandle?
+        switch lane {
+        case .explicit:
+            preemptedSpeculative = speculativeSlot.cancelActive(reason: "explicitPreempt")
+            speculativeGeneration = nil
+        case .speculative:
+            let registration = speculativeSlot.register(handle)
+            speculativeGeneration = registration.generation
+            preemptedSpeculative = registration.supersededHandle
+        }
         let task = Task {
+            defer {
+                if let speculativeGeneration,
+                   let cancelInfo = self.speculativeSlot.complete(generation: speculativeGeneration) {
+                    AIDiagnosticsStore.shared.recordSpeculativeCancellation(
+                        AIDiagnosticsStore.SpeculativeCancellation(
+                            reason: cancelInfo.reason,
+                            latencyMilliseconds: cancelInfo.latencyMilliseconds,
+                            backendID: self.backendID
+                        )
+                    )
+                }
+            }
             await previous?.settled()
             guard !Task.isCancelled else {
                 once.complete(.failure(.discarded))
                 return
             }
             let result = await self.transform(
+                lane: lane,
                 kind: kind,
                 input: input,
                 customInstructions: customInstructions,
                 streamPartials: onPartial != nil,
+                preemptedSpeculative: preemptedSpeculative,
                 onPartial: onPartial.map { callback in
                     { text in
                         partialQueue.async { callback(text) }
@@ -158,10 +253,12 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         customInstructions: String? = nil
     ) async -> Result<String, AITransformError> {
         await transform(
+            lane: .explicit,
             kind: kind,
             input: input,
             customInstructions: customInstructions,
             streamPartials: false,
+            preemptedSpeculative: nil,
             onPartial: nil
         )
     }
@@ -171,6 +268,26 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         input: String,
         customInstructions: String?,
         streamPartials: Bool,
+        onPartial: (@Sendable (String?) -> Void)?
+    ) async -> Result<String, AITransformError> {
+        await transform(
+            lane: .explicit,
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            streamPartials: streamPartials,
+            preemptedSpeculative: nil,
+            onPartial: onPartial
+        )
+    }
+
+    public func transform(
+        lane: AITransformLane,
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        streamPartials: Bool,
+        preemptedSpeculative: AITransformDiscardHandle? = nil,
         onPartial: (@Sendable (String?) -> Void)?
     ) async -> Result<String, AITransformError> {
         if let local = AILocalTransform.run(kind: kind, input: input) {
@@ -185,21 +302,54 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
             return .failure(.missingInstructions)
         }
 
-        guard !inFlight else {
-            return .failure(.busy)
+        switch lane {
+        case .explicit:
+            guard !explicitInFlight else {
+                return .failure(.busy)
+            }
+            explicitInFlight = true
+        case .speculative:
+            guard !explicitInFlight else {
+                return .failure(.discarded)
+            }
+        }
+
+        let handlePreemption: AITransformDiscardHandle? = switch lane {
+        case .explicit:
+            speculativeSlot.cancelActive(reason: "explicitPreempt", nowNanoseconds: nowNanosecondsProvider())
+                ?? preemptedSpeculative
+        case .speculative:
+            preemptedSpeculative
+        }
+        if let handlePreemption {
+            await handlePreemption.settled()
+        }
+
+        if lane == .speculative {
+            guard !Task.isCancelled, !explicitInFlight else {
+                return .failure(.discarded)
+            }
+            speculativeInFlight = true
+        }
+
+        defer {
+            switch lane {
+            case .explicit:
+                explicitInFlight = false
+            case .speculative:
+                speculativeInFlight = false
+            }
+            if !explicitInFlight, !speculativeInFlight {
+                scheduleIdleUnload()
+            }
         }
 
         guard let model = storage.resolvedInstalledModel(preferredID: selectedModelIDProvider()) else {
             return .failure(.unavailable(.modelNotReady))
         }
 
-        inFlight = true
         idleUnloadTask?.cancel()
         idleUnloadTask = nil
-        defer {
-            inFlight = false
-            scheduleIdleUnload()
-        }
 
         do {
             try Task.checkCancellation()
@@ -287,7 +437,7 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
     }
 
     private func unloadIfIdle() async {
-        guard !inFlight else { return }
+        guard !explicitInFlight, !speculativeInFlight else { return }
         DevTypeLog.store.debug("[AI] embedded runtime idle timeout reached — unloading weights")
         await engine.unloadModel()
         loadedModelID = nil

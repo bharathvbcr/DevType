@@ -9,14 +9,34 @@ public enum StreamingLatencyMetricID {
     public static let singleShotPrewarmedTTFT = "ai_transform.single_shot_prewarmed_ttft"
     public static let singleShotPrewarmedTotal = "ai_transform.single_shot_prewarmed_total"
     public static let multiLineProofreadTotal = "ai_transform.multiline_proofread_total"
+    public static let proactivePrewarmedTTFT = "ai_proactive.prewarmed_ttft"
+    public static let speculativeKeystrokeCancelMs = "ai_proactive.keystroke_cancel_ms"
 
     public static let all: [String] = [
         singleShotColdTTFT,
         singleShotColdTotal,
         singleShotPrewarmedTTFT,
         singleShotPrewarmedTotal,
-        multiLineProofreadTotal
+        multiLineProofreadTotal,
+        proactivePrewarmedTTFT,
+        speculativeKeystrokeCancelMs
     ]
+}
+
+public struct DualLanePreemptionSample: Equatable, Sendable {
+    public let explicitSample: StreamingTransformSample
+    public let keystrokeCancelMs: Double
+    public let peakMemoryOverheadMB: Double?
+
+    public init(
+        explicitSample: StreamingTransformSample,
+        keystrokeCancelMs: Double,
+        peakMemoryOverheadMB: Double? = nil
+    ) {
+        self.explicitSample = explicitSample
+        self.keystrokeCancelMs = keystrokeCancelMs
+        self.peakMemoryOverheadMB = peakMemoryOverheadMB
+    }
 }
 
 public struct StreamingTransformSample: Equatable, Sendable {
@@ -135,6 +155,32 @@ public protocol AIStreamingBenchmarkExecutor: Sendable {
         input: String,
         prewarm: Bool
     ) async -> Result<StreamingTransformSample, AITransformError>
+
+    func runDualLanePreemption(
+        kind: AITransformKind,
+        speculativeInput: String,
+        explicitInput: String
+    ) async -> Result<DualLanePreemptionSample, AITransformError>
+}
+
+public extension AIStreamingBenchmarkExecutor {
+    func runDualLanePreemption(
+        kind: AITransformKind,
+        speculativeInput: String,
+        explicitInput: String
+    ) async -> Result<DualLanePreemptionSample, AITransformError> {
+        let explicitResult = await runStreaming(
+            kind: kind,
+            input: explicitInput,
+            prewarm: true
+        )
+        return explicitResult.map { sample in
+            DualLanePreemptionSample(
+                explicitSample: sample,
+                keystrokeCancelMs: 0.0
+            )
+        }
+    }
 }
 
 /// Executes streaming latency benchmarks through any `AITransformBackend` (including
@@ -218,6 +264,42 @@ public struct BackendAIStreamingBenchmarkExecutor: AIStreamingBenchmarkExecutor 
             return .failure(error)
         }
     }
+
+    public func runDualLanePreemption(
+        kind: AITransformKind,
+        speculativeInput: String,
+        explicitInput: String
+    ) async -> Result<DualLanePreemptionSample, AITransformError> {
+        await backend.prewarm(lane: .speculative, kind: kind, customInstructions: nil)
+        await backend.prewarm(lane: .explicit, kind: kind, customInstructions: nil)
+
+        let speculativeHandle = backend.transformStreaming(
+            lane: .speculative,
+            kind: kind,
+            input: speculativeInput,
+            customInstructions: nil,
+            after: nil,
+            onPartial: nil,
+            completionQueue: .global(qos: .utility),
+            completion: { _ in }
+        )
+
+        let cancelStartNs = DispatchTime.now().uptimeNanoseconds
+        speculativeHandle.discard()
+        await backend.cancelSpeculative()
+        let cancelEndNs = DispatchTime.now().uptimeNanoseconds
+        let cancelMs = cancelEndNs >= cancelStartNs
+            ? Double(cancelEndNs - cancelStartNs) / 1_000_000.0
+            : 0.0
+
+        let explicitResult = await runStreaming(kind: kind, input: explicitInput, prewarm: false)
+        return explicitResult.map { sample in
+            DualLanePreemptionSample(
+                explicitSample: sample,
+                keystrokeCancelMs: cancelMs
+            )
+        }
+    }
 }
 
 private final class FirstPartialTimestampTracker: @unchecked Sendable {
@@ -293,6 +375,76 @@ public struct LiveAIStreamingBenchmarkExecutor: AIStreamingBenchmarkExecutor {
             return .failure(error)
         }
     }
+
+    public func runDualLanePreemption(
+        kind: AITransformKind,
+        speculativeInput: String,
+        explicitInput: String
+    ) async -> Result<DualLanePreemptionSample, AITransformError> {
+        let transformer = AITextTransformer()
+        await transformer.prewarm(lane: .speculative, kind: kind)
+        await transformer.prewarm(lane: .explicit, kind: kind)
+
+        let speculativeHandle = transformer.transformStreaming(
+            lane: .speculative,
+            kind: kind,
+            input: speculativeInput,
+            onPartial: nil,
+            completionQueue: .global(qos: .utility),
+            completion: { _ in }
+        )
+
+        let cancelStartNs = DispatchTime.now().uptimeNanoseconds
+        speculativeHandle.discard()
+        await transformer.cancelSpeculative(reason: "keystroke")
+        let cancelEndNs = DispatchTime.now().uptimeNanoseconds
+        let cancelMs = cancelEndNs >= cancelStartNs
+            ? Double(cancelEndNs - cancelStartNs) / 1_000_000.0
+            : 0.0
+
+        let startedAt = Date()
+        let result: Result<String, AITransformError> = await withCheckedContinuation { continuation in
+            _ = transformer.transformStreaming(
+                lane: .explicit,
+                kind: kind,
+                input: explicitInput,
+                onPartial: { _ in },
+                completionQueue: .global(qos: .userInitiated),
+                completion: { result in
+                    continuation.resume(returning: result)
+                }
+            )
+        }
+
+        switch result {
+        case .success(let output):
+            guard let run = AIDiagnosticsStore.shared.recentTransformRuns().last(where: { run in
+                run.kind == kind.rawValue
+                    && run.lane == AITransformLane.explicit.rawValue
+                    && run.outcome == "success"
+                    && run.inputCharacters == explicitInput.count
+                    && run.at >= startedAt
+            }) else {
+                return .failure(.unknown("Missing AIDiagnosticsStore TransformRun for \(kind.rawValue)"))
+            }
+            let sample = StreamingTransformSample(
+                output: output,
+                timeToFirstTokenMs: run.timeToFirstTokenMilliseconds.map(Double.init),
+                totalMs: Double(run.elapsedMilliseconds),
+                wasPrewarmed: run.wasPrewarmed,
+                generationCalls: run.generationCalls,
+                policyRetries: run.policyRetries,
+                chunkCount: run.chunkCount,
+                usedLineRepair: run.usedLineRepair
+            )
+            return .success(DualLanePreemptionSample(
+                explicitSample: sample,
+                keystrokeCancelMs: cancelMs
+            ))
+        case .failure(let error):
+            return .failure(error)
+        }
+    }
 }
 #endif
 
@@ -318,6 +470,7 @@ public struct StreamingLatencyBenchmarkRunner {
         baseline: EvalBaseline,
         singleShotRounds: Int = 3,
         multiLineRounds: Int = 2,
+        proactiveRounds: Int = 2,
         maxDeferralRetries: Int = 3,
         deferralBackoffNanoseconds: UInt64 = 1_500_000_000
     ) async -> [StreamingLatencyMetricResult] {
@@ -468,6 +621,72 @@ public struct StreamingLatencyBenchmarkRunner {
             executionFailure: amplificationFailure ?? (bestMultiMs.isFinite ? nil : "No multi-line sample recorded")
         ))
 
+        // 3. Proactive dual-lane prewarmed TTFT, keystroke cancellation latency, and memory gate.
+        var bestProactiveTTFTMs = Double.infinity
+        var bestKeystrokeCancelMs = Double.infinity
+        var peakMemoryOverheadMB: Double?
+        var proactiveDeferrals = 0
+        var proactiveFailure: String?
+
+        for _ in 0..<max(1, proactiveRounds) {
+            let (preemptResult, retries) = await executeDualLanePreemptionWithRetries(
+                kind: .proofread,
+                speculativeInput: Self.singleShotInput,
+                explicitInput: Self.singleShotInput,
+                maxRetries: maxDeferralRetries,
+                backoffNanoseconds: deferralBackoffNanoseconds
+            )
+            proactiveDeferrals += retries
+            switch preemptResult {
+            case .success(let sample):
+                if let ttft = sample.explicitSample.timeToFirstTokenMs {
+                    bestProactiveTTFTMs = min(bestProactiveTTFTMs, ttft)
+                } else {
+                    proactiveFailure = "Proactive prewarmed transform did not record TTFT"
+                }
+                bestKeystrokeCancelMs = min(bestKeystrokeCancelMs, sample.keystrokeCancelMs)
+                if let memoryMB = sample.peakMemoryOverheadMB {
+                    peakMemoryOverheadMB = max(peakMemoryOverheadMB ?? 0, memoryMB)
+                }
+            case .failure(let error):
+                proactiveFailure = "Dual-lane preemption failed: \(EvalRunner.errorLabel(error))"
+            }
+        }
+
+        let proactiveTTFTRule = baseline.latencyThreshold(for: StreamingLatencyMetricID.proactivePrewarmedTTFT)
+        var proactiveTTFTFailure = proactiveFailure
+        if proactiveTTFTFailure == nil,
+           let maxMemoryMB = proactiveTTFTRule.maxMemoryOverheadMB,
+           let observedMemoryMB = peakMemoryOverheadMB,
+           observedMemoryMB > maxMemoryMB {
+            proactiveTTFTFailure = String(
+                format: "Dual-session memory overhead %.1f MB exceeded ceiling %.1f MB",
+                observedMemoryMB,
+                maxMemoryMB
+            )
+        }
+
+        results.append(Self.evaluateMetric(
+            id: StreamingLatencyMetricID.proactivePrewarmedTTFT,
+            label: "AI proactive prewarmed streaming TTFT",
+            measuredMs: bestProactiveTTFTMs.isFinite ? bestProactiveTTFTMs : 0,
+            rule: proactiveTTFTRule,
+            enforceRegression: baseline.enforcesLatencyRegression,
+            deferralRetries: proactiveDeferrals,
+            executionFailure: proactiveTTFTFailure
+                ?? (bestProactiveTTFTMs.isFinite ? nil : "No proactive prewarmed TTFT sample recorded")
+        ))
+        results.append(Self.evaluateMetric(
+            id: StreamingLatencyMetricID.speculativeKeystrokeCancelMs,
+            label: "AI speculative keystroke cancellation latency",
+            measuredMs: bestKeystrokeCancelMs.isFinite ? bestKeystrokeCancelMs : 0,
+            rule: baseline.latencyThreshold(for: StreamingLatencyMetricID.speculativeKeystrokeCancelMs),
+            enforceRegression: baseline.enforcesLatencyRegression,
+            deferralRetries: proactiveDeferrals,
+            executionFailure: proactiveFailure
+                ?? (bestKeystrokeCancelMs.isFinite ? nil : "No keystroke cancellation sample recorded")
+        ))
+
         return results
     }
 
@@ -549,6 +768,33 @@ public struct StreamingLatencyBenchmarkRunner {
         let limit = max(0, maxRetries)
         for attempt in 0...limit {
             let result = await executor.runStreaming(kind: kind, input: input, prewarm: prewarm)
+            if case .failure(.deferredBySystem) = result, attempt < limit {
+                retries += 1
+                await sleep(backoffNanoseconds)
+                continue
+            }
+            lastResult = result
+            break
+        }
+        return (lastResult, retries)
+    }
+
+    private func executeDualLanePreemptionWithRetries(
+        kind: AITransformKind,
+        speculativeInput: String,
+        explicitInput: String,
+        maxRetries: Int,
+        backoffNanoseconds: UInt64
+    ) async -> (Result<DualLanePreemptionSample, AITransformError>, Int) {
+        var retries = 0
+        var lastResult: Result<DualLanePreemptionSample, AITransformError> = .failure(.deferredBySystem)
+        let limit = max(0, maxRetries)
+        for attempt in 0...limit {
+            let result = await executor.runDualLanePreemption(
+                kind: kind,
+                speculativeInput: speculativeInput,
+                explicitInput: explicitInput
+            )
             if case .failure(.deferredBySystem) = result, attempt < limit {
                 retries += 1
                 await sleep(backoffNanoseconds)

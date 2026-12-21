@@ -93,7 +93,7 @@ public enum AITransformError: Error, Equatable, Sendable {
     }
 
     static let modelManagerErrorDomain = "ModelManagerServices.ModelManagerError"
-    static let modelManagerSystemStateRefusal = 1013
+    static let modelManagerSystemStateRefusal = 1_013
 }
 
 /// Handle returned from a GCD-style transform. `discard()` drops the result *and* stops
@@ -627,7 +627,7 @@ public enum AIPromptEcho: Sendable {
     /// it is handled by the explicit terminal-period rule in `stripLeadingPhrase`
     /// instead of blanket consumption, and content punctuation always survives.
     private static let boundarySeparators: Set<Character> = [
-        " ", "\t", "\n", "\r", ":", "\"", "'", "\u{201C}", "\u{201D}", "-", "\u{2014}",
+        " ", "\t", "\n", "\r", ":", "\"", "'", "\u{201C}", "\u{201D}", "-", "\u{2014}"
     ]
 
     /// The prompt phrases a reply might echo, longest first. Derived from the framing
@@ -802,7 +802,6 @@ public enum AIPromptEcho: Sendable {
     }
 }
 
-
 /// Detects the refusal prose plain-String generation returns instead of throwing.
 ///
 /// Under `.permissiveContentTransformations`, `String` generation never throws a
@@ -846,7 +845,7 @@ public enum AIRefusalProse {
         ["i", "cant"],
         ["unfortunately", "i", "cannot"],
         ["unfortunately", "i", "cant"],
-        ["as", "an", "ai"],
+        ["as", "an", "ai"]
     ]
 
     /// Verbs that turn an apology into a refusal: "can't help", "won't assist",
@@ -854,7 +853,7 @@ public enum AIRefusalProse {
     /// emphasis, not refusal.
     private static let refusalVerbs: Set<String> = [
         "help", "assist", "comply", "process", "provide",
-        "fulfil", "fulfill", "perform", "rewrite", "complete",
+        "fulfil", "fulfill", "perform", "rewrite", "complete"
     ]
 
     /// Share of the opening sentence's tokens that may appear in the selection
@@ -898,7 +897,7 @@ public enum AIRefusalProse {
     /// help") and "be able to" ("won't be able to assist").
     private static func expressesInability(_ head: [String]) -> Bool {
         for (index, word) in head.enumerated()
-        where word == "cant" || word == "cannot" || word == "wont" || word == "unable" {
+            where word == "cant" || word == "cannot" || word == "wont" || word == "unable" {
             let rest = head[(index + 1)...]
             if let next = rest.first {
                 if refusalVerbs.contains(next) { return true }
@@ -935,7 +934,7 @@ public enum AIRefusalProse {
         var out = ""
         out.reserveCapacity(lowered.count)
         for scalar in lowered.unicodeScalars
-        where !scalar.properties.isDefaultIgnorableCodePoint
+            where !scalar.properties.isDefaultIgnorableCodePoint
             && scalar != "\u{0027}" && scalar != "\u{2019}" {
             out.unicodeScalars.append(scalar)
         }
@@ -1016,20 +1015,34 @@ public enum AILocaleSupport {
 
 #if canImport(FoundationModels)
 
-/// Serial on-device text transformer.
+/// Dual-lane on-device text transformer with isolated explicit and speculative sessions.
 ///
-/// Single-flight is mandatory: concurrent `respond` on one `LanguageModelSession`
-/// throws `.concurrentRequests` (mapped below). This actor refuses overlapping
-/// requests and uses a fresh session per call so transcripts never accumulate
-/// across transforms. `session.isResponding` is consulted for diagnostics only.
+/// Each lane owns its own `LanguageModelSession` so an incoming `.explicit` rewrite starts
+/// immediately without waiting for an active `.speculative` stream to unwind and never triggers
+/// `GenerationError.concurrentRequests(_:)`. Two overlapping `.explicit` requests still return
+/// `.busy`.
 @available(macOS 26.0, *)
 public actor AITextTransformer {
     public static let shared = AITextTransformer()
 
+    /// Minimum interval between `.speculative` `prewarm(promptPrefix:)` invocations
+    /// (1 second per Apple Foundation Models guidance).
+    public static let speculativePrewarmMinIntervalNanoseconds: UInt64 = 1_000_000_000
+
+    private struct LaneSlot {
+        var inFlight = false
+        /// Session kept only for `prewarm(lane:...)`; request work always builds a fresh session.
+        var warmSession: LanguageModelSession?
+        var lastPrewarmAtNanoseconds: UInt64?
+    }
+
     private let model: SystemLanguageModel
-    private var inFlight = false
-    /// Session kept only for `prewarm()`; request work always builds a fresh session.
-    private var warmSession: LanguageModelSession?
+    private var explicitLane = LaneSlot()
+    private var speculativeLane = LaneSlot()
+    private var speculativeRunToken: UInt64 = 0
+    private let speculativeSlot = SpeculativeHandleSlot()
+    private let memoryPressureSource: DispatchSourceMemoryPressure?
+    private let nowNanosecondsProvider: @Sendable () -> UInt64
     /// Static token counts keyed by kind (+ framing). Input remains dynamic.
     /// Bounded: `.custom` keys carry user instruction text.
     private var staticTokenCache = AIBoundedCache<(instruction: Int, framing: Int)>(capacity: 32)
@@ -1038,23 +1051,115 @@ public actor AITextTransformer {
     /// Detects a repeated request (the Retry button) so deterministic kinds re-roll.
     private var repeats = AIRepeatTracker()
 
-    public init() {
+    public init(
+        observeMemoryPressure: Bool = true,
+        nowNanosecondsProvider: @escaping @Sendable () -> UInt64 = {
+            DispatchTime.now().uptimeNanoseconds
+        }
+    ) {
         model = SystemLanguageModel(
             useCase: .general,
             guardrails: .permissiveContentTransformations
         )
+        self.nowNanosecondsProvider = nowNanosecondsProvider
+
+        if observeMemoryPressure {
+            let source = DispatchSource.makeMemoryPressureSource(
+                eventMask: [.warning, .critical],
+                queue: DispatchQueue.global(qos: .utility)
+            )
+            self.memoryPressureSource = source
+            source.setEventHandler { [weak self] in
+                guard let self else { return }
+                let event = source.data
+                let level = event.contains(.critical)
+                    ? "memoryPressureCritical"
+                    : "memoryPressureWarning"
+                Task { await self.handleMemoryPressure(source: level) }
+            }
+            source.resume()
+        } else {
+            self.memoryPressureSource = nil
+        }
     }
 
-    /// Unit-test hook: claim the single-flight latch without calling the model.
+    deinit {
+        memoryPressureSource?.cancel()
+    }
+
+    /// Unit-test hook: claim the explicit single-flight latch without calling the model.
     public func testingAcquireFlight() -> Bool {
-        if inFlight { return false }
-        inFlight = true
-        return true
+        testingAcquireFlight(lane: .explicit)
     }
 
-    /// Unit-test hook: release a latch taken via `testingAcquireFlight()`.
+    /// Unit-test hook: release the explicit latch taken via `testingAcquireFlight()`.
     public func testingReleaseFlight() {
-        inFlight = false
+        testingReleaseFlight(lane: .explicit)
+    }
+
+    /// Unit-test hook: claim the latch for a specific lane without calling the model.
+    public func testingAcquireFlight(lane: AITransformLane) -> Bool {
+        switch lane {
+        case .explicit:
+            if explicitLane.inFlight { return false }
+            explicitLane.inFlight = true
+            return true
+        case .speculative:
+            if speculativeLane.inFlight { return false }
+            speculativeLane.inFlight = true
+            return true
+        }
+    }
+
+    /// Unit-test hook: release the latch for a specific lane.
+    public func testingReleaseFlight(lane: AITransformLane) {
+        switch lane {
+        case .explicit:
+            explicitLane.inFlight = false
+        case .speculative:
+            speculativeLane.inFlight = false
+        }
+    }
+
+    /// Unit-test hook: inspect whether a warm session is currently retained for `lane`.
+    public func testingHasWarmSession(lane: AITransformLane) -> Bool {
+        switch lane {
+        case .explicit:
+            return explicitLane.warmSession != nil
+        case .speculative:
+            return speculativeLane.warmSession != nil
+        }
+    }
+
+    /// Unit-test hook: inspect the last speculative prewarm timestamp (nanoseconds).
+    public func testingLastSpeculativePrewarmNanoseconds() -> UInt64? {
+        speculativeLane.lastPrewarmAtNanoseconds
+    }
+
+    /// Immediately evicts the speculative warm session and cancels any active speculative task
+    /// under macOS `.warning` / `.critical` memory pressure or `ModelManagerError 1013`.
+    public func handleMemoryPressure(source: String = "memoryPressureWarning") {
+        evictSpeculativeWarmSession(source: source)
+    }
+
+    /// Cancels any active `.speculative` generation immediately without affecting `.explicit` work.
+    public func cancelSpeculative(reason: String = "keystroke") {
+        speculativeSlot.cancelActive(reason: reason, nowNanoseconds: nowNanosecondsProvider())
+    }
+
+    private func evictSpeculativeWarmSession(source: String) {
+        speculativeLane.warmSession = nil
+        speculativeSlot.cancelActive(reason: "memoryPressure", nowNanoseconds: nowNanosecondsProvider())
+        AIDiagnosticsStore.shared.recordMemoryPressureEviction(
+            AIDiagnosticsStore.MemoryPressureEviction(
+                source: source,
+                lane: AITransformLane.speculative.rawValue,
+                backendID: "apple.foundationModels"
+            )
+        )
+        DevTypeLog.store.info(
+            "[AI] evicted speculative warm session source=\(source, privacy: .public)"
+        )
     }
 
     public var availability: AIModelAvailability {
@@ -1073,9 +1178,10 @@ public actor AITextTransformer {
         model.contextSize
     }
 
-    /// Whether the warm or last session is mid-response (diagnostics).
+    /// Whether either warm session is mid-response (diagnostics).
     public var isSessionResponding: Bool {
-        warmSession?.isResponding ?? false
+        (explicitLane.warmSession?.isResponding ?? false)
+            || (speculativeLane.warmSession?.isResponding ?? false)
     }
 
     /// Sync readiness check that does not hop through the actor.
@@ -1103,27 +1209,41 @@ public actor AITextTransformer {
         return loc.s("ai.error.language")
     }
 
-    /// Load model assets early (panel open). Prefill latency dominates; this is the
-    /// main perceived-latency win. Safe to call repeatedly.
+    /// Load model assets early (panel open for `.explicit`, typing start / focus for `.speculative`).
+    /// Prefill latency dominates; this is the main perceived-latency win. Safe to call repeatedly.
     ///
-    /// Uses the real per-kind instructions and prompt framing so the system prefix cache
-    /// matches what `runTransform` will request. Transform calls still build a fresh
-    /// session (no transcript bleed) — only the warm path needs to match.
+    /// Each lane maintains its own isolated `LanguageModelSession` so typing-start speculative
+    /// prewarming never overwrites the panel-open explicit warm session. Speculative prewarming
+    /// is throttled to at most once per 1-second window per Apple Foundation Models guidance.
     public func prewarm(
+        lane: AITransformLane = .explicit,
         kind: AITransformKind = .proofread,
         customInstructions: String? = nil
     ) {
-        // Callers fire prewarm and the transform back to back; the actor is reentrant,
-        // so without this the warm session can be built *while* a transform is running
-        // and compete with it for the same model.
-        guard !inFlight else { return }
         let instructions = Self.resolvedInstructions(
             kind: kind,
             customInstructions: customInstructions
         )
-        let session = LanguageModelSession(model: model, instructions: instructions)
-        warmSession = session
-        session.prewarm(promptPrefix: Prompt(Self.promptFraming(for: kind)))
+        switch lane {
+        case .explicit:
+            guard !explicitLane.inFlight else { return }
+            let session = LanguageModelSession(model: model, instructions: instructions)
+            explicitLane.warmSession = session
+            explicitLane.lastPrewarmAtNanoseconds = nowNanosecondsProvider()
+            session.prewarm(promptPrefix: Prompt(Self.promptFraming(for: kind)))
+        case .speculative:
+            guard !speculativeLane.inFlight else { return }
+            let now = nowNanosecondsProvider()
+            if let last = speculativeLane.lastPrewarmAtNanoseconds,
+               now >= last,
+               now - last < Self.speculativePrewarmMinIntervalNanoseconds {
+                return
+            }
+            speculativeLane.lastPrewarmAtNanoseconds = now
+            let session = LanguageModelSession(model: model, instructions: instructions)
+            speculativeLane.warmSession = session
+            session.prewarm(promptPrefix: Prompt(Self.promptFraming(for: kind)))
+        }
     }
 
     /// Default prompt framing. `runTransform` and `prewarm` resolve it through
@@ -1176,16 +1296,59 @@ public actor AITextTransformer {
         completionQueue: DispatchQueue = .main,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
+        transformStreaming(
+            lane: .explicit,
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: previous,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        lane: AITransformLane,
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
         let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
         let handle = AITransformDiscardHandle(once: once)
         let partialQueue = completionQueue
+        let speculativeGeneration: UInt64?
+        switch lane {
+        case .explicit:
+            speculativeSlot.cancelActive(reason: "explicitPreempt")
+            speculativeGeneration = nil
+        case .speculative:
+            speculativeGeneration = speculativeSlot.register(handle).generation
+        }
         let task = Task {
+            defer {
+                if let speculativeGeneration,
+                   let cancelInfo = self.speculativeSlot.complete(generation: speculativeGeneration) {
+                    AIDiagnosticsStore.shared.recordSpeculativeCancellation(
+                        AIDiagnosticsStore.SpeculativeCancellation(
+                            reason: cancelInfo.reason,
+                            latencyMilliseconds: cancelInfo.latencyMilliseconds,
+                            backendID: "apple.foundationModels"
+                        )
+                    )
+                }
+            }
             await previous?.settled()
             guard !Task.isCancelled else {
                 once.complete(.failure(.discarded))
                 return
             }
             await self.runTransform(
+                lane: lane,
                 kind: kind,
                 input: input,
                 customInstructions: customInstructions,
@@ -1213,6 +1376,7 @@ public actor AITextTransformer {
             }
             Task {
                 await self.runTransform(
+                    lane: .explicit,
                     kind: kind,
                     input: input,
                     customInstructions: customInstructions,
@@ -1228,6 +1392,7 @@ public actor AITextTransformer {
 
     private struct TransformMetrics {
         let startedAtNanoseconds: UInt64
+        let lane: AITransformLane
         let wasPrewarmed: Bool
         let inputCharacters: Int
         var timeToFirstTokenMilliseconds: Int?
@@ -1278,13 +1443,14 @@ public actor AITextTransformer {
             chunkCount: metrics.chunkCount,
             usedLineRepair: metrics.usedLineRepair,
             wasPrewarmed: metrics.wasPrewarmed,
+            lane: metrics.lane.rawValue,
             inputCharacters: metrics.inputCharacters,
             outputCharacters: outputCharacters
         )
         AIDiagnosticsStore.shared.recordTransformRun(run)
         let ttftLabel = metrics.timeToFirstTokenMilliseconds.map(String.init) ?? "none"
         DevTypeLog.store.debug(
-            "[AI] transform run kind=\(kind.rawValue, privacy: .public) outcome=\(outcome, privacy: .public) elapsedMs=\(elapsedMs, privacy: .public) ttftMs=\(ttftLabel, privacy: .public) calls=\(metrics.generationCalls, privacy: .public) retries=\(metrics.policyRetries, privacy: .public) chunks=\(metrics.chunkCount, privacy: .public) lineRepair=\(metrics.usedLineRepair, privacy: .public) prewarmed=\(metrics.wasPrewarmed, privacy: .public) inChars=\(metrics.inputCharacters, privacy: .public) outChars=\(outputCharacters, privacy: .public)"
+            "[AI] transform run kind=\(kind.rawValue, privacy: .public) lane=\(metrics.lane.rawValue, privacy: .public) outcome=\(outcome, privacy: .public) elapsedMs=\(elapsedMs, privacy: .public) ttftMs=\(ttftLabel, privacy: .public) calls=\(metrics.generationCalls, privacy: .public) retries=\(metrics.policyRetries, privacy: .public) chunks=\(metrics.chunkCount, privacy: .public) lineRepair=\(metrics.usedLineRepair, privacy: .public) prewarmed=\(metrics.wasPrewarmed, privacy: .public) inChars=\(metrics.inputCharacters, privacy: .public) outChars=\(outputCharacters, privacy: .public)"
         )
         once.complete(result)
     }
@@ -1318,6 +1484,7 @@ public actor AITextTransformer {
     }
 
     private func runTransform(
+        lane: AITransformLane,
         kind: AITransformKind,
         input: String,
         customInstructions: String?,
@@ -1325,9 +1492,16 @@ public actor AITextTransformer {
         onPartial: @escaping @Sendable (String?) -> Void,
         once: AITransformOnceCompletion
     ) async {
+        let laneWasPrewarmed: Bool = switch lane {
+        case .explicit:
+            explicitLane.warmSession != nil
+        case .speculative:
+            speculativeLane.warmSession != nil
+        }
         var metrics = TransformMetrics(
             startedAtNanoseconds: DispatchTime.now().uptimeNanoseconds,
-            wasPrewarmed: warmSession != nil,
+            lane: lane,
+            wasPrewarmed: laneWasPrewarmed,
             inputCharacters: input.count
         )
 
@@ -1368,9 +1542,15 @@ public actor AITextTransformer {
             return
         }
 
-        guard !inFlight else {
-            finishTransform(kind: kind, result: .failure(.busy), metrics: metrics, once: once)
-            return
+        switch lane {
+        case .explicit:
+            speculativeSlot.cancelActive(reason: "explicitPreempt", nowNanoseconds: nowNanosecondsProvider())
+            guard !explicitLane.inFlight else {
+                finishTransform(kind: kind, result: .failure(.busy), metrics: metrics, once: once)
+                return
+            }
+        case .speculative:
+            break
         }
 
         if case .unavailable(let reason) = availability {
@@ -1378,12 +1558,29 @@ public actor AITextTransformer {
             return
         }
 
-        inFlight = true
+        let currentSpeculativeToken: UInt64
+        switch lane {
+        case .explicit:
+            explicitLane.inFlight = true
+            currentSpeculativeToken = 0
+        case .speculative:
+            speculativeRunToken &+= 1
+            currentSpeculativeToken = speculativeRunToken
+            speculativeLane.inFlight = true
+        }
         // The warm session only primes the system prefix cache for the request that follows it;
         // once a request has run it is spent, and holding it would pin its instructions.
         defer {
-            inFlight = false
-            warmSession = nil
+            switch lane {
+            case .explicit:
+                explicitLane.inFlight = false
+                explicitLane.warmSession = nil
+            case .speculative:
+                if speculativeRunToken == currentSpeculativeToken {
+                    speculativeLane.inFlight = false
+                    speculativeLane.warmSession = nil
+                }
+            }
         }
 
         let instructions = Self.resolvedInstructions(
@@ -1455,9 +1652,13 @@ public actor AITextTransformer {
                 return
             }
         } catch {
+            let mapped = Self.mapGenerationError(error, kind: kind, input: trimmed)
+            if mapped == .deferredBySystem {
+                evictSpeculativeWarmSession(source: "systemDeferral1013")
+            }
             finishTransform(
                 kind: kind,
-                result: .failure(Self.mapGenerationError(error, kind: kind, input: trimmed)),
+                result: .failure(mapped),
                 metrics: metrics,
                 once: once
             )
@@ -1549,9 +1750,13 @@ public actor AITextTransformer {
         } catch let error as AITransformError {
             finishTransform(kind: kind, result: .failure(error), metrics: metrics, once: once)
         } catch {
+            let mapped = Self.mapGenerationError(error, kind: kind, input: trimmed)
+            if mapped == .deferredBySystem {
+                evictSpeculativeWarmSession(source: "systemDeferral1013")
+            }
             finishTransform(
                 kind: kind,
-                result: .failure(Self.mapGenerationError(error, kind: kind, input: trimmed)),
+                result: .failure(mapped),
                 metrics: metrics,
                 once: once
             )
@@ -2134,7 +2339,19 @@ public final class AppleFoundationModelsBackend: AITransformBackend, @unchecked 
         kind: AITransformKind = .proofread,
         customInstructions: String? = nil
     ) async {
-        await transformer.prewarm(kind: kind, customInstructions: customInstructions)
+        await transformer.prewarm(lane: .explicit, kind: kind, customInstructions: customInstructions)
+    }
+
+    public func prewarm(
+        lane: AITransformLane,
+        kind: AITransformKind = .proofread,
+        customInstructions: String? = nil
+    ) async {
+        await transformer.prewarm(lane: lane, kind: kind, customInstructions: customInstructions)
+    }
+
+    public func cancelSpeculative() async {
+        await transformer.cancelSpeculative()
     }
 
     public func transform(
@@ -2165,6 +2382,29 @@ public final class AppleFoundationModelsBackend: AITransformBackend, @unchecked 
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
         transformer.transformStreaming(
+            lane: .explicit,
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: previous,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public func transformStreaming(
+        lane: AITransformLane,
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformer.transformStreaming(
+            lane: lane,
             kind: kind,
             input: input,
             customInstructions: customInstructions,

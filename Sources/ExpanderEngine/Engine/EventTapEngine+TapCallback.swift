@@ -126,6 +126,7 @@ extension EventTapEngine {
         // session is handled below by `onEscapeKey` (PR #100), not here.
         if !isSynthetic {
             handleVoiceOtherKeyDown()
+            speculativeCancelHandler("keystroke")
         }
 
         // §2.4: one lock acquisition for all gate flags instead of separate locks.
@@ -415,6 +416,12 @@ extension EventTapEngine {
                 DevTypeLog.debounce.debug("[Debounce] hold cancelled — frontmost app is muted")
             }
             return Unmanaged.passUnretained(event)
+        }
+
+        // Throttled speculative AI prewarming on typing start. Strictly off-main and non-blocking:
+        // respects Secure Event Input, mute state, and the 1-second throttle in `AITransformRouter`.
+        if keyAction == .literal, length > 0, !liveSecureInputProbe() {
+            speculativePrewarmHandler(false, false)
         }
 
         // Typed-repetition detection. Deliberately *after* the mute check and behind a live

@@ -118,6 +118,8 @@ public final class AIDiagnosticsStore {
         public let usedLineRepair: Bool
         /// Whether a prewarmed session existed when this transform began.
         public let wasPrewarmed: Bool
+        /// Whitelisted execution lane (`"explicit"` or `"speculative"`).
+        public let lane: String
         /// Character count of the input selection. Never the content.
         public let inputCharacters: Int
         /// Character count of the returned output (`0` on failure or discard). Never the content.
@@ -134,6 +136,7 @@ public final class AIDiagnosticsStore {
             chunkCount: Int = 0,
             usedLineRepair: Bool = false,
             wasPrewarmed: Bool = false,
+            lane: String = AITransformLane.explicit.rawValue,
             inputCharacters: Int = 0,
             outputCharacters: Int = 0
         ) {
@@ -147,8 +150,60 @@ public final class AIDiagnosticsStore {
             self.chunkCount = chunkCount
             self.usedLineRepair = usedLineRepair
             self.wasPrewarmed = wasPrewarmed
+            self.lane = lane
             self.inputCharacters = inputCharacters
             self.outputCharacters = outputCharacters
+        }
+    }
+
+    /// Content-free record of a speculative lane cancellation and its observed unwind latency.
+    ///
+    /// **Privacy:** stores only whitelisted `reason` / `backendID` labels and numeric milliseconds.
+    public struct SpeculativeCancellation: Equatable, Sendable {
+        public let at: Date
+        /// Whitelisted reason (`"keystroke"`, `"explicitPreempt"`, `"focusChange"`,
+        /// `"memoryPressure"`, `"superseded"`, or `"unknown"`).
+        public let reason: String
+        /// Wall-clock milliseconds from cancel request to speculative task teardown.
+        public let latencyMilliseconds: Int
+        /// Backend identifier that cancelled the speculative task.
+        public let backendID: String
+
+        public init(
+            at: Date = Date(),
+            reason: String,
+            latencyMilliseconds: Int,
+            backendID: String
+        ) {
+            self.at = at
+            self.reason = reason
+            self.latencyMilliseconds = latencyMilliseconds
+            self.backendID = backendID
+        }
+    }
+
+    /// Content-free record of a warm-session or weight eviction triggered by memory pressure
+    /// or `ModelManagerError 1013` system deferral.
+    public struct MemoryPressureEviction: Equatable, Sendable {
+        public let at: Date
+        /// Whitelisted trigger (`"memoryPressureWarning"`, `"memoryPressureCritical"`,
+        /// `"systemDeferral1013"`, or `"unknown"`).
+        public let source: String
+        /// Whitelisted lane (`"explicit"` or `"speculative"`).
+        public let lane: String
+        /// Backend identifier whose warm state was evicted.
+        public let backendID: String
+
+        public init(
+            at: Date = Date(),
+            source: String,
+            lane: String = AITransformLane.speculative.rawValue,
+            backendID: String
+        ) {
+            self.at = at
+            self.source = source
+            self.lane = lane
+            self.backendID = backendID
         }
     }
 
@@ -199,6 +254,10 @@ public final class AIDiagnosticsStore {
     private var transformRunObservedCount = 0
     private var availabilityProbes: [AvailabilityProbe] = []
     private var availabilityProbeObservedCount = 0
+    private var speculativeCancellations: [SpeculativeCancellation] = []
+    private var speculativeCancellationObservedCount = 0
+    private var memoryPressureEvictions: [MemoryPressureEviction] = []
+    private var memoryPressureEvictionObservedCount = 0
     private let activitySink: ((ActivitySignal) -> Void)?
 
     private static let allowedKinds: Set<String> = Set(AITransformKind.allCases.map(\.rawValue))
@@ -242,6 +301,27 @@ public final class AIDiagnosticsStore {
         "superseded",
         "unavailable",
         "unknown"
+    ]
+    private static let allowedLanes: Set<String> = Set(AITransformLane.allCases.map(\.rawValue))
+    private static let allowedCancellationReasons: Set<String> = [
+        "explicitPreempt",
+        "focusChange",
+        "keystroke",
+        "memoryPressure",
+        "superseded",
+        "unknown"
+    ]
+    private static let allowedEvictionSources: Set<String> = [
+        "memoryPressureCritical",
+        "memoryPressureWarning",
+        "systemDeferral1013",
+        "unknown"
+    ]
+    private static let allowedBackendIDs: Set<String> = [
+        "apple.foundationModels",
+        "devtype.ai.router",
+        "local.embedded",
+        "local.http"
     ]
     private static let detailHashCharacterLimit = 4_096
 
@@ -354,6 +434,7 @@ public final class AIDiagnosticsStore {
             chunkCount: max(0, run.chunkCount),
             usedLineRepair: run.usedLineRepair,
             wasPrewarmed: run.wasPrewarmed,
+            lane: Self.allowedLanes.contains(run.lane) ? run.lane : AITransformLane.explicit.rawValue,
             inputCharacters: max(0, run.inputCharacters),
             outputCharacters: max(0, run.outputCharacters)
         )
@@ -362,6 +443,48 @@ public final class AIDiagnosticsStore {
         transformRuns.append(sanitized)
         if transformRuns.count > Self.capacity {
             transformRuns.removeFirst(transformRuns.count - Self.capacity)
+        }
+        lock.unlock()
+    }
+
+    public func recordSpeculativeCancellation(_ cancellation: SpeculativeCancellation) {
+        let sanitized = SpeculativeCancellation(
+            at: cancellation.at,
+            reason: Self.allowedCancellationReasons.contains(cancellation.reason)
+                ? cancellation.reason
+                : "unknown",
+            latencyMilliseconds: max(0, cancellation.latencyMilliseconds),
+            backendID: Self.allowedBackendIDs.contains(cancellation.backendID)
+                ? cancellation.backendID
+                : "unknown"
+        )
+        lock.lock()
+        speculativeCancellationObservedCount = Saturating.adding(speculativeCancellationObservedCount, 1)
+        speculativeCancellations.append(sanitized)
+        if speculativeCancellations.count > Self.capacity {
+            speculativeCancellations.removeFirst(speculativeCancellations.count - Self.capacity)
+        }
+        lock.unlock()
+    }
+
+    public func recordMemoryPressureEviction(_ eviction: MemoryPressureEviction) {
+        let sanitized = MemoryPressureEviction(
+            at: eviction.at,
+            source: Self.allowedEvictionSources.contains(eviction.source)
+                ? eviction.source
+                : "unknown",
+            lane: Self.allowedLanes.contains(eviction.lane)
+                ? eviction.lane
+                : AITransformLane.speculative.rawValue,
+            backendID: Self.allowedBackendIDs.contains(eviction.backendID)
+                ? eviction.backendID
+                : "unknown"
+        )
+        lock.lock()
+        memoryPressureEvictionObservedCount = Saturating.adding(memoryPressureEvictionObservedCount, 1)
+        memoryPressureEvictions.append(sanitized)
+        if memoryPressureEvictions.count > Self.capacity {
+            memoryPressureEvictions.removeFirst(memoryPressureEvictions.count - Self.capacity)
         }
         lock.unlock()
     }
@@ -397,6 +520,10 @@ public final class AIDiagnosticsStore {
         transformRunObservedCount = 0
         availabilityProbes.removeAll()
         availabilityProbeObservedCount = 0
+        speculativeCancellations.removeAll()
+        speculativeCancellationObservedCount = 0
+        memoryPressureEvictions.removeAll()
+        memoryPressureEvictionObservedCount = 0
         lock.unlock()
     }
 
@@ -430,6 +557,20 @@ public final class AIDiagnosticsStore {
         return snapshot
     }
 
+    public func recentSpeculativeCancellations() -> [SpeculativeCancellation] {
+        lock.lock()
+        let snapshot = speculativeCancellations
+        lock.unlock()
+        return snapshot
+    }
+
+    public func recentMemoryPressureEvictions() -> [MemoryPressureEviction] {
+        lock.lock()
+        let snapshot = memoryPressureEvictions
+        lock.unlock()
+        return snapshot
+    }
+
     public func successes() -> Int {
         lock.lock()
         let count = successCount
@@ -459,6 +600,10 @@ public final class AIDiagnosticsStore {
         let observedRuns = transformRunObservedCount
         let probes = availabilityProbes
         let observedProbes = availabilityProbeObservedCount
+        let cancellations = speculativeCancellations
+        let observedCancellations = speculativeCancellationObservedCount
+        let evictions = memoryPressureEvictions
+        let observedEvictions = memoryPressureEvictionObservedCount
         lock.unlock()
 
         var lines = [
@@ -489,6 +634,12 @@ public final class AIDiagnosticsStore {
                 runs,
                 observedCount: observedRuns,
                 iso: iso
+            ))
+            lines.append(contentsOf: Self.speculativeLaneLines(
+                cancellations: cancellations,
+                observedCancellations: observedCancellations,
+                evictions: evictions,
+                observedEvictions: observedEvictions
             ))
             lines.append(contentsOf: Self.availabilityProbeLines(
                 probes,
@@ -525,6 +676,12 @@ public final class AIDiagnosticsStore {
             observedCount: observedRuns,
             iso: iso
         ))
+        lines.append(contentsOf: Self.speculativeLaneLines(
+            cancellations: cancellations,
+            observedCancellations: observedCancellations,
+            evictions: evictions,
+            observedEvictions: observedEvictions
+        ))
         lines.append(contentsOf: Self.availabilityProbeLines(
             probes,
             observedCount: observedProbes,
@@ -557,7 +714,7 @@ public final class AIDiagnosticsStore {
         let ttftSegment = last.timeToFirstTokenMilliseconds.map { " ttftMs=\($0)" } ?? ""
         lines.append(
             "Last transform run: \(iso.string(from: last.at)) kind=\(last.kind) "
-                + "outcome=\(last.outcome) elapsedMs=\(last.elapsedMilliseconds)"
+                + "lane=\(last.lane) outcome=\(last.outcome) elapsedMs=\(last.elapsedMilliseconds)"
                 + ttftSegment
                 + " calls=\(last.generationCalls) retries=\(last.policyRetries) "
                 + "chunks=\(last.chunkCount) lineRepair=\(last.usedLineRepair) "
@@ -585,6 +742,36 @@ public final class AIDiagnosticsStore {
                 + "\(ttftSummary) calls=\(totalCalls) policyRetries=\(totalRetries) "
                 + "lineRepairs=\(lineRepairRuns) prewarmed=\(prewarmedRuns)/\(runs.count)"
         )
+        return lines
+    }
+
+    static func speculativeLaneLines(
+        cancellations: [SpeculativeCancellation],
+        observedCancellations: Int,
+        evictions: [MemoryPressureEviction],
+        observedEvictions: Int
+    ) -> [String] {
+        guard !cancellations.isEmpty || !evictions.isEmpty else {
+            return []
+        }
+        var lines: [String] = []
+        if !cancellations.isEmpty {
+            let sortedLatency = cancellations.map(\.latencyMilliseconds).sorted()
+            let p50 = sortedLatency[sortedLatency.count / 2]
+            let maxMs = sortedLatency.last ?? 0
+            let lastReason = cancellations.last?.reason ?? "unknown"
+            lines.append(
+                "Speculative cancellations: \(max(cancellations.count, observedCancellations)) "
+                    + "cancelMs=p50:\(p50)/max:\(maxMs) lastReason=\(lastReason)"
+            )
+        }
+        if !evictions.isEmpty {
+            let lastSource = evictions.last?.source ?? "unknown"
+            lines.append(
+                "Speculative memory evictions: \(max(evictions.count, observedEvictions)) "
+                    + "lastSource=\(lastSource)"
+            )
+        }
         return lines
     }
 

@@ -68,11 +68,19 @@ extension EventTapEngine {
             notifyMutedContextChanged(muted)
         }
         if !sameApp {
+            speculativeCancelHandler("focusChange")
             if let previousPID, previousPID > 0 {
                 browserURLBridge.invalidate(processID: previousPID)
             }
             if let processID, processID > 0, processID != previousPID {
                 browserURLBridge.invalidate(processID: processID)
+            }
+            if !muted,
+               let processID,
+               processID > 0,
+               processID != ProcessInfo.processInfo.processIdentifier,
+               !liveSecureInputProbe() {
+                speculativePrewarmHandler(false, false)
             }
         }
 
@@ -188,6 +196,12 @@ extension EventTapEngine {
         let updated = _frontmostContext
         contextLock.unlock()
         scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot)
+        speculativeCancelHandler("focusChange")
+        if !updated.isMuted,
+           pid != ProcessInfo.processInfo.processIdentifier,
+           !liveSecureInputProbe() {
+            speculativePrewarmHandler(false, false)
+        }
     }
 
     private func handleAXWindowNotification(element: AXUIElement, notification: String) {

@@ -119,17 +119,20 @@ public struct LatencyBenchmarkBaseline: Codable, Equatable, Sendable {
     public let maxRegressionPercent: Double
     public let ceilingMs: Double?
     public let maxGenerationCalls: Int?
+    public let maxMemoryOverheadMB: Double?
 
     public init(
         baselineMs: Double,
         maxRegressionPercent: Double,
         ceilingMs: Double? = nil,
-        maxGenerationCalls: Int? = nil
+        maxGenerationCalls: Int? = nil,
+        maxMemoryOverheadMB: Double? = nil
     ) {
         self.baselineMs = baselineMs
         self.maxRegressionPercent = maxRegressionPercent
         self.ceilingMs = ceilingMs
         self.maxGenerationCalls = maxGenerationCalls
+        self.maxMemoryOverheadMB = maxMemoryOverheadMB
     }
 }
 
@@ -235,6 +238,17 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
                 maxRegressionPercent: 35.0,
                 ceilingMs: 8_000.0,
                 maxGenerationCalls: 6
+            ),
+            StreamingLatencyMetricID.proactivePrewarmedTTFT: LatencyBenchmarkBaseline(
+                baselineMs: 280.0,
+                maxRegressionPercent: 35.0,
+                ceilingMs: 1_200.0,
+                maxMemoryOverheadMB: 120.0
+            ),
+            StreamingLatencyMetricID.speculativeKeystrokeCancelMs: LatencyBenchmarkBaseline(
+                baselineMs: 10.0,
+                maxRegressionPercent: 50.0,
+                ceilingMs: 50.0
             )
         ]
     }
@@ -337,7 +351,7 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
     }
 
     /// Validates that every built-in model-backed kind has a baseline entry, strict kinds require 100%,
-    /// and schema v2 baselines include valid provenance, all 3 non-transform pipelines, and all 5 latency metrics.
+    /// and schema v2 baselines include valid provenance, all 3 non-transform pipelines, and all latency metrics.
     public func validate() throws {
         guard schemaVersion == 1 || schemaVersion == 2 else {
             throw EvalBaselineError.unsupportedSchemaVersion(schemaVersion)
