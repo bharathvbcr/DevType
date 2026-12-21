@@ -915,6 +915,12 @@ public enum DiagnosticReport {
                 availability = "unavailable — localServerStillChecking (local LLM probe still running)"
             case .localEndpointInvalid:
                 availability = "unavailable — localEndpointInvalid (local LLM endpoint is invalid)"
+            case .cloudConsentRequired:
+                availability = "unavailable — cloudConsentRequired (cloud text upload consent is off)"
+            case .cloudAPIKeyMissing:
+                availability = "unavailable — cloudAPIKeyMissing (cloud provider API key is missing)"
+            case .cloudKeychainUnavailable:
+                availability = "unavailable — cloudKeychainUnavailable (Keychain is locked or unreadable)"
             }
         }
         let iso = ISO8601DateFormatter()

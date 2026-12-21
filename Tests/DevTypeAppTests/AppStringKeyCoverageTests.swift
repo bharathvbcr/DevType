@@ -121,10 +121,30 @@ final class AppStringKeyCoverageTests: XCTestCase {
             .assetsUnavailable, .decodingFailure, .refusal, .concurrentRequests,
             .unsupportedGuide, .languageDrift, .unexpectedRewrite, .promptEcho, .discarded,
             .deferredBySystem, .localServerUnreachable, .localEndpointInvalid,
-            .localResponseTooLarge, .unknown("x")
+            .localResponseTooLarge, .cloudConsentRequired, .cloudAPIKeyMissing,
+            .cloudKeychainUnavailable, .cloudAuthenticationFailed, .cloudQuotaExhausted,
+            .cloudRequestTimedOut, .cloudProviderUnreachable, .cloudResponseTooLarge,
+            .unknown("x")
         ]
         for error in errors {
             assertResolves(error.localizationKey, origin: "AITransformError.\(error)")
+        }
+        for mode in AIProviderMode.allCases {
+            assertResolves(mode.localizationKey, origin: "AIProviderMode.\(mode)")
+        }
+        for provider in CloudAIProvider.allCases {
+            assertResolves(provider.localizationKey, origin: "CloudAIProvider.\(provider)")
+        }
+        for key in [
+            "prefs.ai.pill.cloudProvider",
+            "prefs.ai.cloud.provider",
+            "prefs.ai.cloud.model",
+            "prefs.ai.cloud.apiKey",
+            "prefs.ai.cloud.hint",
+            "prefs.ai.cloud.disclosure",
+            "prefs.ai.cloud.consent"
+        ] {
+            assertResolves(key, origin: "AIPreferencesViewController.cloud")
         }
     }
 

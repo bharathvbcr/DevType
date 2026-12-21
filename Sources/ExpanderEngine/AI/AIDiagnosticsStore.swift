@@ -245,6 +245,14 @@ public final class AIDiagnosticsStore {
         .union(["injection-boundary"])
     private static let allowedErrors: Set<String> = [
         "assetsUnavailable",
+        "cloudAPIKeyMissing",
+        "cloudAuthenticationFailed",
+        "cloudConsentRequired",
+        "cloudKeychainUnavailable",
+        "cloudProviderUnreachable",
+        "cloudQuotaExhausted",
+        "cloudRequestTimedOut",
+        "cloudResponseTooLarge",
         "concurrentRequests",
         "decodingFailure",
         "deferredBySystem",

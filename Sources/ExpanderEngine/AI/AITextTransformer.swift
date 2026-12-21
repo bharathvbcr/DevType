@@ -28,6 +28,12 @@ public enum AIModelAvailability: Equatable, Sendable {
         case localServerStillChecking
         /// Configured local LLM URL is not a valid loopback endpoint or supported API path.
         case localEndpointInvalid
+        /// Cloud provider is selected, but the separate cloud text upload consent toggle is off.
+        case cloudConsentRequired
+        /// Cloud provider is selected, but no API key is saved in macOS Keychain for it.
+        case cloudAPIKeyMissing
+        /// Cloud provider API key could not be read because macOS Keychain is locked or unavailable.
+        case cloudKeychainUnavailable
     }
 }
 
@@ -74,6 +80,22 @@ public enum AITransformError: Error, Equatable, Sendable {
     case localEndpointInvalid
     /// The local LLM server response exceeded `LocalEndpointSecurity`'s byte budget.
     case localResponseTooLarge
+    /// Cloud text upload consent has not been granted or was revoked.
+    case cloudConsentRequired
+    /// No API key is saved in macOS Keychain for the selected cloud provider.
+    case cloudAPIKeyMissing
+    /// macOS Keychain is locked or returned an unreadable credential for the selected cloud provider.
+    case cloudKeychainUnavailable
+    /// The cloud provider rejected the API key (HTTP 401/403).
+    case cloudAuthenticationFailed
+    /// The cloud provider account has insufficient quota or credits (HTTP 402).
+    case cloudQuotaExhausted
+    /// The cloud provider request timed out.
+    case cloudRequestTimedOut
+    /// The cloud provider could not be reached or returned a server error.
+    case cloudProviderUnreachable
+    /// The cloud provider response exceeded `CloudEndpointSecurity`'s 2 MiB byte cap.
+    case cloudResponseTooLarge
     case unknown(String)
 
     /// `ModelManagerServices.ModelManagerError` 1013, anywhere in the error's wrapped causes.
@@ -1315,6 +1337,14 @@ public actor AITextTransformer {
         case .localServerUnreachable: return "localServerUnreachable"
         case .localEndpointInvalid: return "localEndpointInvalid"
         case .localResponseTooLarge: return "localResponseTooLarge"
+        case .cloudConsentRequired: return "cloudConsentRequired"
+        case .cloudAPIKeyMissing: return "cloudAPIKeyMissing"
+        case .cloudKeychainUnavailable: return "cloudKeychainUnavailable"
+        case .cloudAuthenticationFailed: return "cloudAuthenticationFailed"
+        case .cloudQuotaExhausted: return "cloudQuotaExhausted"
+        case .cloudRequestTimedOut: return "cloudRequestTimedOut"
+        case .cloudProviderUnreachable: return "cloudProviderUnreachable"
+        case .cloudResponseTooLarge: return "cloudResponseTooLarge"
         case .unknown: return "unknown"
         }
     }

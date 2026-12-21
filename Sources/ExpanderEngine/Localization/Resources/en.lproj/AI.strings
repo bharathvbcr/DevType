@@ -13,6 +13,9 @@
 "ai.availability.localServerUnreachable" = "Local LLM server is unreachable — start Ollama or LM Studio on localhost";
 "ai.availability.localServerStillChecking" = "Still checking the local LLM server — try again in a moment";
 "ai.availability.localEndpointInvalid" = "Local LLM endpoint must use http/https on localhost, 127.0.0.1, or [::1]";
+"ai.availability.cloudConsentRequired" = "Cloud AI requires enabling cloud text upload consent in Preferences → AI";
+"ai.availability.cloudAPIKeyMissing" = "Add and validate an API key for the selected cloud provider in Preferences → AI";
+"ai.availability.cloudKeychainUnavailable" = "macOS Keychain is locked or unavailable — unlock Keychain to read the cloud API key";
 "ai.alert.disabled.title" = "AI Is Off";
 "ai.alert.disabled.message" = "Turn on on-device AI transforms in Preferences → AI.";
 "ai.alert.unavailable.title" = "AI Unavailable";
@@ -126,6 +129,14 @@
 "ai.error.localServerUnreachable" = "Could not reach the local LLM server. Check that Ollama or LM Studio is running on localhost and try again.";
 "ai.error.localEndpointInvalid" = "Local LLM endpoint is invalid. Use an HTTP or HTTPS URL on localhost, 127.0.0.1, or [::1].";
 "ai.error.localResponseTooLarge" = "The local LLM response exceeded DevType’s size limit and was stopped.";
+"ai.error.cloudConsentRequired" = "Cloud text upload consent is turned off. Enable it in Preferences → AI to use a cloud provider.";
+"ai.error.cloudAPIKeyMissing" = "No API key is saved for the selected cloud provider. Add one in Preferences → AI.";
+"ai.error.cloudKeychainUnavailable" = "Could not read the cloud API key from macOS Keychain. Unlock Keychain and try again.";
+"ai.error.cloudAuthenticationFailed" = "The cloud provider rejected the API key. Check your key in Preferences → AI.";
+"ai.error.cloudQuotaExhausted" = "The cloud provider reported insufficient quota or credits for this API key.";
+"ai.error.cloudRequestTimedOut" = "The cloud AI request timed out. Try again in a moment.";
+"ai.error.cloudProviderUnreachable" = "Could not reach the cloud AI provider. Check your internet connection and try again.";
+"ai.error.cloudResponseTooLarge" = "The cloud AI response exceeded DevType’s 2 MiB size limit and was stopped.";
 "ai.error.unknown" = "AI transform failed: %@";
 
 /* AI Panel & Preview */
