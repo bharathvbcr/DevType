@@ -118,7 +118,7 @@ public enum MacroPreview {
         while i < tokens.count {
             let token = tokens[i]
             switch token {
-            case .fillCondStart(_, let options, let def):
+            case .fillCondStart(_, let options, let def, _):
                 let parentActive = condStack.last?.branchActive ?? true
                 if !parentActive {
                     if let end = condEndsByStart[i] {
@@ -151,7 +151,7 @@ public enum MacroPreview {
                 i += 1
                 continue
 
-            case .fillPartStart(_, let defaultOn):
+            case .fillPartStart(_, let defaultOn, _):
                 let parentActive = condStack.last?.branchActive ?? true
                 if !parentActive || !defaultOn, let end = endsByStart[i] {
                     i = end + 1
@@ -177,10 +177,10 @@ public enum MacroPreview {
             case .text(let s):
                 emit(s)
 
-            case .fillText(let name, let def), .fillArea(let name, let def):
+            case .fillText(let name, let def, _), .fillArea(let name, let def, _):
                 emit(def.isEmpty ? "(\(name))" : def)
 
-            case .fillPopup(let name, let options, let def):
+            case .fillPopup(let name, let options, let def, _):
                 if !def.isEmpty {
                     emit(def)
                 } else if let first = options.first {

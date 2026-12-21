@@ -709,14 +709,16 @@ public enum RTFDRichTextCompiler {
                         existing.visibilityPaths,
                         with: remappedPaths
                     )
-                    if mergedPaths != existing.visibilityPaths {
+                    let mergedRemember = existing.rememberLastValue || localField.rememberLastValue
+                    if mergedPaths != existing.visibilityPaths || mergedRemember != existing.rememberLastValue {
                         fields[canonicalID] = FillField(
                             id: existing.id,
                             name: existing.name,
                             kind: existing.kind,
                             defaultValue: existing.defaultValue,
                             rawDefaultValue: existing.rawDefaultValue,
-                            visibilityPaths: mergedPaths
+                            visibilityPaths: mergedPaths,
+                            rememberLastValue: mergedRemember
                         )
                     }
                 } else {
@@ -726,7 +728,8 @@ public enum RTFDRichTextCompiler {
                         kind: localField.kind,
                         defaultValue: localField.defaultValue,
                         rawDefaultValue: localField.rawDefaultValue,
-                        visibilityPaths: remappedPaths
+                        visibilityPaths: remappedPaths,
+                        rememberLastValue: localField.rememberLastValue
                     ))
                 }
             }

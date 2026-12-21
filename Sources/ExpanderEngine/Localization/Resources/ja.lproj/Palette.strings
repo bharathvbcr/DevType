@@ -5,10 +5,14 @@
 "fillin.pin" = "パネルをピン留め";
 "fillin.unpin" = "ピン留めを解除";
 "fillin.draft.restored" = "下書きを復元しました";
+"fillin.remembered.applied" = "前回の入力値を適用しました";
+"fillin.remembered.clear" = "すべてリセット";
 "fillin.hint.newline" = "改行";
 "fillin.preview" = "ライブプレビュー";
 "fillin.dynamicDefault.tooltip" = "動的デフォルト: %@";
+"fillin.remembered.tooltip" = "前回の送信値から自動入力";
 "fillin.resetField.tooltip" = "動的デフォルトにリセット（%@）";
+"fillin.resetRememberedField.tooltip" = "デフォルト値にリセット";
 "fillin.builder.title" = "入力フィールドを挿入";
 "fillin.builder.editTitle" = "入力フィールドを編集";
 "fillin.builder.subtitle" = "以下の設定から入力フィールドマクロを生成します。";
@@ -37,6 +41,8 @@
 "fillin.builder.partWarning" = "セクションの内容に予約マーカー（%@）は含められません。";
 "fillin.builder.branches" = "分岐（ラベル: 内容、1行に1つ）";
 "fillin.builder.defaultBranch" = "デフォルトの分岐";
+"fillin.builder.rememberLastValue" = "前回の値を記憶";
+"fillin.builder.rememberLastValue.tooltip" = "次回の展開時に前回送信した値をあらかじめ入力します";
 "fillin.builder.preview" = "生成されたマクロ";
 "fillin.builder.update" = "更新";
 "editor.fillin" = "入力欄";
@@ -347,6 +353,7 @@
 "fillin.inspector.options" = "選択肢（1行に1つ）";
 "fillin.inspector.content" = "セクション内容";
 "fillin.inspector.includeByDefault" = "デフォルトで含める";
+"fillin.inspector.rememberLastValue" = "前回の値を記憶";
 "fillin.inspector.invalidPartContent" = "内容に %fillpartend%、%fillpart:、%case:、%caseend% は含められません。";
 "fillin.inspector.apply" = "適用";
 "fillin.tokenBar.label" = "フィルインマクロ";

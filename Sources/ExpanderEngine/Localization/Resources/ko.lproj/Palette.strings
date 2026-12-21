@@ -5,10 +5,14 @@
 "fillin.pin" = "패널 고정";
 "fillin.unpin" = "패널 고정 해제";
 "fillin.draft.restored" = "임시 저장 내용을 복원했습니다";
+"fillin.remembered.applied" = "기억된 값을 적용했습니다";
+"fillin.remembered.clear" = "모두 재설정";
 "fillin.hint.newline" = "줄 바꿈";
 "fillin.preview" = "실시간 미리보기";
 "fillin.dynamicDefault.tooltip" = "동적 기본값: %@";
+"fillin.remembered.tooltip" = "마지막 제출 값으로 미리 채워짐";
 "fillin.resetField.tooltip" = "동적 기본값으로 재설정(%@)";
+"fillin.resetRememberedField.tooltip" = "기본값으로 재설정";
 "fillin.builder.title" = "입력 필드 삽입";
 "fillin.builder.editTitle" = "입력 필드 편집";
 "fillin.builder.subtitle" = "아래 필드를 구성하여 입력 매크로를 생성합니다.";
@@ -37,6 +41,8 @@
 "fillin.builder.partWarning" = "섹션 내용에는 예약 마커(%@)를 포함할 수 없습니다.";
 "fillin.builder.branches" = "분기 (레이블: 내용, 한 줄에 하나씩)";
 "fillin.builder.defaultBranch" = "기본 분기";
+"fillin.builder.rememberLastValue" = "마지막 값 기억";
+"fillin.builder.rememberLastValue.tooltip" = "다음 확장 시 마지막으로 제출한 값을 이 필드에 미리 채웁니다";
 "fillin.builder.preview" = "생성된 매크로";
 "fillin.builder.update" = "업데이트";
 "editor.fillin" = "입력 필드";
@@ -347,6 +353,7 @@
 "fillin.inspector.options" = "옵션 (한 줄에 하나)";
 "fillin.inspector.content" = "섹션 내용";
 "fillin.inspector.includeByDefault" = "기본으로 포함";
+"fillin.inspector.rememberLastValue" = "마지막 값 기억";
 "fillin.inspector.invalidPartContent" = "내용에 %fillpartend%, %fillpart:, %case:, %caseend%를 포함할 수 없습니다.";
 "fillin.inspector.apply" = "적용";
 "fillin.tokenBar.label" = "채우기 매크로";

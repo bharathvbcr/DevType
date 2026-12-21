@@ -144,10 +144,14 @@
 "ax.announce.expansion.mutedAppResumed" = "Expansion active for this app";
 "ax.manager.density" = "Row density";
 "ax.announce.fillin.draftCleared" = "Draft cleared. Restored default values.";
+"ax.announce.fillin.rememberedCleared" = "Remembered values cleared. Restored default values.";
 "ax.announce.fillin.fieldReset" = "Restored dynamic default for %@.";
+"ax.announce.fillin.fieldResetDefault" = "Restored default value for %@.";
 "ax.fillin.builder.insertDynamicDefault" = "Insert dynamic default macro";
 "ax.fillin.builder.resolvedDefaultPreview" = "Resolved default preview";
 "ax.fillin.resetField" = "Reset %@ to dynamic default";
+"ax.fillin.resetRememberedField" = "Reset %@ to default value";
+"ax.fillin.clearRemembered" = "Reset all remembered values";
 "ax.announce.editor.tagRejected" = "Tag not added. Use up to 24 characters, up to 3 words, and no semicolons, commas, or quotes.";
 "ax.editor.tagError" = "Tag validation";
 "editor.error.tag.empty" = "Enter a tag with letters or numbers.";

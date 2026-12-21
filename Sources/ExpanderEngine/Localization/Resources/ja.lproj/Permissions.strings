@@ -139,10 +139,14 @@
 "ax.announce.expansion.mutedAppResumed" = "このアプリで展開が有効になりました";
 "ax.manager.density" = "行の間隔";
 "ax.announce.fillin.draftCleared" = "下書きをクリアしました。デフォルト値を復元しました。";
+"ax.announce.fillin.rememberedCleared" = "記憶した値をクリアしました。デフォルト値を復元しました。";
 "ax.announce.fillin.fieldReset" = "%@ の動的デフォルトを復元しました。";
+"ax.announce.fillin.fieldResetDefault" = "%@ のデフォルト値を復元しました。";
 "ax.fillin.builder.insertDynamicDefault" = "動的デフォルトマクロを挿入";
 "ax.fillin.builder.resolvedDefaultPreview" = "デフォルト値の展開プレビュー";
 "ax.fillin.resetField" = "%@ を動的デフォルトにリセット";
+"ax.fillin.resetRememberedField" = "%@ をデフォルト値にリセット";
+"ax.fillin.clearRemembered" = "記憶した値をすべてリセット";
 "ax.announce.editor.tagRejected" = "タグを追加できませんでした。24文字以内・3語以内で、セミコロン・カンマ・引用符を含めずに入力してください。";
 "ax.editor.tagError" = "タグの検証";
 "editor.error.tag.empty" = "文字または数字を含むタグを入力してください。";

@@ -139,10 +139,14 @@
 "ax.announce.expansion.mutedAppResumed" = "이 앱에서 확장이 활성화되었습니다";
 "ax.manager.density" = "행 간격";
 "ax.announce.fillin.draftCleared" = "초안을 지웠습니다. 기본값을 복원했습니다.";
+"ax.announce.fillin.rememberedCleared" = "기억된 값을 지웠습니다. 기본값을 복원했습니다.";
 "ax.announce.fillin.fieldReset" = "%@의 동적 기본값을 복원했습니다.";
+"ax.announce.fillin.fieldResetDefault" = "%@의 기본값을 복원했습니다.";
 "ax.fillin.builder.insertDynamicDefault" = "동적 기본값 매크로 삽입";
 "ax.fillin.builder.resolvedDefaultPreview" = "기본값 결과 미리보기";
 "ax.fillin.resetField" = "%@을(를) 동적 기본값으로 재설정";
+"ax.fillin.resetRememberedField" = "%@을(를) 기본값으로 재설정";
+"ax.fillin.clearRemembered" = "기억된 값 모두 재설정";
 "ax.announce.editor.tagRejected" = "태그를 추가할 수 없습니다. 세미콜론, 쉼표, 따옴표 없이 최대 24자, 최대 3단어로 입력하세요.";
 "ax.editor.tagError" = "태그 유효성 검사";
 "editor.error.tag.empty" = "문자 또는 숫자가 포함된 태그를 입력하세요.";

@@ -3,10 +3,20 @@ import ExpanderEngine
 
 /// Typed model for a visual fill-in pill inside `SnippetEditorSheet`.
 enum FillInTokenKind: Equatable {
-    case fillText(name: String, defaultValue: String)
-    case fillArea(name: String, defaultValue: String)
-    case fillPopup(name: String, options: [String], defaultValue: String)
-    case fillPart(name: String, defaultOn: Bool, content: String)
+    case fillText(name: String, defaultValue: String, rememberLastValue: Bool = false)
+    case fillArea(name: String, defaultValue: String, rememberLastValue: Bool = false)
+    case fillPopup(name: String, options: [String], defaultValue: String, rememberLastValue: Bool = false)
+    case fillPart(name: String, defaultOn: Bool, content: String, rememberLastValue: Bool = false)
+
+    var rememberLastValue: Bool {
+        switch self {
+        case .fillText(_, _, let remember),
+             .fillArea(_, _, let remember),
+             .fillPopup(_, _, _, let remember),
+             .fillPart(_, _, _, let remember):
+            return remember
+        }
+    }
 
     var symbolName: String {
         switch self {
@@ -19,10 +29,10 @@ enum FillInTokenKind: Equatable {
 
     var rawName: String {
         switch self {
-        case .fillText(let name, _),
-             .fillArea(let name, _),
-             .fillPopup(let name, _, _),
-             .fillPart(let name, _, _):
+        case .fillText(let name, _, _),
+             .fillArea(let name, _, _),
+             .fillPopup(let name, _, _, _),
+             .fillPart(let name, _, _, _):
             return name
         }
     }
@@ -69,14 +79,32 @@ enum FillInTokenKind: Equatable {
     /// Regenerates standard `%fill...%` syntax via `FillInBuilder`.
     func buildMacro() throws -> String {
         switch self {
-        case .fillText(let name, let defaultValue):
-            return FillInBuilder.fillText(name: name, defaultValue: defaultValue)
-        case .fillArea(let name, let defaultValue):
-            return FillInBuilder.fillArea(name: name, defaultValue: defaultValue)
-        case .fillPopup(let name, let options, let defaultValue):
-            return FillInBuilder.fillPopup(name: name, options: options, defaultValue: defaultValue)
-        case .fillPart(let name, let defaultOn, let content):
-            return try FillInBuilder.fillPart(name: name, includeByDefault: defaultOn, content: content)
+        case .fillText(let name, let defaultValue, let remember):
+            return FillInBuilder.fillText(
+                name: name,
+                defaultValue: defaultValue,
+                rememberLastValue: remember
+            )
+        case .fillArea(let name, let defaultValue, let remember):
+            return FillInBuilder.fillArea(
+                name: name,
+                defaultValue: defaultValue,
+                rememberLastValue: remember
+            )
+        case .fillPopup(let name, let options, let defaultValue, let remember):
+            return FillInBuilder.fillPopup(
+                name: name,
+                options: options,
+                defaultValue: defaultValue,
+                rememberLastValue: remember
+            )
+        case .fillPart(let name, let defaultOn, let content, let remember):
+            return try FillInBuilder.fillPart(
+                name: name,
+                includeByDefault: defaultOn,
+                content: content,
+                rememberLastValue: remember
+            )
         }
     }
 }
@@ -323,28 +351,28 @@ enum FillInTokenCodec {
             guard parsedTokens.count == 1, let first = parsedTokens.first else { return nil }
 
             switch first {
-            case .fillText(let name, let def):
+            case .fillText(let name, let def, let remember):
                 let consumed = rest.distance(from: rest.startIndex, to: headerEnd)
                 return MatchedSpan(
-                    token: .fillText(name: name, defaultValue: def),
+                    token: .fillText(name: name, defaultValue: def, rememberLastValue: remember),
                     rawMacro: headerSlice,
                     consumed: consumed
                 )
-            case .fillArea(let name, let def):
+            case .fillArea(let name, let def, let remember):
                 let consumed = rest.distance(from: rest.startIndex, to: headerEnd)
                 return MatchedSpan(
-                    token: .fillArea(name: name, defaultValue: def),
+                    token: .fillArea(name: name, defaultValue: def, rememberLastValue: remember),
                     rawMacro: headerSlice,
                     consumed: consumed
                 )
-            case .fillPopup(let name, let options, let def):
+            case .fillPopup(let name, let options, let def, let remember):
                 let consumed = rest.distance(from: rest.startIndex, to: headerEnd)
                 return MatchedSpan(
-                    token: .fillPopup(name: name, options: options, defaultValue: def),
+                    token: .fillPopup(name: name, options: options, defaultValue: def, rememberLastValue: remember),
                     rawMacro: headerSlice,
                     consumed: consumed
                 )
-            case .fillPartStart(let name, let defaultOn):
+            case .fillPartStart(let name, let defaultOn, let remember):
                 // Match balanced %fillpart:...% ... %fillpartend% without corrupting nested sections.
                 guard let endRange = rest[headerEnd...].range(of: "%fillpartend%") else { return nil }
                 let innerContent = String(rest[headerEnd..<endRange.lowerBound])
@@ -352,7 +380,12 @@ enum FillInTokenCodec {
                 let rawMacro = String(rest[rest.startIndex..<endRange.upperBound])
                 let consumed = rest.distance(from: rest.startIndex, to: endRange.upperBound)
                 return MatchedSpan(
-                    token: .fillPart(name: name, defaultOn: defaultOn, content: innerContent),
+                    token: .fillPart(
+                        name: name,
+                        defaultOn: defaultOn,
+                        content: innerContent,
+                        rememberLastValue: remember
+                    ),
                     rawMacro: rawMacro,
                     consumed: consumed
                 )

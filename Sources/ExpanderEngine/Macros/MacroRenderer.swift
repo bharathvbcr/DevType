@@ -733,7 +733,8 @@ public enum MacroRenderer {
                     kind: field.kind,
                     defaultValue: evaluated,
                     rawDefaultValue: field.rawDefaultValue,
-                    visibilityPaths: field.visibilityPaths
+                    visibilityPaths: field.visibilityPaths,
+                    rememberLastValue: field.rememberLastValue
                 )
             case .popup, .part, .conditional:
                 return field

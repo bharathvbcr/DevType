@@ -30,6 +30,7 @@ public struct FillInSpec: Equatable {
     public var includeByDefault: Bool
     public var content: String
     public var branches: [FillInBranch]
+    public var rememberLastValue: Bool
 
     public init(
         kind: Kind = .text,
@@ -38,7 +39,8 @@ public struct FillInSpec: Equatable {
         options: [String] = [],
         includeByDefault: Bool = true,
         content: String = "",
-        branches: [FillInBranch] = []
+        branches: [FillInBranch] = [],
+        rememberLastValue: Bool = false
     ) {
         self.kind = kind
         self.name = name
@@ -47,27 +49,43 @@ public struct FillInSpec: Equatable {
         self.includeByDefault = includeByDefault
         self.content = content
         self.branches = branches
+        self.rememberLastValue = rememberLastValue
     }
 
     public func buildToken() throws -> String {
         switch kind {
         case .text:
-            return FillInBuilder.fillText(name: name, defaultValue: defaultValue)
+            return FillInBuilder.fillText(
+                name: name,
+                defaultValue: defaultValue,
+                rememberLastValue: rememberLastValue
+            )
         case .area:
-            return FillInBuilder.fillArea(name: name, defaultValue: defaultValue)
+            return FillInBuilder.fillArea(
+                name: name,
+                defaultValue: defaultValue,
+                rememberLastValue: rememberLastValue
+            )
         case .popup:
-            return FillInBuilder.fillPopup(name: name, options: options, defaultValue: defaultValue)
+            return FillInBuilder.fillPopup(
+                name: name,
+                options: options,
+                defaultValue: defaultValue,
+                rememberLastValue: rememberLastValue
+            )
         case .part:
             return try FillInBuilder.fillPart(
                 name: name,
                 includeByDefault: includeByDefault,
-                content: content
+                content: content,
+                rememberLastValue: rememberLastValue
             )
         case .conditional:
             return try FillInBuilder.fillConditional(
                 name: name,
                 branches: branches,
-                defaultBranch: defaultValue
+                defaultBranch: defaultValue,
+                rememberLastValue: rememberLastValue
             )
         }
     }
@@ -140,25 +158,45 @@ public enum FillInBuilder {
         reservedContentSequences.allSatisfy { !content.contains($0) }
     }
 
-    public static func fillText(name: String, defaultValue: String) -> String {
+    public static func fillText(
+        name: String,
+        defaultValue: String,
+        rememberLastValue: Bool = false
+    ) -> String {
         let n = sanitizeToken(name)
         let d = sanitizeDefault(defaultValue)
-        return d.isEmpty ? "%filltext:name=\(n)%" : "%filltext:name=\(n):default=\(d)%"
+        var body = "name=\(n)"
+        if rememberLastValue { body += ":remember=yes" }
+        if !d.isEmpty { body += ":default=\(d)" }
+        return "%filltext:\(body)%"
     }
 
-    public static func fillArea(name: String, defaultValue: String) -> String {
+    public static func fillArea(
+        name: String,
+        defaultValue: String,
+        rememberLastValue: Bool = false
+    ) -> String {
         let n = sanitizeToken(name)
         let d = sanitizeDefault(defaultValue)
-        return d.isEmpty ? "%fillarea:name=\(n)%" : "%fillarea:name=\(n):default=\(d)%"
+        var body = "name=\(n)"
+        if rememberLastValue { body += ":remember=yes" }
+        if !d.isEmpty { body += ":default=\(d)" }
+        return "%fillarea:\(body)%"
     }
 
-    public static func fillPopup(name: String, options: [String], defaultValue: String) -> String {
+    public static func fillPopup(
+        name: String,
+        options: [String],
+        defaultValue: String,
+        rememberLastValue: Bool = false
+    ) -> String {
         let n = sanitizeToken(name)
         let opts = options.map(sanitizeToken).filter { !$0.isEmpty }
         // A popup default is one of its options, so `:` is clause structure here too: the
         // parser would read `default=a:b` as default `a` plus an extra option `b`.
         let d = sanitizeToken(defaultValue)
         var body = "name=\(n)"
+        if rememberLastValue { body += ":remember=yes" }
         for o in opts { body += ":\(o)" }
         if !d.isEmpty { body += ":default=\(d)" }
         return "%fillpopup:\(body)%"
@@ -175,12 +213,14 @@ public enum FillInBuilder {
     public static func fillPart(
         name: String,
         includeByDefault: Bool,
-        content: String
+        content: String,
+        rememberLastValue: Bool = false
     ) throws -> String {
         try fillPart(
             name: name,
             defaultFlag: includeByDefault ? "yes" : "no",
-            content: content
+            content: content,
+            rememberLastValue: rememberLastValue
         )
     }
 
@@ -190,14 +230,18 @@ public enum FillInBuilder {
     public static func fillPart(
         name: String,
         defaultFlag: String,
-        content: String
+        content: String,
+        rememberLastValue: Bool = false
     ) throws -> String {
         guard contentIsRepresentable(content) else {
             throw BuilderError.contentNotRepresentable
         }
         let n = sanitizeToken(name)
         let flag = sanitizeToken(defaultFlag)
-        return "%fillpart:name=\(n):default=\(flag)%\(content)%fillpartend%"
+        var header = "name=\(n)"
+        if rememberLastValue { header += ":remember=yes" }
+        header += ":default=\(flag)"
+        return "%fillpart:\(header)%\(content)%fillpartend%"
     }
 
     /// Builds a multi-branch conditional section (`%fillcond:...%` ... `%fillbranch:...%` ... `%fillcondend%`).
@@ -207,7 +251,8 @@ public enum FillInBuilder {
     public static func fillConditional(
         name: String,
         branches: [FillInBranch],
-        defaultBranch: String = ""
+        defaultBranch: String = "",
+        rememberLastValue: Bool = false
     ) throws -> String {
         var sanitizedBranches: [FillInBranch] = []
         for branch in branches {
@@ -220,6 +265,7 @@ public enum FillInBuilder {
         }
         let n = sanitizeToken(name)
         var header = "name=\(n)"
+        if rememberLastValue { header += ":remember=yes" }
         for branch in sanitizedBranches {
             header += ":\(branch.label)"
         }
@@ -252,7 +298,8 @@ public enum FillInBuilder {
             start: String.Index,
             headerEnd: String.Index,
             name: String,
-            includeByDefault: Bool
+            includeByDefault: Bool,
+            rememberLastValue: Bool
         )] = []
         var openConds: [(
             start: String.Index,
@@ -260,6 +307,7 @@ public enum FillInBuilder {
             name: String,
             defaultValue: String,
             options: [String],
+            rememberLastValue: Bool,
             branches: [(label: String, bodyStart: String.Index, bodyEnd: String.Index?)]
         )] = []
 
@@ -281,7 +329,8 @@ public enum FillInBuilder {
                         kind: .part,
                         name: open.name,
                         includeByDefault: open.includeByDefault,
-                        content: content
+                        content: content,
+                        rememberLastValue: open.rememberLastValue
                     )
                     candidates.append(LocatedFillInToken(range: range, spec: spec))
                 }
@@ -307,7 +356,8 @@ public enum FillInBuilder {
                         name: open.name,
                         defaultValue: open.defaultValue,
                         options: open.options,
-                        branches: extractedBranches
+                        branches: extractedBranches,
+                        rememberLastValue: open.rememberLastValue
                     )
                     candidates.append(LocatedFillInToken(range: range, spec: spec))
                 }
@@ -335,14 +385,24 @@ public enum FillInBuilder {
                     let range = NSRange(i..<afterClose, in: text)
                     candidates.append(LocatedFillInToken(
                         range: range,
-                        spec: FillInSpec(kind: .text, name: parsed.name, defaultValue: parsed.defaultValue)
+                        spec: FillInSpec(
+                            kind: .text,
+                            name: parsed.name,
+                            defaultValue: parsed.defaultValue,
+                            rememberLastValue: parsed.rememberLastValue
+                        )
                     ))
                 case "fillarea":
                     let parsed = parseFillBody(body)
                     let range = NSRange(i..<afterClose, in: text)
                     candidates.append(LocatedFillInToken(
                         range: range,
-                        spec: FillInSpec(kind: .area, name: parsed.name, defaultValue: parsed.defaultValue)
+                        spec: FillInSpec(
+                            kind: .area,
+                            name: parsed.name,
+                            defaultValue: parsed.defaultValue,
+                            rememberLastValue: parsed.rememberLastValue
+                        )
                     ))
                 case "fillpopup":
                     let parsed = MacroParser.parseFillPopupBody(body)
@@ -353,13 +413,20 @@ public enum FillInBuilder {
                             kind: .popup,
                             name: parsed.name,
                             defaultValue: parsed.defaultValue,
-                            options: parsed.options
+                            options: parsed.options,
+                            rememberLastValue: parsed.rememberLastValue
                         )
                     ))
                 case "fillpart":
                     let parsed = parseFillBody(body)
                     let on = parsed.defaultValue.lowercased() != "no"
-                    openParts.append((start: i, headerEnd: afterClose, name: parsed.name, includeByDefault: on))
+                    openParts.append((
+                        start: i,
+                        headerEnd: afterClose,
+                        name: parsed.name,
+                        includeByDefault: on,
+                        rememberLastValue: parsed.rememberLastValue
+                    ))
                 case "fillcond":
                     let parsed = MacroParser.parseFillPopupBody(body, isConditionalHeader: true)
                     openConds.append((
@@ -368,6 +435,7 @@ public enum FillInBuilder {
                         name: parsed.name,
                         defaultValue: parsed.defaultValue,
                         options: parsed.options,
+                        rememberLastValue: parsed.rememberLastValue,
                         branches: []
                     ))
                 case "fillbranch":
@@ -400,7 +468,8 @@ public enum FillInBuilder {
                 kind: .part,
                 name: open.name,
                 includeByDefault: open.includeByDefault,
-                content: ""
+                content: "",
+                rememberLastValue: open.rememberLastValue
             )
             candidates.append(LocatedFillInToken(range: range, spec: spec))
         }
@@ -413,7 +482,8 @@ public enum FillInBuilder {
                 name: open.name,
                 defaultValue: open.defaultValue,
                 options: open.options,
-                branches: open.options.map { FillInBranch(label: $0) }
+                branches: open.options.map { FillInBranch(label: $0) },
+                rememberLastValue: open.rememberLastValue
             )
             candidates.append(LocatedFillInToken(range: range, spec: spec))
         }
@@ -454,9 +524,10 @@ public enum FillInBuilder {
         return (String(text[bodyStart..<legacy]), text.index(after: legacy))
     }
 
-    private static func parseFillBody(_ body: String) -> (name: String, defaultValue: String) {
+    private static func parseFillBody(_ body: String) -> (name: String, defaultValue: String, rememberLastValue: Bool) {
         var name = ""
         var defaultValue = ""
+        var rememberLastValue = false
         let beforeDefault: String
         let token = "default="
         if body.hasPrefix(token) {
@@ -471,10 +542,12 @@ public enum FillInBuilder {
         for part in beforeDefault.components(separatedBy: ":") {
             if part.hasPrefix("name=") {
                 name = String(part.dropFirst("name=".count))
+            } else if part.hasPrefix("remember=") {
+                rememberLastValue = String(part.dropFirst("remember=".count)).lowercased() == "yes"
             } else if part.hasPrefix("width=") || part.hasPrefix("height=") {
                 continue
             }
         }
-        return (name, defaultValue)
+        return (name, defaultValue, rememberLastValue)
     }
 }
