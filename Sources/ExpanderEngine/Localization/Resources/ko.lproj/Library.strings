@@ -1036,3 +1036,19 @@
 /* Library relocation: failed secret sync vault restore */
 "library.relocation.secretSyncVaultRestoreFailed.backup" = "이동을 취소하는 중에 대상 위치에 있던 암호화된 비밀 동기화 보관함을 되돌리지 못했습니다. 대상 위치의 보관함은 잠겨 있습니다. 이전 보관함의 백업 저장 위치:\n%@";
 "library.relocation.secretSyncVaultRestoreFailed.staged" = "이동을 취소하는 중에 대상 위치에 복사한 암호화된 비밀 동기화 보관함을 삭제하지 못했습니다. 보관함은 잠긴 상태로 다음 위치에 남아 있습니다:\n%@";
+
+/* PR #224: devtype-macrod */
+"import.diagnostic.reason.providerMacroTranslated" = "자동 변환: 외부 매크로 공급자 (devtype-macrod 설정 필요)";
+"editor.provider.test" = "공급자로 테스트";
+"editor.provider.testing" = "공급자에 요청 중…";
+"editor.provider.stageHint" = "공급자로 테스트를 클릭하여 %@에 요청";
+"editor.provider.securityNote" = "외부 로컬 데몬에 위임됩니다. DevType은 셸을 실행하지 않습니다.";
+"editor.provider.allowlistActive" = "허용 목록 활성";
+"editor.provider.configure" = "공급자 설정";
+"editor.provider.status.connected" = "공급자 연결됨";
+"editor.provider.status.disconnected" = "공급자 연결 끊김";
+"editor.provider.status.off" = "공급자 꺼짐";
+"editor.provider.status.checking" = "공급자 확인 중…";
+"editor.provider.socketVerified" = "%@ (소유자 확인됨)";
+"editor.provider.socketUnavailable" = "%@ (연결 안 됨)";
+"editor.provider.socketOff" = "%@ (환경설정에서 비활성화됨)";

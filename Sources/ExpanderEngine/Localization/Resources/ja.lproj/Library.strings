@@ -1036,3 +1036,19 @@
 /* Library relocation: failed secret sync vault restore */
 "library.relocation.secretSyncVaultRestoreFailed.backup" = "移動を取り消す際に、移動先にあった暗号化シークレット同期ボールトを元に戻せませんでした。移動先のボールトはロックされています。元のボールトのバックアップの保存先:\n%@";
 "library.relocation.secretSyncVaultRestoreFailed.staged" = "移動を取り消す際に、移動先にコピーした暗号化シークレット同期ボールトを削除できませんでした。ボールトはロックされ、次の場所に残っています:\n%@";
+
+/* PR #224: devtype-macrod */
+"import.diagnostic.reason.providerMacroTranslated" = "変換済み: 外部マクロプロバイダー (devtype-macrod の設定が必要)";
+"editor.provider.test" = "プロバイダーでテスト";
+"editor.provider.testing" = "プロバイダーへ問い合わせ中…";
+"editor.provider.stageHint" = "「プロバイダーでテスト」をクリックして %@ に問い合わせ";
+"editor.provider.securityNote" = "外部のローカルデーモンに委任されます。DevType がシェルを起動することはありません。";
+"editor.provider.allowlistActive" = "許可リスト有効";
+"editor.provider.configure" = "プロバイダー設定";
+"editor.provider.status.connected" = "プロバイダー接続済み";
+"editor.provider.status.disconnected" = "プロバイダー未接続";
+"editor.provider.status.off" = "プロバイダーオフ";
+"editor.provider.status.checking" = "プロバイダーを確認中…";
+"editor.provider.socketVerified" = "%@ (所有者検証済み)";
+"editor.provider.socketUnavailable" = "%@ (未接続)";
+"editor.provider.socketOff" = "%@ (環境設定で無効)";

@@ -204,6 +204,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     let delimiterInheritedBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     let scriptStatusBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange, showsDot: true)
     let replacementView = FormMultilineTextView()
+    var activePillPopover: NSPopover?
     let stage = ExpansionStageView()
     var enabledChip: ToggleChip!
     var caseChip: ToggleChip!
@@ -468,6 +469,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     required init?(coder: NSCoder) { nil }
 
     deinit {
+        activePillPopover?.close()
         if let handle = auditionHandle {
             if let token = auditionHandleObserverToken {
                 handle.removeStateObserver(token)
@@ -1558,6 +1560,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     @objc func cancelTapped() {
+        activePillPopover?.close()
         guard !isSaving else { return }
         if let onRequestCancel {
             onRequestCancel()

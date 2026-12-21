@@ -1080,3 +1080,19 @@
 /* Library relocation: failed secret sync vault restore */
 "library.relocation.secretSyncVaultRestoreFailed.backup" = "Undoing the move could not put back the encrypted secret sync vault that was already at the destination. It is locked there. A backup of it was kept at:\n%@";
 "library.relocation.secretSyncVaultRestoreFailed.staged" = "Undoing the move could not remove the encrypted secret sync vault it had copied to the destination. It is locked and is still at:\n%@";
+
+/* PR #224: devtype-macrod */
+"import.diagnostic.reason.providerMacroTranslated" = "Translated: External macro provider (requires devtype-macrod setup)";
+"editor.provider.test" = "Test via Provider";
+"editor.provider.testing" = "Querying provider…";
+"editor.provider.stageHint" = "Click Test via Provider to query %@";
+"editor.provider.securityNote" = "Delegated to external local daemon. DevType never spawns shells.";
+"editor.provider.allowlistActive" = "Allowlist Active";
+"editor.provider.configure" = "Configure Provider";
+"editor.provider.status.connected" = "Provider Connected";
+"editor.provider.status.disconnected" = "Provider Disconnected";
+"editor.provider.status.off" = "Provider Off";
+"editor.provider.status.checking" = "Checking Provider…";
+"editor.provider.socketVerified" = "%@ (owner-verified)";
+"editor.provider.socketUnavailable" = "%@ (not connected)";
+"editor.provider.socketOff" = "%@ (disabled in Preferences)";

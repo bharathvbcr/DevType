@@ -43,6 +43,10 @@ let nonBenchmarkTestTargets: [Target] = benchmarkOnly ? [] : [
         dependencies: ["BaselineBenchCore", "TestWindowShield"]
     ),
     .testTarget(
+        name: "DevTypeMacrodTests",
+        dependencies: ["DevTypeMacrodCore", "ExpanderEngine", "TestWindowShield"]
+    ),
+    .testTarget(
         name: "DevTypeCLITests",
         dependencies: ["DevTypeCLI", "TestWindowShield"]
     ),
@@ -78,6 +82,12 @@ let package = Package(
         .executable(
             name: "devtype-cli",
             targets: ["DevTypeCLIApp"]
+        ),
+        // Optional external local macro provider daemon. Isolated from DevType.app
+        // so the keystroke-monitoring app never spawns child processes.
+        .executable(
+            name: "devtype-macrod",
+            targets: ["DevTypeMacrodApp"]
         ),
         .library(
             name: "ExpanderEngine",
@@ -273,6 +283,15 @@ let package = Package(
                 .linkedFramework("Carbon"),
                 .linkedFramework("CoreGraphics")
             ]
+        ),
+        // Standalone local macro provider daemon core (testable library).
+        .target(
+            name: "DevTypeMacrodCore",
+            dependencies: []
+        ),
+        .executableTarget(
+            name: "DevTypeMacrodApp",
+            dependencies: ["DevTypeMacrodCore"]
         ),
         // Test support, not product code: the single reader source-contract tests use so a contract
         // covers a whole `Type.swift` + `Type+*.swift` family. Test targets cannot share a file.

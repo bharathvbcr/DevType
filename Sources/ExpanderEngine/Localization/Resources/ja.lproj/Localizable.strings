@@ -158,3 +158,6 @@
 "palette.snippet.duplicated.toast" = "「%@」を複製しました";
 "palette.snippet.deleted.toast" = "「%@」を削除しました";
 "menu.dictationHistory" = "ディクテーション履歴…";
+
+/* PR #224: devtype-macrod */
+"alert.import.note.providerMacro.other" = "%d 件のシェルまたはスクリプトスニペットを外部マクロプロバイダートークンに変換しました。使用する前に環境設定でローカルマクロプロバイダーを有効にし、devtype-macrod の許可リストにコマンドを追加してください。";

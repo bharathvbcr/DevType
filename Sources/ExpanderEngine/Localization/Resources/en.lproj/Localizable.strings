@@ -184,3 +184,7 @@
 "palette.snippet.duplicated.toast" = "Duplicated “%@”";
 "palette.snippet.deleted.toast" = "Deleted “%@”";
 "menu.dictationHistory" = "Dictation History…";
+
+/* PR #224: devtype-macrod */
+"alert.import.note.providerMacro.one" = "%d shell or script snippet was translated to an external macro provider token. Enable Local Macro Provider in Preferences and allowlist the command in devtype-macrod before using it.";
+"alert.import.note.providerMacro.other" = "%d shell or script snippets were translated to external macro provider tokens. Enable Local Macro Provider in Preferences and allowlist the commands in devtype-macrod before using them.";
