@@ -53,6 +53,7 @@ final class UpdateInstallerTests: XCTestCase {
 
     private func mockProcessRunner(
         codesignSucceeds: @escaping @Sendable (String) -> Bool = { _ in true },
+        signedByTeam: Bool = true,
         spctlExitCode: Int32 = 0,
         designatedRequirement: @escaping @Sendable (String) -> String? = { _ in nil }
     ) -> UpdateInstaller.ProcessRunner {
@@ -65,6 +66,10 @@ final class UpdateInstallerTests: XCTestCase {
             }
             if executablePath == "/usr/bin/codesign" {
                 let targetPath = arguments.last ?? ""
+                if arguments.contains("-R") {
+                    XCTAssertTrue(arguments.contains("=\(UpdateInstaller.developerRequirement)"))
+                    return UpdateProcessResult(exitCode: signedByTeam ? 0 : 3)
+                }
                 if arguments.contains("--verify") {
                     return UpdateProcessResult(exitCode: codesignSucceeds(targetPath) ? 0 : 1)
                 }
@@ -280,7 +285,8 @@ final class UpdateInstallerTests: XCTestCase {
     /// Installs 1.6.1 over 1.6.0 while "running" from `runningApp` with the given requirements.
     private func installWithRequirements(
         running: String?,
-        candidate: String?
+        candidate: String?,
+        candidateSignedByTeam: Bool = true
     ) async throws -> (target: URL, error: UpdateInstallError?) {
         let runningApp = tempRoot.appendingPathComponent("Running/DevType.app", isDirectory: true)
         let targetApp = tempRoot.appendingPathComponent("Applications/DevType.app", isDirectory: true)
@@ -292,7 +298,7 @@ final class UpdateInstallerTests: XCTestCase {
 
         let runningPath = runningApp.path
         let installer = UpdateInstaller(
-            processRunner: mockProcessRunner(designatedRequirement: { path in
+            processRunner: mockProcessRunner(signedByTeam: candidateSignedByTeam, designatedRequirement: { path in
                 path == runningPath ? running : candidate
             }),
             runningAppURL: runningApp
@@ -331,12 +337,42 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertEqual(installedVersion(result.target), "1.6.1")
     }
 
-    func testAdHocSignedAppSkipsTheSigningIdentityMatch() async throws {
-        // An ad-hoc build's requirement pins its own CDHash, which no other build can match;
-        // there the mandatory unnotarized confirmation is the guard, not this check.
-        let result = try await installWithRequirements(running: "cdhash H\"0123456789abcdef\"", candidate: Self.otherTeamRequirement)
-        XCTAssertNil(result.error)
-        XCTAssertEqual(installedVersion(result.target), "1.6.1")
+    func testAdHocSignedAppAcceptsOnlyAnUpdateFromTheDevTypeTeam() async throws {
+        let adHoc = "cdhash H\"0123456789abcdef\""
+        let refused = try await installWithRequirements(
+            running: adHoc, candidate: Self.otherTeamRequirement, candidateSignedByTeam: false
+        )
+        XCTAssertEqual(refused.error, .signingIdentityMismatch)
+        XCTAssertEqual(installedVersion(refused.target), "1.6.0", "the installed bundle must not be touched")
+
+        try FileManager.default.removeItem(at: tempRoot.appendingPathComponent("Applications"))
+        try FileManager.default.removeItem(at: tempRoot.appendingPathComponent("Running"))
+        try FileManager.default.removeItem(at: tempRoot.appendingPathComponent("StagedSource"))
+        let accepted = try await installWithRequirements(running: adHoc, candidate: Self.developerIDRequirement)
+        XCTAssertNil(accepted.error)
+        XCTAssertEqual(installedVersion(accepted.target), "1.6.1")
+    }
+
+    /// Runs the real `codesign`: a well-formed, intact bundle that nobody at DevType signed.
+    func testRealCodesignRefusesAnIntactBundleSignedByNobody() async throws {
+        let app = tempRoot.appendingPathComponent("AdHoc/DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: app, version: "1.6.1")
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", "--identifier", UpdateInstaller.expectedBundleIdentifier, app.path]
+        sign.standardError = FileHandle.nullDevice
+        try sign.run()
+        sign.waitUntilExit()
+        XCTAssertEqual(sign.terminationStatus, 0)
+
+        let installer = UpdateInstaller(runningAppURL: nil)
+        try await installer.validateAppBundle(at: app, expectedVersion: AppVersion("1.6.1"))
+        do {
+            try await installer.verifyDeveloperSignature(app)
+            XCTFail("An ad-hoc signed bundle must be refused")
+        } catch let error as UpdateInstallError {
+            XCTAssertEqual(error, .signingIdentityMismatch)
+        }
     }
 
     // MARK: - Relaunch helper
