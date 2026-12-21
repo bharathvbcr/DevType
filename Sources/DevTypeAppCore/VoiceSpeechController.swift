@@ -703,6 +703,11 @@ public final class VoiceSpeechController: @unchecked Sendable {
         if released.hadActiveHandle {
             notifyStateObservers(.idle)
         }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
+            }
+        }
         Task { [weak self] in
             guard let self else { return }
             if released.releasedHandleIDs.isEmpty {

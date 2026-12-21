@@ -773,6 +773,131 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         )
     }
 
+    func testTogglePinCompactAndCancelAllowAnnouncementsDuringSpeechPlayback() {
+        _ = NSApplication.shared
+        struct RecordedAnnouncement {
+            let message: String
+            let priority: NSAccessibilityPriorityLevel
+            let allowDuringVoiceCapture: Bool
+            let allowDuringSpeechPlayback: Bool
+        }
+
+        var announcements: [RecordedAnnouncement] = []
+        let hud = VoiceHUDPanel(
+            clipboardWriter: { _ in true },
+            announcer: { message, priority, allowDuringVoiceCapture, allowDuringSpeechPlayback in
+                announcements.append(
+                    RecordedAnnouncement(
+                        message: message,
+                        priority: priority,
+                        allowDuringVoiceCapture: allowDuringVoiceCapture,
+                        allowDuringSpeechPlayback: allowDuringSpeechPlayback
+                    )
+                )
+            }
+        )
+        defer { hud.hide() }
+        let loc = LocalizationManager.shared
+
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: 11),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        announcements.removeAll()
+        hud.pinButtonForTesting.performClick(nil)
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertEqual(announcements[0].message, loc.s("voice.hud.unpin"))
+        XCTAssertEqual(announcements[0].priority, .medium)
+        XCTAssertTrue(announcements[0].allowDuringVoiceCapture)
+        XCTAssertTrue(announcements[0].allowDuringSpeechPlayback)
+        XCTAssertTrue(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                announcements[0].message,
+                priority: announcements[0].priority,
+                allowDuringVoiceCapture: announcements[0].allowDuringVoiceCapture,
+                allowDuringSpeechPlayback: announcements[0].allowDuringSpeechPlayback,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: false,
+                isSpeechPlaybackActive: true
+            )
+        )
+
+        hud.compactButtonForTesting.performClick(nil)
+        XCTAssertEqual(announcements.count, 2)
+        XCTAssertEqual(announcements[1].message, loc.s("voice.hud.expand"))
+        XCTAssertEqual(announcements[1].priority, .medium)
+        XCTAssertTrue(announcements[1].allowDuringVoiceCapture)
+        XCTAssertTrue(announcements[1].allowDuringSpeechPlayback)
+        XCTAssertTrue(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                announcements[1].message,
+                priority: announcements[1].priority,
+                allowDuringVoiceCapture: announcements[1].allowDuringVoiceCapture,
+                allowDuringSpeechPlayback: announcements[1].allowDuringSpeechPlayback,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: false,
+                isSpeechPlaybackActive: true
+            )
+        )
+
+        var stoppedSpeech = false
+        hud.onStopSpeaking = { stoppedSpeech = true }
+        hud.cancelButtonForTesting.performClick(nil)
+        XCTAssertTrue(stoppedSpeech)
+        XCTAssertEqual(announcements.count, 3)
+        XCTAssertEqual(announcements[2].message, loc.s("voice.hud.announced.speechStopped"))
+        XCTAssertEqual(announcements[2].priority, .medium)
+        XCTAssertTrue(announcements[2].allowDuringVoiceCapture)
+        XCTAssertTrue(announcements[2].allowDuringSpeechPlayback)
+        XCTAssertTrue(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                announcements[2].message,
+                priority: announcements[2].priority,
+                allowDuringVoiceCapture: announcements[2].allowDuringVoiceCapture,
+                allowDuringSpeechPlayback: announcements[2].allowDuringSpeechPlayback,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: false,
+                isSpeechPlaybackActive: true
+            )
+        )
+    }
+
+    func testVoiceSpeechControllerStopClearsPlaybackSourceSynchronouslyOnMainThread() async throws {
+        _ = NSApplication.shared
+        DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController")
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+
+        let backend = HUDAccessibilityTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { nil }
+        )
+
+        await speechController.speak("Verify synchronous stop clears playback flag").value
+        let deadline = Date().addingTimeInterval(2)
+        while !DevTypeAccessibility.isSpeechPlaybackActive && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        speechController.stop()
+        XCTAssertFalse(
+            DevTypeAccessibility.isSpeechPlaybackActive,
+            "VoiceSpeechController.stop() must clear voiceSpeechController synchronously on the main thread"
+        )
+        await coordinator.stop()
+    }
+
     // MARK: - Requirement 6: Decorative waveform & diff accessible value
 
     func testFluidWaveIsHiddenFromAccessibilityAndSuccessDiffExposesCanonicalTranscript() {
@@ -1220,5 +1345,43 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
                 )
             }
         }
+    }
+}
+
+private final class HUDAccessibilityTestSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) {}
+
+    func availableVoices() -> [SynthesisVoiceCandidate] {
+        [
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US"
+            )
+        ]
+    }
+
+    func speak(
+        text: String,
+        voiceIdentifier: String,
+        rate: Float,
+        pitchMultiplier: Float,
+        volume: Float,
+        generation: SessionGeneration
+    ) -> Bool {
+        true
+    }
+
+    func pause() -> Bool {
+        true
+    }
+
+    func resume() -> Bool {
+        true
+    }
+
+    @discardableResult
+    func stopImmediately() -> Bool {
+        true
     }
 }
