@@ -199,11 +199,10 @@ final class ProactiveCompletionChipPanel: NSPanel, ThemeReactive {
             width: panelSize.width,
             height: panelSize.height
         )
-        for occupied in occupiedHUDFrames.sorted(by: { $0.maxY > $1.maxY }) {
-            if candidate.intersects(occupied) {
-                candidateY = max(minY, occupied.minY - panelSize.height - hudClearanceSpacing)
-                candidate.origin.y = candidateY
-            }
+        for occupied in occupiedHUDFrames.sorted(by: { $0.maxY > $1.maxY })
+            where candidate.intersects(occupied) {
+            candidateY = max(minY, occupied.minY - panelSize.height - hudClearanceSpacing)
+            candidate.origin.y = candidateY
         }
         return candidate
     }

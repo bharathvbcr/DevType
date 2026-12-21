@@ -6,24 +6,24 @@ final class CaretAnchorResolverTests: XCTestCase {
 
     private var primaryScreen: CaretAnchorResolver.ScreenDescriptor {
         CaretAnchorResolver.ScreenDescriptor(
-            frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
-            visibleFrame: CGRect(x: 0, y: 40, width: 1920, height: 1015),
+            frame: CGRect(x: 0, y: 0, width: 1_920, height: 1_080),
+            visibleFrame: CGRect(x: 0, y: 40, width: 1_920, height: 1_015),
             isPrimary: true
         )
     }
 
     private var rightSecondaryScreen: CaretAnchorResolver.ScreenDescriptor {
         CaretAnchorResolver.ScreenDescriptor(
-            frame: CGRect(x: 1920, y: -360, width: 2560, height: 1440),
-            visibleFrame: CGRect(x: 1920, y: -320, width: 2560, height: 1375),
+            frame: CGRect(x: 1_920, y: -360, width: 2_560, height: 1_440),
+            visibleFrame: CGRect(x: 1_920, y: -320, width: 2_560, height: 1_375),
             isPrimary: false
         )
     }
 
     private var aboveSecondaryScreen: CaretAnchorResolver.ScreenDescriptor {
         CaretAnchorResolver.ScreenDescriptor(
-            frame: CGRect(x: 0, y: 1080, width: 1920, height: 1080),
-            visibleFrame: CGRect(x: 0, y: 1080, width: 1920, height: 1055),
+            frame: CGRect(x: 0, y: 1_080, width: 1_920, height: 1_080),
+            visibleFrame: CGRect(x: 0, y: 1_080, width: 1_920, height: 1_055),
             isPrimary: false
         )
     }
@@ -35,19 +35,19 @@ final class CaretAnchorResolverTests: XCTestCase {
         let axRect = CGRect(x: 200, y: 100, width: 2, height: 20)
         let appKitRect = CaretAnchorResolver.convertAXRectToAppKit(
             axRect,
-            primaryScreenHeight: 1080
+            primaryScreenHeight: 1_080
         )
         XCTAssertEqual(appKitRect, CGRect(x: 200, y: 960, width: 2, height: 20))
     }
 
     func testConvertAXRectToAppKitOnSecondaryMonitorRightAndAbovePrimary() {
         // Right display top-aligned with primary (frame y: -360..1080): AX y=1400, h=20 -> AppKit y = -340.
-        let rightAX = CGRect(x: 2400, y: 1400, width: 10, height: 20)
+        let rightAX = CGRect(x: 2_400, y: 1_400, width: 10, height: 20)
         let rightAppKit = CaretAnchorResolver.convertAXRectToAppKit(
             rightAX,
-            primaryScreenHeight: 1080
+            primaryScreenHeight: 1_080
         )
-        XCTAssertEqual(rightAppKit, CGRect(x: 2400, y: -340, width: 10, height: 20))
+        XCTAssertEqual(rightAppKit, CGRect(x: 2_400, y: -340, width: 10, height: 20))
         XCTAssertEqual(
             CaretAnchorResolver.containingScreen(
                 for: rightAppKit,
@@ -60,9 +60,9 @@ final class CaretAnchorResolverTests: XCTestCase {
         let aboveAX = CGRect(x: 400, y: -500, width: 0, height: 18)
         let aboveAppKit = CaretAnchorResolver.convertAXRectToAppKit(
             aboveAX,
-            primaryScreenHeight: 1080
+            primaryScreenHeight: 1_080
         )
-        XCTAssertEqual(aboveAppKit, CGRect(x: 400, y: 1562, width: 0, height: 18))
+        XCTAssertEqual(aboveAppKit, CGRect(x: 400, y: 1_562, width: 0, height: 18))
         XCTAssertEqual(
             CaretAnchorResolver.containingScreen(
                 for: aboveAppKit,
@@ -94,7 +94,7 @@ final class CaretAnchorResolverTests: XCTestCase {
         let screens = [primaryScreen]
         let panelSize = CGSize(width: 460, height: 140)
         // Caret near the right edge: x=1800 + 460 > visibleFrame.maxX (1920).
-        let rightEdgeCaret = CGRect(x: 1800, y: 600, width: 2, height: 20)
+        let rightEdgeCaret = CGRect(x: 1_800, y: 600, width: 2, height: 20)
         let placement = CaretAnchorResolver.resolveOverlayOrigin(
             for: panelSize,
             anchorRect: rightEdgeCaret,
@@ -122,7 +122,7 @@ final class CaretAnchorResolverTests: XCTestCase {
         XCTAssertEqual(trailing?.edge, .trailing)
         XCTAssertEqual(trailing?.origin.x, midCaret.maxX + CaretAnchorResolver.defaultGap)
 
-        let farRightCaret = CGRect(x: 1850, y: 500, width: 1, height: 18)
+        let farRightCaret = CGRect(x: 1_850, y: 500, width: 1, height: 18)
         let leading = CaretAnchorResolver.resolveOverlayOrigin(
             for: pillSize,
             anchorRect: farRightCaret,
@@ -143,7 +143,7 @@ final class CaretAnchorResolverTests: XCTestCase {
         XCTAssertTrue(CaretAnchorResolver.isValidAXBounds(CGRect(x: 100, y: 200, width: 42, height: 18)))
         XCTAssertFalse(CaretAnchorResolver.isValidAXBounds(.zero))
         XCTAssertFalse(CaretAnchorResolver.isValidAXBounds(CGRect(x: 100, y: 200, width: 20, height: 0)))
-        XCTAssertFalse(CaretAnchorResolver.isValidAXBounds(CGRect(x: .nan, y: 200, width: 10, height: 18)))
+        XCTAssertFalse(CaretAnchorResolver.isValidAXBounds(CGRect(x: CGFloat.nan, y: 200, width: 10, height: 18)))
     }
 
     func testResolveOnReadQueueSucceedsForCharacterRangeAndTextMarkerRange() {

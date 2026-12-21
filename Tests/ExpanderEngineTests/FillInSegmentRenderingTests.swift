@@ -41,7 +41,9 @@ final class FillInSegmentRenderingTests: XCTestCase {
 
     func testSegmentRenderingDoesNotAdvanceCounters() {
         let suite = "devtype.fillin.counter.\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suite) else { return XCTFail() }
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return XCTFail("could not create UserDefaults suite \(suite)")
+        }
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let counters = MacroCounterStore(defaults: defaults)

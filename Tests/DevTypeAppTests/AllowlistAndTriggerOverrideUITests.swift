@@ -120,7 +120,11 @@ final class AllowlistAndTriggerOverrideUITests: XCTestCase {
         let loc = LocalizationManager.shared
         let store = AppMuteStore(fileURL: dir.appendingPathComponent("muted-apps.json"))
         store.setMode(.allowlist)
-        let tracker = LastExternalAppTracker(ownBundleID: "com.devtype.DevType")
+        let tracker = LastExternalAppTracker(
+            notificationCenter: NotificationCenter(),
+            ownProcessIdentifier: { 4_242 },
+            ownBundleIdentifier: { "com.devtype.DevType" }
+        )
 
         var toasts: [(message: String, symbol: String)] = []
         let delegate = AppDelegate()

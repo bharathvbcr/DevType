@@ -20,10 +20,11 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
         }
     }
 
-    private actor MockBackend: AITransformBackend {
-        nonisolated let backendID: String
-        nonisolated let dataLocality: AIDataLocality
+    private final class MockBackend: AITransformBackend, @unchecked Sendable {
+        let backendID: String
+        let dataLocality: AIDataLocality
         private let isAvailable: Bool
+        private let lock = UnfairLock()
         private var receivedInputs: [String] = []
         private let transformHandler: @Sendable (String) -> String
 
@@ -43,33 +44,69 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
             isAvailable ? .available : .unavailable(.localServerUnreachable)
         }
 
+        func prewarm(kind _: AITransformKind, customInstructions _: String?) async {}
+
         func transform(
-            _ text: String,
-            kind: AITransformKind,
-            customInstructions: String?,
-            tone: AITone?,
-            outputMode: AIOutputMode
-        ) async throws -> String {
-            receivedInputs.append(text)
-            return transformHandler(text)
+            kind _: AITransformKind,
+            input: String,
+            customInstructions _: String?
+        ) async -> Result<String, AITransformError> {
+            record(input)
+            return .success(transformHandler(input))
         }
 
         func transformStreaming(
-            _ text: String,
-            kind: AITransformKind,
-            customInstructions: String?,
-            tone: AITone?,
-            outputMode: AIOutputMode,
-            onPartial: @Sendable (String) -> Void
-        ) async throws -> String {
-            receivedInputs.append(text)
-            let result = transformHandler(text)
-            onPartial(result)
-            return result
+            kind _: AITransformKind,
+            input: String,
+            customInstructions _: String?,
+            after previous: AITransformDiscardHandle?,
+            onPartial: (@Sendable (String?) -> Void)?,
+            completionQueue: DispatchQueue,
+            completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+        ) -> AITransformDiscardHandle {
+            let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
+            let handle = AITransformDiscardHandle(once: once)
+            let task = Task {
+                await previous?.settled()
+                self.record(input)
+                let result = self.transformHandler(input)
+                onPartial?(result)
+                once.complete(.success(result))
+            }
+            handle.attach(task)
+            return handle
         }
 
         func recordedInputs() -> [String] {
-            receivedInputs
+            lock.withLock { receivedInputs }
+        }
+
+        private func record(_ input: String) {
+            lock.withLock { receivedInputs.append(input) }
+        }
+    }
+
+    /// Runs one explicit transform through the router's public streaming entry point, which is
+    /// the only router API that carries `sourceAppBundleID` / `sourcePageHost` / `onMetadata`.
+    private func runTransform(
+        _ router: AITransformRouter,
+        input: String,
+        sourceAppBundleID: String?,
+        sourcePageHost: String? = nil,
+        onMetadata: (@Sendable (AITransformRouteMetadata) -> Void)? = nil
+    ) async -> Result<String, AITransformError> {
+        await withCheckedContinuation { continuation in
+            _ = router.transformStreaming(
+                kind: .proofread,
+                input: input,
+                customInstructions: nil,
+                sourceAppBundleID: sourceAppBundleID,
+                sourcePageHost: sourcePageHost,
+                onMetadata: onMetadata,
+                onPartial: nil,
+                completionQueue: DispatchQueue(label: "PreEgressPrivacyGuardTests.completion"),
+                completion: { continuation.resume(returning: $0) }
+            )
         }
     }
 
@@ -250,18 +287,15 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
         )
 
         let metadataBox = SendableBox<AITransformRouteMetadata?>(nil)
-        let output = try await router.transformStreaming(
-            "Reply to alice@example.com",
-            kind: .proofread,
-            customInstructions: nil,
-            tone: nil,
-            outputMode: .preview,
+        let result = await runTransform(
+            router,
+            input: "Reply to alice@example.com",
             sourceAppBundleID: "com.apple.Notes",
             onMetadata: { metadata in
                 metadataBox.value = metadata
-            },
-            onPartial: { _ in }
+            }
         )
+        let output = try result.get()
 
         let cloudInputs = await cloudBackend.recordedInputs()
         XCTAssertEqual(cloudInputs.count, 1)
@@ -291,19 +325,16 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
             appRuleStore: ruleStore
         )
 
-        do {
-            _ = try await router.transform(
-                "Use VaultSecretValue_98765",
-                kind: .proofread,
-                customInstructions: nil,
-                tone: nil,
-                outputMode: .preview,
-                sourceAppBundleID: "com.apple.Notes"
-            )
-            XCTFail("Expected egressBlocked(.recentTouchIDSecret)")
-        } catch let error as AITransformError {
-            XCTAssertEqual(error, .egressBlocked(.recentTouchIDSecret))
+        let result = await runTransform(
+            router,
+            input: "Use VaultSecretValue_98765",
+            sourceAppBundleID: "com.apple.Notes"
+        )
+        guard case .failure(let error) = result else {
+            XCTFail("Expected egressBlocked(.recentTouchIDSecret) but transform succeeded")
+            return
         }
+        XCTAssertEqual(error, .egressBlocked(.recentTouchIDSecret))
 
         let cloudInputs = await cloudBackend.recordedInputs()
         XCTAssertTrue(cloudInputs.isEmpty, "Cloud backend must never receive blocked secret text")
@@ -327,18 +358,15 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
         )
 
         let metadataBox = SendableBox<AITransformRouteMetadata?>(nil)
-        let output = try await router.transformStreaming(
-            "alice@example.com note",
-            kind: .proofread,
-            customInstructions: nil,
-            tone: nil,
-            outputMode: .preview,
+        let result = await runTransform(
+            router,
+            input: "alice@example.com note",
             sourceAppBundleID: "com.1password.1password",
             onMetadata: { metadata in
                 metadataBox.value = metadata
-            },
-            onPartial: { _ in }
+            }
         )
+        let output = try result.get()
 
         let cloudInputs = await cloudBackend.recordedInputs()
         let localInputs = await localBackend.recordedInputs()
@@ -367,20 +395,17 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
             appRuleStore: ruleStore
         )
 
-        do {
-            _ = try await router.transform(
-                "Check balance",
-                kind: .proofread,
-                customInstructions: nil,
-                tone: nil,
-                outputMode: .preview,
-                sourceAppBundleID: "com.apple.Safari",
-                sourcePageHost: "secure.chase.com"
-            )
-            XCTFail("Expected egressBlocked(.appPolicyLocalOnly)")
-        } catch let error as AITransformError {
-            XCTAssertEqual(error, .egressBlocked(.appPolicyLocalOnly))
+        let result = await runTransform(
+            router,
+            input: "Check balance",
+            sourceAppBundleID: "com.apple.Safari",
+            sourcePageHost: "secure.chase.com"
+        )
+        guard case .failure(let error) = result else {
+            XCTFail("Expected egressBlocked(.appPolicyLocalOnly) but transform succeeded")
+            return
         }
+        XCTAssertEqual(error, .egressBlocked(.appPolicyLocalOnly))
 
         let cloudInputs = await cloudBackend.recordedInputs()
         XCTAssertTrue(cloudInputs.isEmpty)
@@ -392,7 +417,7 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
 
         let localBackend = MockBackend(backendID: "mock.local", dataLocality: .onDevice, isAvailable: true)
         let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
-        ruleStore.setAIEgressPolicy(.blockAI, for: "com.example.secretapp")
+        ruleStore.setRule(AppRule(aiEgressPolicy: .blockAI), for: "com.example.secretapp")
 
         let router = AITransformRouter(
             appleBackend: nil,
@@ -404,19 +429,16 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
             appRuleStore: ruleStore
         )
 
-        do {
-            _ = try await router.transform(
-                "Hello world",
-                kind: .proofread,
-                customInstructions: nil,
-                tone: nil,
-                outputMode: .preview,
-                sourceAppBundleID: "com.example.secretapp"
-            )
-            XCTFail("Expected egressBlocked(.appPolicyBlocked)")
-        } catch let error as AITransformError {
-            XCTAssertEqual(error, .egressBlocked(.appPolicyBlocked))
+        let result = await runTransform(
+            router,
+            input: "Hello world",
+            sourceAppBundleID: "com.example.secretapp"
+        )
+        guard case .failure(let error) = result else {
+            XCTFail("Expected egressBlocked(.appPolicyBlocked) but transform succeeded")
+            return
         }
+        XCTAssertEqual(error, .egressBlocked(.appPolicyBlocked))
 
         let localInputs = await localBackend.recordedInputs()
         XCTAssertTrue(localInputs.isEmpty)

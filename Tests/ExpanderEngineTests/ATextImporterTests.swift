@@ -260,7 +260,7 @@ final class ATextImporterTests: XCTestCase {
         let ack = try XCTUnwrap(childGroup.snippets.first { $0.triggerKeyword == "ack" })
         XCTAssertEqual(
             ack.replacementText,
-            "Acknowledged by \(FillInBuilder.fillPopup(name: "Role", options: ["Primary", "Secondary"], defaultIndex: 1))"
+            "Acknowledged by \(FillInBuilder.fillPopup(name: "Role", options: ["Primary", "Secondary"], defaultValue: "Secondary"))"
         )
 
         XCTAssertTrue(plan.diagnostics.contains { $0.reason == .missingTrigger })
@@ -340,9 +340,9 @@ final class ATextImporterTests: XCTestCase {
 
         let materialized = try plan.materializeAttachments()
         XCTAssertEqual(materialized.writtenRTFDPaths.count, 1)
-        XCTAssertEqual(materialized.writtenImagePaths.count, 1)
+        XCTAssertEqual(materialized.writtenPaths.count, 1)
         let writtenRTFD = try XCTUnwrap(materialized.writtenRTFDPaths.first)
-        let writtenImage = try XCTUnwrap(materialized.writtenImagePaths.first)
+        let writtenImage = try XCTUnwrap(materialized.writtenPaths.first)
         XCTAssertTrue(richTextStore.packageExists(path: writtenRTFD))
         XCTAssertTrue(FileManager.default.fileExists(atPath: imageStore.url(forImagePath: writtenImage).path))
 

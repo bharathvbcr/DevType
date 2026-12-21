@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 final class ContextMacrosTests: XCTestCase {
 
@@ -97,7 +98,7 @@ final class ContextMacrosTests: XCTestCase {
             content: "filed from {{app}} ({{app_id}}) at {{url:host}}",
             clipboardText: "",
             environment: env,
-            caseShape: .allCaps
+            caseShape: .allUpper
         )
         XCTAssertNil(result.failure)
         // Template words are uppercased by caseShape; substituted context values stay literal.

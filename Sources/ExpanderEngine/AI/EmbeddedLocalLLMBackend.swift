@@ -453,39 +453,40 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
             onPartial: onPartial,
             onMetrics: { metrics in
                 metricsBox.store(metrics)
-            }
-        ) { request, onCumulative in
-            let prompt: String
-            if let nativePrompt = await runtimeEngine.formatChatPrompt(
-                systemInstructions: request.systemInstructions,
-                userPrompt: request.userPrompt
-            ) {
-                prompt = nativePrompt
-            } else {
-                prompt = model.fallbackChatTemplate.format(
+            },
+            generateRaw: { request, onCumulative in
+                let prompt: String
+                if let nativePrompt = await runtimeEngine.formatChatPrompt(
                     systemInstructions: request.systemInstructions,
                     userPrompt: request.userPrompt
-                )
-            }
-            let config = LocalLLMGenerationConfig(
-                temperature: request.temperature,
-                maxTokens: request.maxResponseTokens,
-                seed: seed &+ UInt32(request.attempt)
-            )
-
-            let accumulator = TokenAccumulator()
-            do {
-                return try await runtimeEngine.generate(
-                    prompt: prompt,
-                    config: config
-                ) { piece in
-                    let cumulative = accumulator.append(piece)
-                    onCumulative(cumulative)
+                ) {
+                    prompt = nativePrompt
+                } else {
+                    prompt = model.fallbackChatTemplate.format(
+                        systemInstructions: request.systemInstructions,
+                        userPrompt: request.userPrompt
+                    )
                 }
-            } catch let runtimeError as LocalLLMRuntimeError {
-                throw Self.mapRuntimeError(runtimeError)
+                let config = LocalLLMGenerationConfig(
+                    temperature: request.temperature,
+                    maxTokens: request.maxResponseTokens,
+                    seed: seed &+ UInt32(request.attempt)
+                )
+
+                let accumulator = TokenAccumulator()
+                do {
+                    return try await runtimeEngine.generate(
+                        prompt: prompt,
+                        config: config
+                    ) { piece in
+                        let cumulative = accumulator.append(piece)
+                        onCumulative(cumulative)
+                    }
+                } catch let runtimeError as LocalLLMRuntimeError {
+                    throw Self.mapRuntimeError(runtimeError)
+                }
             }
-        }
+        )
 
         let snapshot = await engine.resourceSnapshot()
         recordTransformRun(

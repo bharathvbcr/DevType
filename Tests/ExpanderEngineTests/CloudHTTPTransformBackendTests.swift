@@ -242,39 +242,46 @@ final class CloudHTTPTransformBackendTests: XCTestCase {
         let backend = makeBackend(provider: .openai, session: session)
 
         CloudTransformStubURLProtocol.setHandler { _ in .body(statusCode: 401, data: Data()) }
+        let actual1 = await backend.transform(kind: .proofread, input: "hello")
         XCTAssertEqual(
-            await backend.transform(kind: .proofread, input: "hello"),
+            actual1,
             .failure(.cloudAuthenticationFailed)
         )
 
         CloudTransformStubURLProtocol.setHandler { _ in .body(statusCode: 402, data: Data()) }
+        let actual2 = await backend.transform(kind: .proofread, input: "hello")
         XCTAssertEqual(
-            await backend.transform(kind: .proofread, input: "hello"),
+            actual2,
             .failure(.cloudQuotaExhausted)
         )
 
         CloudTransformStubURLProtocol.setHandler { _ in .body(statusCode: 429, data: Data()) }
+        let actual3 = await backend.transform(kind: .proofread, input: "hello")
         XCTAssertEqual(
-            await backend.transform(kind: .proofread, input: "hello"),
+            actual3,
             .failure(.rateLimited)
         )
 
         CloudTransformStubURLProtocol.setHandler { _ in .error(URLError(.timedOut)) }
+        let actual4 = await backend.transform(kind: .proofread, input: "hello")
         XCTAssertEqual(
-            await backend.transform(kind: .proofread, input: "hello"),
+            actual4,
             .failure(.cloudRequestTimedOut)
         )
 
         CloudTransformStubURLProtocol.setHandler { _ in .error(URLError(.cancelled)) }
+        let actual5 = await backend.transform(kind: .proofread, input: "hello")
         XCTAssertEqual(
-            await backend.transform(kind: .proofread, input: "hello"),
+            actual5,
             .failure(.discarded)
         )
 
         let missingKeyBackend = makeBackend(provider: .anthropic, keyState: .missing, session: session)
-        XCTAssertEqual(await missingKeyBackend.availability(), .unavailable(.cloudAPIKeyMissing))
+        let actual8 = await missingKeyBackend.availability()
+        XCTAssertEqual(actual8, .unavailable(.cloudAPIKeyMissing))
+        let actual6 = await missingKeyBackend.transform(kind: .proofread, input: "hello")
         XCTAssertEqual(
-            await missingKeyBackend.transform(kind: .proofread, input: "hello"),
+            actual6,
             .failure(.cloudAPIKeyMissing)
         )
 
@@ -283,9 +290,11 @@ final class CloudHTTPTransformBackendTests: XCTestCase {
             keyState: .unavailable(.keychainStatus(errSecInteractionNotAllowed)),
             session: session
         )
-        XCTAssertEqual(await lockedKeychainBackend.availability(), .unavailable(.cloudKeychainUnavailable))
+        let actual9 = await lockedKeychainBackend.availability()
+        XCTAssertEqual(actual9, .unavailable(.cloudKeychainUnavailable))
+        let actual7 = await lockedKeychainBackend.transform(kind: .proofread, input: "hello")
         XCTAssertEqual(
-            await lockedKeychainBackend.transform(kind: .proofread, input: "hello"),
+            actual7,
             .failure(.cloudKeychainUnavailable)
         )
     }

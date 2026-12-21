@@ -217,7 +217,7 @@ final class AppIntentClassifierTests: XCTestCase {
         XCTAssertEqual(store.aiIntentProfile(for: bundleID), .docs)
         XCTAssertEqual(store.aiActionOrderOverride(for: bundleID), [.proofread, .condense])
 
-        store.replaceInjectionPolicies([:])
+        store.replaceInjectionPolicies(AppInjectionPolicySnapshot())
         XCTAssertEqual(store.aiIntentProfile(for: bundleID), .docs)
         XCTAssertEqual(store.aiActionOrderOverride(for: bundleID), [.proofread, .condense])
     }
@@ -555,7 +555,7 @@ final class AppIntentClassifierTests: XCTestCase {
         let docsSnapshot = VoiceSessionSnapshotFactory.make(
             bundleIdentifier: "com.apple.dt.Xcode",
             processIdentifier: 123,
-            generation: 1,
+            generation: SessionGeneration(rawValue: 1),
             appRuleStore: store
         )
         XCTAssertEqual(docsSnapshot.toneCategory, .email)
@@ -564,7 +564,7 @@ final class AppIntentClassifierTests: XCTestCase {
         let aiClientSnapshot = VoiceSessionSnapshotFactory.make(
             bundleIdentifier: "com.apple.mail",
             processIdentifier: 124,
-            generation: 2,
+            generation: SessionGeneration(rawValue: 2),
             appRuleStore: store
         )
         XCTAssertEqual(aiClientSnapshot.toneCategory, .neutral)
@@ -574,15 +574,15 @@ final class AppIntentClassifierTests: XCTestCase {
 
     func testBrowserURLBridgeCachedURLForProcessID() {
         let bridge = BrowserURLBridge(
-            ttl: 60,
-            queryRunner: { _, _ in "https://claude.ai/new" }
+            queryExecutor: { _ in .url("https://claude.ai/new") },
+            cacheTTL: 60
         )
-        XCTAssertNil(bridge.cachedURL(forProcessID: 4242))
+        XCTAssertNil(bridge.cachedURL(forProcessID: 4_242))
 
-        let key = BrowserURLCacheKey(processID: 4242, windowTitle: "Claude")
+        let key = BrowserURLCacheKey(processID: 4_242, windowTitle: "Claude")
         let resolved = bridge.resolveBlocking(key: key, bundleID: "com.apple.Safari")
-        XCTAssertEqual(resolved, "https://claude.ai/new")
-        XCTAssertEqual(bridge.cachedURL(forProcessID: 4242), "https://claude.ai/new")
-        XCTAssertNil(bridge.cachedURL(forProcessID: 9999))
+        XCTAssertEqual(resolved, .url("https://claude.ai/new"))
+        XCTAssertEqual(bridge.cachedURL(forProcessID: 4_242), "https://claude.ai/new")
+        XCTAssertNil(bridge.cachedURL(forProcessID: 9_999))
     }
 }

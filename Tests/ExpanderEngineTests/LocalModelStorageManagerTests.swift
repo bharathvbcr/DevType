@@ -43,7 +43,7 @@ final class LocalModelStorageManagerTests: XCTestCase {
             parameterSummary: "3B",
             recommendedRAMGB: 8,
             byteCount: Int64(payload.count),
-            contextSize: 4096,
+            contextSize: 4_096,
             downloadURL: url,
             sha256: digest,
             filename: "test-model-3b.gguf",
@@ -92,7 +92,7 @@ final class LocalModelStorageManagerTests: XCTestCase {
             parameterSummary: "3B",
             recommendedRAMGB: 8,
             byteCount: Int64(payload.count),
-            contextSize: 4096,
+            contextSize: 4_096,
             downloadURL: url,
             sha256: String(repeating: "0", count: 64),
             filename: "bad-checksum.gguf"
@@ -155,8 +155,8 @@ private final class MockModelURLProtocol: URLProtocol {
         handler = nil
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
         guard let handler = Self.handler else {

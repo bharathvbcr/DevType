@@ -13,19 +13,19 @@ final class TriggerConflictPickerEngineTests: XCTestCase {
             title: "Greeting Formal",
             triggerKeyword: ";hi",
             replacementText: "Hello there",
-            caseSensitive: true
+            isCaseSensitive: true
         )
         let second = SnippetModel(
             title: "Greeting Casual",
             triggerKeyword: ";HI",
             replacementText: "Hey!",
-            caseSensitive: false
+            isCaseSensitive: false
         )
         let third = SnippetModel(
             title: "Greeting Team",
             triggerKeyword: ";hi",
             replacementText: "Hi team",
-            caseSensitive: true
+            isCaseSensitive: true
         )
         let outOfScope = SnippetModel(
             title: "Terminal Only",
@@ -35,8 +35,8 @@ final class TriggerConflictPickerEngineTests: XCTestCase {
         )
 
         let matcher = AbbreviationMatcher(snippets: [first, second, outOfScope, third])
-        let match = matcher.lookupAll(
-            Array(";hi"),
+        let match = matcher.match(
+            characters: Array(";hi"),
             scopeContext: ScopeMatchContext(bundleID: "com.apple.Notes")
         )
 
@@ -52,8 +52,8 @@ final class TriggerConflictPickerEngineTests: XCTestCase {
         let other = SnippetModel(title: "Other", triggerKeyword: ";other", replacementText: "else")
 
         let matcher = AbbreviationMatcher(snippets: [single, other])
-        let match = matcher.lookupAll(
-            Array(";solo"),
+        let match = matcher.match(
+            characters: Array(";solo"),
             scopeContext: ScopeMatchContext(bundleID: "com.apple.Notes")
         )
 
@@ -63,46 +63,50 @@ final class TriggerConflictPickerEngineTests: XCTestCase {
     }
 
     func testAbbreviationMatcherRespectsDelimiterModeFilteringWhenCollectingCandidates() {
-        var immediate = SnippetModel(
+        let immediate = SnippetModel(
             title: "Immediate",
             triggerKeyword: ";go",
             replacementText: "now",
-            expansionMode: .immediate
+            isCaseSensitive: false,
+            delimiterModeOverride: .immediate
         )
-        immediate.caseSensitive = false
-        var delimited = SnippetModel(
+        let delimited = SnippetModel(
             title: "Delimited",
             triggerKeyword: ";go",
             replacementText: "after space",
-            expansionMode: .afterDelimiter
+            isCaseSensitive: false,
+            delimiterModeOverride: .keepDelimiter
         )
-        delimited.caseSensitive = false
 
         let matcher = AbbreviationMatcher(snippets: [immediate, delimited])
-        let immediateMatch = matcher.lookupAll(
-            Array(";go"),
-            scopeContext: ScopeMatchContext(bundleID: "com.apple.Notes"),
-            matchesRule: { $0.expansionMode == .immediate }
-        )
+        let context = ScopeMatchContext(bundleID: "com.apple.Notes")
+
+        // Typing the bare trigger fires only the immediate-mode snippet.
+        let immediateMatch = matcher.match(characters: Array(";go"), scopeContext: context)
         XCTAssertEqual(immediateMatch?.candidates.map(\.id), [immediate.id])
         XCTAssertTrue(immediateMatch?.additionalCandidates.isEmpty == true)
+
+        // Typing the trigger plus a delimiter fires only the delimiter-mode snippet.
+        let delimitedMatch = matcher.match(characters: Array(";go "), scopeContext: context)
+        XCTAssertEqual(delimitedMatch?.candidates.map(\.id), [delimited.id])
+        XCTAssertTrue(delimitedMatch?.additionalCandidates.isEmpty == true)
     }
 
-    func testLayoutAwareMatcherCarriesAdditionalCandidatesThroughDecision() {
+    func testLayoutAwareMatcherCarriesAdditionalCandidatesThroughDecision() throws {
         let first = SnippetModel(title: "First", triggerKeyword: ";dup", replacementText: "one")
         let second = SnippetModel(title: "Second", triggerKeyword: ";dup", replacementText: "two")
 
-        let matcher = LayoutAwareMatcher(snippets: [first, second])
-        let decision = matcher.decide(
-            characters: Array(";dup"),
+        let decision = LayoutAwareMatcher.decide(
+            composedCharacters: Array(";dup"),
+            layout: LayoutBuffer(),
+            matcher: AbbreviationMatcher(snippets: [first, second]),
+            allowPhysicalFallback: false,
             scopeContext: ScopeMatchContext(bundleID: "com.apple.Notes")
         )
 
-        guard case .expand(let match) = decision else {
-            return XCTFail("Expected .expand decision for duplicate immediate triggers")
-        }
-        XCTAssertEqual(match.snippet.id, first.id)
-        XCTAssertEqual(match.candidates.map(\.id), [first.id, second.id])
+        let unwrapped = try XCTUnwrap(decision, "Expected a decision for duplicate immediate triggers")
+        XCTAssertEqual(unwrapped.match.snippet.id, first.id)
+        XCTAssertEqual(unwrapped.candidates.map(\.id), [first.id, second.id])
     }
 
     // MARK: - EventTapEngine runtime conflict picker flow

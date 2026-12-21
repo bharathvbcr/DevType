@@ -765,7 +765,7 @@ class FormMultilineTextView: NSTextView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if isRichText,
            isEditable,
-           (window == nil || window?.firstResponder === self),
+           window == nil || window?.firstResponder === self,
            let onRichTextFormattingKeyEquivalent,
            let command = Self.richTextFormattingCommand(for: event),
            onRichTextFormattingKeyEquivalent(command) {

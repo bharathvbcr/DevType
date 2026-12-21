@@ -29,13 +29,19 @@ final class MountedLibraryTests: XCTestCase {
         try FileManager.default.createDirectory(at: primaryDir, withIntermediateDirectories: true)
         let primaryFile = primaryDir.appendingPathComponent("snippets.json")
         let primary = SnippetStore(
-            fileURL: primaryFile,
-            watchForExternalChanges: false,
+            location: SnippetStore.Location(fileURL: primaryFile, expectsExistingLibrary: false),
+            localSupportDirectory: tempRoot.appendingPathComponent("PrimarySupport", isDirectory: true),
+            watcherFactory: { _ in nil },
+            secretStore: SecretStore(backing: InMemorySecretBackingStore()),
             secretPurgeEnabled: false
         )
         let registryURL = tempRoot.appendingPathComponent("mounted-libraries.json")
         let registry = MountedLibraryRegistry(fileURL: registryURL)
-        let coordinator = LibraryMountCoordinator(registry: registry, watchForExternalChanges: false)
+        let coordinator = LibraryMountCoordinator(
+            registry: registry,
+            supportRoot: tempRoot.appendingPathComponent("MountSupport", isDirectory: true),
+            watcherFactory: { _ in nil }
+        )
         primary.attachMountCoordinator(coordinator)
         return (primary, coordinator, registryURL)
     }
@@ -43,7 +49,7 @@ final class MountedLibraryTests: XCTestCase {
     private func writePerGroupDirectory(at dir: URL, groups: [SnippetGroup]) throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let doc = SnippetDocument(groups: groups)
-        try LibraryDirectoryFormat.write(doc, to: dir)
+        try LibraryDirectoryFormat.writeDirectory(at: dir, document: doc)
     }
 
     private func writeSingleJSON(at fileURL: URL, groups: [SnippetGroup]) throws {
@@ -59,7 +65,7 @@ final class MountedLibraryTests: XCTestCase {
     private func writeDevTypePackage(at packageURL: URL, groups: [SnippetGroup]) throws {
         try FileManager.default.createDirectory(at: packageURL, withIntermediateDirectories: true)
         let doc = SnippetDocument(groups: groups)
-        try LibraryDirectoryFormat.write(doc, to: packageURL)
+        try LibraryDirectoryFormat.writeDirectory(at: packageURL, document: doc)
     }
 
     // MARK: - Tests
@@ -89,7 +95,7 @@ final class MountedLibraryTests: XCTestCase {
 
         // Reload from disk in a fresh registry instance.
         let reloaded = MountedLibraryRegistry(fileURL: registryURL)
-        let all = reloaded.allRecords()
+        let all = reloaded.records()
         XCTAssertEqual(all.count, 2)
         XCTAssertEqual(all[0].id, recA.id)
         XCTAssertEqual(all[0].accessMode, .readOnly)
@@ -105,7 +111,7 @@ final class MountedLibraryTests: XCTestCase {
 
         let removed = try reloaded.remove(id: recB.id)
         XCTAssertNotNil(removed)
-        XCTAssertEqual(reloaded.allRecords().count, 1)
+        XCTAssertEqual(reloaded.records().count, 1)
     }
 
     func testMountAllThreeFormatsAndTransientMountOrigin() throws {
@@ -158,7 +164,7 @@ final class MountedLibraryTests: XCTestCase {
 
         // Runtime-only mountOrigin must never be serialized to JSON.
         let encoded = try JSONEncoder().encode(loadedDir)
-        let jsonString = String(decoding: encoded, as: UTF8.self)
+        let jsonString = try XCTUnwrap(String(bytes: encoded, encoding: .utf8))
         XCTAssertFalse(jsonString.contains("mountOrigin"))
     }
 
@@ -191,7 +197,7 @@ final class MountedLibraryTests: XCTestCase {
         }
 
         // Disk contents of the read-only mount remain unchanged.
-        let reloadedDoc = try LibraryDirectoryFormat.read(from: roDir)
+        let reloadedDoc = try XCTUnwrap(LibraryDirectoryFormat.readDirectory(at: roDir).document)
         XCTAssertEqual(reloadedDoc.groups.first?.snippets.first?.replacementText, "Original")
     }
 
@@ -223,7 +229,7 @@ final class MountedLibraryTests: XCTestCase {
         }
 
         // Mounted folder on disk received the edit.
-        let reloadedDoc = try LibraryDirectoryFormat.read(from: rwDir)
+        let reloadedDoc = try XCTUnwrap(LibraryDirectoryFormat.readDirectory(at: rwDir).document)
         XCTAssertEqual(reloadedDoc.groups.first?.snippets.first?.replacementText, "After")
 
         // Primary store on disk was not rewritten.
@@ -366,7 +372,7 @@ final class MountedLibraryTests: XCTestCase {
         XCTAssertEqual(result.omittedSecretCount, 1)
 
         // Published folder contains the per-group directory without the secret, and has the copied image.
-        let exportedDoc = try LibraryDirectoryFormat.read(from: destDir)
+        let exportedDoc = try XCTUnwrap(LibraryDirectoryFormat.readDirectory(at: destDir).document)
         XCTAssertEqual(exportedDoc.groups.count, 1)
         XCTAssertEqual(exportedDoc.groups[0].snippets.count, 2)
         XCTAssertFalse(exportedDoc.groups[0].snippets.contains(where: \.isSecret))
@@ -382,7 +388,7 @@ final class MountedLibraryTests: XCTestCase {
 
     func testPerMountAttachmentResolution() throws {
         let mountDir = tempRoot.appendingPathComponent("MountAttachments.devtype", isDirectory: true)
-        let location = LibraryLocation.package(mountDir)
+        let location = LibraryLocation.package(packageURL: mountDir)
         try FileManager.default.createDirectory(at: location.effectiveImagesDirectory, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: location.effectiveRichTextDirectory, withIntermediateDirectories: true)
 
@@ -404,5 +410,19 @@ final class MountedLibraryTests: XCTestCase {
             in: location.effectiveRichTextDirectory
         )
         XCTAssertEqual(resolvedRTFD?.standardizedFileURL, rtfdPkg.resolvingSymlinksInPath().standardizedFileURL)
+    }
+}
+
+private extension SnippetModel {
+    /// Test-local convenience: the tests identify snippets by trigger, so the required `title`
+    /// mirrors it.
+    init(triggerKeyword: String, replacementText: String, imagePath: String = "", isSecret: Bool = false) {
+        self.init(
+            title: triggerKeyword,
+            triggerKeyword: triggerKeyword,
+            replacementText: replacementText,
+            imagePath: imagePath,
+            isSecret: isSecret
+        )
     }
 }

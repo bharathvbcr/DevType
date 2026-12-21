@@ -61,6 +61,8 @@ final class WritingStyleMemoryStoreTests: XCTestCase {
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: archiveURL.path))
         let rawArchive = try Data(contentsOf: archiveURL)
+        // Lossy on purpose: plaintext hidden among non-UTF-8 ciphertext bytes must still be found.
+        // swiftlint:disable:next optional_data_string_conversion
         let rawText = String(decoding: rawArchive, as: UTF8.self)
         XCTAssertFalse(rawText.contains("Kubernetes"), "writing-style.enc must not contain plaintext vocabulary")
         XCTAssertFalse(
@@ -100,6 +102,8 @@ final class WritingStyleMemoryStoreTests: XCTestCase {
         XCTAssertTrue(unreadable.storedPhrases().isEmpty)
     }
 
+    // The asserted strings are SecretStore's existing Keychain identifiers.
+    // swiftlint:disable:next inclusive_language
     func testDedicatedKeychainIdentifiersAreSeparateFromSecretStoreMasterKey() {
         XCTAssertNotEqual(KeychainWritingStyleKeyStore.defaultServiceName, "com.devtype.masterkey")
         XCTAssertNotEqual(KeychainWritingStyleKeyStore.defaultAccountName, "com.devtype.masterkey")

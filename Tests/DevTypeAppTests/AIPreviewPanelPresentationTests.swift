@@ -1156,7 +1156,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
                 runnerInvocations += 1
                 capturedPartial = onPartial
                 capturedCompletion = completion
-                return AITransformDiscardHandle()
+                return AITransformDiscardHandle.unattached()
             }
         )
 

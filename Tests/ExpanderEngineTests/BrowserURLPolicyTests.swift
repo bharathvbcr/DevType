@@ -2,16 +2,28 @@ import XCTest
 @testable import ExpanderEngine
 
 final class BrowserURLPolicyTests: XCTestCase {
+    private static let urlScopedSnapshot = SnippetMatchSnapshot(snippets: [
+        SnippetModel(
+            title: "Scoped",
+            triggerKeyword: ":sc",
+            replacementText: "scoped",
+            includeURLs: ["mail.google.com"]
+        )
+    ])
+    private static let plainSnapshot = SnippetMatchSnapshot(snippets: [
+        SnippetModel(title: "Plain", triggerKeyword: ":pl", replacementText: "plain")
+    ])
+
     // MARK: - Policy Decision Matrix
 
     func testPolicyResolvesSnippetScopedWhenURLScopedSnippetExists() {
         let policy = BrowserURLResolutionPolicy()
         let decision = policy.decision(
             bundleID: "com.google.Chrome",
+            snapshot: Self.urlScopedSnapshot,
+            isAIEnabled: false,
             isMuted: false,
-            isSecureInputActive: false,
-            hasURLScopedSnippets: true,
-            isAIContextEnabled: false
+            isSecureInputActive: false
         )
         XCTAssertEqual(decision, .resolve(.snippetScoped))
     }
@@ -28,10 +40,10 @@ final class BrowserURLPolicyTests: XCTestCase {
         for bundleID in browsers {
             let decision = policy.decision(
                 bundleID: bundleID,
+                snapshot: Self.plainSnapshot,
+                isAIEnabled: true,
                 isMuted: false,
-                isSecureInputActive: false,
-                hasURLScopedSnippets: false,
-                isAIContextEnabled: true
+                isSecureInputActive: false
             )
             XCTAssertEqual(
                 decision,
@@ -47,40 +59,40 @@ final class BrowserURLPolicyTests: XCTestCase {
         XCTAssertEqual(
             policy.decision(
                 bundleID: "com.google.Chrome",
+                snapshot: Self.urlScopedSnapshot,
+                isAIEnabled: true,
                 isMuted: true,
-                isSecureInputActive: false,
-                hasURLScopedSnippets: true,
-                isAIContextEnabled: true
+                isSecureInputActive: false
             ),
             .skip
         )
         XCTAssertEqual(
             policy.decision(
                 bundleID: "com.google.Chrome",
+                snapshot: Self.urlScopedSnapshot,
+                isAIEnabled: true,
                 isMuted: false,
-                isSecureInputActive: true,
-                hasURLScopedSnippets: true,
-                isAIContextEnabled: true
+                isSecureInputActive: true
             ),
             .skip
         )
         XCTAssertEqual(
             policy.decision(
                 bundleID: "com.apple.Notes",
+                snapshot: Self.urlScopedSnapshot,
+                isAIEnabled: true,
                 isMuted: false,
-                isSecureInputActive: false,
-                hasURLScopedSnippets: true,
-                isAIContextEnabled: true
+                isSecureInputActive: false
             ),
             .skip
         )
         XCTAssertEqual(
             policy.decision(
                 bundleID: "com.google.Chrome",
+                snapshot: Self.plainSnapshot,
+                isAIEnabled: false,
                 isMuted: false,
-                isSecureInputActive: false,
-                hasURLScopedSnippets: false,
-                isAIContextEnabled: false
+                isSecureInputActive: false
             ),
             .skip
         )
@@ -96,11 +108,11 @@ final class BrowserURLPolicyTests: XCTestCase {
                 appleEventCalls += 1
                 return .url("https://mail.google.com/mail/u/0/#inbox")
             },
-            axQueryExecutor: { _, _ in
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { _, _ in
                 axCalls += 1
                 return .url("https://fallback.example.com")
-            },
-            permissionProbe: { _ in .authorized }
+            }
         )
 
         let result = bridge.resolveBlocking(
@@ -124,11 +136,11 @@ final class BrowserURLPolicyTests: XCTestCase {
                     appleEventCalls += 1
                     return .url("https://should-not-run.example.com")
                 },
-                axQueryExecutor: { _, _ in
+                permissionProbe: { _ in status },
+                axURLResolver: { _, _ in
                     axCalls += 1
                     return .url("https://chatgpt.com/c/1234")
-                },
-                permissionProbe: { _ in status }
+                }
             )
 
             XCTAssertTrue(
@@ -176,12 +188,12 @@ final class BrowserURLPolicyTests: XCTestCase {
                     appleEventCount += 1
                     return .url("https://unexpected-apple-event.example.com")
                 },
-                axQueryExecutor: { _, _ in
+                permissionProbe: { _ in .notDetermined },
+                axURLResolver: { _, _ in
                     ranOffMain = !Thread.isMainThread
                     resolvedExp.fulfill()
                     return .url(testCase.url)
-                },
-                permissionProbe: { _ in .notDetermined }
+                }
             )
 
             let engine = EventTapEngine()
@@ -217,11 +229,11 @@ final class BrowserURLPolicyTests: XCTestCase {
                 appleEventCalls += 1
                 return .url("https://mail.google.com")
             },
-            axQueryExecutor: { _, _ in
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { _, _ in
                 axCalls += 1
                 return .url("https://mail.google.com")
-            },
-            permissionProbe: { _ in .authorized }
+            }
         )
 
         let engine = EventTapEngine()

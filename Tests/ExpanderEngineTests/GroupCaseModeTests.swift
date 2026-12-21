@@ -200,7 +200,7 @@ final class GroupCaseModeTests: XCTestCase {
 
     // MARK: - AbbreviationMatcher & TriggerCaseShape integration
 
-    func testAbbreviationMatcherAndTriggerCaseShapeUseFoldedGroupCaseMode() {
+    func testAbbreviationMatcherAndTriggerCaseShapeUseFoldedGroupCaseMode() throws {
         let snippet = SnippetModel(
             title: "Signature",
             triggerKeyword: "sig",
@@ -216,8 +216,11 @@ final class GroupCaseModeTests: XCTestCase {
         let matcher = AbbreviationMatcher(snippets: SnippetStore.expandableSnippets(in: [group]))
 
         let match = matcher.match(characters: Array("SIG "))
-        XCTAssertNotNil(match)
-        XCTAssertEqual(match?.caseShape, .upper)
+        let matched = try XCTUnwrap(match)
+        XCTAssertEqual(
+            TriggerCaseShape.forExpansion(of: matched.snippet, typedTrigger: matched.matchedText),
+            .allUpper
+        )
     }
 
     // MARK: - Importer group case mode preservation

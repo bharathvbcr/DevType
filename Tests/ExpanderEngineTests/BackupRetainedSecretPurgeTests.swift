@@ -91,7 +91,7 @@ final class BackupRetainedSecretPurgeTests: XCTestCase {
         XCTAssertTrue(fixture.store.loadSecrets().isEmpty)
         XCTAssertEqual(fixture.store.loadSnippets().map(\.id), [plain.id])
         XCTAssertTrue(fixture.store.search("API Key").isEmpty)
-        let exported = try String(decoding: fixture.store.exportLibraryData(), as: UTF8.self)
+        let exported = try XCTUnwrap(String(bytes: fixture.store.exportLibraryData(), encoding: .utf8))
         XCTAssertFalse(exported.contains(canaryValue))
         XCTAssertFalse(exported.contains(secret.id.uuidString))
 
@@ -333,5 +333,12 @@ final class BackupRetainedSecretPurgeTests: XCTestCase {
         XCTAssertNil(fixture.secrets.secret(for: secret.id), "the purged value must not be resurrected")
         XCTAssertFalse(fixture.secrets.hasSecret(for: secret.id))
         XCTAssertEqual(fixture.store.loadSnippetGroups().flatMap(\.snippets).map(\.id), [plain.id])
+    }
+}
+
+private extension Result where Success == Void, Failure == SecretStore.Failure {
+    var isSuccess: Bool {
+        if case .success = self { return true }
+        return false
     }
 }

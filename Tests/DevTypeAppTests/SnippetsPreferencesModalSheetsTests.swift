@@ -1,6 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
-import ExpanderEngine
+@testable import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
 

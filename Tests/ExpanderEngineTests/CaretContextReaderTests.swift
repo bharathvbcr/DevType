@@ -3,14 +3,28 @@ import XCTest
 @testable import ExpanderEngine
 
 final class CaretContextReaderTests: XCTestCase {
-    private static let sourcePID: pid_t = 5151
+    private static let sourcePID: pid_t = 5_151
+
+    private func assertRange(
+        _ range: CFRange?,
+        _ location: CFIndex,
+        _ length: CFIndex,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard let range else {
+            return XCTFail("expected CFRange(\(location), \(length)), got nil", file: file, line: line)
+        }
+        XCTAssertEqual(range.location, location, "location", file: file, line: line)
+        XCTAssertEqual(range.length, length, "length", file: file, line: line)
+    }
 
     // MARK: - Collapsed Range vs Non-Empty Selection Contract
 
     func testCollapsedCaretRangeAcceptsZeroLengthAndKeepsSelectionRangeStrict() throws {
         var collapsed = CFRange(location: 42, length: 0)
         let collapsedValue = try XCTUnwrap(AXValueCreate(.cfRange, &collapsed))
-        XCTAssertEqual(SelectionReader.collapsedCaretRange(collapsedValue), CFRange(location: 42, length: 0))
+        assertRange(SelectionReader.collapsedCaretRange(from: collapsedValue), 42, 0)
         XCTAssertFalse(
             SelectionReader.isUsableSelectedRange(collapsedValue),
             "Selection replacement must remain strict and reject collapsed length == 0 ranges"
@@ -19,52 +33,52 @@ final class CaretContextReaderTests: XCTestCase {
         var selected = CFRange(location: 10, length: 5)
         let selectedValue = try XCTUnwrap(AXValueCreate(.cfRange, &selected))
         XCTAssertNil(
-            SelectionReader.collapsedCaretRange(selectedValue),
+            SelectionReader.collapsedCaretRange(from: selectedValue),
             "Non-empty selections must not be treated as collapsed carets"
         )
         XCTAssertTrue(SelectionReader.isUsableSelectedRange(selectedValue))
 
         var negative = CFRange(location: -1, length: 0)
         let negativeValue = try XCTUnwrap(AXValueCreate(.cfRange, &negative))
-        XCTAssertNil(SelectionReader.collapsedCaretRange(negativeValue))
+        XCTAssertNil(SelectionReader.collapsedCaretRange(from: negativeValue))
         XCTAssertFalse(SelectionReader.isUsableSelectedRange(negativeValue))
     }
 
     func testCaretContextRangesClampToDocumentLength() {
         let mid = SelectionReader.caretContextRanges(
             caretLocation: 42,
-            documentLength: 100,
-            maxPreCharacters: 500,
-            maxPostCharacters: 200
+            totalCharacters: 100,
+            preLimit: 500,
+            postLimit: 200
         )
-        XCTAssertEqual(mid.pre, CFRange(location: 0, length: 42))
-        XCTAssertEqual(mid.post, CFRange(location: 42, length: 58))
+        assertRange(mid.pre, 0, 42)
+        assertRange(mid.post, 42, 58)
 
         let largeDoc = SelectionReader.caretContextRanges(
-            caretLocation: 1000,
-            documentLength: 5000,
-            maxPreCharacters: 500,
-            maxPostCharacters: 200
+            caretLocation: 1_000,
+            totalCharacters: 5_000,
+            preLimit: 500,
+            postLimit: 200
         )
-        XCTAssertEqual(largeDoc.pre, CFRange(location: 500, length: 500))
-        XCTAssertEqual(largeDoc.post, CFRange(location: 1000, length: 200))
+        assertRange(largeDoc.pre, 500, 500)
+        assertRange(largeDoc.post, 1_000, 200)
 
         let atStart = SelectionReader.caretContextRanges(
             caretLocation: 0,
-            documentLength: 10,
-            maxPreCharacters: 500,
-            maxPostCharacters: 200
+            totalCharacters: 10,
+            preLimit: 500,
+            postLimit: 200
         )
         XCTAssertNil(atStart.pre)
-        XCTAssertEqual(atStart.post, CFRange(location: 0, length: 10))
+        assertRange(atStart.post, 0, 10)
 
         let atEnd = SelectionReader.caretContextRanges(
             caretLocation: 10,
-            documentLength: 10,
-            maxPreCharacters: 500,
-            maxPostCharacters: 200
+            totalCharacters: 10,
+            preLimit: 500,
+            postLimit: 200
         )
-        XCTAssertEqual(atEnd.pre, CFRange(location: 0, length: 10))
+        assertRange(atEnd.pre, 0, 10)
         XCTAssertNil(atEnd.post)
     }
 
@@ -78,7 +92,7 @@ final class CaretContextReaderTests: XCTestCase {
 
         let seam = SelectionReader.CaretRangeSeam(
             copyCaretRange: { CFRange(location: caretLocation, length: 0) },
-            copyDocumentCharacterCount: { nsDocument.length },
+            copyCharacterCount: { nsDocument.length },
             copyStringForRange: { range, attributed in
                 guard !attributed else { return nil }
                 requestedRanges.append(range)
@@ -88,13 +102,13 @@ final class CaretContextReaderTests: XCTestCase {
 
         let read = SelectionReader.readCaretContextByRange(
             seam: seam,
-            maxPreCharacters: 500,
-            maxPostCharacters: 200,
+            preLimit: 500,
+            postLimit: 200,
             deadline: Date().addingTimeInterval(5)
         )
 
         XCTAssertNotNil(read)
-        XCTAssertEqual(read?.via, .caretRange)
+        XCTAssertEqual(read?.provenance, .stringForRange)
         XCTAssertEqual(read?.preCaretText.count, 500)
         XCTAssertTrue(read?.preCaretText.hasSuffix("BEFORE_CARET|") == true)
         XCTAssertEqual(read?.postCaretText.count, 200)
@@ -110,7 +124,7 @@ final class CaretContextReaderTests: XCTestCase {
 
         let seam = SelectionReader.CaretRangeSeam(
             copyCaretRange: { CFRange(location: 11, length: 0) },
-            copyDocumentCharacterCount: { document.length },
+            copyCharacterCount: { document.length },
             copyStringForRange: { range, attributed in
                 guard attributed else { return nil }
                 attributedCalls += 1
@@ -120,15 +134,15 @@ final class CaretContextReaderTests: XCTestCase {
 
         let read = SelectionReader.readCaretContextByRange(
             seam: seam,
-            maxPreCharacters: 500,
-            maxPostCharacters: 200,
+            preLimit: 500,
+            postLimit: 200,
             deadline: Date().addingTimeInterval(5)
         )
 
         XCTAssertEqual(attributedCalls, 2)
         XCTAssertEqual(read?.preCaretText, "Hello world")
         XCTAssertEqual(read?.postCaretText, " from DevType")
-        XCTAssertEqual(read?.via, .caretRange)
+        XCTAssertEqual(read?.provenance, .attributedStringForRange)
     }
 
     // MARK: - Chromium / Electron Text-Marker Walking Path
@@ -138,13 +152,14 @@ final class CaretContextReaderTests: XCTestCase {
         let caretIndex = 20 // right before "jumps"
 
         let seam = SelectionReader.CaretMarkerSeam<Int, ClosedRange<Int>>(
-            copySelectedMarkerRange: { caretIndex...caretIndex },
-            copyStartMarker: { $0.lowerBound },
-            copyEndMarker: { $0.upperBound },
-            copyPreviousMarker: { marker in marker > 0 ? marker - 1 : nil },
-            copyNextMarker: { marker in marker < text.count ? marker + 1 : nil },
-            makeRange: { a, b in min(a, b)...max(a, b) },
-            copyStringForRange: { range in
+            selectedMarkerRange: { caretIndex...caretIndex },
+            startMarker: { $0.lowerBound },
+            endMarker: { $0.upperBound },
+            markersEqual: { $0 == $1 },
+            previousMarker: { marker in marker > 0 ? marker - 1 : nil },
+            nextMarker: { marker in marker < text.count ? marker + 1 : nil },
+            markerRange: { a, b in min(a, b)...max(a, b) },
+            stringForMarkerRange: { range in
                 guard range.lowerBound >= 0, range.upperBound <= text.count, range.lowerBound <= range.upperBound else {
                     return nil
                 }
@@ -154,13 +169,13 @@ final class CaretContextReaderTests: XCTestCase {
 
         let read = SelectionReader.readCaretContextByTextMarker(
             seam: seam,
-            maxPreCharacters: 500,
-            maxPostCharacters: 200,
-            maxStepsPerDirection: 64,
+            preLimit: 500,
+            postLimit: 200,
+            maxSteps: 64,
             deadline: Date().addingTimeInterval(5)
         )
 
-        XCTAssertEqual(read?.via, .caretTextMarker)
+        XCTAssertEqual(read?.provenance, .textMarkerWalk)
         XCTAssertEqual(read?.preCaretText, "The quick brown fox ")
         XCTAssertEqual(read?.postCaretText, "jumps over the lazy dog")
     }
@@ -172,28 +187,29 @@ final class CaretContextReaderTests: XCTestCase {
         var nextSteps = 0
 
         let seam = SelectionReader.CaretMarkerSeam<Int, ClosedRange<Int>>(
-            copySelectedMarkerRange: { caretIndex...caretIndex },
-            copyStartMarker: { $0.lowerBound },
-            copyEndMarker: { $0.upperBound },
-            copyPreviousMarker: { marker in
+            selectedMarkerRange: { caretIndex...caretIndex },
+            startMarker: { $0.lowerBound },
+            endMarker: { $0.upperBound },
+            markersEqual: { $0 == $1 },
+            previousMarker: { marker in
                 prevSteps += 1
                 return marker > 0 ? marker - 1 : nil
             },
-            copyNextMarker: { marker in
+            nextMarker: { marker in
                 nextSteps += 1
                 return marker < text.count ? marker + 1 : nil
             },
-            makeRange: { a, b in min(a, b)...max(a, b) },
-            copyStringForRange: { range in
+            markerRange: { a, b in min(a, b)...max(a, b) },
+            stringForMarkerRange: { range in
                 String(text[range.lowerBound..<range.upperBound])
             }
         )
 
         let read = SelectionReader.readCaretContextByTextMarker(
             seam: seam,
-            maxPreCharacters: 500,
-            maxPostCharacters: 200,
-            maxStepsPerDirection: SelectionReader.maxCaretMarkerWalkSteps,
+            preLimit: 500,
+            postLimit: 200,
+            maxSteps: SelectionReader.maxCaretMarkerWalkSteps,
             deadline: Date().addingTimeInterval(5)
         )
 
@@ -211,30 +227,31 @@ final class CaretContextReaderTests: XCTestCase {
         var prevSteps = 0
 
         let seam = SelectionReader.CaretMarkerSeam<Int, ClosedRange<Int>>(
-            copySelectedMarkerRange: { caretIndex...caretIndex },
-            copyStartMarker: { $0.lowerBound },
-            copyEndMarker: { $0.upperBound },
-            copyPreviousMarker: { marker in
+            selectedMarkerRange: { caretIndex...caretIndex },
+            startMarker: { $0.lowerBound },
+            endMarker: { $0.upperBound },
+            markersEqual: { $0 == $1 },
+            previousMarker: { marker in
                 prevSteps += 1
                 // Advance clock by 150 ms per step so 3 steps exhaust the 400 ms budget.
                 simulatedNow = simulatedNow.addingTimeInterval(0.15)
                 return marker > 0 ? marker - 1 : nil
             },
-            copyNextMarker: { marker in
+            nextMarker: { marker in
                 simulatedNow = simulatedNow.addingTimeInterval(0.15)
                 return marker < text.count ? marker + 1 : nil
             },
-            makeRange: { a, b in min(a, b)...max(a, b) },
-            copyStringForRange: { range in
+            markerRange: { a, b in min(a, b)...max(a, b) },
+            stringForMarkerRange: { range in
                 String(text[range.lowerBound..<range.upperBound])
             }
         )
 
         let read = SelectionReader.readCaretContextByTextMarker(
             seam: seam,
-            maxPreCharacters: 500,
-            maxPostCharacters: 200,
-            maxStepsPerDirection: 64,
+            preLimit: 500,
+            postLimit: 200,
+            maxSteps: 64,
             deadline: deadline,
             now: { simulatedNow }
         )
@@ -272,9 +289,9 @@ final class CaretContextReaderTests: XCTestCase {
                 isSecureInputActive: { secureInput },
                 isElementSecure: { _, _ in secureField },
                 isProcessFrontmost: { $0 == pid },
-                readElementCaretContext: { _, _, _, _ in
+                readElementCaretContext: { _, _, _, _, _ in
                     textReads += 1
-                    return .init(preCaretText: "secret", postCaretText: "", via: .caretRange)
+                    return .init(preCaretText: "secret", postCaretText: "", provenance: .stringForRange)
                 }
             )
             let checker = AXContextChecker(
@@ -348,9 +365,9 @@ final class CaretContextReaderTests: XCTestCase {
                 return false
             },
             isProcessFrontmost: { $0 == Self.sourcePID },
-            readElementCaretContext: { _, _, _, _ in
+            readElementCaretContext: { _, _, _, _, _ in
                 lock.lock(); caretReadOffMain = !Thread.isMainThread; lock.unlock()
-                return .init(preCaretText: "hello ", postCaretText: "world", via: .caretRange)
+                return .init(preCaretText: "hello ", postCaretText: "world", provenance: .stringForRange)
             }
         )
         let checker = AXContextChecker(
@@ -399,7 +416,7 @@ final class CaretContextReaderTests: XCTestCase {
             preCaretText: longPre,
             postCaretText: longPost,
             bundleID: "com.google.Chrome",
-            via: .caretTextMarker
+            provenance: .textMarkerWalk
         )
         let context = AIWritingContext(
             caretContext: caret,

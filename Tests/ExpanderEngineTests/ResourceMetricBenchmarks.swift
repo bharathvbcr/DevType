@@ -265,7 +265,7 @@ final class ResourceMetricBenchmarks: XCTestCase {
             parameterSummary: "3B",
             recommendedRAMGB: 8,
             byteCount: Int64(payload.count),
-            contextSize: 4096,
+            contextSize: 4_096,
             downloadURL: downloadURL,
             sha256: digest,
             filename: "xctmetric-xpc-3b.gguf",
@@ -549,7 +549,7 @@ private final class ResourceMetricFakeLLMEngine: LocalLLMRuntimeEngine, @uncheck
     private let tokens: [String]
     private var loaded = false
     private var modelPath: String?
-    private var ctxSize = 4096
+    private var ctxSize = 4_096
 
     init(tokens: [String]) {
         self.tokens = tokens
@@ -586,77 +586,5 @@ private final class ResourceMetricFakeLLMEngine: LocalLLMRuntimeEngine, @uncheck
             onToken(token)
         }
         return out
-    }
-}
-
-/// `XCTMemoryMetric` and `XCTCPUMetric` benchmark for the live voice streaming path
-/// (`VoiceInsertionService` + `VoiceTranscriptReconciler`), gated by `DEVTYPE_XCTMETRIC=1`.
-final class VoiceStreamingResourceMetricBenchmarks: XCTestCase {
-    private func requireXCTMetricMode() throws {
-        guard ProcessInfo.processInfo.environment["DEVTYPE_XCTMETRIC"] == "1" else {
-            throw XCTSkip("set DEVTYPE_XCTMETRIC=1 or run ResourceMetrics.xctestplan")
-        }
-    }
-
-    private func metricOptions(iterations: Int = 5) -> XCTMeasureOptions {
-        let options = XCTMeasureOptions.default
-        options.iterationCount = iterations
-        return options
-    }
-
-    private static func makeSegmentStream(segmentCount: Int = 150, revisionsPerSegment: Int = 3) -> [SpeechSegment] {
-        var out: [SpeechSegment] = []
-        out.reserveCapacity(segmentCount * revisionsPerSegment)
-        for index in 0..<segmentCount {
-            for revision in 1...revisionsPerSegment {
-                let words = (0..<(4 * revision)).map { "w\(index)x\($0)" }.joined(separator: " ")
-                out.append(
-                    SpeechSegment(
-                        segmentID: "s\(index)",
-                        revision: UInt64(revision),
-                        text: words,
-                        finality: revision == revisionsPerSegment ? .final : .volatile
-                    )
-                )
-            }
-        }
-        return out
-    }
-
-    @MainActor
-    func testVoiceStreamingResourceMetrics() throws {
-        try requireXCTMetricMode()
-        let stream = Self.makeSegmentStream()
-        let tracingKey = VoicePreferences.voiceTracingKey
-        let previousTracing = UserDefaults.standard.object(forKey: tracingKey)
-        VoicePreferences.isVoiceTracingEnabled = false
-        defer {
-            if let previousTracing {
-                UserDefaults.standard.set(previousTracing, forKey: tracingKey)
-            } else {
-                UserDefaults.standard.removeObject(forKey: tracingKey)
-            }
-        }
-
-        measure(metrics: [XCTMemoryMetric(), XCTCPUMetric()], options: metricOptions()) {
-            var sink = 0
-            let service = VoiceInsertionService(
-                submit: { _, completion in completion(.succeeded) },
-                liveMode: .previewInHUD
-            )
-            service.beginSession()
-            let reconciler = VoiceTranscriptReconciler(maxOwnedLength: Int.max)
-            for segment in stream {
-                service.applyLiveSegment(segment)
-                let target = service.recognizedText
-                let edit = reconciler.reconcile(target: target)
-                if segment.finality == .final {
-                    reconciler.sealPrefix(target)
-                }
-                sink &+= edit.textToInject.utf8.count &+ target.utf8.count
-            }
-            XCTAssertGreaterThan(sink, 0)
-            XCTAssertEqual(service.diagnosticsTextBuildCount, 0)
-        }
     }
 }

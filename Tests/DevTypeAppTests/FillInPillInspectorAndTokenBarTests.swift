@@ -160,7 +160,7 @@ final class FillInPillInspectorAndTokenBarTests: XCTestCase {
 
     // MARK: - Inspector Keyboard Navigation & Live Validation Announcements
 
-    func testFillInPillInspectorTabsPastMultilineTextViewAndAnnouncesInvalidPartContent() throws {
+    func testFillInPillInspectorTabsPastMultilineTextViewAndAnnouncesInvalidPartContent() {
         var announcedMessages: [String] = []
         let coordinator = VoiceOverAnnouncementCoordinator(
             coalesceInterval: 0,
@@ -222,20 +222,21 @@ final class FillInPillInspectorAndTokenBarTests: XCTestCase {
 
     // MARK: - ThemeEngine Scaling & IconBadgeView Accessibility
 
-    func testFillInPillAttachmentCellAndEditorTextViewScaleWithThemeEngine() throws {
+    func testFillInPillAttachmentCellAndEditorTextViewScaleWithThemeEngine() {
         let token = FillInTokenKind.fillText(name: "Full Customer Account Name Exceeding Limit", defaultValue: "")
         let cell = FillInPillAttachmentCell(token: token)
         XCTAssertEqual(cell.accessibilityRole(), .button)
         XCTAssertTrue((cell.accessibilityLabel() ?? "").contains("Full Customer Account Name Exceeding Limit"))
 
-        ThemeEngine.shared.simulate(ThemeSnapshot(textScale: 1.0, increaseContrast: false))
+        defer { ThemeEngine.shared.resetSimulation() }
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0, increaseContrast: false))
         let baseSize = cell.cellSize()
 
         let textView = FillInEditorTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
         textView.setSerializedReplacementText("Hello \(FillInBuilder.fillText(name: "Name", defaultValue: "Ada"))")
         let baseFontPointSize = (textView.defaultTypingAttributes[.font] as? NSFont)?.pointSize ?? 0
 
-        ThemeEngine.shared.simulate(ThemeSnapshot(textScale: 1.4, increaseContrast: true))
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.4, increaseContrast: true))
         let scaledSize = cell.cellSize()
         let scaledFontPointSize = (textView.defaultTypingAttributes[.font] as? NSFont)?.pointSize ?? 0
 

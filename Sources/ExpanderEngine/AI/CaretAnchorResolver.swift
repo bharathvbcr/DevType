@@ -391,10 +391,9 @@ public enum CaretAnchorResolver {
         if let preferredElement {
             candidates.append(preferredElement)
         }
-        for element in platform.probeFocusedElements(checker, snapshot.frontmostPID) {
-            if !candidates.contains(where: { CFEqual($0, element) }) {
-                candidates.append(element)
-            }
+        for element in platform.probeFocusedElements(checker, snapshot.frontmostPID)
+            where !candidates.contains(where: { CFEqual($0, element) }) {
+            candidates.append(element)
         }
         guard !candidates.isEmpty else {
             return .unavailable(.noFocusedElement)
