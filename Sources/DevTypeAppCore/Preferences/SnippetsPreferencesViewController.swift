@@ -17,6 +17,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private let secretSyncCoordinator: SecretSyncCoordinator
     private var secretSyncObserverToken: UUID?
     private var vaultStateObserverToken: UUID?
+    private var mountCoordinatorObserverToken: UUID?
+    private var mountRowActionTargets: [NSObject] = []
+    private let mountedFoldersListStack = NSStackView()
     let restoreProgressRow: AsyncProgressRowView
 
     private let requireBiometrySwitch = NSSwitch()
@@ -123,12 +126,22 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             guard let self, self.isViewLoaded else { return }
             self.applyVaultOperationState(state)
         }
+        mountCoordinatorObserverToken = (store.mountCoordinator ?? LibraryMountCoordinator.shared)
+            .addChangeListener { [weak self] in
+                guard let self, self.isViewLoaded else { return }
+                self.refreshMountedFoldersList()
+                self.rescanConflicts()
+            }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        if let mountCoordinatorObserverToken {
+            (store.mountCoordinator ?? LibraryMountCoordinator.shared)
+                .removeChangeListener(mountCoordinatorObserverToken)
+        }
         if let vaultStateObserverToken {
             vaultCoordinator.removeStateObserver(vaultStateObserverToken)
         }
@@ -243,6 +256,8 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
         stackInCard(libraryCard, views: [libraryPathLabel, ioButtons, restoreProgressRow, locationNote, locationButtons])
 
+        let mountedCard = buildMountedFoldersCard()
+
         let repetitionCard = makeCard(title: loc.s("prefs.snippets.repetition.card"), symbol: "repeat")
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
         let repetitionRow = makeToggleRow(
@@ -295,9 +310,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         stackInCard(conflictCard, views: [conflictsLabel, conflictButtons])
 
         stack.addArrangedSubview(libraryCard)
+        stack.addArrangedSubview(mountedCard)
         stack.addArrangedSubview(repetitionCard)
         stack.addArrangedSubview(conflictCard)
-        pinWidth(of: [libraryCard, repetitionCard, conflictCard], to: stack)
+        pinWidth(of: [libraryCard, mountedCard, repetitionCard, conflictCard], to: stack)
     }
 
     override func reload() {
@@ -305,7 +321,317 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         refreshScriptMacrosCard()
         refreshRetainedDeletedSecretsControls()
         refreshLibraryLocation()
+        refreshMountedFoldersList()
         rescanConflicts()
+    }
+
+    // MARK: - Shared & Subscribed Folders
+
+    private var activeMountCoordinator: LibraryMountCoordinator {
+        store.mountCoordinator ?? LibraryMountCoordinator.shared
+    }
+
+    private func buildMountedFoldersCard() -> NSView {
+        let card = makeCard(title: loc.s("prefs.mounts.card"), symbol: "folder.badge.person.crop")
+        let note = DevTypeTheme.makeLabel(
+            loc.s("prefs.mounts.note"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        note.translatesAutoresizingMaskIntoConstraints = false
+
+        mountedFoldersListStack.orientation = .vertical
+        mountedFoldersListStack.alignment = .leading
+        mountedFoldersListStack.spacing = 10
+        mountedFoldersListStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let mountButton = CapsuleButton(
+            title: loc.s("prefs.mounts.add"),
+            symbol: "folder.badge.plus",
+            style: .primary,
+            target: self,
+            action: #selector(mountFolderClicked)
+        )
+
+        stackInCard(card, views: [note, mountedFoldersListStack, mountButton])
+        refreshMountedFoldersList()
+        return card
+    }
+
+    private func refreshMountedFoldersList() {
+        mountRowActionTargets.removeAll()
+        for subview in mountedFoldersListStack.arrangedSubviews {
+            mountedFoldersListStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+
+        let states = activeMountCoordinator.mountStates()
+        if states.isEmpty {
+            let emptyLabel = DevTypeTheme.makeLabel(
+                loc.s("prefs.mounts.empty"),
+                style: .micro,
+                color: DevTypeTheme.textTertiary,
+                wrapping: true
+            )
+            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+            mountedFoldersListStack.addArrangedSubview(emptyLabel)
+            return
+        }
+
+        for state in states {
+            let rowView = makeMountedFolderRow(for: state)
+            mountedFoldersListStack.addArrangedSubview(rowView)
+            rowView.widthAnchor.constraint(equalTo: mountedFoldersListStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func makeMountedFolderRow(for state: MountedLibraryState) -> NSView {
+        let record = state.record
+        let container = ThemedSurfaceView(
+            background: { DevTypeTheme.windowBackground },
+            border: { DevTypeTheme.cardBorder },
+            borderWidth: 1,
+            cornerRadius: 8
+        )
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let rowStack = NSStackView()
+        rowStack.orientation = .vertical
+        rowStack.alignment = .leading
+        rowStack.spacing = 6
+        rowStack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(rowStack)
+        NSLayoutConstraint.activate([
+            rowStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+            rowStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+            rowStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+            rowStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10)
+        ])
+
+        let nameLabel = DevTypeTheme.makeLabel(
+            record.displayName,
+            style: .callout,
+            weight: .semibold,
+            color: record.isEnabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
+        )
+        nameLabel.lineBreakMode = .byTruncatingTail
+
+        let (statusText, statusTint) = mountStatusPresentation(for: state.status)
+        let statusBadge = PillBadgeView(
+            text: statusText,
+            tint: statusTint,
+            style: .micro,
+            weight: .semibold
+        )
+
+        let enableTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, sender in
+            guard let self, let toggle = sender as? NSSwitch else { return }
+            self.setMountEnabled(toggle.state == .on, for: id)
+        }
+        mountRowActionTargets.append(enableTarget)
+        let enableSwitch = NSSwitch()
+        enableSwitch.controlSize = .small
+        enableSwitch.state = record.isEnabled ? .on : .off
+        enableSwitch.target = enableTarget
+        enableSwitch.action = #selector(MountRowActionTarget.invoke(_:))
+        enableSwitch.setAccessibilityLabel(loc.s("prefs.mounts.enable.ax", record.displayName))
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let headerRow = NSStackView(views: [nameLabel, statusBadge, spacer, enableSwitch])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 8
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        rowStack.addArrangedSubview(headerRow)
+        headerRow.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
+
+        let pathLabel = DevTypeTheme.makeLabel(
+            record.url.path,
+            style: .micro,
+            family: .monospaced,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        rowStack.addArrangedSubview(pathLabel)
+
+        let detailText: String
+        if let detail = state.status.statusDetail {
+            detailText = detail
+        } else {
+            detailText = loc.s("prefs.mounts.counts", state.groupCount, state.snippetCount)
+        }
+        let detailLabel = DevTypeTheme.makeLabel(
+            detailText,
+            style: .micro,
+            color: state.status.isHealthy ? DevTypeTheme.textSecondary : DevTypeTheme.statusOrange,
+            wrapping: true
+        )
+        rowStack.addArrangedSubview(detailLabel)
+
+        let modePopup = DevTypeTheme.makePopUpButton()
+        modePopup.addItem(withTitle: loc.s("prefs.mounts.mode.readOnly"))
+        modePopup.item(at: 0)?.tag = 0
+        modePopup.addItem(withTitle: loc.s("prefs.mounts.mode.readWrite"))
+        modePopup.item(at: 1)?.tag = 1
+        modePopup.selectItem(withTag: record.accessMode == .readWrite ? 1 : 0)
+        let modeTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, sender in
+            guard let self, let popup = sender as? NSPopUpButton else { return }
+            let nextMode: MountedLibraryAccessMode = popup.selectedTag() == 1 ? .readWrite : .readOnly
+            self.setMountAccessMode(nextMode, for: id)
+        }
+        mountRowActionTargets.append(modeTarget)
+        modePopup.target = modeTarget
+        modePopup.action = #selector(MountRowActionTarget.invoke(_:))
+
+        let unmountTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, _ in
+            self?.unmountFolder(id: id)
+        }
+        mountRowActionTargets.append(unmountTarget)
+        let unmountButton = CapsuleButton(
+            title: loc.s("mount.action.unmount"),
+            symbol: "eject",
+            style: .destructive,
+            target: unmountTarget,
+            action: #selector(MountRowActionTarget.invoke(_:))
+        )
+
+        var controlViews: [NSView] = [modePopup]
+        if record.isEnabled && !state.status.isHealthy {
+            let retryTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, _ in
+                self?.activeMountCoordinator.reloadMount(id: id)
+            }
+            mountRowActionTargets.append(retryTarget)
+            let retryButton = CapsuleButton(
+                title: loc.s("prefs.mounts.retry"),
+                symbol: "arrow.clockwise",
+                style: .secondary,
+                target: retryTarget,
+                action: #selector(MountRowActionTarget.invoke(_:))
+            )
+            controlViews.append(retryButton)
+        }
+        controlViews.append(unmountButton)
+
+        let controlsRow = NSStackView(views: controlViews)
+        controlsRow.orientation = .horizontal
+        controlsRow.alignment = .centerY
+        controlsRow.spacing = 8
+        controlsRow.translatesAutoresizingMaskIntoConstraints = false
+        rowStack.addArrangedSubview(controlsRow)
+
+        return container
+    }
+
+    private func mountStatusPresentation(for status: MountHealthStatus) -> (String, NSColor) {
+        switch status {
+        case .available:
+            return (loc.s("mount.status.live"), DevTypeTheme.statusGreen)
+        case .disabled:
+            return (loc.s("mount.status.disabled"), DevTypeTheme.statusGray)
+        case .unavailable:
+            return (loc.s("mount.status.offline"), DevTypeTheme.statusOrange)
+        case .corrupted, .conflicted:
+            return (loc.s("mount.status.error"), DevTypeTheme.statusOrange)
+        }
+    }
+
+    @objc private func mountFolderClicked() {
+        let panel = NSOpenPanel()
+        panel.title = loc.s("prefs.mounts.panel.title")
+        panel.message = loc.s("prefs.mounts.panel.message")
+        panel.prompt = loc.s("prefs.mounts.panel.prompt")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [UTType.folder, UTType.json, UTType.package]
+
+        let modePopup = DevTypeTheme.makePopUpButton()
+        modePopup.addItem(withTitle: loc.s("prefs.mounts.mode.readOnly"))
+        modePopup.item(at: 0)?.tag = 0
+        modePopup.addItem(withTitle: loc.s("prefs.mounts.mode.readWrite"))
+        modePopup.item(at: 1)?.tag = 1
+        modePopup.selectItem(withTag: 0)
+
+        let modeLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.mounts.panel.modeLabel"),
+            style: .callout,
+            weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        let accessory = NSStackView(views: [modeLabel, modePopup])
+        accessory.orientation = .horizontal
+        accessory.alignment = .centerY
+        accessory.spacing = 8
+        accessory.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        panel.accessoryView = accessory
+
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self, response == .OK, let url = panel.url else { return }
+            let accessMode: MountedLibraryAccessMode = modePopup.selectedTag() == 1 ? .readWrite : .readOnly
+            do {
+                _ = try self.activeMountCoordinator.mount(url: url, accessMode: accessMode)
+                self.refreshMountedFoldersList()
+                self.rescanConflicts()
+            } catch {
+                DevTypeAlert.warn(
+                    title: self.loc.s("prefs.mounts.panel.title"),
+                    message: error.localizedDescription,
+                    window: self.view.window
+                )
+            }
+        }
+
+        if let window = view.window {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(panel.runModal())
+        }
+    }
+
+    private func setMountEnabled(_ enabled: Bool, for id: UUID) {
+        do {
+            try activeMountCoordinator.setEnabled(enabled, for: id)
+            refreshMountedFoldersList()
+            rescanConflicts()
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("prefs.mounts.card"),
+                message: error.localizedDescription,
+                window: view.window
+            )
+            refreshMountedFoldersList()
+        }
+    }
+
+    private func setMountAccessMode(_ mode: MountedLibraryAccessMode, for id: UUID) {
+        do {
+            try activeMountCoordinator.setAccessMode(mode, for: id)
+            refreshMountedFoldersList()
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("prefs.mounts.card"),
+                message: error.localizedDescription,
+                window: view.window
+            )
+            refreshMountedFoldersList()
+        }
+    }
+
+    private func unmountFolder(id: UUID) {
+        do {
+            try activeMountCoordinator.unmount(id: id)
+            refreshMountedFoldersList()
+            rescanConflicts()
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("mount.unmount.title"),
+                message: error.localizedDescription,
+                window: view.window
+            )
+        }
     }
 
     /// Touch ID gate for secrets, on the tab that owns snippets.
@@ -1606,5 +1932,19 @@ private final class RelocationProgressSheet: NSObject {
     @objc private func cancelClicked() {
         cancelButton.isEnabled = false
         onCancel()
+    }
+}
+
+private final class MountRowActionTarget: NSObject {
+    private let mountID: UUID
+    private let handler: (UUID, AnyObject?) -> Void
+
+    init(mountID: UUID, handler: @escaping (UUID, AnyObject?) -> Void) {
+        self.mountID = mountID
+        self.handler = handler
+    }
+
+    @objc func invoke(_ sender: AnyObject?) {
+        handler(mountID, sender)
     }
 }

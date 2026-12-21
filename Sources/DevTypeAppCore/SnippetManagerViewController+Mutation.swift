@@ -127,8 +127,15 @@ extension SnippetManagerViewController {
             onCommit?()
             if cleanupFailures > 0 { presentResourceCleanupFailure(count: cleanupFailures) }
 
-        case let (.refused, .refused(_, cleanupFailures)):
+        case let (.refused(outcome), .refused(_, cleanupFailures)):
             DevTypeLog.app.error("[Manager] save refused — surfacing banner")
+            if let window = view.window, case .failed(let message) = outcome, !message.isEmpty {
+                DevTypeAlert.warn(
+                    title: loc.s("library.save.title"),
+                    message: message,
+                    window: window
+                )
+            }
             LibraryHealthMonitor.shared.refresh()
             if cleanupFailures > 0 { presentResourceCleanupFailure(count: cleanupFailures) }
 

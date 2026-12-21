@@ -1018,7 +1018,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             macroPreviewTextView.string = ""
             bodyTextView.string = ""
             bodyTextView.isEditable = false
-            loadImagePreview(for: snippet.imagePath)
+            loadImagePreview(for: snippet.imagePath, in: snippet.mountOrigin?.imagesDirectory)
         } else if snippet.isRTFDFormatted {
             currentImagePath = ""
             secretCard.isHidden = true
@@ -1045,11 +1045,12 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         updateDirtyAndValidationUI()
     }
 
-    private func loadImagePreview(for path: String) {
+    private func loadImagePreview(for path: String, in directory: URL? = nil) {
         currentImagePath = path
         imagePathLabel.stringValue = (path as NSString).lastPathComponent
         if let cached = SnippetThumbnailCache.shared.thumbnail(
             for: path,
+            in: directory,
             edge: Self.imagePreviewEdge,
             completion: { [weak self] image in
                 guard let self, self.currentImagePath == path else { return }
@@ -1342,7 +1343,10 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         bodyTextView.importsGraphics = true
         bodyTextView.allowsUndo = true
 
-        if let loaded = richTextStore.loadAttributedString(path: snippet.rtfdPath) {
+        if let loaded = richTextStore.loadAttributedString(
+            path: snippet.rtfdPath,
+            in: snippet.mountOrigin?.richTextDirectory
+        ) {
             bodyTextView.textStorage?.setAttributedString(loaded)
             if bodyTextView.attributedString().length == 0 {
                 bodyTextView.typingAttributes = defaultRichTextTypingAttributes()

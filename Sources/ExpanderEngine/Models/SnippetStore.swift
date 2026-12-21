@@ -112,11 +112,15 @@ public final class SnippetStore {
     public let searchCacheIdentity = UUID()
     /// The one store that owns the whole library, and therefore the only one allowed to decide a
     /// keychain secret is orphaned.
-    public static let shared = SnippetStore(
-        location: SnippetStore.resolveLocation(defaults: .standard),
-        watcherFactory: SnippetStore.defaultWatcherFactory,
-        secretPurgeEnabled: true
-    )
+    public static let shared: SnippetStore = {
+        let store = SnippetStore(
+            location: SnippetStore.resolveLocation(defaults: .standard),
+            watcherFactory: SnippetStore.defaultWatcherFactory,
+            secretPurgeEnabled: true
+        )
+        store.attachMountCoordinator(.shared)
+        return store
+    }()
 
     public let secretStore: SecretStore
     /// The mute list, portable preferences, and delivery rules that travel inside a `.devtype`
@@ -128,6 +132,89 @@ public final class SnippetStore {
     let appRuleStore: AppRuleStore
     /// See `purgeOrphanSecrets`: off for partial / scratch stores, on for `shared`.
     let secretPurgeEnabled: Bool
+    /// True for stores owned by `LibraryMountCoordinator`. Secondary mounts never overwrite
+    /// `activeLibraryDirectory`, never touch global package sidecars, and never load or store secrets.
+    let isSecondaryMount: Bool
+    var _mountCoordinator: LibraryMountCoordinator?
+    private var mountCoordinatorListenerToken: UUID?
+
+    public var mountCoordinator: LibraryMountCoordinator? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _mountCoordinator
+    }
+
+    /// Attaches (or detaches) a `LibraryMountCoordinator` to merge secondary mounted groups
+    /// into this store's read/listener/mutation surface. Ignored on secondary mount stores.
+    public func attachMountCoordinator(_ coordinator: LibraryMountCoordinator?) {
+        guard !isSecondaryMount else { return }
+        lock.lock()
+        let previousCoordinator = _mountCoordinator
+        let previousToken = mountCoordinatorListenerToken
+        _mountCoordinator = coordinator
+        mountCoordinatorListenerToken = nil
+        _libraryRevision &+= 1
+        lock.unlock()
+
+        if let previousCoordinator, let previousToken {
+            previousCoordinator.removeChangeListener(token: previousToken)
+        }
+        if let coordinator {
+            let token = coordinator.addChangeListener { [weak self] in
+                self?.handleMountedLibrariesChanged()
+            }
+            lock.lock()
+            if _mountCoordinator === coordinator {
+                mountCoordinatorListenerToken = token
+            } else {
+                lock.unlock()
+                coordinator.removeChangeListener(token: token)
+                return
+            }
+            lock.unlock()
+        }
+        handleMountedLibrariesChanged()
+    }
+
+    func handleMountedLibrariesChanged() {
+        lock.lock()
+        _libraryRevision &+= 1
+        let primary = _cachedGroups ?? loadGroupsUnlocked()
+        let coordinator = _mountCoordinator
+        let snippetListeners = listeners
+        let groupListenersCopy = groupListeners
+        lock.unlock()
+
+        let merged = primary + (coordinator?.mountedGroups() ?? [])
+        let flat = Self.expandableSnippets(in: merged)
+        deliverListenersOnMain { [weak self] in
+            for listener in snippetListeners.values { listener(flat) }
+            if let self {
+                self.notifyGroupListeners(groupListenersCopy, groups: merged, origin: .externalReload)
+            } else {
+                for listener in groupListenersCopy.values { listener(merged) }
+            }
+        }
+    }
+
+    /// Removes all `SecretModel` / `isSecret` entries and reserved secret groups from `groups`.
+    public static func stripSecrets(from groups: [SnippetGroup]) -> [SnippetGroup] {
+        groups.compactMap { group in
+            guard group.id != SnippetDocument.secretGroupID else { return nil }
+            var copy = group
+            copy.snippets.removeAll(where: \.isSecret)
+            return copy
+        }
+    }
+
+    /// Takes a safety backup of the current primary library before publishing a group to a shared folder.
+    func createPrePublishBackup() throws -> URL {
+        lock.lock()
+        let current = _cachedGroups ?? loadGroupsUnlocked()
+        lock.unlock()
+        let encoded = try Self.encodeLibrary(Self.sanitizeGroups(current))
+        return try backups.backUp(encoded, kind: .preSaveAs).url
+    }
 
     public enum LoadIssue: Equatable {
         case corrupted(backupURL: URL)
@@ -1079,17 +1166,19 @@ public final class SnippetStore {
         muteStore: AppMuteStore = .shared,
         preferencesStore: SyncedPreferencesStore = .shared,
         injectionPolicyStore: AppInjectionPolicyStore = .shared,
-        appRuleStore: AppRuleStore = .shared
+        appRuleStore: AppRuleStore = .shared,
+        isSecondaryMount: Bool = false
     ) {
         self.secretStore = secretStore
         self.muteStore = muteStore
         self.preferencesStore = preferencesStore
         self.injectionPolicyStore = injectionPolicyStore
         self.appRuleStore = appRuleStore
-        self.secretPurgeEnabled = secretPurgeEnabled
+        self.isSecondaryMount = isSecondaryMount
+        self.secretPurgeEnabled = isSecondaryMount ? false : secretPurgeEnabled
         // Every store that owns the user's library keeps the record, whether or not it purges:
         // the CLI writes the library too, and the app must still see the hold afterwards.
-        self.secretCleanupHoldDirectory = (maintainsSecretCleanupHold ?? secretPurgeEnabled)
+        self.secretCleanupHoldDirectory = (!isSecondaryMount && (maintainsSecretCleanupHold ?? secretPurgeEnabled))
             ? secretCleanupHoldDirectory : nil
         self.libraryLocation = location.libraryLocation
         self.expectsExistingLibrary = location.expectsExistingLibrary
@@ -1114,9 +1203,10 @@ public final class SnippetStore {
         // distinct from a decoded empty library — for every hard failure, not only
         // a blank file. The latch, digest, and load issue are still recorded.
         if loaded.decodeSucceeded {
-            _cachedGroups = loaded.groups
+            let adoptedGroups = isSecondaryMount ? Self.stripSecrets(from: loaded.groups) : loaded.groups
+            _cachedGroups = adoptedGroups
             if loaded.conflicts.isEmpty && loaded.hardFailure == nil && loaded.blocked == nil {
-                baseSnapshots.save(groups: loaded.groups, for: location.fileURL)
+                baseSnapshots.save(groups: adoptedGroups, for: location.fileURL)
             }
         }
         _lastLoadIssue = loaded.loadIssue
@@ -1137,10 +1227,19 @@ public final class SnippetStore {
 
         self.watcher = watcherFactory(fileURL)
         startWatching()
-        Self.setActiveLibraryDirectory(libraryLocation.rootDirectory)
+        if !isSecondaryMount {
+            Self.setActiveLibraryDirectory(libraryLocation.rootDirectory)
+        }
         if loaded.decodeSucceeded, libraryLocation.packageURL != nil {
-            ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
-            RichTextDocumentStore.shared.prefetchReferencedPackages(in: loaded.groups)
+            if isSecondaryMount {
+                ImageAttachmentStore(directory: libraryLocation.effectiveImagesDirectory)
+                    .prefetchReferencedImages(in: _cachedGroups ?? [])
+                RichTextDocumentStore(directory: libraryLocation.effectiveRichTextDirectory)
+                    .prefetchReferencedPackages(in: _cachedGroups ?? [])
+            } else {
+                ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
+                RichTextDocumentStore.shared.prefetchReferencedPackages(in: loaded.groups)
+            }
         }
         // Deferred, backup-aware image, RTFD, and secret GC: once pruning drops the last backup that
         // references an attachment or deleted secret, the orphaned asset is collected — through
@@ -1161,7 +1260,12 @@ public final class SnippetStore {
         }
     }
 
-    deinit { watcher?.stop() }
+    deinit {
+        watcher?.stop()
+        if let coordinator = _mountCoordinator, let token = mountCoordinatorListenerToken {
+            coordinator.removeChangeListener(token: token)
+        }
+    }
 
     func installConcurrencyProbeForTesting(_ probe: ConcurrencyProbe?) {
         concurrencyProbeLock.lock()

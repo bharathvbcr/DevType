@@ -273,7 +273,9 @@ extension SnippetManagerViewController {
         let shouldClamp = clampSelectionOnRemoval || pendingMutationSelectionClamp
         pendingMutationSelectionClamp = false
         appliedReloadCount += 1
-        groups = SnippetDocument(groups: snapshot.groups).groups
+        let primarySnapshot = snapshot.groups.filter { !$0.isMounted }
+        let mountedSnapshot = snapshot.groups.filter(\.isMounted)
+        groups = SnippetDocument(groups: primarySnapshot).groups + mountedSnapshot
         groupsRevision = snapshot.revision
         if !hasResolvedInitialGroupSelection, let first = groupTree.rootGroups().first {
             sidebarSelection = .group(first.id)
@@ -303,11 +305,12 @@ extension SnippetManagerViewController {
             }
             hasExpandedInitialSidebar = true
         } else {
-            // Ensure newly added Tags section is expanded when tags first appear.
-            if visibleSidebarSections.contains(.tags) {
-                let tagsNode = sidebarNode(for: .section(.tags))
-                if !groupOutline.isItemExpanded(tagsNode), groupOutline.row(forItem: tagsNode) >= 0 {
-                    groupOutline.expandItem(tagsNode)
+            // Ensure newly added Tags and Mounted Folders sections expand when they first appear.
+            for dynamicSection in [SnippetManagerSidebarSection.mountedFolders, .tags]
+            where visibleSidebarSections.contains(dynamicSection) {
+                let sectionNode = sidebarNode(for: .section(dynamicSection))
+                if !groupOutline.isItemExpanded(sectionNode), groupOutline.row(forItem: sectionNode) >= 0 {
+                    groupOutline.expandItem(sectionNode)
                 }
             }
         }

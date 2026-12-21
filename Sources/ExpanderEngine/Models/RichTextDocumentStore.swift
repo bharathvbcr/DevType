@@ -553,7 +553,7 @@ public final class RichTextDocumentStore {
     /// Strictly store-confined resolution for managed `.rtfd` packages.
     /// Rejects absolute paths, traversal segments, NUL bytes, non-`.rtfd` names,
     /// and any symlink along the path inside the `RichText/` store.
-    public func containedURL(forRTFDPath path: String) -> URL? {
+    public func containedURL(forRTFDPath path: String, in directory: URL? = nil) -> URL? {
         guard !path.isEmpty,
               !path.hasPrefix("/"),
               !path.hasPrefix("\\"),
@@ -566,7 +566,7 @@ public final class RichTextDocumentStore {
             return nil
         }
 
-        let storeRoot = resolvedDirectory().standardizedFileURL
+        let storeRoot = (directory ?? resolvedDirectory()).standardizedFileURL
         let candidate = storeRoot.appendingPathComponent(path, isDirectory: true).standardizedFileURL
         let storeParts = Self.normalizedPathComponents(of: storeRoot)
         let candidateParts = Self.normalizedPathComponents(of: candidate)
@@ -947,10 +947,15 @@ public final class RichTextDocumentStore {
         return fileName
     }
 
+    /// Resolves a managed `.rtfd` package URL inside `directory` (or the active primary store).
+    public func resolvedPackageURL(forRTFDPath path: String, in directory: URL? = nil) -> URL? {
+        containedURL(forRTFDPath: path, in: directory)
+    }
+
     /// Loads and validates an `.rtfd` package from the store by its managed file name.
     /// Triggers non-blocking iCloud materialization if the package or any member is evicted.
-    public func loadAttributedString(path: String) -> NSAttributedString? {
-        guard !path.isEmpty, let url = containedURL(forRTFDPath: path) else { return nil }
+    public func loadAttributedString(path: String, in directory: URL? = nil) -> NSAttributedString? {
+        guard !path.isEmpty, let url = containedURL(forRTFDPath: path, in: directory) else { return nil }
         if let loaded = Self.loadValidatedAttributedString(at: url) {
             return loaded
         }
@@ -959,8 +964,8 @@ public final class RichTextDocumentStore {
     }
 
     /// Returns whether a materialized `.rtfd` package directory currently exists on disk.
-    public func packageExists(path: String) -> Bool {
-        guard !path.isEmpty, let url = containedURL(forRTFDPath: path) else { return false }
+    public func packageExists(path: String, in directory: URL? = nil) -> Bool {
+        guard !path.isEmpty, let url = containedURL(forRTFDPath: path, in: directory) else { return false }
         var isDir: ObjCBool = false
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
     }

@@ -5,12 +5,14 @@ import ExpanderEngine
 enum SnippetManagerSidebarSection: String, CaseIterable, Hashable {
     case smartViews
     case groups
+    case mountedFolders
     case tags
 
     var localizationKey: String {
         switch self {
         case .smartViews: return "manager.sidebar.section.smartViews"
         case .groups: return "manager.groups.caption"
+        case .mountedFolders: return "manager.sidebar.section.mountedFolders"
         case .tags: return "manager.sidebar.section.tags"
         }
     }
@@ -30,11 +32,12 @@ enum SidebarNodeKey: Hashable {
     case allSnippets
     case pinned
     case group(UUID)
+    case unavailableMount(UUID)
     case tag(String)
 
     var selection: SnippetManagerSidebarSelection? {
         switch self {
-        case .section: return nil
+        case .section, .unavailableMount: return nil
         case .allSnippets: return .allSnippets
         case .pinned: return .pinned
         case .group(let id): return .group(id)

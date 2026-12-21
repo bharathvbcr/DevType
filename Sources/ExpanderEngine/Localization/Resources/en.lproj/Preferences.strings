@@ -725,3 +725,18 @@
 "prefs.voice.localTTS.endpointInvalid.message" = "Local Neural TTS only accepts http:// or https:// loopback URLs (127.0.0.1, localhost, or [::1]) without embedded credentials.";
 "prefs.voice.localTTS.privacyNote" = "Plaintext snippet text is sent over 127.0.0.1 to whatever local process listens on this port. Secrets and password fields are always refused.";
 
+/* MARK: - Shared & Subscribed Folders */
+"prefs.mounts.card" = "Shared & Subscribed Folders";
+"prefs.mounts.note" = "Mount local, cloud-synced, or Git-tracked snippet folders (.devtype packages, per-group directories, or JSON files) alongside your personal library. Secrets are never loaded from or written to mounted folders.";
+"prefs.mounts.add" = "Mount Folder…";
+"prefs.mounts.empty" = "No shared or subscribed folders mounted yet.";
+"prefs.mounts.counts" = "%d group(s) · %d snippet(s)";
+"prefs.mounts.enable.ax" = "Enable mounted folder %@";
+"prefs.mounts.mode.readOnly" = "Read-Only (Subscribed)";
+"prefs.mounts.mode.readWrite" = "Read-Write (Shared)";
+"prefs.mounts.retry" = "Reload";
+"prefs.mounts.panel.title" = "Mount Shared or Subscribed Folder";
+"prefs.mounts.panel.message" = "Select a .devtype package, per-group library directory, or standalone snippets JSON file.";
+"prefs.mounts.panel.prompt" = "Mount";
+"prefs.mounts.panel.modeLabel" = "Access Mode:";
+

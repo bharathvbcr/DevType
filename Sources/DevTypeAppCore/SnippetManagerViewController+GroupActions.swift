@@ -30,10 +30,22 @@ extension SnippetManagerViewController {
         _ = performAddSubgroupCommand()
     }
 
+    private func warnReadOnlyMount(for group: SnippetGroup) {
+        DevTypeAlert.warn(
+            title: loc.s("mount.readOnly.title"),
+            message: loc.s("mount.error.readOnly", group.mountDisplayName ?? group.name),
+            window: view.window
+        )
+    }
+
     @discardableResult
     func performAddSubgroupCommand() -> Bool {
         guard let parent = group(atOutlineRow: groupOutline.selectedRow),
               groupTree.canAddChild(to: parent.id) else { return false }
+        if parent.isReadOnly {
+            warnReadOnlyMount(for: parent)
+            return false
+        }
         if let override = presentAddSubgroupOverrideForTesting {
             override(parent.id)
             return true
@@ -145,6 +157,10 @@ extension SnippetManagerViewController {
 
     @objc private func editSelectedGroup() {
         guard let group = group(atOutlineRow: groupOutline.selectedRow) else { return }
+        if group.isReadOnly {
+            warnReadOnlyMount(for: group)
+            return
+        }
         let inherited = groupTree.inheritedAffixes(for: group.id)
         GroupEditorSheet.present(
             from: view.window,
@@ -228,6 +244,10 @@ extension SnippetManagerViewController {
 
     @objc private func toggleSelectedGroup() {
         guard let group = group(atOutlineRow: groupOutline.selectedRow) else { return }
+        if group.isReadOnly {
+            warnReadOnlyMount(for: group)
+            return
+        }
         let groupID = group.id
         mutate(loc.s("manager.undo.toggleGroup")) { groups in
             guard let index = groups.firstIndex(where: { $0.id == groupID }) else { return }
@@ -237,6 +257,10 @@ extension SnippetManagerViewController {
 
     @objc private func deleteSelectedGroup() {
         guard let group = group(atOutlineRow: groupOutline.selectedRow) else { return }
+        if group.isReadOnly {
+            warnReadOnlyMount(for: group)
+            return
+        }
 
         guard groups.count > 1 else {
             DevTypeAlert.warn(
@@ -417,11 +441,95 @@ extension SnippetManagerViewController {
         }
     }
 
+    @objc private func publishSelectedGroupToSharedFolder() {
+        guard let group = group(atOutlineRow: groupOutline.selectedRow), !group.isMounted else { return }
+        let panel = NSOpenPanel()
+        panel.title = loc.s("mount.publish.title")
+        panel.message = loc.s("mount.publish.message", group.name)
+        panel.prompt = loc.s("mount.publish.prompt")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+
+        let handleSelection: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self, response == .OK, let destination = panel.url else { return }
+            guard let coordinator = self.library.mountCoordinator else { return }
+            let result = coordinator.publishGroup(
+                group,
+                toDirectory: destination,
+                primaryStore: self.library,
+                removeFromPrimary: true
+            )
+            self.reloadGroups()
+            if !result.success {
+                DevTypeAlert.warn(
+                    title: self.loc.s("mount.publish.title"),
+                    message: result.message ?? self.loc.s("mount.publish.error.writeFailed", ""),
+                    window: self.view.window
+                )
+            } else if result.omittedSecretCount > 0 {
+                DevTypeAlert.warn(
+                    title: self.loc.s("mount.publish.secretsOmitted.title"),
+                    message: self.loc.s(
+                        "mount.publish.secretsOmitted.message",
+                        result.omittedSecretCount,
+                        result.record?.displayName ?? group.name
+                    ),
+                    window: self.view.window
+                )
+            }
+        }
+
+        if let window = view.window {
+            panel.beginSheetModal(for: window, completionHandler: handleSelection)
+        } else {
+            handleSelection(panel.runModal())
+        }
+    }
+
+    @objc private func unmountSelectedGroupFolder() {
+        guard let group = group(atOutlineRow: groupOutline.selectedRow),
+              let mountID = group.mountID,
+              let coordinator = library.mountCoordinator else { return }
+        do {
+            try coordinator.unmount(id: mountID)
+            reloadGroups(clampSelectionOnRemoval: true)
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("mount.unmount.title"),
+                message: error.localizedDescription,
+                window: view.window
+            )
+        }
+    }
+
     private func buildGroupContextMenu(_ menu: NSMenu) {
         let row = groupOutline.clickedRow >= 0 ? groupOutline.clickedRow : groupOutline.selectedRow
         guard let group = group(atOutlineRow: row) else { return }
         if groupOutline.selectedRow != row {
             groupOutline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+
+        if group.isReadOnly {
+            let badge = NSMenuItem(
+                title: loc.s("mount.menu.readOnlyBadge", group.mountDisplayName ?? group.name),
+                action: nil,
+                keyEquivalent: ""
+            )
+            badge.isEnabled = false
+            badge.image = DevTypeTheme.menuIcon("lock.fill")
+
+            let unmount = NSMenuItem(
+                title: loc.s("mount.action.unmount"),
+                action: #selector(unmountSelectedGroupFolder),
+                keyEquivalent: ""
+            )
+            unmount.target = self
+            unmount.image = DevTypeTheme.menuIcon("eject")
+
+            menu.items = [badge, .separator(), unmount]
+            return
         }
 
         // §5.4: every item used to carry `keyEquivalent: ""`, so these were
@@ -442,7 +550,7 @@ extension SnippetManagerViewController {
         toggle.image = DevTypeTheme.menuIcon(group.enabled ? "pause.circle" : "play.circle")
 
         var items: [NSMenuItem] = [edit, toggle]
-        if groupTree.canAddChild(to: group.id) {
+        if !group.isMounted, groupTree.canAddChild(to: group.id) {
             let addSub = NSMenuItem(
                 title: loc.s("manager.group.addSubgroup"),
                 action: #selector(addSubgroup),
@@ -465,7 +573,7 @@ extension SnippetManagerViewController {
         moveUp.keyEquivalentModifierMask = [.option, .command]
         moveUp.target = self
         moveUp.image = DevTypeTheme.menuIcon("arrow.up")
-        moveUp.isEnabled = canMoveGroup(group.id, direction: .up)
+        moveUp.isEnabled = !group.isMounted && canMoveGroup(group.id, direction: .up)
 
         let moveDown = NSMenuItem(
             title: loc.s("manager.moveDown"),
@@ -475,13 +583,13 @@ extension SnippetManagerViewController {
         moveDown.keyEquivalentModifierMask = [.option, .command]
         moveDown.target = self
         moveDown.image = DevTypeTheme.menuIcon("arrow.down")
-        moveDown.isEnabled = canMoveGroup(group.id, direction: .down)
+        moveDown.isEnabled = !group.isMounted && canMoveGroup(group.id, direction: .down)
 
         items.append(.separator())
         items.append(moveUp)
         items.append(moveDown)
 
-        if let parentSubmenu = buildMoveGroupToParentMenu(for: group.id) {
+        if !group.isMounted, let parentSubmenu = buildMoveGroupToParentMenu(for: group.id) {
             let moveToParent = NSMenuItem(
                 title: loc.s("manager.group.moveToParent"),
                 action: nil,
@@ -491,6 +599,28 @@ extension SnippetManagerViewController {
             moveToParent.image = DevTypeTheme.menuIcon("folder")
             moveToParent.submenu = parentSubmenu
             items.append(moveToParent)
+        }
+
+        if group.isMounted {
+            let unmount = NSMenuItem(
+                title: loc.s("mount.action.unmount"),
+                action: #selector(unmountSelectedGroupFolder),
+                keyEquivalent: ""
+            )
+            unmount.target = self
+            unmount.image = DevTypeTheme.menuIcon("eject")
+            items.append(.separator())
+            items.append(unmount)
+        } else {
+            let publish = NSMenuItem(
+                title: loc.s("mount.action.publishGroup"),
+                action: #selector(publishSelectedGroupToSharedFolder),
+                keyEquivalent: ""
+            )
+            publish.target = self
+            publish.image = DevTypeTheme.menuIcon("folder.badge.person.crop")
+            items.append(.separator())
+            items.append(publish)
         }
 
         let delete = NSMenuItem(
@@ -710,7 +840,9 @@ extension SnippetManagerViewController {
         let currentGroupID: UUID? = isMultiSelection
             ? nil
             : groupIndex(for: snippets[validRows[0]].id).map { groups[$0.0].id }
-        let destinations = groupTree.flattenedGroupsWithDepth().filter { $0.group.id != currentGroupID }
+        let destinations = groupTree.flattenedGroupsWithDepth().filter {
+            $0.group.id != currentGroupID && !$0.group.isReadOnly
+        }
         guard !destinations.isEmpty else { return nil }
 
         let menu = NSMenu()
@@ -774,6 +906,7 @@ extension SnippetManagerViewController {
             tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
         let snippet = snippets[row]
+        let isReadOnly = snippet.isReadOnly
 
         // §5.4: real key equivalents. Delete deletes, Return edits, ⌘D duplicates
         // — all also handled directly in `handleSnippetKeyDown`.
@@ -781,6 +914,7 @@ extension SnippetManagerViewController {
         edit.keyEquivalentModifierMask = []
         edit.target = self
         edit.image = DevTypeTheme.menuIcon("pencil")
+        edit.isEnabled = !isReadOnly
 
         let pin = NSMenuItem(
             title: loc.s(snippet.isPinned ? "manager.snippet.unpin" : "manager.snippet.pin"),
@@ -789,6 +923,7 @@ extension SnippetManagerViewController {
         )
         pin.target = self
         pin.image = DevTypeTheme.menuIcon(snippet.isPinned ? "pin.slash" : "pin")
+        pin.isEnabled = !isReadOnly
 
         let duplicate = NSMenuItem(
             title: loc.s("manager.duplicate"),
@@ -798,6 +933,7 @@ extension SnippetManagerViewController {
         duplicate.keyEquivalentModifierMask = [.command]
         duplicate.target = self
         duplicate.image = DevTypeTheme.menuIcon("plus.square.on.square")
+        duplicate.isEnabled = !isReadOnly
 
         let delete = NSMenuItem(
             title: loc.s("manager.delete"),
@@ -807,6 +943,7 @@ extension SnippetManagerViewController {
         delete.keyEquivalentModifierMask = []
         delete.target = self
         delete.image = DevTypeTheme.menuIcon("trash")
+        delete.isEnabled = !isReadOnly
 
         var items: [NSMenuItem] = [edit]
         if VoiceSpeechController.shared.isSpeechSynthesisEnabled,

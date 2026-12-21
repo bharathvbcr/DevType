@@ -426,7 +426,7 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
             secretContainer.isHidden = true
             imageContainer.isHidden = false
             bodyTextView.string = ""
-            loadImagePreview(for: snippet.imagePath)
+            loadImagePreview(for: snippet.imagePath, in: snippet.mountOrigin?.imagesDirectory)
             updateSpeechBarVisibility(isVisible: false, isPlayable: false)
         } else {
             currentImagePath = ""
@@ -502,11 +502,12 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
         return result
     }
 
-    private func loadImagePreview(for path: String) {
+    private func loadImagePreview(for path: String, in directory: URL? = nil) {
         currentImagePath = path
         imageNameLabel.stringValue = (path as NSString).lastPathComponent
         if let cached = SnippetThumbnailCache.shared.thumbnail(
             for: path,
+            in: directory,
             edge: Self.imagePreviewEdge,
             completion: { [weak self] image in
                 guard let self, self.currentImagePath == path else { return }
