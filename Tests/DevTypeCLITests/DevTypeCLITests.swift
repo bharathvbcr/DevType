@@ -973,6 +973,240 @@ final class DevTypeCLITests: XCTestCase {
         XCTAssertEqual((try jsonObject(clipFlag.out))["text"] as? String, "clip[SENTINEL4d7038]SENTINEL4d7038end")
     }
 
+    func testRTFDAndImageSnippetsRefuseTextOverwriteButAllowMetadataEdits() throws {
+        let store = scratchStore()
+        let richTextStore = RichTextDocumentStore(
+            directory: store.activeLibraryLocation.effectiveRichTextDirectory
+        )
+        let rtfdPath = try richTextStore.save(attributedString: NSAttributedString(string: "Styled body"))
+        let rtfdSnippet = SnippetModel(
+            title: "Rich Doc",
+            triggerKeyword: ":rich",
+            replacementText: "Styled body",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: rtfdPath
+        )
+        let imageSnippet = SnippetModel(
+            title: "Shot",
+            triggerKeyword: ":img",
+            replacementText: "",
+            imagePath: "shot.png"
+        )
+        let outcome = store.saveGroups([
+            SnippetGroup(name: "General", snippets: [rtfdSnippet, imageSnippet]),
+        ])
+        XCTAssertTrue(outcome.didSave, String(describing: outcome))
+
+        let gotRTFD = run(["--json", "snippet", "get", ":rich"], store: store)
+        XCTAssertEqual(gotRTFD.code, 0, gotRTFD.out + gotRTFD.err)
+        let rtfdObj = try XCTUnwrap((try jsonObject(gotRTFD.out))["snippet"] as? [String: Any])
+        XCTAssertEqual(rtfdObj["contentFormat"] as? String, "rtfd")
+        XCTAssertEqual(rtfdObj["rtfdPath"] as? String, rtfdPath)
+        XCTAssertEqual(rtfdObj["invocationMode"] as? String, "typedAndSearch")
+
+        let humanList = run(["snippet", "list"], store: store)
+        XCTAssertEqual(humanList.code, 0, humanList.out + humanList.err)
+        XCTAssertTrue(humanList.out.contains("\trtfd"), humanList.out)
+        XCTAssertTrue(humanList.out.contains("\timage"), humanList.out)
+
+        let refuseRTFD = run(["--json", "snippet", "set", ":rich", "--text", "plain overwrite"], store: store)
+        XCTAssertEqual(refuseRTFD.code, 1, refuseRTFD.out + refuseRTFD.err)
+        XCTAssertEqual((try jsonObject(refuseRTFD.out))["error"] as? String, "rtfd_snippet")
+
+        let refuseImage = run(["--json", "snippet", "set", ":img", "--text", "plain overwrite"], store: store)
+        XCTAssertEqual(refuseImage.code, 1, refuseImage.out + refuseImage.err)
+        XCTAssertEqual((try jsonObject(refuseImage.out))["error"] as? String, "image_snippet")
+
+        let metaRTFD = run([
+            "--json", "snippet", "set", ":rich",
+            "--title", "Updated Rich Doc",
+            "--trigger", ":rich2",
+            "--group", "Docs",
+            "--enabled", "false",
+        ], store: store)
+        XCTAssertEqual(metaRTFD.code, 0, metaRTFD.out + metaRTFD.err)
+        let editedRTFD = try XCTUnwrap((try jsonObject(metaRTFD.out))["snippet"] as? [String: Any])
+        XCTAssertEqual(editedRTFD["title"] as? String, "Updated Rich Doc")
+        XCTAssertEqual(editedRTFD["trigger"] as? String, ":rich2")
+        XCTAssertEqual(editedRTFD["group"] as? String, "Docs")
+        XCTAssertEqual(editedRTFD["enabled"] as? Bool, false)
+        XCTAssertEqual(editedRTFD["contentFormat"] as? String, "rtfd")
+        XCTAssertEqual(editedRTFD["rtfdPath"] as? String, rtfdPath)
+        XCTAssertEqual(editedRTFD["replacement"] as? String, "Styled body")
+
+        let metaImage = run([
+            "--json", "snippet", "set", ":img",
+            "--title", "Updated Shot",
+            "--group", "Assets",
+            "--enabled", "false",
+        ], store: store)
+        XCTAssertEqual(metaImage.code, 0, metaImage.out + metaImage.err)
+        let editedImage = try XCTUnwrap((try jsonObject(metaImage.out))["snippet"] as? [String: Any])
+        XCTAssertEqual(editedImage["title"] as? String, "Updated Shot")
+        XCTAssertEqual(editedImage["group"] as? String, "Assets")
+        XCTAssertEqual(editedImage["enabled"] as? Bool, false)
+        XCTAssertEqual(editedImage["image"] as? String, "shot.png")
+    }
+
+    func testRemoveRTFDSnippetRunsBackupAwareCleanup() throws {
+        let store = scratchStore()
+        let richTextStore = RichTextDocumentStore(
+            directory: store.activeLibraryLocation.effectiveRichTextDirectory
+        )
+        let liveRTFDPath = try richTextStore.save(attributedString: NSAttributedString(string: "Live rich text"))
+        let orphanRTFDPath = try richTextStore.save(attributedString: NSAttributedString(string: "Orphan rich text"))
+        let liveURL = try XCTUnwrap(richTextStore.containedURL(forRTFDPath: liveRTFDPath))
+        let orphanURL = try XCTUnwrap(richTextStore.containedURL(forRTFDPath: orphanRTFDPath))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: liveURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: orphanURL.path))
+
+        let outcome = store.saveGroups([
+            SnippetGroup(name: "General", snippets: [
+                SnippetModel(
+                    title: "Rich Doc",
+                    triggerKeyword: ":rich",
+                    replacementText: "Live rich text",
+                    isPlainText: false,
+                    contentFormat: .rtfd,
+                    rtfdPath: liveRTFDPath
+                ),
+            ]),
+        ])
+        XCTAssertTrue(outcome.didSave, String(describing: outcome))
+
+        let removed = run(["--json", "snippet", "remove", ":rich"], store: store)
+        XCTAssertEqual(removed.code, 0, removed.out + removed.err)
+        XCTAssertEqual((try jsonObject(removed.out))["ok"] as? Bool, true)
+
+        // The removed snippet's package stays on disk while protected by the retained backup,
+        // while the unreferenced orphan package is collected by the backup-aware sweep.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: liveURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanURL.path))
+
+        // Once backups referencing the removed snippet are gone, orphan cleanup removes it.
+        for entry in store.backups.entries() {
+            try FileManager.default.removeItem(at: entry.url)
+        }
+        let afterExpiry = store.collectOrphanedRTFDPackagesChecked(dryRun: false, richTextStore: richTextStore)
+        guard case .completed(let report) = afterExpiry else {
+            return XCTFail("Expected completed RTFD orphan cleanup, got \(afterExpiry)")
+        }
+        XCTAssertTrue(report.removed.contains(liveRTFDPath))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: liveURL.path))
+    }
+
+    func testSearchOnlyAddSetAndEmptyTriggerCollisionExemption() throws {
+        let store = scratchStore()
+        let secret = SnippetModel(
+            title: "Vault Key",
+            triggerKeyword: ":sec",
+            replacementText: "top-secret",
+            isSecret: true
+        )
+        let typed = SnippetModel(title: "Greeting", triggerKeyword: ":hi", replacementText: "hello")
+        let outcome = store.saveGroups([
+            SnippetGroup(name: "General", snippets: [typed, secret]),
+        ])
+        XCTAssertTrue(outcome.didSave, String(describing: outcome))
+
+        let missingTitle = run([
+            "--json", "snippet", "add", "--search-only", "true", "--text", "needs title",
+        ], store: store)
+        XCTAssertEqual(missingTitle.code, 2, missingTitle.out + missingTitle.err)
+        XCTAssertEqual((try jsonObject(missingTitle.out))["error"] as? String, "usage")
+
+        let firstAdd = run([
+            "--json", "snippet", "add",
+            "--search-only", "true",
+            "--title", "Search Alpha",
+            "--text", "alpha body",
+        ], store: store)
+        XCTAssertEqual(firstAdd.code, 0, firstAdd.out + firstAdd.err)
+        let firstSnippet = try XCTUnwrap((try jsonObject(firstAdd.out))["snippet"] as? [String: Any])
+        let firstID = try XCTUnwrap(firstSnippet["id"] as? String)
+        XCTAssertEqual(firstSnippet["trigger"] as? String, "")
+        XCTAssertEqual(firstSnippet["invocationMode"] as? String, "searchOnly")
+
+        let secondAdd = run([
+            "snippet", "add",
+            "--search-only", "true",
+            "--trigger", "",
+            "--title", "Search Beta",
+            "--text", "beta body",
+        ], store: store)
+        XCTAssertEqual(secondAdd.code, 0, secondAdd.out + secondAdd.err)
+        XCTAssertTrue(secondAdd.out.hasPrefix("added "), secondAdd.out)
+        XCTAssertFalse(secondAdd.out.contains("added  "), secondAdd.out)
+
+        // Editing a search-only snippet alongside a secret and another empty-trigger snippet
+        // must not fail with duplicate_trigger, and human output falls back to the UUID.
+        let edited = run([
+            "snippet", "set", firstID,
+            "--title", "Search Alpha Renamed",
+            "--text", "alpha updated",
+            "--group", "Palette",
+        ], store: store)
+        XCTAssertEqual(edited.code, 0, edited.out + edited.err)
+        XCTAssertEqual(edited.out.trimmingCharacters(in: .whitespacesAndNewlines), "updated \(firstID)")
+
+        let humanList = run(["snippet", "list"], store: store)
+        XCTAssertEqual(humanList.code, 0, humanList.out + humanList.err)
+        XCTAssertTrue(humanList.out.contains("searchOnly"), humanList.out)
+
+        // Converting a typed snippet to search-only with an empty trigger succeeds.
+        let toSearchOnly = run([
+            "--json", "snippet", "set", ":hi",
+            "--search-only", "true",
+            "--trigger", "",
+        ], store: store)
+        XCTAssertEqual(toSearchOnly.code, 0, toSearchOnly.out + toSearchOnly.err)
+        let converted = try XCTUnwrap((try jsonObject(toSearchOnly.out))["snippet"] as? [String: Any])
+        XCTAssertEqual(converted["trigger"] as? String, "")
+        XCTAssertEqual(converted["invocationMode"] as? String, "searchOnly")
+
+        // A search-only snippet with a stored trigger does not block adding a typed snippet with the same trigger.
+        let storedTrigger = run([
+            "--json", "snippet", "add",
+            "--search-only", "true",
+            "--trigger", ":shared",
+            "--title", "Dormant Trigger",
+            "--text", "dormant",
+        ], store: store)
+        XCTAssertEqual(storedTrigger.code, 0, storedTrigger.out + storedTrigger.err)
+        let typedShared = run([
+            "--json", "snippet", "add",
+            "--trigger", ":shared",
+            "--text", "active",
+        ], store: store)
+        XCTAssertEqual(typedShared.code, 0, typedShared.out + typedShared.err)
+
+        // Switching a search-only snippet back to typed requires a non-empty, non-colliding trigger.
+        let missingTriggerOnTyped = run([
+            "--json", "snippet", "set", firstID, "--search-only", "false",
+        ], store: store)
+        XCTAssertEqual(missingTriggerOnTyped.code, 1, missingTriggerOnTyped.out + missingTriggerOnTyped.err)
+        XCTAssertEqual((try jsonObject(missingTriggerOnTyped.out))["error"] as? String, "trigger_required")
+
+        let collidingTyped = run([
+            "--json", "snippet", "set", firstID,
+            "--search-only", "false",
+            "--trigger", ":shared",
+        ], store: store)
+        XCTAssertEqual(collidingTyped.code, 1, collidingTyped.out + collidingTyped.err)
+        XCTAssertEqual((try jsonObject(collidingTyped.out))["error"] as? String, "duplicate_trigger")
+
+        let restoredTyped = run([
+            "--json", "snippet", "set", firstID,
+            "--search-only", "false",
+            "--trigger", ":alpha",
+        ], store: store)
+        XCTAssertEqual(restoredTyped.code, 0, restoredTyped.out + restoredTyped.err)
+        let restoredObj = try XCTUnwrap((try jsonObject(restoredTyped.out))["snippet"] as? [String: Any])
+        XCTAssertEqual(restoredObj["trigger"] as? String, ":alpha")
+        XCTAssertEqual(restoredObj["invocationMode"] as? String, "typedAndSearch")
+    }
+
     private func listedTriggers(_ url: URL, environment: [String: String]) throws -> [String] {
         let listed = run(["--json", "--library", url.path, "snippet", "list"], environment: environment)
         XCTAssertEqual(listed.code, 0, listed.out + listed.err)
