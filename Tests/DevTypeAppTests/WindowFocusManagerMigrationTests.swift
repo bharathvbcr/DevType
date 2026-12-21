@@ -182,7 +182,8 @@ final class WindowFocusManagerMigrationTests: XCTestCase {
 
     func testVaultRecoverySheetReactsToRepairButtonDisableRescuesFocusAndDetachesObservers() throws {
         let store = SecretStore(backing: InMemorySecretBackingStore())
-        let monitor = VaultHealthMonitor(store: store)
+        let probeQueue = DispatchQueue(label: "devtype.tests.vaultRecoveryProbe")
+        let monitor = VaultHealthMonitor(store: store, probeQueue: probeQueue)
         monitor.applySnapshotForTesting(
             VaultHealthSnapshot(
                 vaultKeyACLMismatch: true,
@@ -201,6 +202,10 @@ final class WindowFocusManagerMigrationTests: XCTestCase {
         panel.contentViewController = controller
         _ = controller.view
         controller.viewDidAppear()
+        // `viewDidAppear` probes vault health off-main; its result re-enables the action buttons,
+        // so let it land before mutating them.
+        probeQueue.sync {}
+        flushMainQueue()
 
         XCTAssertTrue(controller.focusManagerForTesting.isAttached)
         XCTAssertGreaterThan(controller.focusManagerForTesting.totalObserverCount, 0)
