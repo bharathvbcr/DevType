@@ -396,8 +396,12 @@ class PublicationTests(unittest.TestCase):
         measured_sha = self.git("rev-parse", "HEAD")
 
         suites = [
+            "AppRulePacingBenchmarkTests",
             "AuditBenchmarkTests",
+            "BrowserAXURLBenchmarkTests",
+            "DeadKeyTapBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
+            "FillInMacroBenchmarkTests",
             "FollowThroughBenchmarkTests",
             "LibraryDirectoryBenchmarkTests",
             "LocalAITransformBenchmarkTests",

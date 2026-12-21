@@ -425,8 +425,12 @@ class DocClaimsTests(unittest.TestCase):
         self.assertEqual(
             VERIFY.parse_expected_benchmark_suites(ROOT / "Scripts/run-benchmarks.sh"),
             {
+                "AppRulePacingBenchmarkTests",
                 "AuditBenchmarkTests",
+                "BrowserAXURLBenchmarkTests",
+                "DeadKeyTapBenchmarkTests",
                 "ExpansionHotPathBenchmarkTests",
+                "FillInMacroBenchmarkTests",
                 "FollowThroughBenchmarkTests",
                 "LibraryDirectoryBenchmarkTests",
                 "LocalAITransformBenchmarkTests",

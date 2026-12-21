@@ -673,67 +673,157 @@ public final class BrowserURLBridge {
         }
     }
 
+    /// Internal test seam abstracting Accessibility tree reads so bounded BFS traversal,
+    /// address-bar classification, and URL normalization can run headlessly over synthetic
+    /// in-memory node trees without calling live macOS `AXUIElement` or TCC APIs.
+    protocol AXURLNodeReader {
+        associatedtype Node
+
+        func isProcessTrusted() -> Bool
+        func applicationNode(processID: pid_t, timeout: Float) -> Node
+        func elementAttribute(_ attribute: CFString, of node: Node, timeout: Float) -> Node?
+        func stringAttribute(_ attribute: CFString, of node: Node, timeout: Float) -> String?
+        func urlAttribute(_ attribute: CFString, of node: Node, timeout: Float) -> String?
+        func children(of node: Node, timeout: Float) -> [Node]
+        func firstWindow(of node: Node, timeout: Float) -> Node?
+    }
+
+    private struct LiveAXURLNodeReader: AXURLNodeReader {
+        func isProcessTrusted() -> Bool {
+            AXIsProcessTrusted()
+        }
+
+        func applicationNode(processID: pid_t, timeout: Float) -> AXUIElement {
+            let appElement = AXUIElementCreateApplication(processID)
+            AXUIElementSetMessagingTimeout(appElement, timeout)
+            return appElement
+        }
+
+        func elementAttribute(_ attribute: CFString, of node: AXUIElement, timeout: Float) -> AXUIElement? {
+            BrowserURLBridge.copyAXElement(from: node, attribute: attribute, timeout: timeout)
+        }
+
+        func stringAttribute(_ attribute: CFString, of node: AXUIElement, timeout: Float) -> String? {
+            BrowserURLBridge.copyAXString(from: node, attribute: attribute, timeout: timeout)
+        }
+
+        func urlAttribute(_ attribute: CFString, of node: AXUIElement, timeout: Float) -> String? {
+            AXUIElementSetMessagingTimeout(node, timeout)
+            var ref: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(node, attribute, &ref)
+            guard status == .success, let ref else { return nil }
+            if let url = ref as? URL {
+                return url.absoluteString
+            }
+            return ref as? String
+        }
+
+        func children(of node: AXUIElement, timeout: Float) -> [AXUIElement] {
+            BrowserURLBridge.copyAXChildren(of: node, timeout: timeout)
+        }
+
+        func firstWindow(of node: AXUIElement, timeout: Float) -> AXUIElement? {
+            BrowserURLBridge.copyFirstAXWindow(of: node, timeout: timeout)
+        }
+    }
+
     /// Bounded off-tap Accessibility lookup for the active URL of `processID`.
     /// Walks up from the focused element to find an enclosing `AXWebArea` (or focused address bar),
     /// then checks `AXURL` / `AXDocument` on the active window before running a depth-, role-, and
     /// node-capped BFS for an `AXWebArea` `AXURL` or address-bar field.
     public static func liveAXQueryActiveURL(processID: pid_t, timeout: TimeInterval) -> QueryResult {
+        queryAXActiveURL(processID: processID, timeout: timeout, reader: LiveAXURLNodeReader())
+    }
+
+    static func queryAXActiveURL<Reader: AXURLNodeReader>(
+        processID: pid_t,
+        timeout: TimeInterval,
+        reader: Reader,
+        currentTime: () -> CFAbsoluteTime = CFAbsoluteTimeGetCurrent
+    ) -> QueryResult {
         guard processID > 0 else { return .noActiveTab }
-        guard AXIsProcessTrusted() else { return .permissionDenied }
+        guard reader.isProcessTrusted() else { return .permissionDenied }
 
         let boundedTimeout = max(0.01, timeout)
-        let deadline = CFAbsoluteTimeGetCurrent() + boundedTimeout
+        let deadline = currentTime() + boundedTimeout
         let axTimeout = Float(min(boundedTimeout, 0.1))
 
-        let appElement = AXUIElementCreateApplication(processID)
-        AXUIElementSetMessagingTimeout(appElement, axTimeout)
+        let appElement = reader.applicationNode(processID: processID, timeout: axTimeout)
 
         // Fast path: walk up from the focused element to an enclosing AXWebArea (typical when
         // typing inside a webpage input) or read the focused address bar directly.
-        if let focusedElement = copyAXElement(from: appElement, attribute: kAXFocusedUIElementAttribute as CFString, timeout: axTimeout),
-           let focusedURL = resolveURLFromFocusedElement(focusedElement, timeout: axTimeout, deadline: deadline) {
-            return .url(focusedURL)
+        if let focusedElement = reader.elementAttribute(
+               kAXFocusedUIElementAttribute as CFString,
+               of: appElement,
+               timeout: axTimeout
+           ) {
+            if let directURL = readAXURLAttribute(of: focusedElement, reader: reader, timeout: axTimeout) {
+                return .url(directURL)
+            }
+            if let focusedURL = resolveURLFromFocusedElement(
+                focusedElement,
+                reader: reader,
+                timeout: axTimeout,
+                deadline: deadline,
+                currentTime: currentTime
+            ) {
+                return .url(focusedURL)
+            }
         }
 
-        if CFAbsoluteTimeGetCurrent() >= deadline {
+        if currentTime() >= deadline {
             return .timedOut
         }
 
-        let windowElement = copyAXElement(from: appElement, attribute: kAXFocusedWindowAttribute as CFString, timeout: axTimeout)
-            ?? copyAXElement(from: appElement, attribute: kAXMainWindowAttribute as CFString, timeout: axTimeout)
-            ?? copyFirstAXWindow(of: appElement, timeout: axTimeout)
+        let windowElement = reader.elementAttribute(
+            kAXFocusedWindowAttribute as CFString,
+            of: appElement,
+            timeout: axTimeout
+        ) ?? reader.elementAttribute(
+            kAXMainWindowAttribute as CFString,
+            of: appElement,
+            timeout: axTimeout
+        ) ?? reader.firstWindow(of: appElement, timeout: axTimeout)
         guard let windowElement else {
             return .noActiveTab
         }
 
-        if let windowURL = readAXURLAttribute(of: windowElement, timeout: axTimeout) {
+        if let windowURL = readAXURLAttribute(of: windowElement, reader: reader, timeout: axTimeout) {
             return .url(windowURL)
         }
 
-        var queue: [(element: AXUIElement, depth: Int)] = [(windowElement, 0)]
+        var queue: [(element: Reader.Node, depth: Int)] = [(windowElement, 0)]
         var head = 0
         var visited = 0
         var addressBarCandidate: String?
 
         while head < queue.count, visited < maxAXVisitedNodes {
-            if CFAbsoluteTimeGetCurrent() >= deadline {
+            if currentTime() >= deadline {
                 return addressBarCandidate.map { .url($0) } ?? .timedOut
             }
             let current = queue[head]
             head += 1
             visited += 1
 
-            let role = copyAXString(from: current.element, attribute: kAXRoleAttribute as CFString, timeout: axTimeout)
+            let role = reader.stringAttribute(
+                kAXRoleAttribute as CFString,
+                of: current.element,
+                timeout: axTimeout
+            )
             if role == "AXWebArea" {
-                if let webURL = readAXURLAttribute(of: current.element, timeout: axTimeout) {
+                if let webURL = readAXURLAttribute(of: current.element, reader: reader, timeout: axTimeout) {
                     return .url(webURL)
                 }
             } else if role == "AXTextField" || role == "AXComboBox" {
                 if addressBarCandidate == nil,
-                   isAddressBarElement(current.element, timeout: axTimeout) {
-                    if let fieldURL = readAXURLAttribute(of: current.element, timeout: axTimeout) {
+                   isAddressBarElement(current.element, reader: reader, timeout: axTimeout) {
+                    if let fieldURL = readAXURLAttribute(of: current.element, reader: reader, timeout: axTimeout) {
                         addressBarCandidate = fieldURL
-                    } else if let value = copyAXString(from: current.element, attribute: kAXValueAttribute as CFString, timeout: axTimeout),
+                    } else if let value = reader.stringAttribute(
+                        kAXValueAttribute as CFString,
+                        of: current.element,
+                        timeout: axTimeout
+                    ),
                               let normalized = normalizeAXURLCandidate(value) {
                         addressBarCandidate = normalized
                     }
@@ -741,7 +831,7 @@ public final class BrowserURLBridge {
             }
 
             guard current.depth < maxAXSearchDepth, shouldDescendIntoAXRole(role) else { continue }
-            for child in copyAXChildren(of: current.element, timeout: axTimeout) {
+            for child in reader.children(of: current.element, timeout: axTimeout).prefix(maxAXChildrenPerNode) {
                 queue.append((child, current.depth + 1))
             }
         }
@@ -752,35 +842,37 @@ public final class BrowserURLBridge {
         return .noActiveTab
     }
 
-    private static func resolveURLFromFocusedElement(
-        _ focusedElement: AXUIElement,
+    private static func resolveURLFromFocusedElement<Reader: AXURLNodeReader>(
+        _ focusedElement: Reader.Node,
+        reader: Reader,
         timeout: Float,
-        deadline: CFAbsoluteTime
+        deadline: CFAbsoluteTime,
+        currentTime: () -> CFAbsoluteTime
     ) -> String? {
-        var current: AXUIElement? = focusedElement
+        var current: Reader.Node? = focusedElement
         var steps = 0
         while let element = current, steps <= maxAXSearchDepth {
-            if CFAbsoluteTimeGetCurrent() >= deadline {
+            if currentTime() >= deadline {
                 return nil
             }
-            let role = copyAXString(from: element, attribute: kAXRoleAttribute as CFString, timeout: timeout)
+            let role = reader.stringAttribute(kAXRoleAttribute as CFString, of: element, timeout: timeout)
             if role == "AXWebArea" {
-                if let webURL = readAXURLAttribute(of: element, timeout: timeout) {
+                if let webURL = readAXURLAttribute(of: element, reader: reader, timeout: timeout) {
                     return webURL
                 }
             } else if steps == 0, role == "AXTextField" || role == "AXComboBox",
-                      isAddressBarElement(element, timeout: timeout) {
-                if let fieldURL = readAXURLAttribute(of: element, timeout: timeout) {
+                      isAddressBarElement(element, reader: reader, timeout: timeout) {
+                if let fieldURL = readAXURLAttribute(of: element, reader: reader, timeout: timeout) {
                     return fieldURL
                 }
-                if let value = copyAXString(from: element, attribute: kAXValueAttribute as CFString, timeout: timeout),
+                if let value = reader.stringAttribute(kAXValueAttribute as CFString, of: element, timeout: timeout),
                    let normalized = normalizeAXURLCandidate(value) {
                     return normalized
                 }
             } else if role == "AXWindow" || role == "AXApplication" {
                 break
             }
-            current = copyAXElement(from: element, attribute: kAXParentAttribute as CFString, timeout: timeout)
+            current = reader.elementAttribute(kAXParentAttribute as CFString, of: element, timeout: timeout)
             steps += 1
         }
         return nil
@@ -825,23 +917,26 @@ public final class BrowserURLBridge {
         return ref as? String
     }
 
-    private static func readAXURLAttribute(of element: AXUIElement, timeout: Float) -> String? {
-        AXUIElementSetMessagingTimeout(element, timeout)
+    private static func readAXURLAttribute<Reader: AXURLNodeReader>(
+        of element: Reader.Node,
+        reader: Reader,
+        timeout: Float
+    ) -> String? {
         for attribute in ["AXURL" as CFString, kAXDocumentAttribute as CFString] {
-            var ref: CFTypeRef?
-            let status = AXUIElementCopyAttributeValue(element, attribute, &ref)
-            guard status == .success, let ref else { continue }
-            if let url = ref as? URL, let normalized = normalizeAXURLCandidate(url.absoluteString) {
-                return normalized
+            guard let raw = reader.urlAttribute(attribute, of: element, timeout: timeout),
+                  let normalized = normalizeAXURLCandidate(raw) else {
+                continue
             }
-            if let str = ref as? String, let normalized = normalizeAXURLCandidate(str) {
-                return normalized
-            }
+            return normalized
         }
         return nil
     }
 
-    private static func isAddressBarElement(_ element: AXUIElement, timeout: Float) -> Bool {
+    private static func isAddressBarElement<Reader: AXURLNodeReader>(
+        _ element: Reader.Node,
+        reader: Reader,
+        timeout: Float
+    ) -> Bool {
         let attributes: [CFString] = [
             kAXDescriptionAttribute as CFString,
             kAXTitleAttribute as CFString,
@@ -851,7 +946,7 @@ public final class BrowserURLBridge {
             kAXIdentifierAttribute as CFString
         ]
         return attributes.contains { attribute in
-            isAddressBarIdentifierOrLabel(copyAXString(from: element, attribute: attribute, timeout: timeout))
+            isAddressBarIdentifierOrLabel(reader.stringAttribute(attribute, of: element, timeout: timeout))
         }
     }
 
@@ -870,5 +965,11 @@ public final class BrowserURLBridge {
             children.append(item as! AXUIElement)
         }
         return children
+    }
+}
+
+extension BrowserURLBridge.AXURLNodeReader {
+    func firstWindow(of node: Node, timeout: Float) -> Node? {
+        nil
     }
 }
