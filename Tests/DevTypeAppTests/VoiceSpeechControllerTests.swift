@@ -357,6 +357,10 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let dictationSource = try SourceTree.text("Sources/DevTypeAppCore/VoiceDictationController.swift")
         let preemptBody = try SourceTree.functionBody("func preemptActiveSpeechForDictation(", in: dictationSource)
         XCTAssertTrue(
+            preemptBody.contains("speechOutputCoordinator.preemptForDictation()"),
+            "Dictation must preempt all active speech engines via SpeechOutputCoordinator"
+        )
+        XCTAssertTrue(
             preemptBody.contains("audioArbitrator.preemptActiveOutput("),
             "Dictation must preempt active speech via VoiceAudioArbitrator"
         )
@@ -392,6 +396,10 @@ final class VoiceSpeechControllerTests: XCTestCase {
                 "\(signature) must start through the shared handoff-awaiting path"
             )
             XCTAssertFalse(body.contains("startDictation("), "\(signature) must not bypass the handoff")
+            XCTAssertFalse(
+                body.contains("cancelActiveSynthesis("),
+                "\(signature) must rely on unified performSpeechHandoff() instead of separate synthesis cancel calls"
+            )
         }
 
         XCTAssertThrowsError(

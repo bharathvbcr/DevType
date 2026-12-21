@@ -413,6 +413,168 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
         )
         XCTAssertEqual(abs(localTTSIndex - speechIndex), 1)
     }
+
+    func testHoldAndHandsFreeDictationPreemptInFlightSynthesisThroughUnifiedHandoff() async {
+        for mode in ["hold", "handsFree"] {
+            let cancelled = expectation(description: "In-flight synthesis cancelled by \(mode) dictation")
+            let synthStarted = expectation(description: "Synthesis started for \(mode)")
+
+            let slowSynthesizer = HangingSynthesizer(
+                onStart: { synthStarted.fulfill() },
+                onCancel: { cancelled.fulfill() }
+            )
+            let registry = SynthesisProviderRegistry(providers: [slowSynthesizer])
+            let outputCoordinator = SpeechOutputCoordinator(
+                audioArbitrator: VoiceAudioArbitrator()
+            )
+            let synthesisCoordinator = VoiceSynthesisCoordinator(
+                registry: registry,
+                player: NoOpSynthesisPlayer(),
+                safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+                outputCoordinator: outputCoordinator
+            )
+
+            let controller = VoiceDictationController(
+                speechOutputCoordinator: outputCoordinator,
+                speechHandoff: {},
+                synthesisCoordinator: synthesisCoordinator,
+                skipsHardwareDictationStartForTesting: true
+            )
+            let readTask = controller.readAloud(
+                text: "Preempt me via \(mode) dictation",
+                privacyRoute: .localNetworkOnly,
+                preferredProviderID: slowSynthesizer.descriptor.id
+            )
+
+            await fulfillment(of: [synthStarted], timeout: 2.0)
+
+            if mode == "hold" {
+                controller.startHoldDictation(sourceApp: nil)
+            } else {
+                controller.startHandsFreeDictation(sourceApp: nil)
+            }
+
+            await fulfillment(of: [cancelled], timeout: 2.0)
+            await readTask.value
+            controller.cancelDictation()
+        }
+    }
+
+    func testBackToBackReadAloudCallsExecuteDeterministicallyWithoutRacingCancelTasks() async {
+        let synthesizer = OrderedRecordingSynthesizer()
+        let registry = SynthesisProviderRegistry(providers: [synthesizer])
+        let outputCoordinator = SpeechOutputCoordinator(
+            audioArbitrator: VoiceAudioArbitrator()
+        )
+        let player = CountingSynthesisPlayer()
+        let synthesisCoordinator = VoiceSynthesisCoordinator(
+            registry: registry,
+            player: player,
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            outputCoordinator: outputCoordinator
+        )
+        let controller = VoiceDictationController(
+            speechOutputCoordinator: outputCoordinator,
+            speechHandoff: {},
+            synthesisCoordinator: synthesisCoordinator,
+            skipsHardwareDictationStartForTesting: true
+        )
+
+        let first = controller.readAloud(
+            text: "Utterance one",
+            privacyRoute: .localNetworkOnly,
+            preferredProviderID: synthesizer.descriptor.id
+        )
+        let second = controller.readAloud(
+            text: "Utterance two",
+            privacyRoute: .localNetworkOnly,
+            preferredProviderID: synthesizer.descriptor.id
+        )
+        let final = controller.readAloud(
+            text: "Utterance three",
+            privacyRoute: .localNetworkOnly,
+            preferredProviderID: synthesizer.descriptor.id
+        )
+
+        await first.value
+        await second.value
+        await final.value
+
+        XCTAssertEqual(
+            synthesizer.completedTexts.last,
+            "Utterance three",
+            "Final back-to-back readAloud call must complete without being cancelled by a racing task"
+        )
+        XCTAssertGreaterThanOrEqual(player.playCount, 1)
+    }
+}
+
+private final class OrderedRecordingSynthesizer: SpeechSynthesizer, @unchecked Sendable {
+    let descriptor = SynthesisProviderDescriptor(
+        id: SynthesisProviderRegistry.ProviderID.localNeuralTTS,
+        displayName: "Local Neural TTS",
+        modelVersion: "kokoro",
+        privacyRoute: .localNetworkOnly
+    )
+    private let lock = NSLock()
+    private var completed: [String] = []
+
+    var completedTexts: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return completed
+    }
+
+    func probe() async -> ProviderReadiness {
+        .ready(ProviderEvidence(providerID: descriptor.id, modelVersion: "kokoro"))
+    }
+
+    func availableVoices() async -> [SynthesisVoiceDescriptor] { [] }
+
+    func synthesize(_ request: SynthesisRequest) async throws -> SynthesizedAudio {
+        try await Task.sleep(nanoseconds: 20_000_000)
+        try Task.checkCancellation()
+        lock.lock()
+        completed.append(request.text)
+        lock.unlock()
+        return SynthesizedAudio(
+            data: Data([0, 0, 0, 0]),
+            format: .pcm16(sampleRate: 24_000, channels: 1),
+            sampleRate: 24_000,
+            channelCount: 1,
+            bitsPerSample: 16,
+            isFloatPCM: false,
+            pcmDataRange: 0..<4,
+            frameCount: 2,
+            providerID: descriptor.id,
+            modelVersion: "kokoro",
+            voiceID: request.voiceID
+        )
+    }
+
+    func cancel(sessionID: VoiceSessionID) async {
+        _ = sessionID
+    }
+}
+
+private final class CountingSynthesisPlayer: SynthesisPlaybackEngine, @unchecked Sendable {
+    private let lock = NSLock()
+    private var plays = 0
+
+    var playCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return plays
+    }
+
+    func play(_ audio: SynthesizedAudio) async throws {
+        _ = audio
+        lock.lock()
+        plays += 1
+        lock.unlock()
+    }
+
+    func stop() async {}
 }
 
 private final class HangingSynthesizer: SpeechSynthesizer, @unchecked Sendable {
