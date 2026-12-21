@@ -1716,7 +1716,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             "[Permission] onboarding closed to menu bar (source=windowCloseSheet)"
         )
         ProcessIdentity.markOnboardingDeferred(defaults: defaults)
-        onDeferred?()
+        // `onDeferred` opens Preferences on the Home tab after close and must not run for menu bar dismissal.
         onFinished(false)
         closeWindowProgrammatically()
     }
