@@ -908,4 +908,190 @@ extension NSWindow {
             return lock
         }
     }
+
+    /// Binds a user-resizable panel's `contentMinSize` to `ThemeEngine` text scale and optionally
+    /// persists user-adjusted content dimensions in `UserDefaults`.
+    ///
+    /// Unlike `dtLockContentSize`, this does not install fixed width/height constraints or cap
+    /// `contentMaxSize`, so users can drag-resize above the scaled minimum without clipping.
+    @discardableResult
+    func dtBindResizableMinimumContentSize(
+        _ baseMinSize: NSSize,
+        defaults: UserDefaults = .standard,
+        persistenceKey: String? = nil
+    ) -> WindowResizableMinimumSizeBinder {
+        MainActor.assumeIsolated {
+            let binder = WindowResizableMinimumSizeBinder(
+                window: self,
+                baseMinSize: baseMinSize,
+                defaults: defaults,
+                persistenceKey: persistenceKey
+            )
+            objc_setAssociatedObject(
+                self,
+                &dtWindowResizableBinderKey,
+                binder,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+            ThemeEngine.shared.register(binder)
+            return binder
+        }
+    }
+}
+
+private var dtWindowResizableBinderKey: UInt8 = 0
+
+/// Binds a resizable window's minimum content size to `ThemeEngine` text scale and persists
+/// user-adjusted content dimensions in `UserDefaults`.
+@MainActor
+final class WindowResizableMinimumSizeBinder: ThemeReactive {
+    private weak var window: NSWindow?
+    private let baseMinSize: NSSize
+    private let defaults: UserDefaults
+    private let persistenceKey: String?
+    private var resizeObserver: NSObjectProtocol?
+    private var isApplyingProgrammaticResize = false
+    private var hasAppliedInitialSize = false
+    private var lastProgrammaticSize: NSSize?
+    private(set) var lastMinimumSize: NSSize
+
+    init(
+        window: NSWindow,
+        baseMinSize: NSSize,
+        defaults: UserDefaults = .standard,
+        persistenceKey: String? = nil
+    ) {
+        self.window = window
+        self.baseMinSize = baseMinSize
+        self.defaults = defaults
+        self.persistenceKey = persistenceKey
+        self.lastMinimumSize = baseMinSize
+
+        resizeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleWindowDidResize()
+            }
+        }
+    }
+
+    deinit {
+        if let resizeObserver {
+            NotificationCenter.default.removeObserver(resizeObserver)
+        }
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        guard let window else { return }
+        let minimum = Self.computeScaledMinimumSize(
+            baseMinSize: baseMinSize,
+            textScale: snapshot.textScale,
+            visibleFrame: visibleFrame
+        )
+        lastMinimumSize = minimum
+        window.contentMinSize = minimum
+        window.contentMaxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+
+        let targetSize: NSSize
+        if !hasAppliedInitialSize {
+            hasAppliedInitialSize = true
+            let persisted = loadPersistedSize()
+            let desired = NSSize(
+                width: max(persisted?.width ?? 0, minimum.width),
+                height: max(persisted?.height ?? 0, minimum.height)
+            )
+            targetSize = clampToVisibleFrame(desired, minimum: minimum)
+        } else {
+            let current = window.contentLayoutRect.size
+            if let persisted = loadPersistedSize() {
+                let desired = NSSize(
+                    width: max(max(current.width, persisted.width), minimum.width),
+                    height: max(max(current.height, persisted.height), minimum.height)
+                )
+                targetSize = clampToVisibleFrame(desired, minimum: minimum)
+            } else {
+                // No user-preferred size saved: track the scaled minimum cleanly in both directions.
+                targetSize = minimum
+            }
+        }
+
+        let currentSize = window.contentLayoutRect.size
+        if abs(currentSize.width - targetSize.width) > 0.5 || abs(currentSize.height - targetSize.height) > 0.5 {
+            isApplyingProgrammaticResize = true
+            lastProgrammaticSize = targetSize
+            window.setContentSize(targetSize)
+            window.contentView?.layoutSubtreeIfNeeded()
+            isApplyingProgrammaticResize = false
+        } else {
+            lastProgrammaticSize = currentSize
+        }
+    }
+
+    static func computeScaledMinimumSize(
+        baseMinSize: NSSize,
+        textScale: CGFloat,
+        visibleFrame: NSRect?
+    ) -> NSSize {
+        let scale = max(0.85, textScale)
+        var target = NSSize(
+            width: ceil(baseMinSize.width * scale),
+            height: ceil(baseMinSize.height * scale)
+        )
+        if let visibleFrame {
+            let maxWidth = max(baseMinSize.width, floor(visibleFrame.width - 32))
+            let maxHeight = max(baseMinSize.height, floor(visibleFrame.height - 32))
+            target.width = min(target.width, maxWidth)
+            target.height = min(target.height, maxHeight)
+        }
+        return target
+    }
+
+    private var visibleFrame: NSRect? {
+        WindowContentSizeLock.visibleFrameOverride ?? (window?.screen ?? NSScreen.main)?.visibleFrame
+    }
+
+    private func clampToVisibleFrame(_ size: NSSize, minimum: NSSize) -> NSSize {
+        guard let visible = visibleFrame else { return size }
+        let maxWidth = max(minimum.width, floor(visible.width - 32))
+        let maxHeight = max(minimum.height, floor(visible.height - 32))
+        return NSSize(
+            width: min(max(size.width, minimum.width), maxWidth),
+            height: min(max(size.height, minimum.height), maxHeight)
+        )
+    }
+
+    private func handleWindowDidResize() {
+        guard !isApplyingProgrammaticResize, let window else { return }
+        let size = window.contentLayoutRect.size
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
+        if let lastProgrammaticSize,
+           abs(size.width - lastProgrammaticSize.width) <= 0.5,
+           abs(size.height - lastProgrammaticSize.height) <= 0.5 {
+            return
+        }
+        savePersistedSize(size)
+    }
+
+    private func loadPersistedSize() -> NSSize? {
+        guard let persistenceKey,
+              let raw = defaults.string(forKey: persistenceKey) else {
+            return nil
+        }
+        let parsed = NSSizeFromString(raw)
+        guard parsed.width.isFinite, parsed.height.isFinite, parsed.width > 0, parsed.height > 0 else {
+            return nil
+        }
+        return parsed
+    }
+
+    private func savePersistedSize(_ size: NSSize) {
+        guard let persistenceKey else { return }
+        defaults.set(NSStringFromSize(size), forKey: persistenceKey)
+    }
 }

@@ -785,15 +785,15 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertTrue(editor.isVerticallyResizable)
         XCTAssertEqual(editor.textContainer?.widthTracksTextView, true)
 
-        // The key loop's stops either side of the editor are Reset Sample and the last footer
+        // The key loop's stops either side of the editor are More Actions and the last footer
         // action. Whether Tab can focus a button depends on the host's Full Keyboard Access
         // setting, so focus is checked against `expectedTabFocus` (the stop itself whenever the
         // host lets it take focus).
-        let resetStop = try XCTUnwrap(keyLoopStop(from: editor, forward: true))
+        let moreActionsStop = try XCTUnwrap(keyLoopStop(from: editor, forward: true))
         XCTAssertEqual(
-            resetStop.identifier,
-            NSUserInterfaceItemIdentifier("home.aiSandbox.reset"),
-            "Tab inside AISandboxSheet editor must advance focus to Reset Sample"
+            moreActionsStop.identifier,
+            NSUserInterfaceItemIdentifier("home.aiSandbox.moreActions"),
+            "Tab inside AISandboxSheet editor must advance focus to the secondary actions menu"
         )
         let transformStop = try XCTUnwrap(keyLoopStop(from: editor, forward: false))
         XCTAssertEqual(
@@ -804,11 +804,11 @@ final class ModalSheetCoordinatorTests: XCTestCase {
 
         XCTAssertTrue(panel.makeFirstResponder(editor))
         editor.setSelectedRange(NSRange(location: editor.string.count, length: 0))
-        let tabFocus = expectedTabFocus(from: editor, stop: resetStop, forward: true)
+        let tabFocus = expectedTabFocus(from: editor, stop: moreActionsStop, forward: true)
         editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
         XCTAssertTrue(
             focusedView(in: panel) === tabFocus,
-            "Tab inside AISandboxSheet editor must advance focus to Reset Sample"
+            "Tab inside AISandboxSheet editor must advance focus to the secondary actions menu"
         )
         XCTAssertEqual(editor.string, "Draft text")
 
