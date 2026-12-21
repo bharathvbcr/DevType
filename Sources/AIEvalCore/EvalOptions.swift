@@ -5,6 +5,7 @@ import Foundation
 public enum EvalBackendKind: String, Codable, Equatable, Sendable, CaseIterable {
     case apple
     case local
+    case embedded
     case router
 }
 
@@ -64,9 +65,9 @@ public struct EvalCLIOptions: Equatable, Sendable {
     Usage: AIEvalHarness [options]
 
     Options:
-      --backend MODE             Transform backend: apple, local, or router (default: apple)
+      --backend MODE             Transform backend: apple, local, embedded, or router (default: apple)
       --endpoint URL             Loopback Ollama/OpenAI endpoint URL for --backend local|router
-      --model NAME               Local model identifier for --backend local|router
+      --model NAME               Local or curated embedded model identifier for --backend local|embedded|router
       --trials N                 Number of trials per corpus case (default: 3)
       --corpus PATH              Path to corpus JSON (default: bundled corpus.v2.json)
       --baseline PATH            Path to committed baseline JSON (default: strict built-in defaults)

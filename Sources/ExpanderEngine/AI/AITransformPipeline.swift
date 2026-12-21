@@ -5,6 +5,29 @@ import Foundation
 /// token budgeting, paragraph/line chunking, echo/leak defense, refusal screening,
 /// and Markdown stripping guarantees as `AITextTransformer`.
 public enum AITransformPipeline {
+    /// Content-free execution metrics collected during a single `AITransformPipeline.execute` run.
+    public struct ExecutionMetrics: Equatable, Sendable {
+        public let timeToFirstTokenMilliseconds: Int?
+        public let generationCalls: Int
+        public let policyRetries: Int
+        public let chunkCount: Int
+        public let usedLineRepair: Bool
+
+        public init(
+            timeToFirstTokenMilliseconds: Int? = nil,
+            generationCalls: Int = 0,
+            policyRetries: Int = 0,
+            chunkCount: Int = 0,
+            usedLineRepair: Bool = false
+        ) {
+            self.timeToFirstTokenMilliseconds = timeToFirstTokenMilliseconds
+            self.generationCalls = max(0, generationCalls)
+            self.policyRetries = max(0, policyRetries)
+            self.chunkCount = max(0, chunkCount)
+            self.usedLineRepair = usedLineRepair
+        }
+    }
+
     /// Parameters passed to a concrete inference engine for a single generation call.
     public struct GenerationRequest: Sendable, Equatable {
         public let kind: AITransformKind
@@ -67,11 +90,17 @@ public enum AITransformPipeline {
         attempt: Int,
         streamPartials: Bool,
         onPartial: (@Sendable (String?) -> Void)?,
+        onMetrics: (@Sendable (ExecutionMetrics) -> Void)? = nil,
         generateRaw: @escaping @Sendable (
             GenerationRequest,
             @escaping @Sendable (String) -> Void
         ) async throws -> String
     ) async -> Result<String, AITransformError> {
+        let tracker = PipelineMetricsTracker()
+        defer {
+            onMetrics?(tracker.snapshot())
+        }
+
         if let local = AILocalTransform.run(kind: kind, input: input) {
             return local
         }
@@ -91,6 +120,9 @@ public enum AITransformPipeline {
             enabled: AIPreferences.removesMarkdown
         )
         let emitPartial: @Sendable (String?) -> Void = { text in
+            if text != nil {
+                tracker.recordFirstTokenIfNeeded()
+            }
             onPartial?(text)
         }
 
@@ -104,6 +136,7 @@ public enum AITransformPipeline {
                 input: trimmed,
                 contextSize: contextSize
             )
+            tracker.setChunkCount(1)
             let text = try await generateValidated(
                 kind: kind,
                 instructions: instructions,
@@ -113,6 +146,7 @@ public enum AITransformPipeline {
                 attempt: attempt,
                 streamPartials: streamPartials,
                 onPartial: emitPartial,
+                tracker: tracker,
                 generateRaw: generateRaw
             )
             if kind.preservesLineStructure,
@@ -122,6 +156,7 @@ public enum AITransformPipeline {
                 DevTypeLog.store.debug(
                     "[AI] line structure lost kind=\(kind.rawValue, privacy: .public) — repairing per line"
                 )
+                tracker.markUsedLineRepair()
                 chunkGranularity = .line
             } else {
                 AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
@@ -156,6 +191,7 @@ public enum AITransformPipeline {
                 let estimated = AITokenBudget.estimateTokensHeuristic(trimmed)
                 return .failure(.inputTooLarge(estimatedTokens: estimated, contextSize: contextSize))
             }
+            tracker.setChunkCount(chunks.count)
 
             var pieces: [String] = []
             pieces.reserveCapacity(chunks.count)
@@ -171,6 +207,7 @@ public enum AITransformPipeline {
                     attempt: attempt,
                     streamPartials: false,
                     onPartial: { _ in },
+                    tracker: tracker,
                     generateRaw: generateRaw
                 )
                 pieces.append(piece)
@@ -235,6 +272,7 @@ public enum AITransformPipeline {
         attempt: Int,
         streamPartials: Bool,
         onPartial: @escaping @Sendable (String?) -> Void,
+        tracker: PipelineMetricsTracker,
         generateRaw: @escaping @Sendable (
             GenerationRequest,
             @escaping @Sendable (String) -> Void
@@ -248,6 +286,10 @@ public enum AITransformPipeline {
 
         for extraAttempt in 0...1 {
             try Task.checkCancellation()
+            if extraAttempt > 0 {
+                tracker.incrementPolicyRetries()
+            }
+            tracker.incrementGenerationCalls()
             let currentAttempt = attempt + extraAttempt
             let temperature = currentAttempt > 0
                 ? max(kind.temperature, 0.35)
@@ -381,5 +423,57 @@ public enum AITransformPipeline {
             detail: redacted
         )
         return .unknown(redacted)
+    }
+}
+
+private final class PipelineMetricsTracker: @unchecked Sendable {
+    private let lock = UnfairLock()
+    private let startedAtNs = DispatchTime.now().uptimeNanoseconds
+    private var firstTokenNs: UInt64?
+    private var generationCalls = 0
+    private var policyRetries = 0
+    private var chunkCount = 0
+    private var usedLineRepair = false
+
+    func recordFirstTokenIfNeeded(now: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        lock.withLock {
+            if firstTokenNs == nil {
+                firstTokenNs = now
+            }
+        }
+    }
+
+    func incrementGenerationCalls() {
+        lock.withLock { generationCalls += 1 }
+    }
+
+    func incrementPolicyRetries() {
+        lock.withLock { policyRetries += 1 }
+    }
+
+    func setChunkCount(_ count: Int) {
+        lock.withLock { chunkCount = max(0, count) }
+    }
+
+    func markUsedLineRepair() {
+        lock.withLock { usedLineRepair = true }
+    }
+
+    func snapshot() -> AITransformPipeline.ExecutionMetrics {
+        lock.withLock {
+            let ttftMs: Int?
+            if let firstTokenNs, firstTokenNs >= startedAtNs {
+                ttftMs = Int((firstTokenNs - startedAtNs) / 1_000_000)
+            } else {
+                ttftMs = nil
+            }
+            return AITransformPipeline.ExecutionMetrics(
+                timeToFirstTokenMilliseconds: ttftMs,
+                generationCalls: generationCalls,
+                policyRetries: policyRetries,
+                chunkCount: chunkCount,
+                usedLineRepair: usedLineRepair
+            )
+        }
     }
 }

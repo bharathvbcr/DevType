@@ -122,6 +122,10 @@ public final class AIDiagnosticsStore {
         public let inputCharacters: Int
         /// Character count of the returned output (`0` on failure or discard). Never the content.
         public let outputCharacters: Int
+        /// Cold XPC worker startup latency in milliseconds when this run launched the worker, or `nil`.
+        public let workerLaunchMilliseconds: Int?
+        /// Resident memory footprint (RSS in bytes) reported by the isolated XPC worker, or `nil`.
+        public let workerRSSBytes: Int64?
 
         public init(
             at: Date = Date(),
@@ -135,7 +139,9 @@ public final class AIDiagnosticsStore {
             usedLineRepair: Bool = false,
             wasPrewarmed: Bool = false,
             inputCharacters: Int = 0,
-            outputCharacters: Int = 0
+            outputCharacters: Int = 0,
+            workerLaunchMilliseconds: Int? = nil,
+            workerRSSBytes: Int64? = nil
         ) {
             self.at = at
             self.kind = kind
@@ -149,6 +155,38 @@ public final class AIDiagnosticsStore {
             self.wasPrewarmed = wasPrewarmed
             self.inputCharacters = inputCharacters
             self.outputCharacters = outputCharacters
+            self.workerLaunchMilliseconds = workerLaunchMilliseconds
+            self.workerRSSBytes = workerRSSBytes
+        }
+    }
+
+    /// Content-free record of one isolated XPC worker termination / weight eviction event.
+    ///
+    /// **Privacy:** stores only a whitelisted eviction reason and numeric process/memory counters.
+    public struct WorkerEviction: Equatable, Sendable {
+        public let at: Date
+        /// Whitelisted reason (`"idleTimeout"`, `"memoryPressure"`, `"manualUnload"`,
+        /// `"connectionInvalidated"`, or `"unknown"`).
+        public let reason: String
+        public let workerPID: Int32?
+        public let rssBeforeBytes: Int64
+        public let reclaimedBytes: Int64
+        public let elapsedMilliseconds: Int
+
+        public init(
+            at: Date = Date(),
+            reason: String,
+            workerPID: Int32? = nil,
+            rssBeforeBytes: Int64 = 0,
+            reclaimedBytes: Int64 = 0,
+            elapsedMilliseconds: Int = 0
+        ) {
+            self.at = at
+            self.reason = reason
+            self.workerPID = workerPID
+            self.rssBeforeBytes = max(0, rssBeforeBytes)
+            self.reclaimedBytes = max(0, reclaimedBytes)
+            self.elapsedMilliseconds = max(0, elapsedMilliseconds)
         }
     }
 
@@ -199,6 +237,8 @@ public final class AIDiagnosticsStore {
     private var transformRunObservedCount = 0
     private var availabilityProbes: [AvailabilityProbe] = []
     private var availabilityProbeObservedCount = 0
+    private var workerEvictions: [WorkerEviction] = []
+    private var workerEvictionObservedCount = 0
     private let activitySink: ((ActivitySignal) -> Void)?
 
     private static let allowedKinds: Set<String> = Set(AITransformKind.allCases.map(\.rawValue))
@@ -241,6 +281,13 @@ public final class AIDiagnosticsStore {
         "invalidEndpoint",
         "superseded",
         "unavailable",
+        "unknown"
+    ]
+    private static let allowedEvictionReasons: Set<String> = [
+        "connectionInvalidated",
+        "idleTimeout",
+        "manualUnload",
+        "memoryPressure",
         "unknown"
     ]
     private static let detailHashCharacterLimit = 4_096
@@ -355,13 +402,33 @@ public final class AIDiagnosticsStore {
             usedLineRepair: run.usedLineRepair,
             wasPrewarmed: run.wasPrewarmed,
             inputCharacters: max(0, run.inputCharacters),
-            outputCharacters: max(0, run.outputCharacters)
+            outputCharacters: max(0, run.outputCharacters),
+            workerLaunchMilliseconds: run.workerLaunchMilliseconds.map { max(0, $0) },
+            workerRSSBytes: run.workerRSSBytes.map { max(0, $0) }
         )
         lock.lock()
         transformRunObservedCount = Saturating.adding(transformRunObservedCount, 1)
         transformRuns.append(sanitized)
         if transformRuns.count > Self.capacity {
             transformRuns.removeFirst(transformRuns.count - Self.capacity)
+        }
+        lock.unlock()
+    }
+
+    public func recordWorkerEviction(_ eviction: WorkerEviction) {
+        let sanitized = WorkerEviction(
+            at: eviction.at,
+            reason: Self.allowedEvictionReasons.contains(eviction.reason) ? eviction.reason : "unknown",
+            workerPID: eviction.workerPID,
+            rssBeforeBytes: max(0, eviction.rssBeforeBytes),
+            reclaimedBytes: max(0, eviction.reclaimedBytes),
+            elapsedMilliseconds: max(0, eviction.elapsedMilliseconds)
+        )
+        lock.lock()
+        workerEvictionObservedCount = Saturating.adding(workerEvictionObservedCount, 1)
+        workerEvictions.append(sanitized)
+        if workerEvictions.count > Self.capacity {
+            workerEvictions.removeFirst(workerEvictions.count - Self.capacity)
         }
         lock.unlock()
     }
@@ -397,6 +464,8 @@ public final class AIDiagnosticsStore {
         transformRunObservedCount = 0
         availabilityProbes.removeAll()
         availabilityProbeObservedCount = 0
+        workerEvictions.removeAll()
+        workerEvictionObservedCount = 0
         lock.unlock()
     }
 
@@ -430,6 +499,13 @@ public final class AIDiagnosticsStore {
         return snapshot
     }
 
+    public func recentWorkerEvictions() -> [WorkerEviction] {
+        lock.lock()
+        let snapshot = workerEvictions
+        lock.unlock()
+        return snapshot
+    }
+
     public func successes() -> Int {
         lock.lock()
         let count = successCount
@@ -459,6 +535,8 @@ public final class AIDiagnosticsStore {
         let observedRuns = transformRunObservedCount
         let probes = availabilityProbes
         let observedProbes = availabilityProbeObservedCount
+        let evictions = workerEvictions
+        let observedEvictions = workerEvictionObservedCount
         lock.unlock()
 
         var lines = [
@@ -493,6 +571,11 @@ public final class AIDiagnosticsStore {
             lines.append(contentsOf: Self.availabilityProbeLines(
                 probes,
                 observedCount: observedProbes,
+                iso: iso
+            ))
+            lines.append(contentsOf: Self.workerEvictionLines(
+                evictions,
+                observedCount: observedEvictions,
                 iso: iso
             ))
             lines.append(contentsOf: Self.selectionReadLines(
@@ -530,6 +613,11 @@ public final class AIDiagnosticsStore {
             observedCount: observedProbes,
             iso: iso
         ))
+        lines.append(contentsOf: Self.workerEvictionLines(
+            evictions,
+            observedCount: observedEvictions,
+            iso: iso
+        ))
         lines.append(contentsOf: Self.selectionReadLines(
             reads,
             observedCount: observedReads,
@@ -555,6 +643,8 @@ public final class AIDiagnosticsStore {
                     : "")
         ]
         let ttftSegment = last.timeToFirstTokenMilliseconds.map { " ttftMs=\($0)" } ?? ""
+        let workerLaunchSegment = last.workerLaunchMilliseconds.map { " workerLaunchMs=\($0)" } ?? ""
+        let workerRSSSegment = last.workerRSSBytes.map { " workerRSSBytes=\($0)" } ?? ""
         lines.append(
             "Last transform run: \(iso.string(from: last.at)) kind=\(last.kind) "
                 + "outcome=\(last.outcome) elapsedMs=\(last.elapsedMilliseconds)"
@@ -563,6 +653,8 @@ public final class AIDiagnosticsStore {
                 + "chunks=\(last.chunkCount) lineRepair=\(last.usedLineRepair) "
                 + "prewarmed=\(last.wasPrewarmed) inChars=\(last.inputCharacters) "
                 + "outChars=\(last.outputCharacters)"
+                + workerLaunchSegment
+                + workerRSSSegment
         )
         let sortedElapsed = runs.map(\.elapsedMilliseconds).sorted()
         let medianElapsed = sortedElapsed[sortedElapsed.count / 2]
@@ -619,6 +711,32 @@ public final class AIDiagnosticsStore {
         lines.append(
             "Availability probe summary: elapsedMs=p50:\(medianElapsed)/max:\(maxElapsed) "
                 + "budgetExceeded=\(budgetHits) coalesced=\(coalescedCount)/\(probes.count)"
+        )
+        return lines
+    }
+
+    /// `-- On-device AI --` summary of embedded XPC worker evictions and RSS reclamation.
+    static func workerEvictionLines(
+        _ evictions: [WorkerEviction],
+        observedCount: Int? = nil,
+        iso: ISO8601DateFormatter
+    ) -> [String] {
+        guard let last = evictions.last else {
+            return []
+        }
+        let observed = max(evictions.count, max(0, observedCount ?? evictions.count))
+        var lines = [
+            "Worker evictions: \(observed)"
+                + (observed > evictions.count
+                    ? " (retained \(evictions.count)/\(capacity); dropped \(observed - evictions.count))"
+                    : "")
+        ]
+        let pidSegment = last.workerPID.map { " pid=\($0)" } ?? ""
+        lines.append(
+            "Last worker eviction: \(iso.string(from: last.at)) reason=\(last.reason)"
+                + pidSegment
+                + " rssBeforeBytes=\(last.rssBeforeBytes) reclaimedBytes=\(last.reclaimedBytes)"
+                + " elapsedMs=\(last.elapsedMilliseconds)"
         )
         return lines
     }

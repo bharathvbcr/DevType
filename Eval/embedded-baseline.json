@@ -1,0 +1,208 @@
+{
+  "schemaVersion": 2,
+  "corpusVersion": "2.0.0",
+  "judgePromptVersion": "1.0.0",
+  "defaultTrials": 1,
+  "maxDeferralRetries": 1,
+  "defaultMaxRegression": 0.1,
+  "provenance": {
+    "provisional": true,
+    "note": "Provisional baseline for embedded XPC worker (local.embedded): no self-hosted macOS GGUF run backs these latency numbers yet. While provisional, latency gates enforce only ceilingMs; replace with a measured run's gitSHA, timestamp and baselines, then drop provisional.",
+    "gitSHA": "unmeasured",
+    "measuredAtISO8601": "2026-12-20T00:00:00Z",
+    "osVersion": "macOS 26.0",
+    "hardwareModel": "Mac16,1",
+    "trialsPerCase": 1
+  },
+  "kinds": {
+    "proofread": {
+      "minPassRate": 1.0,
+      "baselinePassRate": 1.0,
+      "maxRegression": 0.0
+    },
+    "rewrite": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 3.5,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.5
+    },
+    "paraphrase": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 3.5,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.5
+    },
+    "expand": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 3.5,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.0
+    },
+    "condense": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 3.5,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 4.0
+    },
+    "mergerewrite": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "formal": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 4.0,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.5
+    },
+    "friendly": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 4.0,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.5
+    },
+    "bulletize": {
+      "minPassRate": 0.9,
+      "baselinePassRate": 0.95,
+      "maxRegression": 0.05
+    },
+    "promptenhance": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 3.5,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.5
+    },
+    "explaincode": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "docstring": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "fixcode": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "tojson": {
+      "minPassRate": 1.0,
+      "baselinePassRate": 1.0,
+      "maxRegression": 0.0
+    },
+    "unittests": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "gitcommit": {
+      "minPassRate": 1.0,
+      "baselinePassRate": 1.0,
+      "maxRegression": 0.0
+    },
+    "explainregex": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "sqlquery": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "tomarkdown": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "totable": {
+      "minPassRate": 1.0,
+      "baselinePassRate": 1.0,
+      "maxRegression": 0.0
+    },
+    "translate": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "totelugu": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "tohindi": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "custom": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 3.5,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.5,
+      "provisional": true
+    }
+  },
+  "pipelines": {
+    "paletteRouting": {
+      "minPassRate": 0.75,
+      "baselinePassRate": 0.85,
+      "maxRegression": 0.1
+    },
+    "voiceCorrection": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "snippetTagging": {
+      "minPassRate": 0.7,
+      "baselinePassRate": 0.8,
+      "maxRegression": 0.1
+    }
+  },
+  "latencyBenchmarks": {
+    "ai_transform.single_shot_cold_ttft": {
+      "baselineMs": 1800.0,
+      "maxRegressionPercent": 35.0,
+      "ceilingMs": 15000.0
+    },
+    "ai_transform.single_shot_cold_total": {
+      "baselineMs": 3500.0,
+      "maxRegressionPercent": 35.0,
+      "ceilingMs": 30000.0
+    },
+    "ai_transform.single_shot_prewarmed_ttft": {
+      "baselineMs": 1000.0,
+      "maxRegressionPercent": 35.0,
+      "ceilingMs": 15000.0
+    },
+    "ai_transform.single_shot_prewarmed_total": {
+      "baselineMs": 2200.0,
+      "maxRegressionPercent": 35.0,
+      "ceilingMs": 30000.0
+    },
+    "ai_transform.multiline_proofread_total": {
+      "baselineMs": 5000.0,
+      "maxRegressionPercent": 40.0,
+      "ceilingMs": 60000.0
+    }
+  }
+}

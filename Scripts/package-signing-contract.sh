@@ -256,3 +256,105 @@ devtype_verify_whisper_framework() {
   fi
   return 0
 }
+
+# --- Embedded XPC service (com.devtype.llm-worker.xpc) ---------------------------------------
+
+devtype_xpc_service_path() {
+  printf '%s\n' "$1/Contents/XPCServices/com.devtype.llm-worker.xpc"
+}
+
+# Content fingerprint of the XPC worker inputs (binary + staged Info.plist + entitlements).
+devtype_xpc_service_inputs_hash() {
+  local worker_bin="$1"
+  local info_plist="$2"
+  local entitlements="$3"
+  {
+    printf 'bin %s\n' "$(shasum -a 256 "${worker_bin}" | awk '{print $1}')"
+    printf 'plist %s\n' "$(shasum -a 256 "${info_plist}" | awk '{print $1}')"
+    printf 'ent %s\n' "$(devtype_entitlements_hash "${entitlements}")"
+  } | shasum -a 256 | awk '{print $1}'
+}
+
+# Signs the nested XPC service before the outer app bundle (no --deep), with the bundle's
+# Hardened Runtime policy and strictly offline entitlements.
+devtype_sign_xpc_service() {
+  local sign_arg="$1"
+  local hardened="$2"
+  local xpc_bundle="$3"
+  local entitlements="$4"
+  local extra=(--entitlements "${entitlements}")
+  if [[ "${hardened}" == "1" ]]; then
+    extra+=(--options runtime --timestamp)
+  fi
+  codesign --force --sign "${sign_arg}" --identifier "com.devtype.llm-worker" \
+    ${extra[@]+"${extra[@]}"} "${xpc_bundle}" >/dev/null
+}
+
+# Packaged-bundle check: com.devtype.llm-worker.xpc must be a real directory with valid
+# XPC! Info.plist metadata, executable binary, strict codesign verification, matching
+# Hardened Runtime state, and zero network entitlements.
+devtype_verify_xpc_service() {
+  local app="$1"
+  local required="${2:-0}"
+  local hardened="${3:-}"
+  local xpc_bundle xpc_plist xpc_exec xpc_id xpc_pkg xpc_ent_tmp
+  xpc_bundle="$(devtype_xpc_service_path "${app}")"
+
+  if [[ ! -e "${xpc_bundle}" && ! -L "${xpc_bundle}" ]]; then
+    if [[ "${required}" == "1" ]]; then
+      echo "error: ${app} is missing required Contents/XPCServices/com.devtype.llm-worker.xpc" >&2
+      return 1
+    fi
+    return 0
+  fi
+  if [[ -L "${xpc_bundle}" || ! -d "${xpc_bundle}" ]]; then
+    echo "error: ${xpc_bundle} must be a regular directory inside the bundle" >&2
+    return 1
+  fi
+
+  xpc_plist="${xpc_bundle}/Contents/Info.plist"
+  xpc_exec="${xpc_bundle}/Contents/MacOS/DevTypeLLMWorker"
+  if [[ ! -f "${xpc_plist}" || ! -x "${xpc_exec}" ]]; then
+    echo "error: ${xpc_bundle} is missing Contents/Info.plist or executable Contents/MacOS/DevTypeLLMWorker" >&2
+    return 1
+  fi
+
+  xpc_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${xpc_plist}" 2>/dev/null || true)"
+  xpc_pkg="$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "${xpc_plist}" 2>/dev/null || true)"
+  if [[ "${xpc_id}" != "com.devtype.llm-worker" ]]; then
+    echo "error: ${xpc_plist} CFBundleIdentifier must be com.devtype.llm-worker (got '${xpc_id}')" >&2
+    return 1
+  fi
+  if [[ "${xpc_pkg}" != "XPC!" ]]; then
+    echo "error: ${xpc_plist} CFBundlePackageType must be XPC! (got '${xpc_pkg}')" >&2
+    return 1
+  fi
+
+  if ! codesign --verify --strict "${xpc_bundle}" >/dev/null 2>&1; then
+    echo "error: ${xpc_bundle} failed codesign --verify --strict" >&2
+    return 1
+  fi
+  if [[ -n "${hardened}" ]]; then
+    if ! devtype_bundle_hardened_runtime_matches "${xpc_bundle}" "${hardened}"; then
+      echo "error: ${xpc_bundle} Hardened Runtime state does not match ${hardened}" >&2
+      return 1
+    fi
+  fi
+
+  # Offline guardrail: the XPC worker must never carry network entitlements.
+  xpc_ent_tmp="$(mktemp -t devtype-xpc-entitlements)" || return 1
+  if codesign -d --xml --entitlements - "${xpc_bundle}" >"${xpc_ent_tmp}" 2>/dev/null && [[ -s "${xpc_ent_tmp}" ]]; then
+    local forbidden_key
+    for forbidden_key in \
+      com.apple.security.network.client \
+      com.apple.security.network.server; do
+      if plutil -extract "${forbidden_key}" raw -o /dev/null "${xpc_ent_tmp}" >/dev/null 2>&1; then
+        rm -f "${xpc_ent_tmp}"
+        echo "error: ${xpc_bundle} must not claim network entitlement ${forbidden_key}" >&2
+        return 1
+      fi
+    done
+  fi
+  rm -f "${xpc_ent_tmp}"
+  return 0
+}

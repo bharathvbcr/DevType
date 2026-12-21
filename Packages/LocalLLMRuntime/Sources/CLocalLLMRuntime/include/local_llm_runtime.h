@@ -35,6 +35,17 @@ typedef struct local_llm_generation_params {
     int32_t threads;
 } local_llm_generation_params;
 
+typedef struct local_llm_resource_snapshot {
+    int32_t pid;
+    uint64_t rss_bytes;
+    uint64_t peak_rss_bytes;
+    int64_t last_load_ms;
+    int64_t last_decode_ms;
+    int32_t last_generated_tokens;
+    int32_t context_size;
+    bool is_loaded;
+} local_llm_resource_snapshot;
+
 /// Callback invoked for each decoded UTF-8 token piece.
 /// Return `true` to continue generation, or `false` to cancel cooperatively.
 typedef bool (*local_llm_token_callback)(const char *piece, size_t piece_length, void *user_data);
@@ -79,6 +90,14 @@ local_llm_status local_llm_generate(
     local_llm_generation_params params,
     local_llm_token_callback callback,
     void *user_data
+);
+
+/// Populates a process-scoped resource and timing snapshot (PID, RSS, peak RSS,
+/// last model load duration, last decode duration, and generated token count).
+/// `handle` may be NULL to query process-only memory counters.
+bool local_llm_get_resource_snapshot(
+    const local_llm_handle *handle,
+    local_llm_resource_snapshot *out_snapshot
 );
 
 #ifdef __cplusplus

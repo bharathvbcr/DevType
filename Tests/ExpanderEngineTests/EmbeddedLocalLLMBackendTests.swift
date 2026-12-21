@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import LocalLLMRuntime
+import LocalLLMWorkerXPC
 import XCTest
 @testable import ExpanderEngine
 
@@ -179,6 +180,102 @@ final class EmbeddedLocalLLMBackendTests: XCTestCase {
             customInstructions: nil
         )
         XCTAssertEqual(result, .failure(.localEndpointInvalid))
+    }
+
+    func testXPCWorkerStreamsTokensRecordsTransformRunAndEvictionMetrics() async throws {
+        let (storage, model) = try makeInstalledStorage()
+        let delegate = LocalLLMWorkerServiceDelegate {
+            FakeLocalLLMRuntimeEngine(tokens: ["Hello", ", ", "XPC", "!"])
+        }
+        let listener = NSXPCListener.anonymous()
+        listener.delegate = delegate
+        listener.resume()
+        defer { listener.invalidate() }
+
+        let diagnostics = AIDiagnosticsStore()
+        let endpoint = listener.endpoint
+        let xpcEngine = XPCLocalLLMRuntimeEngine(endpointProvider: { endpoint })
+        let backend = EmbeddedLocalLLMBackend(
+            storage: storage,
+            engine: xpcEngine,
+            diagnostics: diagnostics,
+            idleTimeoutProvider: { 0 },
+            selectedModelIDProvider: { model.id },
+            observeMemoryPressure: false
+        )
+
+        let collector = PartialCollector()
+        let result = await backend.transform(
+            kind: .proofread,
+            input: "helo xpc",
+            customInstructions: nil,
+            streamPartials: true,
+            onPartial: { partial in
+                if let partial { collector.append(partial) }
+            }
+        )
+
+        XCTAssertEqual(result, .success("Hello, XPC!"))
+        XCTAssertEqual(collector.values.last, "Hello, XPC!")
+
+        let run = try XCTUnwrap(diagnostics.recentTransformRuns().last)
+        XCTAssertEqual(run.kind, AITransformKind.proofread.rawValue)
+        XCTAssertEqual(run.outcome, "success")
+        XCTAssertNotNil(run.timeToFirstTokenMilliseconds)
+        XCTAssertEqual(run.generationCalls, 1)
+        XCTAssertEqual(run.chunkCount, 1)
+        XCTAssertFalse(run.wasPrewarmed)
+        XCTAssertNotNil(run.workerLaunchMilliseconds)
+        XCTAssertNotNil(run.workerRSSBytes)
+
+        let snapshot = await backend.workerResourceSnapshot()
+        XCTAssertEqual(snapshot?.isLoaded, true)
+
+        await backend.handleMemoryPressure()
+        let loadedAfterPressure = await backend.isModelLoaded()
+        XCTAssertFalse(loadedAfterPressure)
+
+        let eviction = try XCTUnwrap(diagnostics.recentWorkerEvictions().last)
+        XCTAssertEqual(eviction.reason, "memoryPressure")
+        XCTAssertGreaterThanOrEqual(eviction.reclaimedBytes, 0)
+    }
+
+    func testXPCWorkerRejectsTamperedGGUFDigestBeforeLoading() async throws {
+        let (storage, model) = try makeInstalledStorage()
+        // Corrupt the installed model bytes while preserving exact byte length so SHA-256 fails.
+        let corrupted = Data(repeating: 0x41, count: Int(model.byteCount))
+        try corrupted.write(to: storage.fileURL(for: model))
+
+        let delegate = LocalLLMWorkerServiceDelegate {
+            FakeLocalLLMRuntimeEngine(tokens: ["ShouldNotRun"])
+        }
+        let listener = NSXPCListener.anonymous()
+        listener.delegate = delegate
+        listener.resume()
+        defer { listener.invalidate() }
+
+        let diagnostics = AIDiagnosticsStore()
+        let endpoint = listener.endpoint
+        let backend = EmbeddedLocalLLMBackend(
+            storage: storage,
+            engine: XPCLocalLLMRuntimeEngine(endpointProvider: { endpoint }),
+            diagnostics: diagnostics,
+            idleTimeoutProvider: { 0 },
+            selectedModelIDProvider: { model.id },
+            observeMemoryPressure: false
+        )
+
+        let result = await backend.transform(
+            kind: .proofread,
+            input: "helo wrld",
+            customInstructions: nil,
+            streamPartials: false,
+            onPartial: nil
+        )
+        XCTAssertEqual(result, .failure(.unavailable(.modelNotReady)))
+        let loaded = await backend.isModelLoaded()
+        XCTAssertFalse(loaded)
+        XCTAssertEqual(diagnostics.recentTransformRuns().last?.outcome, "unavailable")
     }
 }
 

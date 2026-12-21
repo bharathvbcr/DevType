@@ -1,6 +1,7 @@
 import AIEvalCore
 import ExpanderEngine
 import Foundation
+import LocalLLMWorkerXPC
 
 @main
 struct AIEvalHarnessMain {
@@ -240,6 +241,40 @@ struct AIEvalHarnessMain {
                 modelLabel: model
             ))
 
+        case .embedded:
+            let preferredModelID = options.model?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedPreferredID = (preferredModelID?.isEmpty == false)
+                ? preferredModelID
+                : AIPreferences.selectedLocalModelID
+            guard let installedModel = LocalModelStorageManager.shared.resolvedInstalledModel(
+                preferredID: resolvedPreferredID
+            ) else {
+                return .failure(ResolutionFailure(
+                    exitCode: 1,
+                    message: "Embedded local LLM backend unavailable: no verified curated GGUF model is installed in LocalModelStorageManager."
+                ))
+            }
+            let embeddedBackend = EmbeddedLocalLLMBackend(
+                storage: .shared,
+                engine: XPCLocalLLMRuntimeEngine(),
+                selectedModelIDProvider: { installedModel.id }
+            )
+            let availability = await embeddedBackend.availability()
+            guard case .available = availability else {
+                return .failure(ResolutionFailure(
+                    exitCode: 1,
+                    message: "Embedded local LLM backend unavailable for model '\(installedModel.id)': \(availability)"
+                ))
+            }
+            let judge = resolveOptionalAppleJudge(skipJudge: options.skipJudge)
+            return .success(ResolvedExecution(
+                executor: BackendAITransformExecutor(backend: embeddedBackend),
+                streamingBenchmarkExecutor: BackendAIStreamingBenchmarkExecutor(backend: embeddedBackend),
+                judge: judge,
+                backendLabel: "embedded",
+                modelLabel: installedModel.id
+            ))
+
         case .router:
             let route: LocalLLMEndpointRoute
             switch resolveValidatedLocalRoute(endpointOverride: options.endpoint) {
@@ -253,9 +288,15 @@ struct AIEvalHarnessMain {
                 endpointProvider: { route.endpointURL },
                 modelProvider: { model }
             )
+            let embeddedBackend = EmbeddedLocalLLMBackend(
+                storage: .shared,
+                engine: XPCLocalLLMRuntimeEngine(),
+                selectedModelIDProvider: { AIPreferences.selectedLocalModelID }
+            )
             let appleBackend = makeOptionalAppleBackend()
             let router = AITransformRouter(
                 appleBackend: appleBackend,
+                embeddedBackend: embeddedBackend,
                 localBackend: localBackend,
                 providerModeProvider: { .automatic },
                 endpointProvider: { route.endpointURL },
