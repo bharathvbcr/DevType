@@ -54,11 +54,12 @@ final class AsyncUIMutationRegressionTests: XCTestCase {
                 } else {
                     XCTFail("Expected .saved, got \(result)")
                 }
+            },
+            { groups in
+                mutationRanOffMain = !Thread.isMainThread
+                groups[0].snippets[0].enabled = false
             }
-        ) { groups in
-            mutationRanOffMain = !Thread.isMainThread
-            groups[0].snippets[0].enabled = false
-        }
+        )
 
         wait(for: [committed], timeout: 5)
         XCTAssertTrue(mutationRanOffMain, "Manager mutation must run off the main thread")
@@ -338,7 +339,7 @@ final class AsyncUIMutationRegressionTests: XCTestCase {
         var stagedFiles: [String] = []
         var mutatedDuringStaging = false
 
-        controller.duplicateImageOverride = { sourcePath in
+        controller.duplicateImageOverride = { _ in
             stagedOffMain.append(!Thread.isMainThread)
             // `loadCurrentSecrets()` acquires `rmwLock` via `try()`. Returning non-nil proves
             // `rmwLock` is NOT held during image staging.
@@ -419,13 +420,14 @@ final class AsyncUIMutationRegressionTests: XCTestCase {
                         events.append("finalize")
                     }
                 )
+            },
+            completion: { outcome in
+                XCTAssertTrue(Thread.isMainThread, "completion must run on the main thread")
+                XCTAssertEqual(outcome, .committed)
+                events.append("completion")
+                done.fulfill()
             }
-        ) { outcome in
-            XCTAssertTrue(Thread.isMainThread, "completion must run on the main thread")
-            XCTAssertEqual(outcome, .committed)
-            events.append("completion")
-            done.fulfill()
-        }
+        )
 
         wait(for: [done], timeout: 5)
         XCTAssertTrue(persistRanOffMain, "persist must run off the main thread")
@@ -433,7 +435,7 @@ final class AsyncUIMutationRegressionTests: XCTestCase {
         XCTAssertEqual(store.loadGroups()[0].snippets[0].replacementText, "beta")
     }
 
-    func testSnippetEditorPreventsDuplicateInFlightSaveSubmissions() throws {
+    func testSnippetEditorPreventsDuplicateInFlightSaveSubmissions() {
         let enteredPersist = DispatchSemaphore(value: 0)
         let releasePersist = DispatchSemaphore(value: 0)
         let persistCountLock = NSLock()

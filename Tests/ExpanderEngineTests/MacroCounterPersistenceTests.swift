@@ -187,9 +187,9 @@ final class MacroCounterPersistenceTests: XCTestCase {
         let deadline = Date().addingTimeInterval(3)
         repeat {
             if let prefsData = try? LibraryPackage.coordinatedReadMember(
-                at: LibraryPackage.preferencesFileURL(in: pkg),
-                maxBytes: LibraryPackage.maxSidecarBytes
-            ), let decoded = try? SyncedPreferencesStore.decodeSnapshot(from: prefsData),
+                   at: LibraryPackage.preferencesFileURL(in: pkg),
+                   maxBytes: LibraryPackage.maxSidecarBytes
+               ), let decoded = try? SyncedPreferencesStore.decodeSnapshot(from: prefsData),
                decoded.macroCounters != nil {
                 writtenSnapshot = decoded
                 break

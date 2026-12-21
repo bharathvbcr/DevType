@@ -4,93 +4,7 @@ import ExpanderEngine
 
 /// Slim Crimson Glass determinate progress bar shared by `ActivityStatusHUDPanel`,
 /// `AsyncProgressRowView`, and menu bar active-operation rows.
-final class AsyncProgressBarView: NSView, ThemeReactive {
-    private let trackLayer = CALayer()
-    private let fillLayer = CALayer()
-
-    var fraction: Double = 0 {
-        didSet {
-            let clamped = fraction.isFinite ? min(max(fraction, 0), 1) : 0
-            if clamped != fraction {
-                fraction = clamped
-                return
-            }
-            updateFillFrame()
-            if fraction != oldValue {
-                NSAccessibility.post(element: self, notification: .valueChanged)
-            }
-        }
-    }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        translatesAutoresizingMaskIntoConstraints = false
-        layer?.addSublayer(trackLayer)
-        layer?.addSublayer(fillLayer)
-        updateColors()
-        ThemeEngine.shared.register(self, applyImmediately: false)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func applyTheme(_ snapshot: ThemeSnapshot) {
-        updateColors()
-        updateFillFrame()
-    }
-
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: 5)
-    }
-
-    override func layout() {
-        super.layout()
-        let radius = bounds.height / 2
-        trackLayer.frame = bounds
-        trackLayer.cornerRadius = radius
-        fillLayer.cornerRadius = radius
-        updateFillFrame()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
-    }
-
-    override func isAccessibilityElement() -> Bool {
-        true
-    }
-
-    override func accessibilityRole() -> NSAccessibility.Role? {
-        .progressIndicator
-    }
-
-    override func accessibilityMinValue() -> Any? {
-        0.0
-    }
-
-    override func accessibilityMaxValue() -> Any? {
-        1.0
-    }
-
-    override func accessibilityValue() -> Any? {
-        fraction
-    }
-
-    private func updateColors() {
-        trackLayer.backgroundColor = DevTypeTheme.contrastOverlay(0.14).cgColor
-        fillLayer.backgroundColor = DevTypeTheme.accent.cgColor
-    }
-
-    private func updateFillFrame() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(DevTypeAccessibility.reduceMotion)
-        let width = bounds.width * CGFloat(fraction)
-        fillLayer.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
-        CATransaction.commit()
-    }
-}
+final class AsyncProgressBarView: AccessibleProgressBarView {}
 
 /// Compact non-activating floating HUD anchored near the menu bar that displays
 /// active foreground operations from `AsyncOperationCenter` with live progress
@@ -109,12 +23,17 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     private let feedbackCoordinator: ExpansionFeedbackCoordinator
     private let frontmostApplicationProvider: () -> NSRunningApplication?
     private let appActivator: (NSRunningApplication) -> Void
-    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    private let accessibilityCoordinator = FloatingPanelAccessibilityCoordinator()
     private var observerToken: UUID?
     private var escapeKeyMonitor: Any?
     private var lastAnnouncedOperationIDs: Set<UUID> = []
     private var isExplicitFocusActive = false
     private var priorFrontmostApplication: NSRunningApplication?
+
+    /// Exposes the underlying `WindowFocusManager` for reactive loop and teardown verification.
+    var focusManagerForTesting: WindowFocusManager {
+        accessibilityCoordinator.focusManager
+    }
 
     /// Ordered `Cancel` buttons currently linked into the HUD's keyboard focus loop.
     var focusableCancelButtonsForTesting: [NSButton] {
@@ -133,6 +52,12 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         return (frame, screen)
     }
 
+    /// True while the HUD is visible with at least one cancellable operation whose `Cancel`
+    /// button can receive opt-in keyboard focus.
+    var hasFocusableCancellableOperation: Bool {
+        isVisible && renderedOperations.contains(where: \.isCancellable)
+    }
+
     /// Returns the frame of a visibly active `ActivityStatusHUDPanel` on `screen`, or `nil`
     /// when hidden or positioned on another display.
     static func visibleFrame(on screen: NSScreen) -> NSRect? {
@@ -149,6 +74,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     }
 
     private let surfaceContainer: AdaptivePanelContainer
+    private var adaptiveLayout: AdaptiveFloatingPanelLayout?
     private let headerTitleLabel: NSTextField
     private let headerCountLabel: NSTextField
     private let rowsStack = NSStackView()
@@ -213,6 +139,24 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         setAccessibilityLabel(loc.s("ax.activity.hud.title"))
 
         setupLayout()
+        accessibilityCoordinator.onActiveViewsDidChange = { [weak self] active in
+            guard let self, self.isExplicitFocusActive else { return }
+            if active.isEmpty {
+                self.releaseKeyFocusAndRestorePriorApp()
+                return
+            }
+            // While the HUD holds explicit focus, keep it on an eligible cancel button in
+            // this panel: move it to the first one when the focused control left the loop.
+            let current = KeyViewLoopCoordinator.resolvedFocusedView(in: self)
+            let hasFocusedActiveCancel = current.map { view in
+                active.contains(where: { $0 === view })
+                    && view.window === self
+                    && KeyViewLoopCoordinator.isEligible(view)
+            } ?? false
+            if !hasFocusedActiveCancel, let fallback = active.first {
+                self.makeFirstResponder(fallback)
+            }
+        }
         ThemeEngine.shared.register(self, applyImmediately: false)
         observerToken = operationCenter.addObserver(deliverInitial: true) { [weak self] operations in
             self?.apply(operations: operations)
@@ -220,6 +164,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     }
 
     deinit {
+        accessibilityCoordinator.detach()
         if let escapeKeyMonitor {
             NSEvent.removeMonitor(escapeKeyMonitor)
         }
@@ -234,6 +179,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         for rowView in rowViewsByID.values {
             rowView.applyTheme()
         }
+        adaptiveLayout?.reflow(using: snapshot)
     }
 
     /// Ensures the shared singleton is initialized and observing `AsyncOperationCenter`.
@@ -271,8 +217,6 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         contentView = surfaceContainer
 
         NSLayoutConstraint.activate([
-            surfaceContainer.widthAnchor.constraint(equalToConstant: Self.panelWidth),
-
             rootStack.topAnchor.constraint(equalTo: surfaceHost.topAnchor, constant: 10),
             rootStack.leadingAnchor.constraint(equalTo: surfaceHost.leadingAnchor),
             rootStack.trailingAnchor.constraint(equalTo: surfaceHost.trailingAnchor),
@@ -283,6 +227,28 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
             headerDivider.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             rowsStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
         ])
+
+        adaptiveLayout = AdaptiveFloatingPanelLayout(
+            containerView: surfaceContainer,
+            baseWidth: Self.panelWidth,
+            minimumHeight: 72,
+            horizontalInset: 32,
+            verticalInset: 24,
+            visibleFrameProvider: { [weak self] in
+                AdaptiveFloatingPanelLayout.activeVisibleFrame(for: self)
+            },
+            onReflow: { [weak self] size, _ in
+                self?.applyReflowedSize(size)
+            }
+        )
+    }
+
+    private func applyReflowedSize(_ size: NSSize) {
+        setContentSize(size)
+        positionNearMenuBar()
+        if isVisible {
+            ToastPanel.repositionIfVisible()
+        }
     }
 
     private func apply(operations: [AsyncOperation]) {
@@ -298,7 +264,11 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
                 .compactMap { $0 }
                 .filter { !$0.isEmpty }
                 .joined(separator: ". ")
-            feedbackCoordinator.announceHUDTaskStarted(announcement)
+            feedbackCoordinator.announceHUDTaskStarted(
+                announcement,
+                isCancellable: op.isCancellable,
+                loc: loc
+            )
         }
 
         for previousOp in previousForeground where !currentIDs.contains(previousOp.id) {
@@ -402,10 +372,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
             renderedOperationIDOrder = newIDOrder
         }
 
-        surfaceContainer.layoutSubtreeIfNeeded()
-        let fittingHeight = max(72, surfaceContainer.fittingSize.height)
-        setContentSize(NSSize(width: Self.panelWidth, height: fittingHeight))
-        positionNearMenuBar()
+        adaptiveLayout?.reflow()
         ToastPanel.repositionIfVisible()
     }
 
@@ -652,24 +619,24 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
 
     override func close() {
         isExplicitFocusActive = false
+        accessibilityCoordinator.detach()
         super.close()
         restorePriorFrontmostApplication()
     }
 
     @discardableResult
     private func updateKeyViewLoop() -> [NSView] {
-        let cancelButtons: [NSView] = renderedOperationIDOrder.compactMap {
-            rowViewsByID[$0]?.currentCancelButton
-        }
-        let active = keyViewLoopCoordinator.update(
-            sections: [cancelButtons],
+        accessibilityCoordinator.updateKeyViewLoop(
             in: self,
-            preferredInitialFirstResponder: cancelButtons.first
+            rootView: contentView,
+            preferredInitialFirstResponder: { [weak self] in
+                self?.focusableCancelButtonsForTesting.first
+            },
+            allowAsyncFocusHandoff: { false },
+            sectionsProvider: { [weak self] in
+                [self?.focusableCancelButtonsForTesting ?? []]
+            }
         )
-        if active.isEmpty, isExplicitFocusActive {
-            releaseKeyFocusAndRestorePriorApp()
-        }
-        return active
     }
 
     private func capturePriorFrontmostApplicationIfNeeded() {
@@ -740,6 +707,8 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
             return
         }
         guard escapeKeyMonitor == nil else { return }
+        // SwiftFormat 0.64.8 misreads `event` as unused here; it is read in the guard and returned below.
+        // swiftformat:disable:next unusedArguments
         escapeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self,
                   Self.isPlainEscapeKey(event),
@@ -762,18 +731,16 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     }
 
     private func positionNearMenuBar() {
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
-        guard let frame = screen?.visibleFrame else { return }
+        guard let visibleFrame = AdaptiveFloatingPanelLayout.activeVisibleFrame(for: self) else { return }
         let size = self.frame.size
-        setFrameOrigin(
-            NSPoint(
-                x: frame.maxX - size.width - 16,
-                y: frame.maxY - size.height - 12
-            )
+        let proposed = NSRect(
+            x: visibleFrame.maxX - size.width - 16,
+            y: visibleFrame.maxY - size.height - 12,
+            width: size.width,
+            height: size.height
         )
+        let clamped = AdaptiveFloatingPanelLayout.clampedFrame(proposed, to: visibleFrame, inset: 12)
+        setFrameOrigin(clamped.origin)
     }
 
     private func showPanel() {
@@ -808,6 +775,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
 
     private func hidePanel() {
         removeEscapeKeyMonitor()
+        accessibilityCoordinator.detach()
         if isExplicitFocusActive {
             releaseKeyFocusAndRestorePriorApp()
         }

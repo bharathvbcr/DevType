@@ -57,7 +57,10 @@ final class ClipboardBoundaryRegressionTests: XCTestCase {
             writes: [{ board.setData(Data([1, 2]), forType: partialType) }, { false }],
             restoreSnapshot: { snapshot, owned in
                 PasteboardBroker.restoreUserClipboardSnapshot(snapshot, ownedChangeCount: owned,
-                    clearContents: { board.clearContents() },
+                    prepareForNewContents: { options in
+                        XCTAssertEqual(options, .currentHostOnly)
+                        return board.prepareForNewContents(with: options)
+                    },
                     currentChangeCount: { board.changeCount }, writeObjects: { board.writeObjects($0) })
             })
         XCTAssertEqual(outcome, .writeFailedPriorRestored)

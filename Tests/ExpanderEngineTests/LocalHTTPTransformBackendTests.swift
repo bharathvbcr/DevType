@@ -171,11 +171,12 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
             onPartial: { partial in
                 partials.append(partial)
             },
-            completionQueue: .main
-        ) { result in
-            finalResult = result
-            done.fulfill()
-        }
+            completionQueue: .main,
+            completion: { result in
+                finalResult = result
+                done.fulfill()
+            }
+        )
 
         wait(for: [done], timeout: 5)
         XCTAssertEqual(try finalResult?.get(), "The quick brown fox jumps.")
@@ -215,11 +216,12 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
             onPartial: { partial in
                 partials.append(partial)
             },
-            completionQueue: .main
-        ) { result in
-            finalResult = result
-            done.fulfill()
-        }
+            completionQueue: .main,
+            completion: { result in
+                finalResult = result
+                done.fulfill()
+            }
+        )
 
         wait(for: [done], timeout: 5)
         XCTAssertEqual(try finalResult?.get(), "Fixed sentence.")
@@ -258,11 +260,12 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
             onPartial: { partial in
                 partials.append(partial)
             },
-            completionQueue: .main
-        ) { result in
-            finalResult = result
-            done.fulfill()
-        }
+            completionQueue: .main,
+            completion: { result in
+                finalResult = result
+                done.fulfill()
+            }
+        )
 
         wait(for: [done], timeout: 5)
         XCTAssertEqual(try finalResult?.get(), "Clear rewritten text.")
@@ -299,11 +302,12 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
             onPartial: { partial in
                 partials.append(partial)
             },
-            completionQueue: .main
-        ) { result in
-            finalResult = result
-            done.fulfill()
-        }
+            completionQueue: .main,
+            completion: { result in
+                finalResult = result
+                done.fulfill()
+            }
+        )
 
         wait(for: [done], timeout: 5)
         XCTAssertTrue(partials.snapshot().compactMap { $0 }.isEmpty, "Refusal text must never stream into preview")
@@ -691,10 +695,11 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
                 customInstructions: nil,
                 after: nil,
                 onPartial: { _ in },
-                completionQueue: .global(qos: .userInitiated)
-            ) { result in
-                continuation.resume(returning: result)
-            }
+                completionQueue: .global(qos: .userInitiated),
+                completion: { result in
+                    continuation.resume(returning: result)
+                }
+            )
         }
         let streamOutput = try streamResult.get()
         XCTAssertEqual(streamOutput, "Clean streamed text.")
@@ -896,7 +901,7 @@ private final class LocalTransformStubURLProtocol: URLProtocol {
     /// URLSession moves a request body into httpBodyStream before a URLProtocol sees it.
     static func bodyText(of request: URLRequest) -> String {
         if let body = request.httpBody {
-            return String(decoding: body, as: UTF8.self)
+            return utf8Text(body)
         }
         guard let stream = request.httpBodyStream else { return "" }
         stream.open()
@@ -908,11 +913,21 @@ private final class LocalTransformStubURLProtocol: URLProtocol {
             guard read > 0 else { break }
             data.append(buffer, count: read)
         }
-        return String(decoding: data, as: UTF8.self)
+        return utf8Text(data)
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    /// Request bodies here are JSON, so a body that is not UTF-8 fails the test rather than
+    /// being decoded lossily into text an assertion might still match.
+    private static func utf8Text(_ data: Data) -> String {
+        guard let text = String(bytes: data, encoding: .utf8) else {
+            XCTFail("stubbed request body is not valid UTF-8")
+            return ""
+        }
+        return text
+    }
+
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
         Self.lock.lock()

@@ -183,6 +183,7 @@ public final class TextInjectionPipeline {
         },
         environment: Environment = .live,
         hid: HIDKeyPoster = .shared,
+        ax: AXTextWriter = .shared,
         eraser: EraseExecutor = .shared,
         telemetry: InjectTelemetryLog = .shared,
         policyStore: AppInjectionPolicyStore = .shared,
@@ -194,7 +195,7 @@ public final class TextInjectionPipeline {
         self.environment = environment
         ledger = ExpansionLedger(defaults: defaults)
         self.hid = hid
-        ax = AXTextWriter.shared
+        self.ax = ax
         self.verifier = verifier
         self.clipboard = clipboard
         self.eraser = eraser
@@ -287,6 +288,53 @@ public final class TextInjectionPipeline {
     /// Async inject on a dedicated queue. Calls `completion` with the terminal outcome only after
     /// clipboard restore settles (or immediately when no pasteboard path was used). Never blocks
     /// the event-tap run loop.
+    /// Result returned by a deferred macro render closure executed inside `injectOnMain` after
+    /// `BoardHoldOff.untilFree` completes.
+    public enum DeferredMacroRenderOutcome {
+        case ready(DeferredMacroPayload)
+        case refuse(reason: String, path: String)
+    }
+
+    /// Rendered payload produced by a deferred macro render closure after `BoardHoldOff.untilFree`.
+    public struct DeferredMacroPayload {
+        public let text: String
+        public let cursorOffset: Int?
+        public let literalRanges: [NSRange]
+        public let segments: [ExpansionSegment]?
+        public let trailingKeys: [String]
+        public let clipboardText: String
+        public let renderContext: MacroRenderContext?
+        public let plan: InjectionPlan?
+        public let replayKeptDelimiter: Bool
+
+        public init(
+            text: String,
+            cursorOffset: Int? = nil,
+            literalRanges: [NSRange] = [],
+            segments: [ExpansionSegment]? = nil,
+            trailingKeys: [String] = [],
+            clipboardText: String,
+            renderContext: MacroRenderContext? = nil,
+            plan: InjectionPlan? = nil,
+            replayKeptDelimiter: Bool = false
+        ) {
+            self.text = text
+            self.cursorOffset = cursorOffset
+            self.literalRanges = literalRanges
+            self.segments = segments
+            self.trailingKeys = trailingKeys
+            self.clipboardText = clipboardText
+            self.renderContext = renderContext
+            self.plan = plan
+            self.replayKeptDelimiter = replayKeptDelimiter
+        }
+    }
+
+    /// Remaining seconds until `PasteboardBroker`'s active paste lease expires, or `0` when free.
+    public func publicationGateRemaining() -> TimeInterval {
+        clipboard.publicationGateRemaining()
+    }
+
     ///
     /// §8.2: `swallowed` is the one description of the key the event tap ate on this inject's
     /// behalf; the four-parameter legacy list it replaced is gone.
@@ -326,6 +374,13 @@ public final class TextInjectionPipeline {
         /// Stage-latency recorder for a typed expansion (`EventTapEngine+Expansion`); `nil`
         /// for every other caller.
         trace: ExpansionTraceRecorder? = nil,
+        /// Optional deferred macro render closure run on main inside `injectOnMain` after
+        /// `BoardHoldOff.untilFree` completes. Receives `""` when the hold-off was waived so
+        /// DevType never reads its own in-flight paste payload.
+        deferredMacroRender: ((_ clipboardText: String) -> DeferredMacroRenderOutcome)? = nil,
+        /// Optional clipboard reader used when `deferredMacroRender` runs after a non-waived
+        /// `BoardHoldOff`; defaults to `environment.readClipboardString`.
+        deferredClipboardReader: (() -> String?)? = nil,
         completion: InjectionCompletion? = nil
     ) {
         enqueueInjection(
@@ -342,6 +397,8 @@ public final class TextInjectionPipeline {
             replacingSelection: replacingSelection,
             replayKeptDelimiter: replayKeptDelimiter,
             trace: trace,
+            deferredMacroRender: deferredMacroRender,
+            deferredClipboardReader: deferredClipboardReader,
             completion: completion
         )
     }
@@ -374,6 +431,8 @@ public final class TextInjectionPipeline {
         replacingSelection: SelectionReplacement? = nil,
         replayKeptDelimiter: Bool = false,
         trace: ExpansionTraceRecorder? = nil,
+        deferredMacroRender: ((_ clipboardText: String) -> DeferredMacroRenderOutcome)? = nil,
+        deferredClipboardReader: (() -> String?)? = nil,
         completion: InjectionCompletion? = nil
     ) {
         let operation = InjectCompletionGuard(shouldContinue: shouldContinue)
@@ -433,7 +492,9 @@ public final class TextInjectionPipeline {
                 operation: operation, inputRevision: revision, target: target, purpose: purpose,
                 replacing: replacingSelection, replacesSelection: replacingSelection != nil,
                 replayKeptDelimiter: replayKeptDelimiter,
-                trace: trace
+                trace: trace,
+                deferredMacroRender: deferredMacroRender,
+                deferredClipboardReader: deferredClipboardReader
             )
             DispatchQueue.main.async {
                 self.injectOnMain(request) { outcome in
@@ -455,10 +516,33 @@ public final class TextInjectionPipeline {
                 }
             }
 
-            if group.wait(timeout: .now() + InjectTiming.injectCompletionTimeout) == .timedOut {
+            let pacingPolicy = self.policyStore.resolvedPolicy(
+                for: self.environment.frontmostApp().bundleIdentifier
+            )
+            let expectedCharCount: Int
+            if let preResolvedText {
+                expectedCharCount = preResolvedText.count
+            } else if let preResolvedSegments {
+                expectedCharCount = preResolvedSegments.reduce(0) { total, segment in
+                    switch segment {
+                    case .text(let value, _): return total + value.count
+                    case .key: return total
+                    }
+                }
+            } else {
+                expectedCharCount = snippet.replacementText.count
+            }
+            let expectedPacedDuration =
+                Double(resolvedPlan.backspaceCount * pacingPolicy.backspaceDelayMs) / 1_000.0
+                + Double(expectedCharCount * pacingPolicy.keystrokeDelayMs) / 1_000.0
+            let completionTimeout = InjectTiming.injectCompletionTimeout(
+                expectedPacedDuration: expectedPacedDuration
+            )
+
+            if group.wait(timeout: .now() + completionTimeout) == .timedOut {
                 completionGuard.markTimedOut()
                 DevTypeLog.inject.error(
-                    "[Inject] §1.3 watchdog: inject did not complete within \(InjectTiming.injectCompletionTimeout, privacy: .public)s — releasing the inject queue and force-clearing expansion state"
+                    "[Inject] §1.3 watchdog: inject did not complete within \(completionTimeout, privacy: .public)s — releasing the inject queue and force-clearing expansion state"
                 )
                 PermissionCoordinator.shared.recordInjectOutcome(
                     .failedSilent,
@@ -747,17 +831,22 @@ public final class TextInjectionPipeline {
     /// Pure policy: may the next text segment of a multi-segment expansion be delivered into the
     /// element focused after a key that can move focus (Tab, Shift-Tab, Return, Escape)?
     ///
-    /// It must exist, must not be a secure (password) field, and must be an editable text element:
-    /// AX says a text attribute is settable, or — when AX cannot answer at all — its role is a
-    /// text-entry role. Anything else (a button, a checkbox, a web area, nothing) ends the run
-    /// instead of falling through to ⌘V on a control that is not a text field.
+    /// Must never deliver when Secure Input is active or the element is a secure (password) field.
+    /// When an element is present, it must be an editable text element (AX says a text attribute is
+    /// settable, or — when AX cannot answer — its role is a text-entry role). When no element is
+    /// exposed (`elementPresent == false`), delivery is permitted only in an AX-opaque host whose
+    /// frontmost process and continuation guards still pass (`allowOpaqueNilElement`).
     static func multiSegmentTextTargetAllowed(
         elementPresent: Bool,
         role: String?,
         isSecure: Bool,
-        acceptsTextMutation: Bool?
+        acceptsTextMutation: Bool?,
+        allowOpaqueNilElement: Bool = false
     ) -> Bool {
-        guard elementPresent, !isSecure else { return false }
+        guard !isSecure else { return false }
+        if !elementPresent {
+            return allowOpaqueNilElement
+        }
         if let role, AXContextChecker.secureFieldRoles.contains(role) { return false }
         switch acceptsTextMutation {
         case .some(let settable):
@@ -1203,7 +1292,8 @@ public final class TextInjectionPipeline {
         let utf16AfterCursor = record.utf16AfterCursor
         if utf16AfterCursor > 0, let cursorOffset = record.cursorOffset {
             let focus = FocusedElementSource.resolved(environment.focusedElement() ?? attempt.target.element)
-            if ax.attemptAXAdvanceCaret(byUTF16Offset: utf16AfterCursor, focus: focus) {
+            let undoBundleID = record.bundleID ?? environment.frontmostApp().bundleIdentifier
+            if ax.attemptAXAdvanceCaret(byUTF16Offset: utf16AfterCursor, bundleID: undoBundleID, focus: focus) {
                 enqueuePreparedUndo(field: readFieldForUndo())
                 return
             }
@@ -1300,6 +1390,10 @@ public final class TextInjectionPipeline {
         var publicationGate: PasteboardBroker.PublicationGate = .wait
         /// Per-expansion stage latency trace and `os_signpost` recorder (nil for undo / direct calls).
         let trace: ExpansionTraceRecorder?
+        /// Deferred macro render closure evaluated in `injectOnMain` after `BoardHoldOff.untilFree`.
+        let deferredMacroRender: ((_ clipboardText: String) -> DeferredMacroRenderOutcome)?
+        /// Optional clipboard reader used when `deferredMacroRender` runs on a free board.
+        let deferredClipboardReader: (() -> String?)?
 
         /// The request after its selection was confirmed. `target` is recaptured when the guard
         /// had to re-select: the range moved on purpose, and a range-gated host would otherwise
@@ -1312,6 +1406,29 @@ public final class TextInjectionPipeline {
         /// field whose node was replaced while the confirm waited.
         func retargeted(to newTarget: PasteboardBroker.PasteTarget) -> InjectRequest {
             copy(target: newTarget, replacing: replacing)
+        }
+
+        /// Applies the resolved output of `deferredMacroRender` and clears the deferred closures
+        /// so re-entry (e.g. `selectionConfirmed`) never re-runs the render.
+        func withDeferredRender(_ payload: DeferredMacroPayload) -> InjectRequest {
+            InjectRequest(
+                snippet: snippet, erasePlan: erasePlan, clipboardOverride: payload.clipboardText,
+                plan: payload.plan ?? plan, swallowed: swallowed, preResolvedText: payload.text,
+                preResolvedCursorOffset: payload.cursorOffset,
+                preResolvedLiteralRanges: payload.literalRanges,
+                preResolvedSegments: payload.segments, trailingKeys: payload.trailingKeys,
+                snippetLookup: snippetLookup, fillValues: fillValues,
+                renderContext: payload.renderContext ?? renderContext,
+                caseShape: caseShape, captures: captures, secureClipboardPaste: secureClipboardPaste,
+                eraseCaretVouched: eraseCaretVouched, operation: operation,
+                inputRevision: inputRevision, target: target, purpose: purpose,
+                replacing: replacing, replacesSelection: replacesSelection,
+                replayKeptDelimiter: payload.replayKeptDelimiter,
+                publicationGate: publicationGate,
+                trace: trace,
+                deferredMacroRender: nil,
+                deferredClipboardReader: nil
+            )
         }
 
         private func copy(target newTarget: PasteboardBroker.PasteTarget, replacing newReplacing: SelectionReplacement?) -> InjectRequest {
@@ -1328,7 +1445,9 @@ public final class TextInjectionPipeline {
                 replacing: newReplacing, replacesSelection: replacesSelection,
                 replayKeptDelimiter: replayKeptDelimiter,
                 publicationGate: publicationGate,
-                trace: trace
+                trace: trace,
+                deferredMacroRender: deferredMacroRender,
+                deferredClipboardReader: deferredClipboardReader
             )
         }
     }
@@ -1430,14 +1549,48 @@ public final class TextInjectionPipeline {
     ///   because the element held before the settle may be the stale one;
     /// * **a confirmed replace that waited**, which resolves again before re-entering, because
     ///   the focus it was handed predates the wait (see `confirmReplacementSelection`).
+    private func resolveDeferredRenderIfNeeded(
+        _ request: InjectRequest,
+        waived: Bool,
+        completion: @escaping InjectionCompletion
+    ) -> InjectRequest? {
+        guard let render = request.deferredMacroRender else {
+            return request
+        }
+        let clipboardText: String
+        if waived {
+            clipboardText = ""
+        } else {
+            clipboardText = (request.deferredClipboardReader ?? environment.readClipboardString)() ?? ""
+        }
+        request.trace?.markClipboardReadCompleted()
+        let outcome = render(clipboardText)
+        request.trace?.markMacroRenderCompleted()
+        switch outcome {
+        case .ready(let payload):
+            return request.withDeferredRender(payload)
+        case .refuse(let reason, let path):
+            refuseInject(reason, path: path, swallowed: request.swallowed, completion: completion)
+            return nil
+        }
+    }
+
     private func injectOnMain(_ request: InjectRequest, completion: @escaping InjectionCompletion) {
         // Something is about to be erased, and a previous expansion's payload may still be waiting
         // to be read: the paste's own gate would hold *this* one after the erase, past the point
         // the held type-ahead gives up. Wait first, while the field is untouched — every gate
         // below (focus, entry, precondition) then runs after the wait. See `BoardHoldOff`.
         guard !request.erasePlan.isEmpty, !request.secureClipboardPaste else {
+            let boardBusy = clipboard.publicationGateRemaining() > 0
+            guard let resolvedRequest = resolveDeferredRenderIfNeeded(
+                request,
+                waived: boardBusy,
+                completion: completion
+            ) else {
+                return
+            }
             focusQuery { focus in
-                self.injectWithFocus(request, focus: focus, completion: completion)
+                self.injectWithFocus(resolvedRequest, focus: focus, completion: completion)
             }
             return
         }
@@ -1457,8 +1610,15 @@ public final class TextInjectionPipeline {
                         "[Inject] previous payload still unread after the pre-erase budget — publishing over it"
                     )
                 }
+                guard let resolvedRequest = self.resolveDeferredRenderIfNeeded(
+                    request,
+                    waived: waived,
+                    completion: completion
+                ) else {
+                    return
+                }
                 self.focusQuery { focus in
-                    self.injectWithFocus(request, focus: focus, completion: completion)
+                    self.injectWithFocus(resolvedRequest, focus: focus, completion: completion)
                 }
             },
             abandon: {
@@ -1972,7 +2132,22 @@ public final class TextInjectionPipeline {
             }
         }
 
+        let shellLike = environment.isFrontmostShellLikeContext(focus: initialFocus)
+        let forcePlainText = policyStore.resolvedPolicy(for: context.frontBundleID).forcePlainText
+
         if context.snippet.isImageSnippet {
+            if shellLike || forcePlainText {
+                let reason = shellLike
+                    ? "Image snippets are unsupported in terminal or shell-like contexts"
+                    : "Image snippets are disabled when force plain text is enabled"
+                refuseInject(
+                    reason,
+                    path: "imagePaste",
+                    swallowed: swallowed,
+                    completion: completion
+                )
+                return
+            }
             performImageInject(
                 context: context, focus: initialFocus, beforeMutation: canProceed,
                 afterMutation: canProceedAfterMutation, duringPost: postingContinue,
@@ -1981,7 +2156,6 @@ public final class TextInjectionPipeline {
             return
         }
 
-        let shellLike = environment.isFrontmostShellLikeContext(focus: initialFocus)
         guard let resolved = resolveText(context: context, completion: completion) else { return }
         let textToInject = resolved.text
         let cursorOffset = resolved.cursorOffset
@@ -2074,7 +2248,8 @@ public final class TextInjectionPipeline {
         let focus = FocusedElementSource.resolved(context.focusedElement)
         let focusedRole = context.focusedRole
         let isRichPaste = !resolved.richRepresentations.isEmpty
-        let resolvedBackend = policyStore.resolvedPolicy(for: context.frontBundleID).backend
+        let resolvedPolicy = policyStore.resolvedPolicy(for: context.frontBundleID)
+        let resolvedBackend = resolvedPolicy.backend
         var preferHID = eraseCheck.requiresHID || isRichPaste || resolvedBackend != .auto || AXWriteCapabilityStore.shared.shouldSkipAXSelectedText(
             bundleID: frontBundle,
             role: focusedRole
@@ -2133,8 +2308,9 @@ public final class TextInjectionPipeline {
                         cursorOffset: cursorOffset,
                         totalUTF16Length: totalUTF16,
                         allowHID: false,
+                        bundleID: context.frontBundleID,
                         focus: focus,
-                        shouldContinue: canProceed
+                        shouldContinue: canProceedAfterMutation
                     ) { placement in
                         self.finishSucceeded(
                             outcome: .degradedAXOnly,
@@ -2206,10 +2382,11 @@ public final class TextInjectionPipeline {
                 cursorOffset: cursorOffset,
                 totalUTF16Length: totalUTF16,
                 allowHID: true,
+                bundleID: context.frontBundleID,
                 focus: focus,
-                shouldContinue: canProceed
+                shouldContinue: canProceedAfterMutation
             ) { placement in
-                self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceed)
+                self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceedAfterMutation)
                 self.finishSucceeded(
                     outcome: .succeeded,
                     path: "axRange",
@@ -2373,15 +2550,109 @@ public final class TextInjectionPipeline {
             let focusedRole = context.focusedRole
             // What the AX and clipboard recovery insert. A partial unicode post replaces this
             // with the events that did not land, so the prefix is not inserted twice.
-            var recoveryText = textToInject
-            let afterEraseAction = InjectionPlanner.insertAfterErase(
+            let continueAfterUnicode: (String) -> Void = { recoveryText in
+                // Terminals and IDE shells take the clipboard path below unchanged — no AX direct set
+                // (a terminal's AX mirror is a rendered screen, not an editable field), and no
+                // synthesised bracketed-paste markers.
+                //
+                // Bracketed paste is a terminal→pty protocol, not clipboard content: when the shell
+                // enables mode 2004 the *terminal emulator* wraps whatever is pasted, at paste time.
+                // Delivery here is a synthetic ⌘V, so markers added to the payload land **inside** that
+                // wrapper and the shell inserts them as literal text — `[200~…[201~` on the command
+                // line, seen in cmux. A host that does not implement bracketed paste shows the same
+                // garbage, and the pasted newline the markers were meant to neutralise executes anyway.
+                // There is no receiver for which wrapping here is correct, so the payload is the
+                // snippet text, byte for byte, everywhere.
+
+                // Weak-AX apps and shells: skip direct AX set (same false-success class as range
+                // replace, and the same predicate).
+                if InjectionPlanner.mayWriteViaAX(shellLike: shellLike, preferHID: preferHID),
+                   self.ax.attemptAXDirectInjection(
+                       text: recoveryText,
+                       bundleID: context.frontBundleID,
+                       focus: focus
+                   ) {
+                    // #region agent log
+                    TextInjectionPipeline.debugLogInject(
+                        hypothesisId: "M3",
+                        message: "inject path",
+                        data: ["frontmostBundle": frontBundle, "path": "axDirect", "outcome": "succeeded"]
+                    )
+                    // #endregion
+                    self.positionCursorIfNeeded(
+                        text: textToInject,
+                        cursorOffset: cursorOffset,
+                        totalUTF16Length: totalUTF16,
+                        allowHID: true,
+                        bundleID: context.frontBundleID,
+                        focus: focus,
+                        shouldContinue: canProceedAfterMutation
+                    ) { placement in
+                        self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceedAfterMutation)
+                        self.finishSucceeded(
+                            outcome: .succeeded,
+                            path: "axDirect",
+                            context: context,
+                            injectedText: textToInject,
+                            undoable: resolved.undoable && placement.caretKnown,
+                            cursorOffset: placement.offset,
+                            completion: completion
+                        )
+                    }
+                    return
+                }
+
+                let hidPasteBaseline = self.verifier.captureFocusedTextObservation(focus: focus)
+                self.clipboard.pasteViaClipboardDetailed(
+                    text: recoveryText,
+                    expectedText: recoveryText,
+                    baseline: hidPasteBaseline,
+                    focus: focus,
+                    bundleID: context.frontBundleID,
+                    focusedRole: focusedRole,
+                    followVouchedReplacement: { self.vouchedPasteTarget(context) },
+                    publicationGate: context.request.publicationGate,
+                    additionalRepresentations: resolved.richRepresentations,
+                    trace: context.trace,
+                    shouldContinue: canProceedAfterMutation,
+                    completion: { report in
+                        context.trace?.endPasteHold()
+                        // #region agent log
+                        TextInjectionPipeline.debugLogInject(
+                            hypothesisId: "M4",
+                            message: "inject path",
+                            data: [
+                                "frontmostBundle": frontBundle,
+                                "path": "hidPaste",
+                                "result": TextInjectionPipeline.pasteResultLabel(report.result)
+                            ]
+                        )
+                        // #endregion
+                        self.finishPasteDelivery(
+                            report: report,
+                            expectedText: recoveryText,
+                            undoText: textToInject,
+                            baseline: hidPasteBaseline,
+                            context: context,
+                            focusedRole: focusedRole,
+                            path: "hidPaste",
+                            cursorOffset: cursorOffset,
+                            totalUTF16Length: totalUTF16,
+                            trailingKeys: keysToPress,
+                            completion: completion
+                        )
+                    }
+                )
+            }
+            let deliveryRoute = InjectionPlanner.deliveryRoute(
                 bundleID: context.frontBundleID,
                 text: textToInject,
                 shellLike: shellLike,
                 isRichPaste: isRichPaste,
+                underSecureInput: false,
                 policy: resolvedBackend
             )
-            switch afterEraseAction {
+            switch deliveryRoute.backend {
             case .nothing:
                 self.finishSucceeded(
                     outcome: .succeeded,
@@ -2394,144 +2665,60 @@ public final class TextInjectionPipeline {
                 return
             case .unicode:
                 if let events = HIDKeyPoster.unicodeInsertEvents(for: textToInject) {
-                    let posted = self.hid.postUnicodeInsert(
+                    self.hid.postUnicodeInsertAsync(
                         events,
+                        keystrokeDelayMs: resolvedPolicy.keystrokeDelayMs,
                         shouldContinue: canProceedAfterMutation
-                    )
-                    // A full post that stays `postedUnverified` is the success path.
-                    // `posted == 0` falls through with the whole expansion, same as a host that
-                    // never took the unicode path. A partial post has already typed a prefix, so
-                    // the recovery below inserts only the events that did not post.
-                    if posted == events.count, posted > 0 {
-                        self.positionCursorIfNeeded(
-                            text: textToInject,
-                            cursorOffset: cursorOffset,
-                            totalUTF16Length: totalUTF16,
-                            allowHID: true,
-                            focus: focus,
-                            shouldContinue: canProceedAfterMutation
-                        ) { placement in
-                            self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceedAfterMutation)
-                            self.finishSucceeded(
-                                outcome: .postedUnverified,
-                                path: "unicodeInsert",
-                                context: context,
-                                injectedText: textToInject,
-                                undoable: resolved.undoable && placement.caretKnown,
-                                cursorOffset: placement.offset,
-                                completion: completion
-                            )
-                        }
-                        return
-                    }
-                    if posted > 0 {
-                        guard let suffix = Self.unpostedUnicodeText(events, posted: posted) else {
-                            // The tail is not clipboard text. Pasting the whole expansion would
-                            // insert the landed prefix a second time, and undo of that string
-                            // would not match the field. Record nothing.
-                            PermissionCoordinator.shared.recordInjectOutcome(
-                                .failedSilent, refuseContext: nil, path: "unicodeInsert"
-                            )
-                            completion(.failedSilent)
+                    ) { posted in
+                        // A full post that stays `postedUnverified` is the success path.
+                        // `posted == 0` falls through with the whole expansion, same as a host that
+                        // never took the unicode path. A partial post has already typed a prefix, so
+                        // the recovery below inserts only the events that did not post.
+                        if posted == events.count, posted > 0 {
+                            self.positionCursorIfNeeded(
+                                text: textToInject,
+                                cursorOffset: deliveryRoute.allowsCursorPlacement ? cursorOffset : nil,
+                                totalUTF16Length: totalUTF16,
+                                allowHID: true,
+                                bundleID: context.frontBundleID,
+                                focus: focus,
+                                shouldContinue: canProceedAfterMutation
+                            ) { placement in
+                                self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceedAfterMutation)
+                                self.finishSucceeded(
+                                    outcome: .postedUnverified,
+                                    path: "unicodeInsert",
+                                    context: context,
+                                    injectedText: textToInject,
+                                    undoable: resolved.undoable && placement.caretKnown,
+                                    cursorOffset: placement.offset,
+                                    completion: completion
+                                )
+                            }
                             return
                         }
-                        recoveryText = suffix
+                        if posted > 0 {
+                            guard let suffix = Self.unpostedUnicodeText(events, posted: posted) else {
+                                // The tail is not clipboard text. Pasting the whole expansion would
+                                // insert the landed prefix a second time, and undo of that string
+                                // would not match the field. Record nothing.
+                                PermissionCoordinator.shared.recordInjectOutcome(
+                                    .failedSilent, refuseContext: nil, path: "unicodeInsert"
+                                )
+                                completion(.failedSilent)
+                                return
+                            }
+                            continueAfterUnicode(suffix)
+                            return
+                        }
+                        continueAfterUnicode(textToInject)
                     }
+                    return
                 }
+                continueAfterUnicode(textToInject)
             case .clipboard:
-                break
+                continueAfterUnicode(textToInject)
             }
-            // Terminals and IDE shells take the clipboard path below unchanged — no AX direct set
-            // (a terminal's AX mirror is a rendered screen, not an editable field), and no
-            // synthesised bracketed-paste markers.
-            //
-            // Bracketed paste is a terminal→pty protocol, not clipboard content: when the shell
-            // enables mode 2004 the *terminal emulator* wraps whatever is pasted, at paste time.
-            // Delivery here is a synthetic ⌘V, so markers added to the payload land **inside** that
-            // wrapper and the shell inserts them as literal text — `[200~…[201~` on the command
-            // line, seen in cmux. A host that does not implement bracketed paste shows the same
-            // garbage, and the pasted newline the markers were meant to neutralise executes anyway.
-            // There is no receiver for which wrapping here is correct, so the payload is the
-            // snippet text, byte for byte, everywhere.
-
-            // Weak-AX apps and shells: skip direct AX set (same false-success class as range
-            // replace, and the same predicate).
-            if InjectionPlanner.mayWriteViaAX(shellLike: shellLike, preferHID: preferHID),
-               self.ax.attemptAXDirectInjection(
-                   text: recoveryText,
-                   bundleID: context.frontBundleID,
-                   focus: focus
-               ) {
-                // #region agent log
-                TextInjectionPipeline.debugLogInject(
-                    hypothesisId: "M3",
-                    message: "inject path",
-                    data: ["frontmostBundle": frontBundle, "path": "axDirect", "outcome": "succeeded"]
-                )
-                // #endregion
-                self.positionCursorIfNeeded(
-                    text: textToInject,
-                    cursorOffset: cursorOffset,
-                    totalUTF16Length: totalUTF16,
-                    allowHID: true,
-                    focus: focus,
-                    shouldContinue: canProceedAfterMutation
-                ) { placement in
-                    self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceedAfterMutation)
-                    self.finishSucceeded(
-                        outcome: .succeeded,
-                        path: "axDirect",
-                        context: context,
-                        injectedText: textToInject,
-                        undoable: resolved.undoable && placement.caretKnown,
-                        cursorOffset: placement.offset,
-                        completion: completion
-                    )
-                }
-                return
-            }
-
-            let hidPasteBaseline = self.verifier.captureFocusedTextObservation(focus: focus)
-            context.trace?.beginPasteHold()
-            self.clipboard.pasteViaClipboardDetailed(
-                text: recoveryText,
-                expectedText: recoveryText,
-                baseline: hidPasteBaseline,
-                focus: focus,
-                bundleID: context.frontBundleID,
-                focusedRole: focusedRole,
-                followVouchedReplacement: { self.vouchedPasteTarget(context) },
-                publicationGate: context.request.publicationGate,
-                additionalRepresentations: resolved.richRepresentations,
-                shouldContinue: canProceedAfterMutation,
-                completion: { report in
-                    context.trace?.endPasteHold()
-                    // #region agent log
-                    TextInjectionPipeline.debugLogInject(
-                        hypothesisId: "M4",
-                        message: "inject path",
-                        data: [
-                            "frontmostBundle": frontBundle,
-                            "path": "hidPaste",
-                            "result": TextInjectionPipeline.pasteResultLabel(report.result)
-                        ]
-                    )
-                    // #endregion
-                    self.finishPasteDelivery(
-                        report: report,
-                        expectedText: recoveryText,
-                        undoText: textToInject,
-                        baseline: hidPasteBaseline,
-                        context: context,
-                        focusedRole: focusedRole,
-                        path: "hidPaste",
-                        cursorOffset: cursorOffset,
-                        totalUTF16Length: totalUTF16,
-                        trailingKeys: keysToPress,
-                        completion: completion
-                    )
-                }
-            )
         }
 
         func beginGuardedErase() {
@@ -2542,6 +2729,7 @@ public final class TextInjectionPipeline {
                 afterPossibleWrite: attemptedAXWrite,
                 insertionPointFollowsExpectedText: context.eraseCaretVouched,
                 intent: context.purpose.eraseIntent,
+                backspaceDelayMs: resolvedPolicy.backspaceDelayMs,
                 canProceed: canProceed,
                 postingContinue: postingContinue,
                 onUnverifiableAfterWrite: { why in
@@ -2691,7 +2879,10 @@ public final class TextInjectionPipeline {
         let clipboardArg = context.clipboardOverride
 
         if context.snippet.isRTFDFormatted {
-            guard let attributed = richTextStore.loadAttributedString(path: context.snippet.rtfdPath) else {
+            context.trace?.beginRTFDLoad()
+            let loadedAttributed = richTextStore.loadAttributedString(path: context.snippet.rtfdPath)
+            context.trace?.endRTFDLoad()
+            guard let attributed = loadedAttributed else {
                 refuseInject(
                     "Rich-text attachment missing or unreadable",
                     path: "rtfdLoad",
@@ -2841,12 +3032,18 @@ public final class TextInjectionPipeline {
             return nil
         }
         if isMultiSegment {
+            if context.snippet.isMarkdownFormatted {
+                context.trace?.beginRTFCompile()
+            }
             let compiledSegments = Self.compileResolvedSegments(
                 rawSegments,
                 isMarkdownFormatted: context.snippet.isMarkdownFormatted,
                 forcePlainText: context.snippet.isMarkdownFormatted
                     && policyStore.resolvedPolicy(for: context.frontBundleID).forcePlainText
             )
+            if context.snippet.isMarkdownFormatted {
+                context.trace?.endRTFCompile()
+            }
             return ResolvedText(
                 text: textToInject,
                 cursorOffset: cursorOffset,
@@ -2930,6 +3127,7 @@ public final class TextInjectionPipeline {
         let swallowed = context.swallowed
         let segments = resolved.segments
         guard !segments.isEmpty else {
+            context.trace?.cancel()
             refuseInject(
                 "Expansion resolved to empty segments — leaving the trigger in place",
                 path: "emptyExpansion",
@@ -2938,8 +3136,13 @@ public final class TextInjectionPipeline {
             )
             return
         }
-        let resolvedBackend = policyStore.resolvedPolicy(for: context.frontBundleID).backend
+        let resolvedPolicy = policyStore.resolvedPolicy(for: context.frontBundleID)
+        let resolvedBackend = resolvedPolicy.backend
         let frontBundle = context.frontBundleID ?? ""
+        let isAXOpaqueHost = context.focusedElement == nil
+            || AXWriteCapabilityStore.shared.shouldSkipAXSelectedText(bundleID: frontBundle)
+            || InjectTiming.postPasteHostClass(for: context.frontBundleID) != .generic
+        _ = shellLike
 
         let startSegments = {
             var clipboardSession: PasteboardBroker.ClipboardSession?
@@ -2955,8 +3158,10 @@ public final class TextInjectionPipeline {
                 path: String,
                 abandoned: Bool = false
             ) {
+                context.trace?.endPasteHold()
                 let finalize = {
                     if abandoned {
+                        context.trace?.cancel()
                         PermissionCoordinator.shared.recordInjectOutcome(
                             outcome,
                             refuseContext: nil,
@@ -2968,11 +3173,28 @@ public final class TextInjectionPipeline {
                     if context.replayKeptDelimiter, case .expansion = context.purpose {
                         _ = self.reinjectSwallowedKey(context.swallowed)
                     }
+                    let deliveryPath = context.purpose.deliveryPath(path)
                     PermissionCoordinator.shared.recordInjectOutcome(
                         outcome,
                         refuseContext: nil,
-                        path: context.purpose.deliveryPath(path)
+                        path: deliveryPath
                     )
+                    if case .expansion = context.purpose,
+                       outcome == .succeeded || outcome == .postedUnverified,
+                       let durations = context.trace?.finishDelivery() {
+                        self.telemetry.recordStageLatency(durations, bundleID: context.frontBundleID)
+                        let safeBundle = DevTypeLog.boundedPublicIdentifier(context.frontBundleID, label: "bundleID")
+                        let totalMs = Int((durations.total * 1_000).rounded())
+                        let axGateMs = Int((durations.axGate * 1_000).rounded())
+                        let clipMs = Int((durations.clipboardRead * 1_000).rounded())
+                        let macroMs = Int((durations.macroRender * 1_000).rounded())
+                        let eraseMs = Int((durations.erase * 1_000).rounded())
+                        let pasteHoldMs = Int((durations.pasteHold * 1_000).rounded())
+                        let inlineKeyWaitMs = Int((durations.inlineKeyWait * 1_000).rounded())
+                        DevTypeLog.inject.info(
+                            "[Inject] latency app=\(safeBundle, privacy: .public) path=\(deliveryPath, privacy: .public) total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms clip=\(clipMs, privacy: .public)ms macro=\(macroMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms inlineKeyWait=\(inlineKeyWaitMs, privacy: .public)ms"
+                        )
+                    }
                     // Key-bearing expansions are never undoable (`ExpansionUndoPolicy.undoPointAllowed`).
                     completion(outcome)
                 }
@@ -2985,18 +3207,28 @@ public final class TextInjectionPipeline {
 
             /// Moves on after text segment `index`. A confirmed segment, or one with no key after
             /// it, moves on at once; an unconfirmed one reaches a key only with the coordinator's leave.
-            func advance(afterText index: Int, confirmed: Bool) {
+            func advance(
+                afterText index: Int,
+                confirmed: Bool,
+                unverifiedReason: PasteboardBroker.UnverifiedPasteReason = .axUnreadable
+            ) {
                 let next = index + 1
                 if !confirmed { anyUnverified = true }
                 guard !confirmed, next < segments.count, case .key = segments[next].kind else {
                     runSegment(at: next)
                     return
                 }
+                context.trace?.beginPostPaste()
                 self.postPasteCoordinator.continueAfterUnverifiedSegment(
                     bundleID: context.frontBundleID,
+                    unverifiedReason: unverifiedReason,
                     canContinue: segmentContinue,
-                    proceed: { runSegment(at: next) },
+                    proceed: {
+                        context.trace?.endPostPaste()
+                        runSegment(at: next)
+                    },
                     stop: {
+                        context.trace?.endPostPaste()
                         conclude(outcome: .failedSilent, path: "multiSegmentUnverifiedStop", abandoned: true)
                     }
                 )
@@ -3019,8 +3251,10 @@ public final class TextInjectionPipeline {
 
                 switch segments[index].kind {
                 case .key(let keyName):
+                    context.trace?.beginInlineKeyWait()
                     self.hid.postKeySpecAsync(keyName, shouldContinue: segmentContinue) { posted in
                         guard posted else {
+                            context.trace?.endInlineKeyWait()
                             conclude(outcome: .failedSilent, path: "multiSegmentKeyFailed", abandoned: true)
                             return
                         }
@@ -3031,9 +3265,11 @@ public final class TextInjectionPipeline {
                             : self.environment.inlineKeyPostDelay()
                         if delay > 0 {
                             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                                context.trace?.endInlineKeyWait()
                                 runSegment(at: index + 1)
                             }
                         } else {
+                            context.trace?.endInlineKeyWait()
                             runSegment(at: index + 1)
                         }
                     }
@@ -3049,11 +3285,14 @@ public final class TextInjectionPipeline {
                     let liveElement = self.environment.focusedElement()
                     let liveRole = liveElement.flatMap { self.environment.focusedRole($0) }
                     if focusMayHaveMoved {
+                        let secureInputNow = self.environment.secureInputActive()
+                        let elementSecure = liveElement.map { self.environment.focusedElementSecure($0) } ?? false
                         let allowed = Self.multiSegmentTextTargetAllowed(
                             elementPresent: liveElement != nil,
                             role: liveRole,
-                            isSecure: liveElement.map { self.environment.focusedElementSecure($0) } ?? true,
-                            acceptsTextMutation: liveElement.flatMap { self.environment.acceptsTextMutation($0) }
+                            isSecure: secureInputNow || elementSecure,
+                            acceptsTextMutation: liveElement.flatMap { self.environment.acceptsTextMutation($0) },
+                            allowOpaqueNilElement: isAXOpaqueHost && segmentContinue()
                         )
                         guard allowed else {
                             conclude(outcome: .failedSilent, path: "multiSegmentAbandoned", abandoned: true)
@@ -3062,81 +3301,102 @@ public final class TextInjectionPipeline {
                         focusMayHaveMoved = false
                     }
                     let liveFocus = FocusedElementSource.resolved(liveElement)
+                    let segShellLike = self.environment.isFrontmostShellLikeContext(focus: liveFocus)
                     let segIsRich = !segRich.isEmpty
                     let segPreferHID = segIsRich || resolvedBackend != .auto
                         || AXWriteCapabilityStore.shared.shouldSkipAXSelectedText(bundleID: frontBundle, role: liveRole)
 
-                    let afterEraseAction = InjectionPlanner.insertAfterErase(
+                    let deliveryRoute = InjectionPlanner.deliveryRoute(
                         bundleID: context.frontBundleID,
                         text: segText,
-                        shellLike: shellLike,
+                        shellLike: segShellLike,
                         isRichPaste: segIsRich,
+                        underSecureInput: false,
                         policy: resolvedBackend
                     )
 
-                    if afterEraseAction == .unicode,
-                       let events = HIDKeyPoster.unicodeInsertEvents(for: segText) {
-                        let posted = self.hid.postUnicodeInsert(events, shouldContinue: segmentContinue)
-                        if posted == events.count, posted > 0 {
-                            // A Unicode post is never read back: unconfirmed.
-                            advance(afterText: index, confirmed: false)
+                    let continueSegmentAfterUnicode = {
+                        if InjectionPlanner.mayWriteViaAX(shellLike: segShellLike, preferHID: segPreferHID),
+                           self.ax.attemptAXDirectInjection(
+                               text: segText,
+                               bundleID: context.frontBundleID,
+                               focus: liveFocus
+                           ) {
+                            advance(afterText: index, confirmed: true)
                             return
                         }
-                        if posted > 0 {
-                            conclude(outcome: .failedSilent, path: "multiSegmentUnicodePartial", abandoned: true)
-                            return
+
+                        let session: PasteboardBroker.ClipboardSession
+                        if let existing = clipboardSession {
+                            session = existing
+                        } else {
+                            let created = self.clipboard.beginClipboardSession()
+                            clipboardSession = created
+                            session = created
+                        }
+
+                        let baseline = self.verifier.captureFocusedTextObservation(focus: liveFocus)
+                        self.clipboard.pasteViaClipboardDetailed(
+                            text: segText,
+                            expectedText: segText,
+                            baseline: baseline,
+                            focus: liveFocus,
+                            bundleID: context.frontBundleID,
+                            focusedRole: liveRole,
+                            publicationGate: .supersedesOwnPayload,
+                            additionalRepresentations: segRich,
+                            clipboardSession: session,
+                            trace: context.trace,
+                            shouldContinue: segmentContinue
+                        ) { report in
+                            context.trace?.endPasteHold()
+                            switch report.result {
+                            case .delivered:
+                                advance(afterText: index, confirmed: true)
+                            case .unavailable:
+                                advance(
+                                    afterText: index,
+                                    confirmed: false,
+                                    unverifiedReason: report.unverifiedReason ?? .axUnreadable
+                                )
+                            case .notPosted, .failed:
+                                conclude(outcome: .failedSilent, path: "multiSegmentPasteFailed", abandoned: true)
+                            }
                         }
                     }
 
-                    if InjectionPlanner.mayWriteViaAX(shellLike: shellLike, preferHID: segPreferHID),
-                       self.ax.attemptAXDirectInjection(
-                           text: segText,
-                           bundleID: context.frontBundleID,
-                           focus: liveFocus
-                       ) {
-                        advance(afterText: index, confirmed: true)
+                    if deliveryRoute.backend == .unicode,
+                       let events = HIDKeyPoster.unicodeInsertEvents(for: segText) {
+                        self.hid.postUnicodeInsertAsync(
+                            events,
+                            keystrokeDelayMs: resolvedPolicy.keystrokeDelayMs,
+                            shouldContinue: segmentContinue
+                        ) { posted in
+                            if posted == events.count, posted > 0 {
+                                // A Unicode post is never read back: unconfirmed.
+                                advance(afterText: index, confirmed: false, unverifiedReason: .axUnreadable)
+                                return
+                            }
+                            if posted > 0 {
+                                conclude(outcome: .failedSilent, path: "multiSegmentUnicodePartial", abandoned: true)
+                                return
+                            }
+                            continueSegmentAfterUnicode()
+                        }
                         return
                     }
 
-                    let session: PasteboardBroker.ClipboardSession
-                    if let existing = clipboardSession {
-                        session = existing
-                    } else {
-                        let created = self.clipboard.beginClipboardSession()
-                        clipboardSession = created
-                        session = created
-                    }
-
-                    let baseline = self.verifier.captureFocusedTextObservation(focus: liveFocus)
-                    self.clipboard.pasteViaClipboard(
-                        text: segText,
-                        expectedText: segText,
-                        baseline: baseline,
-                        focus: liveFocus,
-                        bundleID: context.frontBundleID,
-                        focusedRole: liveRole,
-                        publicationGate: .supersedesOwnPayload,
-                        additionalRepresentations: segRich,
-                        clipboardSession: session,
-                        shouldContinue: segmentContinue
-                    ) { result in
-                        switch result {
-                        case .delivered:
-                            advance(afterText: index, confirmed: true)
-                        case .unavailable:
-                            advance(afterText: index, confirmed: false)
-                        case .notPosted, .failed:
-                            conclude(outcome: .failedSilent, path: "multiSegmentPasteFailed", abandoned: true)
-                        }
-                    }
+                    continueSegmentAfterUnicode()
                 }
             }
 
+            context.trace?.beginPasteHold()
             runSegment(at: 0)
         }
 
         if context.erasePlan.isEmpty {
             guard canProceed() else {
+                context.trace?.cancel()
                 refuseInject(
                     "Expansion cancelled — input or target application changed before multi-segment inject",
                     path: "eraseContextChanged",
@@ -3150,42 +3410,48 @@ public final class TextInjectionPipeline {
             return
         }
 
+        context.trace?.beginErase()
         eraser.performGuardedErase(
             plan: context.erasePlan,
             focus: focus,
             afterPossibleWrite: false,
             insertionPointFollowsExpectedText: context.eraseCaretVouched,
             intent: context.purpose.eraseIntent,
+            backspaceDelayMs: resolvedPolicy.backspaceDelayMs,
             canProceed: canProceed,
             postingContinue: postingContinue,
-            elementAfterContinue: { context.focusedElement }
-        ) { erased in
-            guard erased else {
-                self.refuseInject(
-                    "Trigger erase did not complete — field may hold a partial trigger",
-                    path: "eraseIncomplete",
-                    swallowed: swallowed,
-                    allowKeyReplay: canProceedAfterMutation(),
-                    refuseContext: .capture(
-                        reason: "Trigger erase did not complete",
-                        decision: context.gateDecision
-                    ),
-                    completion: completion
-                )
-                return
+            elementAfterContinue: { context.focusedElement },
+            completion: { erased in
+                context.trace?.endErase()
+                guard erased else {
+                    context.trace?.cancel()
+                    self.refuseInject(
+                        "Trigger erase did not complete — field may hold a partial trigger",
+                        path: "eraseIncomplete",
+                        swallowed: swallowed,
+                        allowKeyReplay: canProceedAfterMutation(),
+                        refuseContext: .capture(
+                            reason: "Trigger erase did not complete",
+                            decision: context.gateDecision
+                        ),
+                        completion: completion
+                    )
+                    return
+                }
+                guard self.canContinueMultiSegment(context) else {
+                    context.trace?.cancel()
+                    self.refuseInject(
+                        "Expansion cancelled — input or target application changed after trigger erase",
+                        path: "multiSegmentCancelled",
+                        swallowed: swallowed,
+                        allowKeyReplay: false,
+                        completion: completion
+                    )
+                    return
+                }
+                startSegments()
             }
-            guard self.canContinueMultiSegment(context) else {
-                self.refuseInject(
-                    "Expansion cancelled — input or target application changed after trigger erase",
-                    path: "multiSegmentCancelled",
-                    swallowed: swallowed,
-                    allowKeyReplay: false,
-                    completion: completion
-                )
-                return
-            }
-            startSegments()
-        }
+        )
     }
 
     /// Image snippets bypass all text/AX paths: erase the trigger with HID backspaces, then
@@ -3220,111 +3486,114 @@ public final class TextInjectionPipeline {
             )
             return
         }
+        let resolvedBackspaceDelayMs = policyStore.resolvedPolicy(for: context.frontBundleID).backspaceDelayMs
         context.trace?.beginErase()
         eraser.performGuardedErase(
             plan: context.erasePlan,
             focus: focus,
+            backspaceDelayMs: resolvedBackspaceDelayMs,
             canProceed: canProceed,
             postingContinue: postingContinue,
-            elementAfterContinue: { context.focusedElement }
-        ) { erased in
-            context.trace?.endErase()
-            guard erased else {
-                self.refuseInject(
-                    "Trigger erase did not complete — field may hold a partial trigger",
-                    path: "eraseIncomplete",
-                    swallowed: swallowed,
-                    allowKeyReplay: canProceedAfterMutation(),
-                    refuseContext: .capture(
-                        reason: "Trigger erase did not complete",
-                        decision: context.gateDecision
-                    ),
-                    completion: completion
-                )
-                return
-            }
-            if !canProceedAfterMutation() {
-                switch self.adoptVouchedContinuation(
-                    context,
-                    rangeGate: .afterMutation,
-                    checkRange: false,
-                    continuation: .beforeInsertion
-                ) {
-                case .proceed, .retarget:
-                    break
-                case .refuse(let refusal):
+            elementAfterContinue: { context.focusedElement },
+            completion: { erased in
+                context.trace?.endErase()
+                guard erased else {
                     self.refuseInject(
-                        refusal.reason,
-                        path: refusal.path,
+                        "Trigger erase did not complete — field may hold a partial trigger",
+                        path: "eraseIncomplete",
                         swallowed: swallowed,
-                        allowKeyReplay: false,
+                        allowKeyReplay: canProceedAfterMutation(),
                         refuseContext: .capture(
-                            reason: refusal.reason,
-                            decision: context.gateDecision,
-                            targetMismatch: refusal.recordedMismatch
+                            reason: "Trigger erase did not complete",
+                            decision: context.gateDecision
                         ),
                         completion: completion
                     )
                     return
                 }
-            }
-            let focus = FocusedElementSource.resolved(context.focusedElement)
-            context.trace?.beginPasteHold()
-            self.clipboard.pasteImageViaClipboard(
-                image: image,
-                imagePath: context.snippet.imagePath,
-                bundleID: context.frontBundleID,
-                focus: focus,
-                publicationGate: context.request.publicationGate,
-                shouldContinue: canProceedAfterMutation
-            ) { result in
-                context.trace?.endPasteHold()
-                guard canProceedAfterMutation() else {
-                    self.finishAbandonedPaste(result: result, path: "imagePasteAbandoned", completion: completion)
-                    return
-                }
-                // §3.4: the image path now reports what it actually observed instead of
-                // "posted, therefore succeeded".
-                let outcome: PermissionCoordinator.InjectOutcome
-                switch result {
-                case .delivered:
-                    outcome = .succeeded
-                case .unavailable:
-                    outcome = .postedUnverified
-                case .notPosted, .failed:
-                    outcome = .failedSilent
-                }
-                PermissionCoordinator.shared.recordInjectOutcome(
-                    outcome,
-                    refuseContext: nil,
-                    path: "imagePaste"
-                )
-                if case .expansion = context.purpose,
-                   outcome == .succeeded || outcome == .postedUnverified {
-                    if !context.replayKeptDelimiter,
-                       ExpansionUndoPolicy.imageUndoPointAllowed(outcome: outcome) {
-                        self.rememberExpansion(
-                            context: context,
-                            injectedText: "",
-                            isImageExpansion: true
+                if !canProceedAfterMutation() {
+                    switch self.adoptVouchedContinuation(
+                        context,
+                        rangeGate: .afterMutation,
+                        checkRange: false,
+                        continuation: .beforeInsertion
+                    ) {
+                    case .proceed, .retarget:
+                        break
+                    case .refuse(let refusal):
+                        self.refuseInject(
+                            refusal.reason,
+                            path: refusal.path,
+                            swallowed: swallowed,
+                            allowKeyReplay: false,
+                            refuseContext: .capture(
+                                reason: refusal.reason,
+                                decision: context.gateDecision,
+                                targetMismatch: refusal.recordedMismatch
+                            ),
+                            completion: completion
                         )
-                    }
-                    if let durations = context.trace?.finishDelivery() {
-                        self.telemetry.recordStageLatency(durations, bundleID: context.frontBundleID)
-                        let safeBundle = DevTypeLog.boundedPublicIdentifier(context.frontBundleID, label: "bundleID")
-                        let totalMs = Int((durations.total * 1_000).rounded())
-                        let axGateMs = Int((durations.axGate * 1_000).rounded())
-                        let imageLoadMs = Int((durations.imageLoad * 1_000).rounded())
-                        let eraseMs = Int((durations.erase * 1_000).rounded())
-                        let pasteHoldMs = Int((durations.pasteHold * 1_000).rounded())
-                        DevTypeLog.inject.info(
-                            "[Inject] latency app=\(safeBundle, privacy: .public) path=imagePaste total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms imageLoad=\(imageLoadMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
-                        )
+                        return
                     }
                 }
-                completion(outcome)
+                let focus = FocusedElementSource.resolved(context.focusedElement)
+                self.clipboard.pasteImageViaClipboard(
+                    image: image,
+                    imagePath: context.snippet.imagePath,
+                    bundleID: context.frontBundleID,
+                    focus: focus,
+                    publicationGate: context.request.publicationGate,
+                    trace: context.trace,
+                    shouldContinue: canProceedAfterMutation
+                ) { result in
+                    context.trace?.endPasteHold()
+                    guard canProceedAfterMutation() else {
+                        self.finishAbandonedPaste(result: result, path: "imagePasteAbandoned", completion: completion)
+                        return
+                    }
+                    // §3.4: the image path now reports what it actually observed instead of
+                    // "posted, therefore succeeded".
+                    let outcome: PermissionCoordinator.InjectOutcome
+                    switch result {
+                    case .delivered:
+                        outcome = .succeeded
+                    case .unavailable:
+                        outcome = .postedUnverified
+                    case .notPosted, .failed:
+                        outcome = .failedSilent
+                    }
+                    PermissionCoordinator.shared.recordInjectOutcome(
+                        outcome,
+                        refuseContext: nil,
+                        path: "imagePaste"
+                    )
+                    if case .expansion = context.purpose,
+                       outcome == .succeeded || outcome == .postedUnverified {
+                        if !context.replayKeptDelimiter,
+                           ExpansionUndoPolicy.imageUndoPointAllowed(outcome: outcome) {
+                            self.rememberExpansion(
+                                context: context,
+                                injectedText: "",
+                                isImageExpansion: true
+                            )
+                        }
+                        if let durations = context.trace?.finishDelivery() {
+                            self.telemetry.recordStageLatency(durations, bundleID: context.frontBundleID)
+                            let safeBundle = DevTypeLog.boundedPublicIdentifier(context.frontBundleID, label: "bundleID")
+                            let totalMs = Int((durations.total * 1_000).rounded())
+                            let axGateMs = Int((durations.axGate * 1_000).rounded())
+                            let imageLoadMs = Int((durations.imageLoad * 1_000).rounded())
+                            let eraseMs = Int((durations.erase * 1_000).rounded())
+                            let pasteHoldMs = Int((durations.pasteHold * 1_000).rounded())
+                            DevTypeLog.inject.info(
+                                "[Inject] latency app=\(safeBundle, privacy: .public) path=imagePaste total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms imageLoad=\(imageLoadMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
+                            )
+                        }
+                    }
+                    completion(outcome)
+                }
             }
-        }
+        )
     }
 
     /// Explicit Inline Search / hotkey path: HID clipboard Cmd+V only (never AX).
@@ -3446,11 +3715,11 @@ public final class TextInjectionPipeline {
         let underSecureInput = environment.secureInputActive()
         let frontBundleID = environment.frontmostApp().bundleIdentifier
         let frontBundle = frontBundleID ?? "nil"
+        let resolvedPolicy = policyStore.resolvedPolicy(for: frontBundleID)
 
         let textToInject: String
         let cursorOffset: Int?
         let richRepresentations: [(NSPasteboard.PasteboardType, Data)]
-        let resolvedPolicy = policyStore.resolvedPolicy(for: frontBundleID)
         if snippet.isRTFDFormatted {
             guard let attributed = richTextStore.loadAttributedString(path: snippet.rtfdPath) else {
                 refuseInject(
@@ -3520,6 +3789,20 @@ public final class TextInjectionPipeline {
             cursorOffset = rawCursorOffset
             richRepresentations = []
         }
+
+        let shellLike = environment.isFrontmostShellLikeContext(focus: focus)
+        let isRichPaste = !richRepresentations.isEmpty
+        let deliveryRoute = InjectionPlanner.deliveryRoute(
+            bundleID: frontBundleID,
+            text: textToInject,
+            shellLike: shellLike,
+            isRichPaste: isRichPaste,
+            underSecureInput: underSecureInput,
+            policy: resolvedPolicy.backend
+        )
+        let effectiveCursorOffset = deliveryRoute.allowsCursorPlacement ? cursorOffset : nil
+        let totalUTF16 = textToInject.utf16.count
+
         // #region agent log
         TextInjectionPipeline.debugLogInject(
             hypothesisId: "M4",
@@ -3528,10 +3811,75 @@ public final class TextInjectionPipeline {
                 "frontmostBundle": frontBundle,
                 "path": "secureClipboardPaste",
                 "underSecureInput": underSecureInput,
-                "textLen": textToInject.utf16.count
+                "textLen": totalUTF16
             ]
         )
         // #endregion
+
+        var pasteText = textToInject
+        switch deliveryRoute.backend {
+        case .nothing:
+            guard shouldContinue() else {
+                PermissionCoordinator.shared.recordInjectOutcome(
+                    .failedSilent,
+                    refuseContext: nil,
+                    path: "secureClipboardPaste"
+                )
+                completion(.failedSilent)
+                return
+            }
+            hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
+            PermissionCoordinator.shared.recordInjectOutcome(
+                .succeeded,
+                refuseContext: nil,
+                path: "secureClipboardPaste"
+            )
+            completion(.succeeded)
+            return
+
+        case .unicode:
+            if let events = HIDKeyPoster.unicodeInsertEvents(for: textToInject) {
+                let posted = hid.postUnicodeInsert(
+                    events,
+                    shouldContinue: shouldContinue
+                )
+                if posted == events.count, posted > 0 {
+                    positionCursorIfNeeded(
+                        text: textToInject,
+                        cursorOffset: effectiveCursorOffset,
+                        totalUTF16Length: totalUTF16,
+                        allowHID: true,
+                        bundleID: frontBundleID,
+                        focus: focus,
+                        shouldContinue: shouldContinue
+                    ) { _ in
+                        self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
+                        PermissionCoordinator.shared.recordInjectOutcome(
+                            .postedUnverified,
+                            refuseContext: nil,
+                            path: "secureUnicodeInsert"
+                        )
+                        completion(.postedUnverified)
+                    }
+                    return
+                }
+                if posted > 0 {
+                    guard let suffix = Self.unpostedUnicodeText(events, posted: posted) else {
+                        PermissionCoordinator.shared.recordInjectOutcome(
+                            .failedSilent,
+                            refuseContext: nil,
+                            path: "secureUnicodeInsert"
+                        )
+                        completion(.failedSilent)
+                        return
+                    }
+                    pasteText = suffix
+                }
+            }
+
+        case .clipboard:
+            break
+        }
 
         // No AX verification for password fields (often unreadable). Longer hold under SI so
         // the user can press ⌘V if synthetic paste is dropped.
@@ -3548,61 +3896,8 @@ public final class TextInjectionPipeline {
         // given is the field's own so the after-mutation gate treats a combo box as the unstable
         // node it is. Under Secure Input, or over a field that cannot be read, the call is the one
         // it always was: the fields that need this path are the ones AX cannot read.
-        var pasteText = textToInject
-        var typedUnicodePrefix = false
-        if !underSecureInput, richRepresentations.isEmpty {
-            let shellLike = environment.isFrontmostShellLikeContext(focus: focus)
-            let insertAction = InjectionPlanner.insertAfterErase(
-                bundleID: frontBundleID,
-                text: textToInject,
-                shellLike: shellLike,
-                isRichPaste: false,
-                policy: resolvedPolicy.backend
-            )
-            if insertAction == .unicode,
-               let events = HIDKeyPoster.unicodeInsertEvents(for: textToInject) {
-                let posted = hid.postUnicodeInsert(
-                    events,
-                    shouldContinue: shouldContinue
-                )
-                if posted == events.count, posted > 0 {
-                    positionCursorIfNeeded(
-                        text: textToInject,
-                        cursorOffset: cursorOffset,
-                        totalUTF16Length: textToInject.utf16.count,
-                        allowHID: true,
-                        focus: focus,
-                        shouldContinue: shouldContinue,
-                        completion: { _ in
-                            self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
-                            PermissionCoordinator.shared.recordInjectOutcome(
-                                .postedUnverified,
-                                refuseContext: nil,
-                                path: "unicodeInsert"
-                            )
-                            completion(.postedUnverified)
-                        }
-                    )
-                    return
-                }
-                if posted > 0 {
-                    guard let suffix = Self.unpostedUnicodeText(events, posted: posted) else {
-                        PermissionCoordinator.shared.recordInjectOutcome(
-                            .failedSilent,
-                            refuseContext: nil,
-                            path: "unicodeInsert"
-                        )
-                        completion(.failedSilent)
-                        return
-                    }
-                    pasteText = suffix
-                    typedUnicodePrefix = true
-                }
-            }
-        }
-
         let focusedRole = focus.element.flatMap { environment.focusedRole($0) }
-        let replaceBaseline = replacesSelection && !underSecureInput && !typedUnicodePrefix
+        let replaceBaseline = replacesSelection && !underSecureInput && pasteText == textToInject
             ? verifier.captureFocusedTextObservation(focus: focus).flatMap { observed in
                 observed.target != nil && observed.value != nil && observed.selectedRange != nil ? observed : nil
             }
@@ -3634,7 +3929,7 @@ public final class TextInjectionPipeline {
                 // lands nowhere has. Whether it did is a question for the field, not for this gate.
                 if let replaceBaseline, result != .notPosted, operationIsCurrent() {
                     self.witnessReplacement(
-                        payload: pasteText, baseline: replaceBaseline, role: focusedRole,
+                        payload: textToInject, baseline: replaceBaseline, role: focusedRole,
                         bundleID: frontBundleID, trailingKeys: keysToPress,
                         shouldContinue: shouldContinue, operationIsCurrent: operationIsCurrent,
                         completion: completion
@@ -3646,7 +3941,15 @@ public final class TextInjectionPipeline {
             }
             switch result {
             case .delivered:
-                let finishDelivered = {
+                self.positionCursorIfNeeded(
+                    text: textToInject,
+                    cursorOffset: effectiveCursorOffset,
+                    totalUTF16Length: totalUTF16,
+                    allowHID: true,
+                    bundleID: frontBundleID,
+                    focus: focus,
+                    shouldContinue: shouldContinue
+                ) { _ in
                     self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
                     PermissionCoordinator.shared.recordInjectOutcome(
                         .succeeded,
@@ -3655,24 +3958,11 @@ public final class TextInjectionPipeline {
                     )
                     completion(.succeeded)
                 }
-                if cursorOffset != nil, !underSecureInput {
-                    self.positionCursorIfNeeded(
-                        text: textToInject,
-                        cursorOffset: cursorOffset,
-                        totalUTF16Length: textToInject.utf16.count,
-                        allowHID: true,
-                        focus: focus,
-                        shouldContinue: shouldContinue,
-                        completion: { _ in finishDelivered() }
-                    )
-                } else {
-                    finishDelivered()
-                }
 
             case .unavailable:
                 if let replaceBaseline {
                     self.witnessReplacement(
-                        payload: pasteText, baseline: replaceBaseline, role: focusedRole,
+                        payload: textToInject, baseline: replaceBaseline, role: focusedRole,
                         bundleID: frontBundleID, trailingKeys: keysToPress,
                         shouldContinue: shouldContinue, operationIsCurrent: operationIsCurrent,
                         completion: completion
@@ -3680,27 +3970,41 @@ public final class TextInjectionPipeline {
                     return
                 }
                 // Cmd+V posted; password fields usually cannot confirm via AX.
-                if underSecureInput { self.notifySecureClipboardManualPaste() }
-                let finishUnverified = {
+                if underSecureInput {
+                    self.notifySecureClipboardManualPaste()
                     PermissionCoordinator.shared.recordInjectOutcome(
                         .postedUnverified,
                         refuseContext: nil,
                         path: "secureClipboardPaste"
                     )
                     completion(.postedUnverified)
+                    return
                 }
-                if cursorOffset != nil, !underSecureInput {
-                    self.positionCursorIfNeeded(
-                        text: textToInject,
-                        cursorOffset: cursorOffset,
-                        totalUTF16Length: textToInject.utf16.count,
-                        allowHID: true,
-                        focus: focus,
-                        shouldContinue: shouldContinue,
-                        completion: { _ in finishUnverified() }
+                // The field could not confirm the paste, so the caret move and the trailing keys
+                // follow the same per-app post-paste action mode as an unverified paste on the
+                // ordinary path: an arrow or a Return must not act on a field that may never have
+                // received the text unless the user opted in.
+                let postPasteMode = self.postPasteCoordinator.effectivePostPasteActionMode(for: frontBundleID)
+                let placesCursor = postPasteMode != .disabled
+                let pressesTrailingKeys = postPasteMode == .cursorAndTrailingKeys
+                self.positionCursorIfNeeded(
+                    text: textToInject,
+                    cursorOffset: placesCursor ? effectiveCursorOffset : nil,
+                    totalUTF16Length: totalUTF16,
+                    allowHID: true,
+                    bundleID: frontBundleID,
+                    focus: focus,
+                    shouldContinue: shouldContinue
+                ) { _ in
+                    if pressesTrailingKeys {
+                        self.hid.postTrailingKeys(keysToPress, shouldContinue: shouldContinue)
+                    }
+                    PermissionCoordinator.shared.recordInjectOutcome(
+                        .postedUnverified,
+                        refuseContext: nil,
+                        path: "secureClipboardPaste"
                     )
-                } else {
-                    finishUnverified()
+                    completion(.postedUnverified)
                 }
 
             case .notPosted, .failed:
@@ -3869,6 +4173,10 @@ public final class TextInjectionPipeline {
                 DevTypeLog.inject.info(
                     "[Inject] paste re-verify: no focused element to read — delivery stays unverified (app=\(safeBundleID, privacy: .public))"
                 )
+            case .fieldUnchanged:
+                DevTypeLog.inject.info(
+                    "[Inject] paste re-verify: field still reads as before the paste — delivery stays unverified (app=\(safeBundleID, privacy: .public))"
+                )
             case .fieldUnreadable, nil:
                 DevTypeLog.inject.info(
                     "[Inject] paste re-verify: field unreadable — delivery stays unverified (app=\(safeBundleID, privacy: .public))"
@@ -3893,7 +4201,15 @@ public final class TextInjectionPipeline {
         // trigger back, and the restore has to follow the swap exactly as the paste would have.
         // A paste that did land replaced the node with text the pre-erase picture does not predict,
         // so the vouching read refuses it and it falls through to the abandoned path as before.
-        let stillOurs = { self.canContinue(context) || self.followsVouchedReplacement(context) }
+        //
+        // `followsVouchedReplacement` is the whole check, and the only one. For an unstable role
+        // (a combo box) a bare `canContinue(context, phase: .afterMutation)` skips the element
+        // comparison and is a pid-only check, keyed to the *captured* control's role: any control
+        // in the app that took focus after the paste would pass it, and the cursor arrows and
+        // trailing keys below would be typed into that control. `followsVouchedReplacement` asks
+        // the same question and, when identity was skipped, requires the focused element to be
+        // the captured one or a vouched replacement of it.
+        let stillOurs = { self.followsVouchedReplacement(context) }
         guard stillOurs() else {
             finishAbandonedPaste(result: result, path: "clipboardAbandoned", completion: completion)
             // The usual cause in a WebKit field is the paste itself replacing the focused node:
@@ -3951,7 +4267,9 @@ public final class TextInjectionPipeline {
         )
         var placement = CursorPlacement.atEnd
         let hooks = PostPasteActionCoordinator.Hooks(
-            canContinue: { self.canContinue(context) },
+            // Gates the cursor arrows and trailing keys: the same control, or a vouched
+            // replacement of it, never merely the same app (see `stillOurs`).
+            canContinue: stillOurs,
             operationIsCurrent: operationCurrent,
             readDeferredDelivery: readDeferred,
             positionCursor: { shouldContinue, done in
@@ -3960,6 +4278,7 @@ public final class TextInjectionPipeline {
                     cursorOffset: cursorOffset,
                     totalUTF16Length: totalUTF16Length,
                     allowHID: true,
+                    bundleID: context.frontBundleID,
                     focus: focus,
                     shouldContinue: shouldContinue
                 ) { applied in
@@ -4152,7 +4471,10 @@ public final class TextInjectionPipeline {
             )
             return
         }
-        if context.replayKeptDelimiter, case .expansion = context.purpose {
+        // The guard above is pid-only for an unstable role, which is enough to record where the
+        // text went but not to type into whatever is focused now: the kept delimiter goes back
+        // only into the control that received the expansion (or a vouched replacement of it).
+        if context.replayKeptDelimiter, case .expansion = context.purpose, followsVouchedReplacement(context) {
             _ = reinjectSwallowedKey(context.swallowed)
         }
         PermissionCoordinator.shared.recordInjectOutcome(
@@ -4172,11 +4494,12 @@ public final class TextInjectionPipeline {
             let clipMs = Int((durations.clipboardRead * 1_000).rounded())
             let macroMs = Int((durations.macroRender * 1_000).rounded())
             let holdOffMs = Int((durations.boardHoldOff * 1_000).rounded())
+            let rtfdLoadMs = Int((durations.rtfdLoad * 1_000).rounded())
             let rtfMs = Int((durations.rtfCompile * 1_000).rounded())
             let eraseMs = Int((durations.erase * 1_000).rounded())
             let pasteHoldMs = Int((durations.pasteHold * 1_000).rounded())
             DevTypeLog.inject.info(
-                "[Inject] latency app=\(safeBundle, privacy: .public) path=\(deliveryPath, privacy: .public) total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms clip=\(clipMs, privacy: .public)ms macro=\(macroMs, privacy: .public)ms holdOff=\(holdOffMs, privacy: .public)ms rtf=\(rtfMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
+                "[Inject] latency app=\(safeBundle, privacy: .public) path=\(deliveryPath, privacy: .public) total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms clip=\(clipMs, privacy: .public)ms macro=\(macroMs, privacy: .public)ms holdOff=\(holdOffMs, privacy: .public)ms rtfdLoad=\(rtfdLoadMs, privacy: .public)ms rtf=\(rtfMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
             )
         }
         completion(outcome)
@@ -4271,6 +4594,7 @@ public final class TextInjectionPipeline {
         cursorOffset: Int?,
         totalUTF16Length: Int,
         allowHID: Bool,
+        bundleID: String? = nil,
         focus: FocusedElementSource,
         shouldContinue: @escaping () -> Bool,
         completion: @escaping (CursorPlacement) -> Void
@@ -4287,7 +4611,7 @@ public final class TextInjectionPipeline {
         // Prefer AX caret (works for AX-only Finish-without-Post); HID arrows only when allowed.
         // The AX path is unit-correct: AX ranges and `utf16FromEnd` are both UTF-16 code units.
         if shouldContinue(), environment.isProcessTrusted(),
-           ax.attemptAXCaretPosition(utf16OffsetFromEnd: utf16FromEnd, focus: focus) {
+           ax.attemptAXCaretPosition(utf16OffsetFromEnd: utf16FromEnd, bundleID: bundleID, focus: focus) {
             completion(.placed(offset))
             return
         }

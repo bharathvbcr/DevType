@@ -2,11 +2,17 @@ import AppKit
 import Carbon.HIToolbox
 import ExpanderEngine
 
+enum ReorderDirection {
+    case up
+    case down
+}
+
 /// One snippet row: enable switch, pin button, title + preview + tags, trigger pill, usage count.
 final class SnippetRowView: NSView {
     /// Longest trigger the pill may show before it truncates. Past this the row's
     /// title and preview would be starved of space.
     private static let maxPillWidth: CGFloat = 150
+    private static let maxCompactAliasedPillWidth: CGFloat = 116
     private static let maxVisibleTags = 3
 
     let enableSwitch = NSSwitch()
@@ -14,7 +20,8 @@ final class SnippetRowView: NSView {
     private let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
     private let previewLabel = MarqueeLabel(style: .caption2, color: DevTypeTheme.textSecondary)
     private let tagsStack = NSStackView()
-    private let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .caption2, weight: .bold, family: .monospaced, truncates: true)
+    let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .caption2, weight: .bold, family: .monospaced, truncates: true)
+    let aliasBadge = PillBadgeView(text: "", tint: DevTypeTheme.textSecondary, style: .micro, weight: .semibold, family: .monospaced, truncates: false)
     private let usageLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, family: .monospaced, color: DevTypeTheme.textTertiary)
     private let textStack = NSStackView()
     private let metricsStack = NSStackView()
@@ -31,6 +38,7 @@ final class SnippetRowView: NSView {
     /// waiting for the next mouse move.
     private var isHovered = false
     private var hoverTracking: NSTrackingArea?
+    private var rowCustomActions: [NSAccessibilityCustomAction] = []
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -89,8 +97,13 @@ final class SnippetRowView: NSView {
         metricsStack.setHuggingPriority(.required, for: .horizontal)
         usageLabel.setContentHuggingPriority(.required, for: .horizontal)
         usageLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        aliasBadge.setContentHuggingPriority(.required, for: .horizontal)
+        aliasBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        aliasBadge.isHidden = true
         metricsStack.addArrangedSubview(triggerPill)
+        metricsStack.addArrangedSubview(aliasBadge)
         metricsStack.addArrangedSubview(usageLabel)
+        metricsStack.setCustomSpacing(4, after: triggerPill)
 
         let separator = HairlineView(axis: .horizontal, color: { DevTypeTheme.rowSeparator })
 
@@ -274,8 +287,10 @@ final class SnippetRowView: NSView {
     func configure(
         with snippet: SnippetModel,
         effectiveTrigger: String? = nil,
+        effectiveAliases: [String] = [],
         usageCount: Int,
-        isCompact: Bool = false
+        isCompact: Bool = false,
+        customActions: [AccessibleActionRowView.RowAction] = []
     ) {
         let loc = LocalizationManager.shared
         enableSwitch.state = snippet.enabled ? .on : .off
@@ -325,11 +340,52 @@ final class SnippetRowView: NSView {
         // tint reads as "nothing set here", which is what it means.
         let displayTrigger = effectiveTrigger ?? snippet.triggerKeyword
         let hasTrigger = !displayTrigger.isEmpty
+        let rawAliases: [String]
+        if !effectiveAliases.isEmpty {
+            rawAliases = effectiveAliases
+        } else if effectiveTrigger == nil {
+            rawAliases = Array(snippet.allTriggers.dropFirst())
+        } else {
+            rawAliases = []
+        }
+
+        var seenTriggers: Set<String> = []
+        var allTriggers: [String] = []
+        if hasTrigger {
+            seenTriggers.insert(displayTrigger)
+            allTriggers.append(displayTrigger)
+        }
+        var uniqueAliases: [String] = []
+        if hasTrigger, !snippet.isSecret, snippet.isLiteralTrigger {
+            for alias in rawAliases {
+                let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, seenTriggers.insert(trimmed).inserted else { continue }
+                uniqueAliases.append(trimmed)
+                allTriggers.append(trimmed)
+            }
+        }
+
+        let allTriggersText = allTriggers.joined(separator: ", ")
+        triggerPill.maximumWidth = isCompact && !uniqueAliases.isEmpty
+            ? Self.maxCompactAliasedPillWidth
+            : Self.maxPillWidth
         triggerPill.update(
             text: hasTrigger ? displayTrigger : "—",
             tint: hasTrigger && snippet.enabled ? DevTypeTheme.accent : DevTypeTheme.statusGray
         )
-        triggerPill.toolTip = hasTrigger ? displayTrigger : loc.s("ax.noTrigger")
+        triggerPill.toolTip = hasTrigger ? allTriggersText : loc.s("ax.noTrigger")
+
+        if uniqueAliases.isEmpty {
+            aliasBadge.isHidden = true
+            aliasBadge.toolTip = nil
+        } else {
+            aliasBadge.update(
+                text: "+\(uniqueAliases.count)",
+                tint: snippet.enabled ? DevTypeTheme.textSecondary : DevTypeTheme.statusGray
+            )
+            aliasBadge.isHidden = false
+            aliasBadge.toolTip = allTriggersText
+        }
 
         usageLabel.stringValue = usageCount > 0 ? "×\(usageCount)" : ""
         usageLabel.isHidden = usageCount == 0
@@ -338,9 +394,9 @@ final class SnippetRowView: NSView {
         // §5.1: the NSSwitch had no label at all, so VoiceOver said "switch, on"
         // with no indication of *which* snippet it toggles. The row itself was
         // four unlabeled text fields in a plain NSView.
-        let spokenTrigger = displayTrigger.isEmpty
-            ? loc.s("ax.noTrigger")
-            : displayTrigger
+        let spokenTrigger = hasTrigger
+            ? allTriggersText
+            : loc.s("ax.noTrigger")
         enableSwitch.setAccessibilityLabel(loc.s("ax.snippetRow.toggle", snippet.displayTitle))
         enableSwitch.setAccessibilityValue(loc.s(snippet.enabled ? "ax.enabled" : "ax.disabled"))
         dtApplyRowAccessibility(
@@ -354,6 +410,18 @@ final class SnippetRowView: NSView {
                 interactiveChildren: [enableSwitch, pinButton]
             )
         )
+        rowCustomActions = customActions
+            .filter { !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map { action in
+                NSAccessibilityCustomAction(name: action.title) {
+                    action.handler()
+                }
+            }
+        setAccessibilityCustomActions(rowCustomActions.isEmpty ? nil : rowCustomActions)
+    }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        rowCustomActions.isEmpty ? nil : rowCustomActions
     }
 }
 
@@ -361,11 +429,12 @@ final class SnippetRowView: NSView {
 
 /// Source-list style group row: tinted icon chip (custom symbol + group color),
 /// name, and snippet count. Disabled groups render dimmed.
-private final class GroupRowView: NSView {
+final class GroupRowView: NSView {
     private let iconChip = NSView()
     private let iconView = NSImageView()
     private let nameLabel = DevTypeTheme.makeLabel("", style: .callout, weight: .medium, color: DevTypeTheme.textPrimary)
     private let countLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .semibold, color: DevTypeTheme.textTertiary)
+    private var rowCustomActions: [NSAccessibilityCustomAction] = []
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -430,7 +499,8 @@ private final class GroupRowView: NSView {
         count: Int?,
         tint: NSColor,
         enabled: Bool,
-        accessibilityDescriptor: RowAccessibilityDescriptor
+        accessibilityDescriptor: RowAccessibilityDescriptor,
+        customActions: [AccessibleActionRowView.RowAction] = []
     ) {
         let effective = enabled ? tint : DevTypeTheme.textTertiary
         currentChipTint = effective
@@ -459,6 +529,18 @@ private final class GroupRowView: NSView {
 
         // §5.1: one labelled element instead of two anonymous text fields.
         dtApplyRowAccessibility(accessibilityDescriptor)
+        rowCustomActions = customActions
+            .filter { !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map { action in
+                NSAccessibilityCustomAction(name: action.title) {
+                    action.handler()
+                }
+            }
+        setAccessibilityCustomActions(rowCustomActions.isEmpty ? nil : rowCustomActions)
+    }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        rowCustomActions.isEmpty ? nil : rowCustomActions
     }
 }
 private final class SidebarSectionHeaderView: NSView {
@@ -654,7 +736,8 @@ extension SnippetManagerViewController {
                     accessibilityDescriptor: SnippetManagerAccessibilityCoordinator.SidebarRowSemantics.descriptor(
                         for: .group(name: group.name, count: subtreeCount, enabled: group.enabled),
                         localization: loc
-                    )
+                    ),
+                    customActions: groupAccessibilityCustomActions(for: group.id)
                 )
             }
         case .tag(let name):
@@ -828,66 +911,253 @@ extension SnippetManagerViewController {
             return false
         }
 
-        guard groupTree.canReparent(groupID: draggedID, toParent: targetParentID) else { return false }
+        return moveGroup(
+            draggedID,
+            toParent: targetParentID,
+            childIndex: index,
+            preserveOutlineFocus: false
+        )
+    }
+
+    // MARK: - Shared Group & Snippet Reorder / Reparent Helpers
+
+    var isOutlineViewFocused: Bool {
+        guard let responder = view.window?.firstResponder as? NSView else { return false }
+        return responder === groupOutline || responder.isDescendant(of: groupOutline)
+    }
+
+    var isSnippetTableFocused: Bool {
+        guard let responder = view.window?.firstResponder as? NSView else { return false }
+        return responder === tableView || responder.isDescendant(of: tableView)
+    }
+
+    func canMoveGroup(_ groupID: UUID, direction: ReorderDirection) -> Bool {
+        guard groupTree.group(for: groupID) != nil else { return false }
+        let parentID = groupTree.effectiveParentID(for: groupID)
+        let siblings = groupTree.children(of: parentID)
+        guard let currentIndex = siblings.firstIndex(where: { $0.id == groupID }) else { return false }
+        switch direction {
+        case .up:
+            return currentIndex > 0
+        case .down:
+            return currentIndex < siblings.count - 1
+        }
+    }
+
+    func canPromoteGroupToTopLevel(_ groupID: UUID) -> Bool {
+        groupTree.effectiveParentID(for: groupID) != nil
+            && groupTree.canReparent(groupID: groupID, toParent: nil)
+    }
+
+    @discardableResult
+    func moveSelectedGroup(
+        direction: ReorderDirection,
+        completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil
+    ) -> Bool {
+        let row = groupOutline.selectedRow
+        guard row >= 0,
+              let node = groupOutline.item(atRow: row) as? SidebarNode,
+              case .group(let groupID) = node.key else { return false }
+        return moveGroup(
+            groupID,
+            direction: direction,
+            preserveOutlineFocus: true,
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    func moveGroup(
+        _ groupID: UUID,
+        direction: ReorderDirection,
+        preserveOutlineFocus: Bool = true,
+        completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil
+    ) -> Bool {
+        guard groupTree.group(for: groupID) != nil else { return false }
+        let parentID = groupTree.effectiveParentID(for: groupID)
+        let siblings = groupTree.children(of: parentID)
+        guard let currentIndex = siblings.firstIndex(where: { $0.id == groupID }) else { return false }
+        let targetIndex: Int
+        switch direction {
+        case .up:
+            guard currentIndex > 0 else { return false }
+            targetIndex = currentIndex - 1
+        case .down:
+            guard currentIndex < siblings.count - 1 else { return false }
+            targetIndex = currentIndex + 1
+        }
+        return moveGroup(
+            groupID,
+            toParent: parentID,
+            childIndex: targetIndex,
+            preserveOutlineFocus: preserveOutlineFocus,
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    func moveGroup(
+        _ groupID: UUID,
+        toParent targetParentID: UUID?,
+        childIndex: Int = -1,
+        preserveOutlineFocus: Bool = false,
+        completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil
+    ) -> Bool {
+        guard let movingGroup = groupTree.group(for: groupID) else { return false }
+        let currentParentID = groupTree.effectiveParentID(for: groupID)
+
+        if targetParentID == currentParentID && childIndex < 0 {
+            return false
+        }
+
+        guard groupTree.canReparent(groupID: groupID, toParent: targetParentID) else {
+            let message = loc.s(
+                "manager.group.reparent.invalidDepth.message",
+                SnippetGroupTree.maxNestingDepth
+            )
+            accessibilityCoordinator.announceValidationError(message)
+            DevTypeAlert.warn(
+                title: loc.s("manager.group.reparent.invalidDepth.title"),
+                message: message,
+                window: view.window
+            )
+            return false
+        }
 
         // Validate that reparenting does not push any descendant snippet's composed effective
         // trigger past `AbbreviationMatcher.matchableTriggerLimit` (64 characters).
         var simulatedGroups = groups
-        if SnippetGroupTree.reparenting(draggedID, toParent: targetParentID, in: &simulatedGroups) {
+        if SnippetGroupTree.reparenting(groupID, toParent: targetParentID, in: &simulatedGroups) {
             let simulatedTree = SnippetGroupTree(groups: simulatedGroups)
-            let oversized = simulatedTree.triggersExceedingMatchableLimit(inSubtreeOf: draggedID)
+            let oversized = simulatedTree.triggersExceedingMatchableLimit(inSubtreeOf: groupID)
             if let first = oversized.first {
+                let message = loc.s(
+                    "manager.group.reparent.tooLong.message",
+                    first.effectiveTrigger,
+                    AbbreviationMatcher.matchableTriggerLimit
+                )
+                accessibilityCoordinator.announceValidationError(message)
                 DevTypeAlert.warn(
                     title: loc.s("manager.group.reparent.tooLong.title"),
-                    message: loc.s(
-                        "manager.group.reparent.tooLong.message",
-                        first.effectiveTrigger,
-                        AbbreviationMatcher.matchableTriggerLimit
-                    ),
+                    message: message,
                     window: view.window
                 )
                 return false
             }
         }
 
+        let announcementMessage: String
+        if targetParentID == currentParentID {
+            let siblingCount = groupTree.children(of: currentParentID).count
+            let targetPosition = childIndex >= 0
+                ? max(1, min(childIndex + 1, siblingCount))
+                : siblingCount
+            announcementMessage = loc.s(
+                "ax.announce.manager.groupMovedPosition",
+                movingGroup.name,
+                targetPosition,
+                siblingCount
+            )
+        } else if let targetParentID, let parentName = groupTree.group(for: targetParentID)?.name {
+            announcementMessage = loc.s(
+                "ax.announce.manager.groupMovedToParent",
+                movingGroup.name,
+                parentName
+            )
+        } else {
+            announcementMessage = loc.s(
+                "ax.announce.manager.groupPromotedToTopLevel",
+                movingGroup.name
+            )
+        }
+
         mutateValidated(
             loc.s("manager.undo.reorderGroups"),
+            announcementKind: .custom(message: announcementMessage),
             onCommit: {
-                self.sidebarSelection = .group(draggedID)
-            }
-        ) { groups in
-            let tree = SnippetGroupTree(groups: groups)
-            guard tree.canReparent(groupID: draggedID, toParent: targetParentID),
-                  let sourceIndex = groups.firstIndex(where: { $0.id == draggedID }) else {
-                return false
-            }
-            var movedGroup = groups.remove(at: sourceIndex)
-            movedGroup.parentID = targetParentID
+                self.sidebarSelection = .group(groupID)
+            },
+            afterReload: { [weak self] in
+                guard let self else { return }
+                self.isSyncingGroupOutline = true
+                self.selectSidebarRow(for: .group(groupID))
+                self.isSyncingGroupOutline = false
+                let row = self.groupOutline.selectedRow
+                if row >= 0 {
+                    self.groupOutline.scrollRowToVisible(row)
+                }
+                if preserveOutlineFocus {
+                    self.view.window?.makeFirstResponder(self.groupOutline)
+                }
+            },
+            completion: completion,
+            { groups in
+                let tree = SnippetGroupTree(groups: groups)
+                guard tree.canReparent(groupID: groupID, toParent: targetParentID),
+                      let sourceIndex = groups.firstIndex(where: { $0.id == groupID }) else {
+                    return false
+                }
+                let previousSiblingOrder = tree.children(of: targetParentID).map(\.id)
+                let previousParent = tree.effectiveParentID(for: groupID)
 
-            if index >= 0 {
-                let remainingSiblings = SnippetGroupTree(groups: groups).children(of: targetParentID)
-                if index < remainingSiblings.count,
-                   let anchorIndex = groups.firstIndex(where: { $0.id == remainingSiblings[index].id }) {
-                    groups.insert(movedGroup, at: anchorIndex)
-                } else if let lastSibling = remainingSiblings.last,
-                          let lastIndex = groups.firstIndex(where: { $0.id == lastSibling.id }) {
-                    groups.insert(movedGroup, at: lastIndex + 1)
-                } else if let parentID = targetParentID,
-                          let parentIndex = groups.firstIndex(where: { $0.id == parentID }) {
-                    groups.insert(movedGroup, at: parentIndex + 1)
+                var movedGroup = groups.remove(at: sourceIndex)
+                movedGroup.parentID = targetParentID
+
+                if childIndex >= 0 {
+                    let remainingSiblings = SnippetGroupTree(groups: groups).children(of: targetParentID)
+                    if childIndex < remainingSiblings.count,
+                       let anchorIndex = groups.firstIndex(where: { $0.id == remainingSiblings[childIndex].id }) {
+                        groups.insert(movedGroup, at: anchorIndex)
+                    } else if let lastSibling = remainingSiblings.last,
+                              let lastIndex = groups.firstIndex(where: { $0.id == lastSibling.id }) {
+                        groups.insert(movedGroup, at: lastIndex + 1)
+                    } else if let parentID = targetParentID,
+                              let parentIndex = groups.firstIndex(where: { $0.id == parentID }) {
+                        groups.insert(movedGroup, at: parentIndex + 1)
+                    } else {
+                        groups.append(movedGroup)
+                    }
                 } else {
                     groups.append(movedGroup)
                 }
-            } else {
-                groups.append(movedGroup)
+                let updatedTree = SnippetGroupTree(groups: groups)
+                guard updatedTree.triggersExceedingMatchableLimit(inSubtreeOf: groupID).isEmpty else {
+                    return false
+                }
+                if previousParent == targetParentID,
+                   updatedTree.children(of: targetParentID).map(\.id) == previousSiblingOrder {
+                    return false
+                }
+                return true
             }
-            let updatedTree = SnippetGroupTree(groups: groups)
-            guard updatedTree.triggersExceedingMatchableLimit(inSubtreeOf: draggedID).isEmpty else {
-                return false
-            }
-            return true
-        }
+        )
         return true
+    }
+
+    private func groupAccessibilityCustomActions(for groupID: UUID) -> [AccessibleActionRowView.RowAction] {
+        var actions: [AccessibleActionRowView.RowAction] = []
+        if canMoveGroup(groupID, direction: .up) {
+            actions.append(
+                AccessibleActionRowView.RowAction(title: loc.s("ax.action.moveUp")) { [weak self] in
+                    self?.moveGroup(groupID, direction: .up, preserveOutlineFocus: true) ?? false
+                }
+            )
+        }
+        if canMoveGroup(groupID, direction: .down) {
+            actions.append(
+                AccessibleActionRowView.RowAction(title: loc.s("ax.action.moveDown")) { [weak self] in
+                    self?.moveGroup(groupID, direction: .down, preserveOutlineFocus: true) ?? false
+                }
+            )
+        }
+        if canPromoteGroupToTopLevel(groupID) {
+            actions.append(
+                AccessibleActionRowView.RowAction(title: loc.s("ax.action.promoteToTopLevel")) { [weak self] in
+                    self?.moveGroup(groupID, toParent: nil, preserveOutlineFocus: true) ?? false
+                }
+            )
+        }
+        return actions
     }
 
     // MARK: - §4.6 Snippet drag (to sidebar from any view; intra-table reorder only when eligible)
@@ -916,29 +1186,181 @@ extension SnippetManagerViewController {
         dropOperation: NSTableView.DropOperation
     ) -> Bool {
         let draggedIDs = SnippetManagerDragPayload.snippetIDs(from: info.draggingPasteboard)
+        return reorderSnippets(
+            withIDs: draggedIDs,
+            toRow: row,
+            preserveTableFocus: false
+        )
+    }
+
+    func canMoveSnippets(at selectedRows: IndexSet, direction: ReorderDirection) -> Bool {
         guard canReorderSnippets,
-              !draggedIDs.isEmpty,
-              let groupID = selectedGroupID else { return false }
-        let draggedSet = Set(draggedIDs)
-        mutate(loc.s("manager.undo.reorder")) { groups in
-            guard let gi = groups.firstIndex(where: { $0.id == groupID }) else { return }
-            let existing = groups[gi].snippets
-            let moved = existing.filter { draggedSet.contains($0.id) }
-            guard !moved.isEmpty else { return }
-            let removedBeforeDestination = existing.prefix(min(row, existing.count))
-                .filter { draggedSet.contains($0.id) }
-                .count
-            var remaining = existing.filter { !draggedSet.contains($0.id) }
-            let destination = max(0, min(row - removedBeforeDestination, remaining.count))
-            remaining.insert(contentsOf: moved, at: destination)
-            groups[gi].snippets = remaining
+              !selectedRows.isEmpty,
+              snippets.count > 1,
+              selectedRows.allSatisfy({ snippets.indices.contains($0) }) else {
+            return false
         }
+        switch direction {
+        case .up:
+            return (selectedRows.first ?? 0) > 0
+        case .down:
+            return (selectedRows.last ?? snippets.count) < snippets.count - 1
+        }
+    }
+
+    @discardableResult
+    func moveSelectedSnippets(
+        direction: ReorderDirection,
+        completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil
+    ) -> Bool {
+        flushPendingFilter()
+        let selectedRows = tableView.selectedRowIndexes
+        guard canMoveSnippets(at: selectedRows, direction: direction),
+              let firstRow = selectedRows.first,
+              let lastRow = selectedRows.last else {
+            return false
+        }
+        let selectedIDs = selectedRows.compactMap { snippets.indices.contains($0) ? snippets[$0].id : nil }
+        let destinationRow: Int
+        switch direction {
+        case .up:
+            destinationRow = firstRow - 1
+        case .down:
+            destinationRow = lastRow + 2
+        }
+        return reorderSnippets(
+            withIDs: selectedIDs,
+            toRow: destinationRow,
+            preserveTableFocus: true,
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    func moveSnippet(
+        withID snippetID: UUID,
+        direction: ReorderDirection,
+        preserveTableFocus: Bool = true,
+        completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil
+    ) -> Bool {
+        flushPendingFilter()
+        guard let row = snippets.firstIndex(where: { $0.id == snippetID }) else { return false }
+        let rowSet = IndexSet(integer: row)
+        guard canMoveSnippets(at: rowSet, direction: direction) else { return false }
+        let destinationRow = direction == .up ? row - 1 : row + 2
+        return reorderSnippets(
+            withIDs: [snippetID],
+            toRow: destinationRow,
+            preserveTableFocus: preserveTableFocus,
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    func reorderSnippets(
+        withIDs snippetIDs: [UUID],
+        toRow destinationRow: Int,
+        preserveTableFocus: Bool = false,
+        completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil
+    ) -> Bool {
+        guard canReorderSnippets,
+              !snippetIDs.isEmpty,
+              let groupID = selectedGroupID else { return false }
+        let draggedSet = Set(snippetIDs)
+        let movedSnippets = snippets.filter { draggedSet.contains($0.id) }
+        guard !movedSnippets.isEmpty else { return false }
+
+        let clampedRow = max(0, min(destinationRow, snippets.count))
+        let removedBefore = snippets.prefix(clampedRow)
+            .filter { draggedSet.contains($0.id) }
+            .count
+        let remainingCount = snippets.count - movedSnippets.count
+        let destinationIndex = max(0, min(clampedRow - removedBefore, remainingCount))
+        let newPosition = destinationIndex + 1
+
+        let announcementMessage: String
+        if movedSnippets.count == 1 {
+            announcementMessage = loc.s(
+                "ax.announce.manager.snippetMoved",
+                movedSnippets[0].displayTitle,
+                newPosition,
+                snippets.count
+            )
+        } else {
+            announcementMessage = loc.s(
+                "ax.announce.manager.snippetsMoved",
+                movedSnippets.count,
+                newPosition,
+                snippets.count
+            )
+        }
+
+        mutateValidated(
+            loc.s("manager.undo.reorder"),
+            announcementKind: .custom(message: announcementMessage),
+            afterReload: { [weak self] in
+                guard let self else { return }
+                let rows = IndexSet(self.snippets.indices.filter { draggedSet.contains(self.snippets[$0].id) })
+                if !rows.isEmpty {
+                    self.isRestoringSelectionForInspectorGuard = true
+                    self.tableView.selectRowIndexes(rows, byExtendingSelection: false)
+                    self.isRestoringSelectionForInspectorGuard = false
+                    self.lastCommittedTableSelection = rows
+                    if let firstRow = rows.first {
+                        self.tableView.scrollRowToVisible(firstRow)
+                    }
+                    self.updateBulkBar()
+                }
+                if preserveTableFocus {
+                    self.view.window?.makeFirstResponder(self.tableView)
+                }
+            },
+            completion: completion,
+            { groups in
+                guard let gi = groups.firstIndex(where: { $0.id == groupID }) else { return false }
+                let existing = groups[gi].snippets
+                let moved = existing.filter { draggedSet.contains($0.id) }
+                guard !moved.isEmpty else { return false }
+                let removedBeforeDestination = existing.prefix(min(max(0, destinationRow), existing.count))
+                    .filter { draggedSet.contains($0.id) }
+                    .count
+                var remaining = existing.filter { !draggedSet.contains($0.id) }
+                let destination = max(0, min(destinationRow - removedBeforeDestination, remaining.count))
+                remaining.insert(contentsOf: moved, at: destination)
+                guard remaining.map(\.id) != existing.map(\.id) else { return false }
+                groups[gi].snippets = remaining
+                return true
+            }
+        )
         return true
+    }
+
+    private func snippetAccessibilityCustomActions(
+        for snippet: SnippetModel,
+        at row: Int
+    ) -> [AccessibleActionRowView.RowAction] {
+        guard canReorderSnippets, snippets.count > 1 else { return [] }
+        var actions: [AccessibleActionRowView.RowAction] = []
+        if row > 0 {
+            actions.append(
+                AccessibleActionRowView.RowAction(title: loc.s("ax.action.moveUp")) { [weak self] in
+                    self?.moveSnippet(withID: snippet.id, direction: .up, preserveTableFocus: true) ?? false
+                }
+            )
+        }
+        if row < snippets.count - 1 {
+            actions.append(
+                AccessibleActionRowView.RowAction(title: loc.s("ax.action.moveDown")) { [weak self] in
+                    self?.moveSnippet(withID: snippet.id, direction: .down, preserveTableFocus: true) ?? false
+                }
+            )
+        }
+        return actions
     }
 
     /// Reordering only makes sense when the visible list *is* the stored order:
     /// one concrete leaf group, no filter, manual sort.
-    private var canReorderSnippets: Bool {
+    var canReorderSnippets: Bool {
         let isLeafGroup: Bool
         if let groupID = selectedGroupID {
             isLeafGroup = !groupTree.hasChildren(groupID)
@@ -975,14 +1397,23 @@ extension SnippetManagerViewController {
         cell.pinButton.tag = row
         // §4.5: usage read from the store, not the legacy model field.
         let snippet = snippets[row]
-        let effectiveTrigger = groupTree.groupID(forSnippetID: snippet.id).map {
-            groupTree.effectiveTrigger(for: snippet, in: $0)
-        } ?? snippet.triggerKeyword
+        let resolvedTriggers: [String]
+        let effectiveTrigger: String
+        if let groupID = groupTree.groupID(forSnippetID: snippet.id) {
+            resolvedTriggers = groupTree.effectiveTriggers(for: snippet, in: groupID)
+            effectiveTrigger = resolvedTriggers.first ?? groupTree.effectiveTrigger(for: snippet, in: groupID)
+        } else {
+            resolvedTriggers = snippet.allTriggers
+            effectiveTrigger = snippet.triggerKeyword
+        }
+        let effectiveAliases = resolvedTriggers.count > 1 ? Array(resolvedTriggers.dropFirst()) : []
         cell.configure(
             with: snippet,
             effectiveTrigger: effectiveTrigger,
+            effectiveAliases: effectiveAliases,
             usageCount: library.usageCount(for: snippet),
-            isCompact: isCompactDensity
+            isCompact: isCompactDensity,
+            customActions: snippetAccessibilityCustomActions(for: snippet, at: row)
         )
         return cell
     }

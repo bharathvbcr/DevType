@@ -20,6 +20,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var secretAccessCoordinator: SecretAccessCoordinator = .shared
     var secretVaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared
     var secretVaultOperationCoordinator: SecretVaultOperationCoordinator = .shared
+    var onboardingReadinessCoordinator: OnboardingReadinessCoordinator = .shared
     var nestedResolverCache: (revision: UInt64, resolver: NestedSnippetResolver)?
     var snippetWindowController: NSWindowController?
     var snippetManagerRenderedLanguage: AppLanguage?
@@ -36,6 +37,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var stopSpeakingMenuItem: NSMenuItem?
     /// Status-menu entry that gives the Voice HUD explicit keyboard focus; shown only while the HUD is visible.
     var focusVoiceHUDMenuItem: NSMenuItem?
+    /// Status-menu entry that gives the Activity HUD explicit keyboard focus; shown only while the HUD is visible with a cancellable operation.
+    var focusActivityHUDMenuItem: NSMenuItem?
     /// Current speech playback state mirrored from `speechController`. Main-thread only.
     var speechPlaybackState: SpeechPlaybackState = .idle
     /// True while DevType has active speech playback (speaking or paused). Main-thread only.
@@ -111,10 +114,54 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var voiceHUDKeyboardFocuser: () -> Bool = {
         MainActor.assumeIsolated { VoiceHUDPanel.shared.focusForKeyboardInteraction() }
     }
+    /// Whether the Activity HUD is visible with at least one cancellable operation (injectable for tests);
+    /// gates the Focus Activity HUD menu item.
+    var activityHUDCanFocus: () -> Bool = {
+        MainActor.assumeIsolated { ActivityStatusHUDPanel.shared.hasFocusableCancellableOperation }
+    }
+    /// Optional override that gives the Activity HUD explicit keyboard focus (injectable for tests).
+    /// When `nil`, `focusActivityHUD(_:)` delegates to `feedbackCoordinator.focusActivityHUDForKeyboardInteraction()`.
+    var activityHUDKeyboardFocuser: (() -> Bool)?
     /// Error toast presenter used by Speak Selection triggers (injectable for tests).
     var speakSelectionToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
         ToastPanel.show(message, symbol: symbol)
     }
+    /// External-app AI undo delivery seam (injectable for tests).
+    /// Production reactivates `sourceApp` via `SourceAppDelivery.perform` and injects `originalText`
+    /// with `erasePlan` replacing the prior AI output.
+    var aiUndoDeliverer: (
+        _ originalText: String,
+        _ erasePlan: ErasePlan,
+        _ sourceApp: NSRunningApplication?,
+        _ onUnavailable: @escaping (SelectionReader.SourceUnavailability) -> Void,
+        _ completion: @escaping (PermissionCoordinator.InjectOutcome) -> Void
+    ) -> Void = { originalText, erasePlan, sourceApp, onUnavailable, completion in
+        SourceAppDelivery.perform(
+            sourceApp: sourceApp,
+            onUnavailable: onUnavailable
+        ) { shouldContinue in
+            let suspension = EventTapEngine.shared.suspendMatching(reason: "aiUndoDelivery")
+            TextInjectionPipeline.shared.inject(
+                snippet: SnippetModel(title: "Undo AI", triggerKeyword: "", replacementText: originalText),
+                triggerLength: 0,
+                swallowed: .notSwallowed,
+                erasePlan: erasePlan,
+                preResolvedText: originalText,
+                secureClipboardPaste: true,
+                eraseCaretVouched: false,
+                shouldContinue: shouldContinue,
+                completion: { outcome in
+                    suspension.release()
+                    completion(outcome)
+                }
+            )
+        }
+    }
+    /// Injectable seam for the native ⌘Z external-app AI undo, used for an entry that carries no
+    /// transformed text for `aiUndoDeliverer` to erase (`performUndoLastAI`).
+    var externalAIUndoEnvironment: ExternalAIUndoEnvironment = .live
+    /// Guards against overlapping external-app AI undo activations / ⌘Z chords. Main-thread only.
+    var isPerformingExternalAIUndo = false
     /// The selection-capture hotkey trigger whose async selection read may still act. Main-thread only.
     var snippetCaptureSelectionGeneration: UInt64 = 0
     /// Selection reader closure used by the New Snippet from Selection hotkey (injectable for tests).
@@ -166,12 +213,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var searchExpansionDeliveryPerformer: (
         _ sourceApp: NSRunningApplication?,
         _ allowInitialThirdApp: Bool,
+        _ allowInitialAuthAgent: Bool,
         _ onUnavailable: @escaping (SelectionReader.SourceUnavailability) -> Void,
         _ operation: @escaping (@escaping @Sendable () -> Bool) -> Void
-    ) -> Void = { sourceApp, allowInitialThirdApp, onUnavailable, operation in
+    ) -> Void = { sourceApp, allowInitialThirdApp, allowInitialAuthAgent, onUnavailable, operation in
         SourceAppDelivery.perform(
             sourceApp: sourceApp,
             allowInitialThirdApp: allowInitialThirdApp,
+            allowInitialAuthAgent: allowInitialAuthAgent,
             onUnavailable: onUnavailable,
             operation: operation
         )
@@ -220,6 +269,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Cancels active voice dictation and speech playback on system sleep, display sleep,
     /// user switch, or screen lock.
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
+    /// Invalidates standing `BiometricGate` authorization on system sleep, display sleep,
+    /// user switch, screen lock, or switching to a different active application.
+    private var biometricLifecycleObserver: BiometricSystemLifecycleObserver?
     /// Applies app-layer runtime side effects for typed `SyncedPreferencesStore` diffs.
     var syncedPreferencesRuntimeCoordinator: SyncedPreferencesRuntimeCoordinator?
     /// Periodic daily timer and wake-from-sleep trigger for automatic update checks.
@@ -386,6 +438,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 PreferencesWindowController.shared.stopSpeechPreview()
             }
         }
+        biometricLifecycleObserver = BiometricSystemLifecycleObserver {
+            BiometricGate.shared.invalidate()
+        }
 
         PermissionCoordinator.shared.start(
             onStatusChanged: { [weak self] status in
@@ -453,6 +508,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         stopResourceGovernance()
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
+        biometricLifecycleObserver?.invalidate()
+        biometricLifecycleObserver = nil
         syncedPreferencesRuntimeCoordinator?.stop()
         syncedPreferencesRuntimeCoordinator = nil
         MainActor.assumeIsolated {
@@ -568,6 +625,7 @@ extension AppDelegate {
     var muteFrontmostMenuItemForTesting: NSMenuItem? { muteFrontmostMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
     var focusVoiceHUDMenuItemForTesting: NSMenuItem? { focusVoiceHUDMenuItem }
+    var focusActivityHUDMenuItemForTesting: NSMenuItem? { focusActivityHUDMenuItem }
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
     var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }
     var undoAIMenuItemForTesting: NSMenuItem? { undoAIMenuItem }

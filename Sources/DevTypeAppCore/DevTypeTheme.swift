@@ -119,6 +119,13 @@ enum DevTypeTheme {
         )
     }
 
+    /// Pressed-state shade drawn over a control: black in both appearances, so a press
+    /// darkens the control the way DevTypeTheme's own capsule buttons do. Use
+    /// `contrastOverlay(_:)` instead for fills that must stay visible in Dark Mode.
+    static func pressedOverlay(_ alpha: CGFloat) -> NSColor {
+        NSColor.black.withAlphaComponent(alpha)
+    }
+
     static let accent = catalogColor("accent")
     static let accentBright = catalogColor("accentBright")
     static let accentDeep = catalogColor("accentDeep")
@@ -1754,8 +1761,12 @@ final class GlassIconButton: NSButton, ThemeReactive {
     private var symbolName: String
     private var symbolTint: NSColor
     private var symbolImage: NSImage?
+    private var statusBadgeTint: NSColor?
     private let baseDiameter: CGFloat
     private var lastSnapshot: ThemeSnapshot
+
+    /// Whether the button is currently rendering a non-color status badge indicator.
+    var hasStatusBadge: Bool { statusBadgeTint != nil }
 
     // `dynamic` so Swift call sites go through the Objective-C setter that KVO wraps; without it
     // observers (WindowFocusManager's key-view-loop rebuilds) never hear the change.
@@ -1818,11 +1829,13 @@ final class GlassIconButton: NSButton, ThemeReactive {
         symbol: String,
         tint: NSColor = DevTypeTheme.textPrimary,
         active: Bool = false,
+        statusBadgeTint: NSColor? = nil,
         accessibilityLabel: String? = nil
     ) {
         self.symbolName = symbol
         self.symbolTint = tint
         self.isActive = active
+        self.statusBadgeTint = statusBadgeTint
         rebuildSymbol(for: lastSnapshot)
         if let accessibilityLabel {
             setAccessibilityLabel(accessibilityLabel)
@@ -1923,6 +1936,27 @@ final class GlassIconButton: NSButton, ThemeReactive {
             respectFlipped: true,
             hints: nil
         )
+
+        if let badgeTint = statusBadgeTint {
+            let badgeDiameter = min(max(6, lastSnapshot.scaled(6.5)), bounds.width * 0.34)
+            let badgeInset: CGFloat = 2
+            let badgeRect = NSRect(
+                x: bounds.maxX - badgeDiameter - badgeInset,
+                y: badgeInset,
+                width: badgeDiameter,
+                height: badgeDiameter
+            )
+            let badgePath = NSBezierPath(ovalIn: badgeRect)
+            badgeTint.setFill()
+            badgePath.fill()
+
+            let ringColor = (highContrast || lastSnapshot.differentiateWithoutColor)
+                ? DevTypeTheme.textPrimary
+                : NSColor.windowBackgroundColor
+            ringColor.setStroke()
+            badgePath.lineWidth = highContrast ? 1.5 : 1.0
+            badgePath.stroke()
+        }
     }
 }
 
@@ -3281,6 +3315,187 @@ final class FocusRingTextField: NSTextField {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        focusRing.didResignFirstResponder(in: self)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: focusRingCornerRadius, policy: focusRing)
+    }
+}
+
+/// Single-line, theme-reactive `NSTokenField` matching `DevTypeTheme` glass styling
+/// with an inset `DevTypeFocusRing` that stays strictly inside `bounds`.
+final class GlassTokenField: NSTokenField, ThemeReactive {
+    private let focusRing = DevTypeFocusRing(requiresFullKeyboardAccess: false)
+    var focusRingCornerRadius: CGFloat = 6
+
+    private var textStyle: DevTypeTextStyle
+    private var fontWeight: NSFont.Weight
+    private var fontFamily: DevTypeFontFamily
+    private var lastSnapshot: ThemeSnapshot
+    private var themedPlaceholderText: String?
+    private var themedPlaceholderColor: NSColor = DevTypeTheme.textTertiary
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+
+    init(
+        style: DevTypeTextStyle = .caption2,
+        weight: NSFont.Weight = .medium,
+        family: DevTypeFontFamily = .system
+    ) {
+        self.textStyle = style
+        self.fontWeight = weight
+        self.fontFamily = family
+        self.lastSnapshot = ThemeEngine.shared.snapshot
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        tokenStyle = .rounded
+        isBordered = false
+        drawsBackground = false
+        focusRingType = .none
+        maximumNumberOfLines = 1
+        usesSingleLineMode = true
+        lineBreakMode = .byClipping
+        cell?.usesSingleLineMode = true
+        cell?.isScrollable = true
+        cell?.wraps = false
+        wantsLayer = true
+        layer?.cornerRadius = focusRingCornerRadius
+        layer?.borderWidth = 1
+        setContentCompressionResistancePriority(.required, for: .vertical)
+        ThemeEngine.shared.register(self)
+        updateChromeColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Installs a theme-reactive attributed placeholder whose font re-scales on every
+    /// `ThemeEngine` broadcast.
+    func setThemedPlaceholder(
+        _ text: String,
+        color: NSColor = DevTypeTheme.textTertiary
+    ) {
+        themedPlaceholderText = text
+        themedPlaceholderColor = color
+        refreshThemedPlaceholder(using: lastSnapshot)
+    }
+
+    /// Committed non-empty string tokens currently held in `objectValue`.
+    var committedTokens: [String] {
+        if let tokens = objectValue as? [String] {
+            return tokens
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        if let items = objectValue as? [Any] {
+            return items
+                .compactMap { $0 as? String }
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        if let single = objectValue as? String {
+            let trimmed = single.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? [] : [trimmed]
+        }
+        return []
+    }
+
+    /// Existing tokens currently surviving in the field. When the field editor is active
+    /// and the user has deleted all token attachments, returns `[]` even before editing ends.
+    var liveCommittedTokens: [String] {
+        if let editor = currentEditor(),
+           let attachmentScalar = UnicodeScalar(NSTextAttachment.character) {
+            let attachmentCount = editor.string.unicodeScalars.filter { $0 == attachmentScalar }.count
+            if attachmentCount == 0 {
+                return []
+            }
+        }
+        return committedTokens
+    }
+
+    /// Plain text currently being typed in the active field editor that has not yet
+    /// been finalized into token attachments.
+    var uncommittedEditorText: String {
+        guard let editor = currentEditor() else { return "" }
+        return Self.extractUncommittedText(from: editor.string)
+    }
+
+    static func extractUncommittedText(from editorString: String) -> String {
+        guard let attachmentScalar = UnicodeScalar(NSTextAttachment.character) else {
+            return editorString
+        }
+        let filtered = editorString.unicodeScalars.filter { $0 != attachmentScalar }
+        return String(String.UnicodeScalarView(filtered))
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let base = super.intrinsicContentSize
+        let resolvedFont = font ?? lastSnapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
+        let lineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: resolvedFont]).height)
+        let height = max(base.height, lineHeight + 8)
+        return NSSize(width: base.width, height: height)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        font = snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
+        refreshThemedPlaceholder(using: snapshot)
+        updateChromeColors()
+        invalidateIntrinsicContentSize()
+    }
+
+    private func refreshThemedPlaceholder(using snapshot: ThemeSnapshot) {
+        guard let themedPlaceholderText else { return }
+        let placeholderFont = snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
+        placeholderAttributedString = NSAttributedString(
+            string: themedPlaceholderText,
+            attributes: [
+                .font: placeholderFont,
+                .foregroundColor: themedPlaceholderColor
+            ]
+        )
+    }
+
+    private func updateChromeColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            self.textColor = DevTypeTheme.textPrimary
+            self.layer?.backgroundColor = DevTypeTheme.subtleControlFill.cgColor
+            self.layer?.borderColor = DevTypeTheme.subtleControlBorder.cgColor
+        }
+        needsDisplay = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+        updateChromeColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateChromeColors()
     }
 
     override func becomeFirstResponder() -> Bool {

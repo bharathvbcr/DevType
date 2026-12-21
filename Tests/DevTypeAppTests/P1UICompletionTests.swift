@@ -49,6 +49,7 @@ final class P1UICompletionTests: XCTestCase {
             XCTAssertEqual(
                 Set(utilityOverflow.itemTitles.dropFirst()),
                 Set([
+                    loc.s("manager.bulk.findReplace"),
                     loc.s("manager.import"),
                     loc.s("import.source.macOSTextReplacements"),
                     loc.s("manager.export"),
@@ -74,6 +75,7 @@ final class P1UICompletionTests: XCTestCase {
                     loc.s("manager.bulk.moveToGroup"),
                     loc.s("manager.bulk.duplicate"),
                     loc.s("manager.bulk.prefixSuffix"),
+                    loc.s("manager.bulk.findReplace"),
                     loc.s("manager.bulk.export")
                 ])
             )
@@ -148,7 +150,8 @@ final class P1UICompletionTests: XCTestCase {
             newSnippetFromSelection: nil,
             newSnippetFromClipboard: nil,
             editLastExpandedSnippet: nil,
-            cancelActiveTask: nil
+            cancelActiveTask: .cancelActiveTaskDefault,
+            focusActivityHUD: nil
         ).map { ($0.title, $0.keyCaps) }
         let expected: [(String, [String])] = [
             (loc.s("home.hotkeys.search"), search.keyCaps),
@@ -161,7 +164,8 @@ final class P1UICompletionTests: XCTestCase {
             (loc.s("home.hotkeys.newSnippetFromSelection"), [loc.s("shortcut.none")]),
             (loc.s("home.hotkeys.newSnippetFromClipboard"), [loc.s("shortcut.none")]),
             (loc.s("home.hotkeys.editLastExpandedSnippet"), [loc.s("shortcut.none")]),
-            (loc.s("home.hotkeys.cancelActiveTask"), [loc.s("shortcut.none")]),
+            (loc.s("home.hotkeys.cancelActiveTask"), ["⌃", "⌥", "⌘", "X"]),
+            (loc.s("home.hotkeys.focusActivityHUD"), [loc.s("shortcut.none")]),
 
             (loc.s("common.edit"), ["↩"]),
             (loc.s("manager.context.duplicate"), ["⌘", "D"]),

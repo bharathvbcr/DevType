@@ -120,7 +120,7 @@ extension AppDelegate {
             return
         }
         // Inline search: erase 0, no quiescence (palette typing would always abort).
-        let clipboard = NSPasteboard.general.string(forType: .string)
+        let clipboard = GuardedClipboardReader.readString()
         let lookup = nestedSnippetLookup()
         // A secret is fetched at the moment of use and injected verbatim. Never through
         // `MacroRenderer`: a password containing `{{` or `%` is not a template, and expanding
@@ -142,7 +142,7 @@ extension AppDelegate {
                             needsFillIn: false
                         ),
                         sourceApp: sourceApp,
-                        allowInitialThirdApp: true
+                        allowInitialAuthAgent: true
                     )
                 case .success(.plainText):
                     // Only reachable under `snippet.isSecret`: a resolver that hands back plain
@@ -194,13 +194,14 @@ extension AppDelegate {
                 sourceApp: sourceApp,
                 selectionSource: selectionSource,
                 loc: loc,
-                nestedSnippetLookup: { lookup }
-            ) { [weak self] text, app, replacing in
-                guard let self else { return }
-                SnippetStore.shared.incrementUsage(for: snippet.id)
-                self.recordRecent(snippet)
-                self.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
-            }
+                nestedSnippetLookup: { lookup },
+                onInject: { [weak self] text, app, replacing in
+                    guard let self else { return }
+                    SnippetStore.shared.incrementUsage(for: snippet.id)
+                    self.recordRecent(snippet)
+                    self.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
+                }
+            )
             return
         }
 
@@ -210,7 +211,8 @@ extension AppDelegate {
             lookup: lookup
         )
         if referencesSelection,
-           case .failure(.noFocusedElement) = selection,
+           case .failure(let failure) = selection,
+           failure == .noFocusedElement || failure == .selectionAttributeUnsupported,
            let sourceApp {
             // Weak-AX / AX-invisible app: Inline Search's initial AX-only read could not see
             // a focused element. Return focus to the source app and run the brokered copy
@@ -263,7 +265,7 @@ extension AppDelegate {
         case .read:
             searchSelectionReader { [weak self] outcome in
                 guard let self, self.searchSelectionGeneration == generation else { return }
-                let clipboard = NSPasteboard.general.string(forType: .string)
+                let clipboard = GuardedClipboardReader.readString()
                 self.finishSearchExpansion(
                     snippet: snippet,
                     sourceApp: sourceApp,
@@ -275,7 +277,7 @@ extension AppDelegate {
             }
 
         case .fail:
-            let clipboard = NSPasteboard.general.string(forType: .string)
+            let clipboard = GuardedClipboardReader.readString()
             finishSearchExpansion(
                 snippet: snippet,
                 sourceApp: sourceApp,
@@ -352,9 +354,17 @@ extension AppDelegate {
             FillInPanel.present(
                 title: snippet.displayTitle,
                 fields: resolved.fillFields,
+                sourceApp: sourceApp,
                 preview: preview
             ) { values in
-                guard let values else { return }
+                guard let values else {
+                    InteractiveOverlayCoordinator.shared.restoreFocus(
+                        to: sourceApp,
+                        mode: .cancel,
+                        allowInitialThirdApp: true
+                    )
+                    return
+                }
                 let filled = MacroRenderer.expand(
                     content: snippet.replacementText,
                     fillValues: values,
@@ -386,6 +396,7 @@ extension AppDelegate {
         resolved: MacroExpansionResult,
         sourceApp: NSRunningApplication?,
         allowInitialThirdApp: Bool = false,
+        allowInitialAuthAgent: Bool = false,
         replacingSelection: SelectionReplacement? = nil
     ) {
         if let failure = resolved.failure {
@@ -408,6 +419,7 @@ extension AppDelegate {
         searchExpansionDeliveryPerformer(
             sourceApp,
             allowInitialThirdApp,
+            allowInitialAuthAgent,
             { [self] cause in
                 reportDeliveryTargetUnavailable(cause, path: "searchExpansionDelivery")
             },

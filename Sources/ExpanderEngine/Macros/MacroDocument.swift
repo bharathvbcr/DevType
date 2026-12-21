@@ -21,7 +21,7 @@ struct MacroDocument {
     static let maximumOperations = 4096
     static let maximumWork = 16_777_216
 
-    enum OperationKind { case tag, transform(TextCaseTransform) }
+    enum OperationKind { case tag, transform([TextCaseTransform]) }
     struct Operation {
         var range: NSRange
         let kind: OperationKind
@@ -132,8 +132,13 @@ struct MacroDocument {
     }
 
     mutating func addCase(_ transform: TextCaseTransform, from start: Int) {
-        guard start >= 0, start <= length else { failure = .invalidStructure; return }
-        operations.append(Operation(range: NSRange(location: start, length: length - start), kind: .transform(transform)))
+        addCase([transform], from: start)
+    }
+
+    mutating func addCase(_ transforms: [TextCaseTransform], from start: Int) {
+        guard !transforms.isEmpty, start >= 0, start <= length else { failure = .invalidStructure; return }
+        guard transforms.count <= Self.maximumOperations else { failure = .workLimit; return }
+        operations.append(Operation(range: NSRange(location: start, length: length - start), kind: .transform(transforms)))
         if operations.count > Self.maximumOperations { failure = .workLimit }
     }
 
@@ -197,8 +202,17 @@ struct MacroDocument {
             }) else { break }
             let operation = operations.remove(at: index)
             switch operation.kind {
-            case .transform(let transform):
-                let body = slice(operation.range).transformed(transform, locale: evaluator.locale)
+            case .transform(let transforms):
+                let extraSteps = max(0, transforms.count - 1)
+                if extraSteps > 0 {
+                    let extraWork = extraSteps * operation.range.length
+                    guard extraWork <= Self.maximumWork - work else {
+                        failure = .workLimit
+                        break
+                    }
+                    work += extraWork
+                }
+                let body = slice(operation.range).transformed(transforms, locale: evaluator.locale)
                 replace(operation.range, with: body, mapsInteriorCursors: true)
             case .tag:
                 let bodyRange = NSRange(location: operation.range.location + 2, length: operation.range.length - 4)
@@ -210,6 +224,18 @@ struct MacroDocument {
                     bodyRange: bodyRange,
                     captureNames: evaluator.captureNames
                 )
+                if case .transformChain(let transforms, let innerRange) = tag {
+                    guard transforms.count <= Self.maximumOperations else {
+                        failure = .workLimit
+                        break
+                    }
+                    let extraWork = max(0, transforms.count - 1) * innerRange.length
+                    guard extraWork <= Self.maximumWork - work else {
+                        failure = .workLimit
+                        break
+                    }
+                    work += extraWork
+                }
                 switch evaluator.evaluate(tag, in: self, occurrence: operation.occurrence) {
                 case .unchanged:
                     break
@@ -338,7 +364,26 @@ struct MacroDocument {
     }
 
     func transformed(_ transform: TextCaseTransform, locale: Locale) -> MacroDocument {
+        transformed([transform], locale: locale)
+    }
+
+    func transformed(_ transforms: [TextCaseTransform], locale: Locale) -> MacroDocument {
+        guard transforms.count <= Self.maximumOperations else {
+            var failed = MacroDocument()
+            failed.failure = .workLimit
+            return failed
+        }
+        var current = self
+        for transform in transforms {
+            guard current.failure == nil else { break }
+            current = current.applyingSingleTransform(transform, locale: locale)
+        }
+        return current
+    }
+
+    private func applyingSingleTransform(_ transform: TextCaseTransform, locale: Locale) -> MacroDocument {
         var result = MacroDocument(transform.apply(to: text, locale: locale), literal: true)
+        guard result.failure == nil else { return result }
         result.cursors = transform.transformedCursorOffsets(in: text, offsets: cursors, locale: locale)
         if !keys.isEmpty {
             let mappedOffsets = transform.transformedCursorOffsets(

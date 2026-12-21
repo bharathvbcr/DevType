@@ -5,6 +5,7 @@ import ExpanderEngine
 final class SourceAppDeliveryTests: XCTestCase {
     private final class Harness {
         var frontmost: pid_t? = 10
+        var frontmostBundleID: String?
         var terminated = false
         var activations = 0
         var failures = 0
@@ -28,13 +29,19 @@ final class SourceAppDeliveryTests: XCTestCase {
             return axFocus[min(axFocusIndex, axFocus.count - 1)]
         }
 
-        func start(sourcePID: pid_t = 20, allowInitialThirdApp: Bool = false) {
+        func start(
+            sourcePID: pid_t = 20,
+            allowInitialThirdApp: Bool = false,
+            allowInitialAuthAgent: Bool = false
+        ) {
             SourceAppDelivery.perform(
                 sourcePID: sourcePID,
                 ownPID: 10,
                 allowInitialThirdApp: allowInitialThirdApp,
+                allowInitialAuthAgent: allowInitialAuthAgent,
                 environment: .init(
                     frontmostPID: { [weak self] in self?.frontmost },
+                    frontmostBundleID: { [weak self] in self?.frontmostBundleID },
                     sourceTerminated: { [weak self] in self?.terminated ?? true },
                     activate: { self.activations += 1 },
                     schedule: { _, action in self.pending.append(action) },
@@ -55,7 +62,7 @@ final class SourceAppDeliveryTests: XCTestCase {
         @discardableResult
         func drain() -> Int {
             var count = 0
-            while !pending.isEmpty, count < 30 {
+            while !pending.isEmpty, count < SelectionReader.sourceFocusMaxPolls + 5 {
                 count += 1
                 pending.removeFirst()()
             }
@@ -298,7 +305,7 @@ final class SourceAppDeliveryTests: XCTestCase {
     func testFocusThatNeverSettlesStillDeliversWithinTheBudget() {
         let h = Harness()
         h.frontmost = 20
-        h.axFocus = (0..<40).map { .external(element: UInt64($0)) }
+        h.axFocus = (0..<(SelectionReader.sourceFocusMaxPolls + 10)).map { .external(element: UInt64($0)) }
         h.start()
         let polls = h.drain()
         XCTAssertLessThanOrEqual(polls, SelectionReader.sourceFocusMaxPolls)
@@ -367,14 +374,83 @@ final class SourceAppDeliveryTests: XCTestCase {
         XCTAssertEqual(h.causes, [.replacedByAnotherApp])
     }
 
-    func testExpandFromSearchSecretToleratesInitialThirdAppAndAbortsOnFourthApp() {
+    // MARK: - Authentication agent handoff tolerance
+
+    func testAllowInitialAuthAgentToleratesKnownMacOSAuthAgentsUntilSourceReactivates() {
+        let authAgentBundleIDs = [
+            "com.apple.LocalAuthentication.UIAgent",
+            "com.apple.CoreAuthUI",
+            "com.apple.CoreAuthenticationUI",
+            "com.apple.SecurityAgent"
+        ]
+        for bundleID in authAgentBundleIDs {
+            let h = Harness()
+            h.frontmost = 30
+            h.frontmostBundleID = bundleID
+            h.start(allowInitialAuthAgent: true)
+
+            XCTAssertEqual(h.activations, 1, bundleID)
+            XCTAssertEqual(h.failures, 0, bundleID)
+            XCTAssertEqual(h.deliveries, 0, bundleID)
+            XCTAssertEqual(h.pending.count, 1, bundleID)
+
+            // Auth agent finishes dismissing and original source app regains focus.
+            h.frontmost = 20
+            h.frontmostBundleID = "com.todesktop.230313mzl4w4u92"
+            h.drain()
+            XCTAssertEqual(h.deliveries, 1, bundleID)
+            XCTAssertEqual(h.failures, 0, bundleID)
+            XCTAssertEqual(h.continuation?(), true, bundleID)
+        }
+    }
+
+    func testAllowInitialAuthAgentRejectsUnrelatedThirdPartyBundleIDsImmediately() {
+        let unrelatedBundleIDs: [String?] = [
+            "com.tinyspeck.slackmacgap",
+            "com.apple.Safari",
+            "",
+            nil
+        ]
+        for bundleID in unrelatedBundleIDs {
+            let h = Harness()
+            h.frontmost = 30
+            h.frontmostBundleID = bundleID
+            h.start(allowInitialAuthAgent: true)
+            h.drain()
+
+            XCTAssertEqual(h.deliveries, 0, String(describing: bundleID))
+            XCTAssertEqual(h.causes, [.replacedByAnotherApp], String(describing: bundleID))
+        }
+    }
+
+    func testAllowInitialAuthAgentAbortsIfUserSwitchesFromAuthAgentToUnrelatedApp() {
+        let h = Harness()
+        h.frontmost = 30
+        h.frontmostBundleID = "com.apple.LocalAuthentication.UIAgent"
+        h.start(allowInitialAuthAgent: true)
+
+        XCTAssertEqual(h.failures, 0)
+        XCTAssertEqual(h.pending.count, 1)
+
+        // User switches to a chat window while Touch ID is dismissing.
+        h.frontmost = 40
+        h.frontmostBundleID = "com.tinyspeck.slackmacgap"
+        h.drain()
+
+        XCTAssertEqual(h.deliveries, 0)
+        XCTAssertEqual(h.causes, [.replacedByAnotherApp])
+    }
+
+    func testExpandFromSearchSecretPassesAllowInitialAuthAgentAndAbortsOnUnrelatedApp() {
         let secret = SecretModel(title: "Deploy token").snippetAdapter
 
-        // 1. Tolerates the dismissing authentication agent (initial third-app PID 30) until source app 20 returns.
+        // 1. Tolerates the dismissing authentication agent until source app 20 returns.
         let deliverDelegate = AppDelegate()
         let deliverHarness = Harness()
         deliverHarness.frontmost = 30
+        deliverHarness.frontmostBundleID = "com.apple.LocalAuthentication.UIAgent"
         var observedAllowInitialThirdApp: Bool?
+        var observedAllowInitialAuthAgent: Bool?
         deliverDelegate.secretAccessCoordinator = SecretAccessCoordinator(
             gate: BiometricGate(
                 authenticator: StubBiometricAuthenticator(
@@ -386,27 +462,34 @@ final class SourceAppDeliveryTests: XCTestCase {
                 completion(.success(.secret("s3cr3t")))
             }
         )
-        deliverDelegate.searchExpansionDeliveryPerformer = { _, allowInitialThirdApp, _, _ in
+        deliverDelegate.searchExpansionDeliveryPerformer = { _, allowInitialThirdApp, allowInitialAuthAgent, _, _ in
             observedAllowInitialThirdApp = allowInitialThirdApp
-            deliverHarness.start(allowInitialThirdApp: allowInitialThirdApp)
+            observedAllowInitialAuthAgent = allowInitialAuthAgent
+            deliverHarness.start(
+                allowInitialThirdApp: allowInitialThirdApp,
+                allowInitialAuthAgent: allowInitialAuthAgent
+            )
         }
 
         deliverDelegate.expandFromSearch(secret, sourceApp: nil)
-        XCTAssertEqual(observedAllowInitialThirdApp, true)
+        XCTAssertEqual(observedAllowInitialThirdApp, false)
+        XCTAssertEqual(observedAllowInitialAuthAgent, true)
         XCTAssertEqual(deliverHarness.activations, 1)
         XCTAssertEqual(deliverHarness.failures, 0)
         XCTAssertEqual(deliverHarness.deliveries, 0)
         XCTAssertEqual(deliverHarness.pending.count, 1)
 
         deliverHarness.frontmost = 20
+        deliverHarness.frontmostBundleID = "com.todesktop.230313mzl4w4u92"
         deliverHarness.drain()
         XCTAssertEqual(deliverHarness.deliveries, 1)
         XCTAssertEqual(deliverHarness.failures, 0)
 
-        // 2. Switching to a different app (PID 40) mid-activation still aborts with .replacedByAnotherApp.
+        // 2. Switching to an unrelated app (PID 40) mid-activation still aborts with .replacedByAnotherApp.
         let abortDelegate = AppDelegate()
         let abortHarness = Harness()
         abortHarness.frontmost = 30
+        abortHarness.frontmostBundleID = "com.apple.LocalAuthentication.UIAgent"
         abortDelegate.secretAccessCoordinator = SecretAccessCoordinator(
             gate: BiometricGate(
                 authenticator: StubBiometricAuthenticator(
@@ -418,12 +501,16 @@ final class SourceAppDeliveryTests: XCTestCase {
                 completion(.success(.secret("s3cr3t")))
             }
         )
-        abortDelegate.searchExpansionDeliveryPerformer = { _, allowInitialThirdApp, _, _ in
-            abortHarness.start(allowInitialThirdApp: allowInitialThirdApp)
+        abortDelegate.searchExpansionDeliveryPerformer = { _, allowInitialThirdApp, allowInitialAuthAgent, _, _ in
+            abortHarness.start(
+                allowInitialThirdApp: allowInitialThirdApp,
+                allowInitialAuthAgent: allowInitialAuthAgent
+            )
         }
 
         abortDelegate.expandFromSearch(secret, sourceApp: nil)
         abortHarness.frontmost = 40
+        abortHarness.frontmostBundleID = "com.tinyspeck.slackmacgap"
         abortHarness.drain()
         XCTAssertEqual(abortHarness.deliveries, 0)
         XCTAssertEqual(abortHarness.causes, [.replacedByAnotherApp])

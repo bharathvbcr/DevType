@@ -5,6 +5,21 @@ import UniformTypeIdentifiers
 extension SnippetEditorController {
     @objc func saveTapped() {
         guard !isSaving else { return }
+        // End field editing before reading token arrays so trailing text in either
+        // `NSTokenField` finalizes on Save button click and ⌘Return alike.
+        if let window = view.window,
+           let editor = window.firstResponder as? NSTextView,
+           editor.isFieldEditor {
+            // Ending the edit commits trailing text as a token without the token delegate, so
+            // a rejected pending tag is caught first and stays editable, with focus, for correction.
+            if (editor.delegate as? NSTokenField) === tagTokenField,
+               !validateUncommittedTags(in: editor.string) {
+                return
+            }
+            guard window.makeFirstResponder(nil) else { return }
+        }
+        finalizeAliasTokensForSave()
+        guard finalizeAndValidateTagsForSave() else { return }
         let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
         let replacement = replacementView.string
         let aiTransformKind = selectedAITransformKind
@@ -22,13 +37,15 @@ extension SnippetEditorController {
                 currentData: currentRTFDDataForDirtyCheck()
             )
             : .stageNew
+        let invocationMode = currentInvocationMode
         let triggerEvaluation = evaluateTriggerAuthoring()
         dispatch(
             .submitAttempted(
                 triggerValidation: triggerEvaluation.validation,
-                hasImage: hasImage,
+                hasImage: hasImage || (isRTFD && rtfdLoadFailed),
                 replacement: replacement,
-                aiTransformKind: aiTransformKind
+                aiTransformKind: aiTransformKind,
+                invocationMode: invocationMode
             )
         )
         guard formState.isSaving else { return }
@@ -50,6 +67,7 @@ extension SnippetEditorController {
             )
             : title
         snippet.triggerKeyword = trigger
+        snippet.invocationMode = invocationMode
         // Literal, parameterized and regex are exclusive: with the Regex chip on, braces are
         // regex quantifiers, so brace syntax never makes a regex trigger parameterized.
         snippet.isRegexTrigger = regexChip.isOn
@@ -170,6 +188,8 @@ extension SnippetEditorController {
                 return loc.s("editor.transaction.remoteChange")
             case .failed:
                 return loc.s("editor.transaction.saveFailed")
+            case .libraryTooLarge(let byteCount, let limit):
+                return SnippetStore.SaveOutcome.libraryTooLargeMessage(byteCount: byteCount, limit: limit, loc: loc)
             }
         case .commitCleanup:
             return loc.s("editor.transaction.cleanupFailed")

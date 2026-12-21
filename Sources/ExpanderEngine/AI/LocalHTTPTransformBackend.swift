@@ -122,6 +122,7 @@ struct LocalLLMStreamParser: Sendable {
                     case finishReason = "finish_reason"
                 }
             }
+
             let choices: [Choice]
         }
 
@@ -772,6 +773,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                     struct Message: Decodable { let content: String? }
                     let message: Message?
                 }
+
                 let choices: [Choice]
             }
             guard let parsed = try? JSONDecoder().decode(Response.self, from: data),

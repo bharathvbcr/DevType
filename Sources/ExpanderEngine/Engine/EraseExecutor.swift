@@ -13,12 +13,27 @@ public protocol BackspacePosting: AnyObject {
     /// Async wrapper. `completion(true)` only when **every** requested backspace was posted.
     func sendBackspacesAsync(count: Int, completion: @escaping (Bool) -> Void)
     func sendBackspacesAsync(count: Int, shouldContinue: @escaping () -> Bool, completion: @escaping (Bool) -> Void)
+    func sendBackspacesAsync(
+        count: Int,
+        backspaceDelayMs: Int,
+        shouldContinue: @escaping () -> Bool,
+        completion: @escaping (Bool) -> Void
+    )
 }
 
 public extension BackspacePosting {
     func sendBackspacesAsync(count: Int, shouldContinue: @escaping () -> Bool, completion: @escaping (Bool) -> Void) {
         guard shouldContinue() else { completion(false); return }
         sendBackspacesAsync(count: count, completion: completion)
+    }
+
+    func sendBackspacesAsync(
+        count: Int,
+        backspaceDelayMs: Int,
+        shouldContinue: @escaping () -> Bool,
+        completion: @escaping (Bool) -> Void
+    ) {
+        sendBackspacesAsync(count: count, shouldContinue: shouldContinue, completion: completion)
     }
 }
 
@@ -377,6 +392,7 @@ public final class EraseExecutor {
         afterPossibleWrite: Bool = false,
         insertionPointFollowsExpectedText: Bool = true,
         intent: Intent = .expansion,
+        backspaceDelayMs: Int = 0,
         canProceed: @escaping () -> Bool = { true },
         postingContinue: (() -> Bool)? = nil,
         onUnverifiableAfterWrite: ((String) -> Void)? = nil,
@@ -425,6 +441,7 @@ public final class EraseExecutor {
                         plan: plan,
                         afterPossibleWrite: afterPossibleWrite,
                         result: second, intent: intent,
+                        backspaceDelayMs: backspaceDelayMs,
                         canProceed: canProceed,
                         postingContinue: duringPost,
                         onUnverifiableAfterWrite: onUnverifiableAfterWrite,
@@ -437,6 +454,7 @@ public final class EraseExecutor {
                 plan: plan,
                 afterPossibleWrite: afterPossibleWrite,
                 result: result, intent: intent,
+                backspaceDelayMs: backspaceDelayMs,
                 canProceed: canProceed,
                 postingContinue: duringPost,
                 onUnverifiableAfterWrite: onUnverifiableAfterWrite,
@@ -452,6 +470,7 @@ public final class EraseExecutor {
         afterPossibleWrite: Bool,
         result: ErasePreconditionResult,
         intent: Intent = .expansion,
+        backspaceDelayMs: Int = 0,
         canProceed: @escaping () -> Bool = { true },
         postingContinue: (() -> Bool)? = nil,
         onUnverifiableAfterWrite: ((String) -> Void)?,
@@ -495,7 +514,11 @@ public final class EraseExecutor {
         // CGEvent creation failure). Reporting success here would inject the replacement on top
         // of an unerased trigger — the exact `trigger + replacement` corruption this executor
         // exists to prevent — so a short post is a refused expand, same as a mismatch.
-        hid.sendBackspacesAsync(count: plan.backspaceCount, shouldContinue: duringPost) { erased in
+        hid.sendBackspacesAsync(
+            count: plan.backspaceCount,
+            backspaceDelayMs: backspaceDelayMs,
+            shouldContinue: duringPost
+        ) { erased in
             if erased {
                 completion(true)
                 return

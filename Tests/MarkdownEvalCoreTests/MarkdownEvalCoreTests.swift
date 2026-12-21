@@ -143,9 +143,25 @@ final class MarkdownEvalCoreTests: XCTestCase {
         XCTAssertTrue(failVerdict.failures.contains { $0.category == "docs_corpus" })
     }
 
-    func testBaselineValidationRejectsInvalidSchemaOrBounds() {
-        let badSchema = MarkdownEvalBaseline(schemaVersion: 2, categories: [:])
+    func testBaselineValidationRejectsInvalidSchemaOrBounds() throws {
+        let badSchema = MarkdownEvalBaseline(schemaVersion: 3, categories: [:])
         XCTAssertThrowsError(try badSchema.validate())
+
+        let validV2 = MarkdownEvalBaseline(
+            schemaVersion: 2,
+            policyExclusions: MarkdownEvalBaseline.defaultPolicyExclusions,
+            categories: [:]
+        )
+        try validV2.validate()
+
+        let missingCategory = MarkdownEvalBaseline(
+            schemaVersion: 2,
+            policyExclusions: [
+                MarkdownPolicyExclusion(id: "bad.cat", kind: .category, category: nil, reason: "Missing category")
+            ],
+            categories: [:]
+        )
+        XCTAssertThrowsError(try missingCategory.validate())
 
         let badBounds = MarkdownEvalBaseline(
             categories: [
@@ -153,6 +169,89 @@ final class MarkdownEvalCoreTests: XCTestCase {
             ]
         )
         XCTAssertThrowsError(try badBounds.validate())
+    }
+
+    func testPolicyAdjustedCommonMarkExcludesSecurityRulesAndMermaidWebViewGateFailsOnError() throws {
+        let specCases = [
+            CommonMarkSpecCase(
+                markdown: "# Hello",
+                html: "<h1>Hello</h1>\n",
+                example: 1,
+                startLine: 1,
+                endLine: 2,
+                section: "ATX headings"
+            ),
+            CommonMarkSpecCase(
+                markdown: "<div>raw</div>",
+                html: "<div>raw</div>\n",
+                example: 2,
+                startLine: 3,
+                endLine: 4,
+                section: "HTML blocks"
+            ),
+            CommonMarkSpecCase(
+                markdown: "[rel](/relative)",
+                html: "<p><a href=\"/relative\">rel</a></p>\n",
+                example: 3,
+                startLine: 5,
+                endLine: 6,
+                section: "Links"
+            )
+        ]
+
+        let baseline = MarkdownEvalBaseline(
+            schemaVersion: 2,
+            policyExclusions: MarkdownEvalBaseline.defaultPolicyExclusions,
+            categories: [:]
+        )
+
+        let failingWebView = MarkdownMermaidWebViewSummary(diagrams: [
+            MarkdownMermaidDiagramOutcome(
+                id: "mermaid.flowchart",
+                title: "Flowchart",
+                expectedFallback: false,
+                passed: true,
+                renderedSVG: true,
+                renderedFallback: false,
+                domPurifyClean: true,
+                renderLatencyMs: 12.5
+            ),
+            MarkdownMermaidDiagramOutcome(
+                id: "mermaid.er",
+                title: "ER",
+                expectedFallback: false,
+                passed: false,
+                renderedSVG: false,
+                renderedFallback: true,
+                domPurifyClean: true,
+                renderLatencyMs: 8.2,
+                detail: "Expected 1 non-empty Mermaid SVG, found 0"
+            )
+        ])
+
+        let scorecard = MarkdownEvalRunner.run(
+            commonMarkCases: specCases,
+            gfmCases: [],
+            mermaidCases: [],
+            baseline: baseline,
+            mermaidWebView: failingWebView
+        )
+
+        let cm = try XCTUnwrap(scorecard.commonMark)
+        XCTAssertEqual(cm.rawTotalCases, 3)
+        XCTAssertEqual(cm.rawPassedCases, 1)
+        XCTAssertEqual(cm.excludedCases, 2)
+        XCTAssertEqual(cm.policyAdjustedTotalCases, 1)
+        XCTAssertEqual(cm.policyAdjustedPassedCases, 1)
+        XCTAssertEqual(cm.policyAdjustedPassRate, 1.0, accuracy: 1e-9)
+
+        XCTAssertFalse(scorecard.gate.passed)
+        XCTAssertTrue(scorecard.gate.failures.contains { $0.category == "mermaid_webview.mermaid.er" })
+
+        let rendered = MarkdownEvalScorecardMarkdown.render(scorecard)
+        XCTAssertTrue(rendered.contains("CommonMark Policy-Adjusted:"))
+        XCTAssertTrue(rendered.contains("Mermaid WKWebView Verification"))
+        XCTAssertTrue(rendered.contains("Policy Exclusions"))
     }
 
     // MARK: - Runner, Docs Corpus, Scorecard JSON & Markdown
@@ -252,7 +351,8 @@ final class MarkdownEvalCoreTests: XCTestCase {
             "--json-out", "/tmp/report.json",
             "--markdown-out", "/tmp/report.md",
             "--category", "ATX headings",
-            "--write-baseline", "/tmp/base.json"
+            "--write-baseline", "/tmp/base.json",
+            "--verify-mermaid-webview"
         ])
         XCTAssertEqual(parsed.baselinePath, "Eval/markdown-baseline.json")
         XCTAssertEqual(parsed.docsDirectoryPath, "docs")
@@ -260,6 +360,7 @@ final class MarkdownEvalCoreTests: XCTestCase {
         XCTAssertEqual(parsed.markdownOutPath, "/tmp/report.md")
         XCTAssertEqual(parsed.categoryFilter, "ATX headings")
         XCTAssertEqual(parsed.writeBaselinePath, "/tmp/base.json")
+        XCTAssertTrue(parsed.verifyMermaidWebView)
         XCTAssertFalse(parsed.showHelp)
 
         let help = try MarkdownEvalCLIOptions.parse(["--help"])

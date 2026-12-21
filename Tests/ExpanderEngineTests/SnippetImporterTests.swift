@@ -548,4 +548,261 @@ final class SnippetImporterTests: XCTestCase {
         XCTAssertTrue(result.diagnostics.contains { $0.trigger == ";rich" && $0.reason == .richTextDowngraded })
         XCTAssertTrue(result.diagnostics.contains { $0.trigger == ";sh" && $0.reason == .executableRequiresApproval })
     }
+
+    // MARK: - Standalone .textexpander group files
+
+    func testDetectKindStandaloneTextExpanderFileAndFolder() throws {
+        let dir = try makeTempDir("te-standalone-detect")
+        defer { removeTempDir(dir) }
+
+        let file = dir.appendingPathComponent("Team.textexpander")
+        try writeTEGroupPlist(
+            to: dir,
+            fileName: "Team.textexpander",
+            name: "Team",
+            snippets: [
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";hi",
+                    "plainText": "Hello team",
+                    "label": "Greeting",
+                    "snippetType": TEImporter.TESnippetType.plainText.rawValue,
+                    "abbreviationMode": 0
+                ]
+            ]
+        )
+
+        XCTAssertEqual(SnippetImporter.detectKind(at: file), .textExpander)
+        XCTAssertEqual(SnippetImporter.detectKind(at: dir), .textExpander)
+    }
+
+    func testImportStandaloneTextExpanderFileWithSnippetPlists() throws {
+        let dir = try makeTempDir("te-standalone-plists")
+        defer { removeTempDir(dir) }
+
+        let expectedUUID = UUID()
+        let plist: [String: Any] = [
+            "uuidString": expectedUUID.uuidString,
+            "name": "Work",
+            "enabled": false,
+            "expandAfterMode": TEImporter.TEExpandAfterMode.delimiter.rawValue,
+            "expandInMode": TEImporter.TEAppScopeMode.onlyListedApplications.rawValue,
+            "bundleIDs": ["com.apple.Safari"],
+            "abbreviationPrefix": ";;",
+            "abbreviationSuffix": "!",
+            "snippetPlists": [
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": "sig",
+                    "plainText": "Best regards",
+                    "label": "Signature",
+                    "snippetType": TEImporter.TESnippetType.plainText.rawValue,
+                    "abbreviationMode": TEImporter.TEAbbreviationMode.caseSensitive.rawValue
+                ],
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": "addr",
+                    "plainText": "123 Main St",
+                    "label": "Address",
+                    "snippetType": TEImporter.TESnippetType.plainText.rawValue,
+                    "abbreviationMode": TEImporter.TEAbbreviationMode.ignoreCase.rawValue
+                ]
+            ]
+        ]
+        let file = dir.appendingPathComponent("Work.textexpander")
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try data.write(to: file)
+
+        let result = try SnippetImporter.importFrom(file)
+        XCTAssertEqual(result.kind, .textExpander)
+        XCTAssertEqual(result.snippetCount, 2)
+        XCTAssertEqual(result.groups.count, 1)
+
+        let group = try XCTUnwrap(result.groups.first)
+        XCTAssertEqual(group.id, expectedUUID)
+        XCTAssertEqual(group.name, "Work")
+        XCTAssertFalse(group.enabled)
+        XCTAssertEqual(group.includeApps, ["com.apple.Safari"])
+        XCTAssertTrue(group.excludeApps.isEmpty)
+        XCTAssertEqual(group.triggerPrefix, ";;")
+        XCTAssertEqual(group.triggerSuffix, "!")
+        XCTAssertEqual(group.expansionPolicy?.delimiterMode, .keepDelimiter)
+        XCTAssertTrue(result.notes.contains(.disabledGroupPreserved(1)))
+        XCTAssertTrue(result.notes.contains(.appScopePreserved(1)))
+        XCTAssertTrue(result.notes.contains(.wordBoundaryPreserved(2)))
+
+        let sig = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "sig" })
+        XCTAssertEqual(sig.replacementText, "Best regards")
+        XCTAssertTrue(sig.isCaseSensitive)
+
+        let addr = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "addr" })
+        XCTAssertEqual(addr.replacementText, "123 Main St")
+        XCTAssertFalse(addr.isCaseSensitive)
+    }
+
+    func testImportStandaloneTextExpanderFileWithSnippetsTE2AndFallbacks() throws {
+        let dir = try makeTempDir("te-standalone-te2")
+        defer { removeTempDir(dir) }
+
+        let expectedUUID = UUID()
+        let groupInfoPlist: [String: Any] = [
+            "groupInfo": [
+                "groupName": "Legacy Group",
+                "uuidString": expectedUUID.uuidString
+            ],
+            "snippetsTE2": [
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";te2",
+                    "plainText": "Legacy snippet",
+                    "label": "TE2",
+                    "snippetType": TEImporter.TESnippetType.plainText.rawValue,
+                    "abbreviationMode": 0
+                ]
+            ]
+        ]
+        let groupInfoFile = dir.appendingPathComponent("Exported.textexpander")
+        let groupInfoData = try PropertyListSerialization.data(
+            fromPropertyList: groupInfoPlist,
+            format: .xml,
+            options: 0
+        )
+        try groupInfoData.write(to: groupInfoFile)
+
+        let groupInfoResult = try SnippetImporter.importFrom(groupInfoFile)
+        XCTAssertEqual(groupInfoResult.kind, .textExpander)
+        XCTAssertEqual(groupInfoResult.snippetCount, 1)
+        let legacyGroup = try XCTUnwrap(groupInfoResult.groups.first)
+        XCTAssertEqual(legacyGroup.id, expectedUUID)
+        XCTAssertEqual(legacyGroup.name, "Legacy Group")
+        XCTAssertEqual(legacyGroup.snippets.first?.triggerKeyword, ";te2")
+
+        let stemFallbackPlist: [String: Any] = [
+            "snippetsTE2": [
+                [
+                    "abbreviation": ";mail",
+                    "plainText": "Thanks for reaching out!",
+                    "label": "Reply",
+                    "snippetType": TEImporter.TESnippetType.plainText.rawValue
+                ]
+            ]
+        ]
+        let stemFile = dir.appendingPathComponent("Email Templates.textexpander")
+        let stemData = try PropertyListSerialization.data(
+            fromPropertyList: stemFallbackPlist,
+            format: .xml,
+            options: 0
+        )
+        try stemData.write(to: stemFile)
+
+        let stemResult = try SnippetImporter.importFrom(stemFile)
+        XCTAssertEqual(stemResult.kind, .textExpander)
+        XCTAssertEqual(stemResult.snippetCount, 1)
+        let stemGroup = try XCTUnwrap(stemResult.groups.first)
+        XCTAssertEqual(stemGroup.name, "Email Templates")
+        XCTAssertEqual(stemGroup.snippets.first?.triggerKeyword, ";mail")
+    }
+
+    func testPrepareImportBatchOfMultipleStandaloneTextExpanderFiles() throws {
+        let dir = try makeTempDir("te-standalone-batch")
+        defer { removeTempDir(dir) }
+
+        try writeTEGroupPlist(
+            to: dir,
+            fileName: "Alpha.textexpander",
+            name: "Alpha",
+            snippets: [
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";a",
+                    "plainText": "Alpha value",
+                    "label": "Alpha",
+                    "snippetType": TEImporter.TESnippetType.plainText.rawValue,
+                    "abbreviationMode": 0
+                ]
+            ]
+        )
+
+        let betaPlist: [String: Any] = [
+            "snippetsTE2": [
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";b",
+                    "plainText": "Beta value",
+                    "label": "Beta",
+                    "snippetType": TEImporter.TESnippetType.plainText.rawValue,
+                    "abbreviationMode": 0
+                ]
+            ]
+        ]
+        let betaFile = dir.appendingPathComponent("Beta.textexpander")
+        let betaData = try PropertyListSerialization.data(fromPropertyList: betaPlist, format: .xml, options: 0)
+        try betaData.write(to: betaFile)
+
+        let alphaFile = dir.appendingPathComponent("Alpha.textexpander")
+        let plan = try SnippetImporter.prepareImport(from: [alphaFile, betaFile])
+        XCTAssertTrue(plan.isBatchImport)
+        XCTAssertEqual(plan.kind, .textExpander)
+        XCTAssertEqual(plan.snippetCount, 2)
+        XCTAssertEqual(plan.groups.count, 2)
+        XCTAssertEqual(Set(plan.groups.map(\.name)), ["Alpha", "Beta"])
+
+        let folderResult = try SnippetImporter.importFrom(dir)
+        XCTAssertEqual(folderResult.kind, .textExpander)
+        XCTAssertEqual(folderResult.snippetCount, 2)
+        XCTAssertEqual(folderResult.groups.count, 2)
+    }
+
+    func testImportStandaloneTextExpanderMalformedAndOversizedErrors() throws {
+        let dir = try makeTempDir("te-standalone-errors")
+        defer { removeTempDir(dir) }
+
+        let corruptFile = dir.appendingPathComponent("Corrupt.textexpander")
+        try Data("not a valid plist".utf8).write(to: corruptFile)
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: corruptFile)) { error in
+            guard case SnippetImporter.ImportError.malformedSource = error else {
+                return XCTFail("expected malformedSource for corrupt plist, got \(error)")
+            }
+        }
+
+        let arrayFile = dir.appendingPathComponent("ArrayRoot.textexpander")
+        let arrayData = try PropertyListSerialization.data(
+            fromPropertyList: ["not", "a", "dictionary"],
+            format: .xml,
+            options: 0
+        )
+        try arrayData.write(to: arrayFile)
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: arrayFile)) { error in
+            guard case SnippetImporter.ImportError.malformedSource = error else {
+                return XCTFail("expected malformedSource for non-dictionary plist, got \(error)")
+            }
+        }
+
+        let validFile = dir.appendingPathComponent("Oversized.textexpander")
+        try writeTEGroupPlist(
+            to: dir,
+            fileName: "Oversized.textexpander",
+            name: "Oversized",
+            snippets: [
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";big",
+                    "plainText": "Payload larger than sixteen bytes",
+                    "label": "Big",
+                    "snippetType": TEImporter.TESnippetType.plainText.rawValue,
+                    "abbreviationMode": 0
+                ]
+            ]
+        )
+        let tightLimits = SnippetImporter.ResourceLimits(
+            maxFileCount: 10,
+            maxAggregateBytes: 16,
+            maxSnippetCount: 100
+        )
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: validFile, limits: tightLimits)) { error in
+            guard case SnippetImporter.ImportError.resourceLimitExceeded(.aggregateBytes) = error else {
+                return XCTFail("expected resourceLimitExceeded(.aggregateBytes), got \(error)")
+            }
+        }
+    }
 }

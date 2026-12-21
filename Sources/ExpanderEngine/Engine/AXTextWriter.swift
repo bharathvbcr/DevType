@@ -118,14 +118,20 @@ public final class AXTextWriter {
 
     private let verifier: DeliveryVerifier
     private let access: ElementAccess
+    private let capabilityStore: AXWriteCapabilityStore
 
     public convenience init(verifier: DeliveryVerifier = DeliveryVerifier.shared) {
-        self.init(verifier: verifier, access: .live)
+        self.init(verifier: verifier, access: .live, capabilityStore: .shared)
     }
 
-    init(verifier: DeliveryVerifier = DeliveryVerifier.shared, access: ElementAccess) {
+    init(
+        verifier: DeliveryVerifier = DeliveryVerifier.shared,
+        access: ElementAccess,
+        capabilityStore: AXWriteCapabilityStore = .shared
+    ) {
         self.verifier = verifier
         self.access = access
+        self.capabilityStore = capabilityStore
     }
 
     // MARK: - Hostile range validation
@@ -163,44 +169,60 @@ public final class AXTextWriter {
 
     // MARK: - Caret
 
+    private func shouldSkipAXCaretMove(element: AXUIElement, bundleID: String?) -> Bool {
+        guard let bundleID, !bundleID.isEmpty else { return false }
+        let rawRole = access.role(element)
+        let role = (rawRole?.isEmpty == false) ? rawRole : nil
+        return capabilityStore.verdict(for: bundleID, role: role) == .falseSuccess
+    }
+
     /// Moves selection start left by `utf16OffsetFromEnd` using AX selected-text range.
     ///
     /// AX ranges are UTF-16 code units, so this path is unit-correct by construction — unlike the
     /// HID arrow fallback, which had to be taught the difference in §1.6.
     @discardableResult
-    public func attemptAXCaretPosition(utf16OffsetFromEnd: Int, focus: FocusedElementSource) -> Bool {
+    public func attemptAXCaretPosition(
+        utf16OffsetFromEnd: Int,
+        bundleID: String? = nil,
+        focus: FocusedElementSource
+    ) -> Bool {
         guard utf16OffsetFromEnd > 0 else { return true }
         guard let axElement = focus.element else { return false }
-
-        var rangeRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(axElement, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
-              let rangeValue = rangeRef,
-              CFGetTypeID(rangeValue) == AXValueGetTypeID() else {
+        if shouldSkipAXCaretMove(element: axElement, bundleID: bundleID) {
             return false
         }
 
-        let axRangeValue = unsafeBitCast(rangeValue, to: AXValue.self)
-        var range = CFRange(location: 0, length: 0)
-        guard AXValueGetValue(axRangeValue, .cfRange, &range) else { return false }
-        // A hostile/sentinel range must not reach the subtraction below.
-        guard Self.isUsableAXRange(range) else { return false }
+        guard let range = access.selectedRange(axElement),
+              // A hostile/sentinel range must not reach the subtraction below.
+              Self.isUsableAXRange(range) else {
+            return false
+        }
 
         let newLocation = max(0, range.location - utf16OffsetFromEnd)
-        var caret = CFRange(location: newLocation, length: 0)
-        guard let caretValue = AXValueCreate(.cfRange, &caret) else { return false }
-        return AXUIElementSetAttributeValue(axElement, kAXSelectedTextRangeAttribute as CFString, caretValue) == .success
+        let caret = CFRange(location: newLocation, length: 0)
+        guard access.setSelectedRange(axElement, caret) == .success else { return false }
+        guard let readback = access.selectedRange(axElement) else { return false }
+        return readback.location == newLocation && readback.length == 0
     }
 
     /// Moves a collapsed caret forward by `byUTF16Offset` UTF-16 code units using AX selected-text range.
     ///
     /// Used when undoing a mid-text `{{cursor}}` expansion to return the caret to the end of the
-    /// injected text before erasing. Returns `false` when the selection is non-empty, the reported
-    /// range is unusable/overflowing, or a readable `AXValue` is shorter than the target location
-    /// so callers can fall back to HID right arrows.
+    /// injected text before erasing. Returns `false` when the host is condemned for AX writes,
+    /// the selection is non-empty, the reported range is unusable/overflowing, a readable `AXValue`
+    /// is shorter than the target location, or the post-set range readback does not confirm the
+    /// move, so callers can fall back to HID right arrows.
     @discardableResult
-    public func attemptAXAdvanceCaret(byUTF16Offset utf16Offset: Int, focus: FocusedElementSource) -> Bool {
+    public func attemptAXAdvanceCaret(
+        byUTF16Offset utf16Offset: Int,
+        bundleID: String? = nil,
+        focus: FocusedElementSource
+    ) -> Bool {
         guard utf16Offset > 0 else { return true }
         guard let axElement = focus.element else { return false }
+        if shouldSkipAXCaretMove(element: axElement, bundleID: bundleID) {
+            return false
+        }
         guard let range = access.selectedRange(axElement),
               Self.isUsableAXRange(range),
               range.length == 0 else {
@@ -211,7 +233,11 @@ public final class AXTextWriter {
         if let value = access.value(axElement), newLocation > value.utf16.count {
             return false
         }
-        return access.setSelectedRange(axElement, CFRange(location: newLocation, length: 0)) == .success
+        guard access.setSelectedRange(axElement, CFRange(location: newLocation, length: 0)) == .success else {
+            return false
+        }
+        guard let readback = access.selectedRange(axElement) else { return false }
+        return readback.location == newLocation && readback.length == 0
     }
 
     // MARK: - Range replace

@@ -18,8 +18,8 @@ final class ConcealableFieldPair {
     private var insertionIndex = 0
 
     init(
-        concealedField: NSSecureTextField = NSSecureTextField(),
-        revealedField: NSTextField = NSTextField()
+        concealedField: NSSecureTextField = ThemedSecureTextField(),
+        revealedField: NSTextField = ThemedTextField()
     ) {
         self.concealedField = concealedField
         self.revealedField = revealedField

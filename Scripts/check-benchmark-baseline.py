@@ -23,11 +23,17 @@ PR_TIER_SUITES: frozenset[str] = frozenset(
     {
         "AuditBenchmarkTests",
         "ExpansionHotPathBenchmarkTests",
+        "LibraryDirectoryBenchmarkTests",
         "MarkdownCompilerBenchmarkTests",
+        "MultiSegmentExpansionBenchmarkTests",
+        "PasteboardSnapshotBenchmarkTests",
+        "RTFDCompilerBenchmarkTests",
         "SelectionMonitorBenchmarkTests",
+        "TriggerAliasScalingBenchmarkTests",
         "TriggerConflictTests",
     }
 )
+MARKDOWN_TIER_SUITES: frozenset[str] = frozenset({"MarkdownCompilerBenchmarkTests"})
 
 
 @dataclass(frozen=True)
@@ -350,7 +356,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--tier",
-        choices=("pr", "full"),
+        choices=("pr", "markdown", "full"),
         default="full",
         help="Benchmark tier to enforce against the baseline (default: full).",
     )
@@ -376,6 +382,8 @@ def resolve_suites_filter(tier: str, suites_csv: str | None) -> frozenset[str] |
         return frozenset(parsed)
     if tier == "pr":
         return PR_TIER_SUITES
+    if tier == "markdown":
+        return MARKDOWN_TIER_SUITES
     return None
 
 

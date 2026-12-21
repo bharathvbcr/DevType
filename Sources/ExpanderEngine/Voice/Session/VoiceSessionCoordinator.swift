@@ -104,6 +104,24 @@ public actor VoiceSessionCoordinator {
     /// Recent Activity can surface a recoverable dictation without waiting for relaunch.
     public var onRecoverableSessionSaved: (@Sendable (VoiceSessionID, Int, Date) -> Void)?
 
+    /// Emitted when stop-to-insert finishes with a content-free stage latency summary.
+    public var onFinishLatencyTrace: (@Sendable (VoiceFinishLatencyTrace) -> Void)?
+
+    private struct PendingFinishLatency {
+        let generation: SessionGeneration
+        let stopStartedAtNs: UInt64
+        var speechProvider: VoiceTerminalDiagnostic.Provider
+        var correctionProvider: VoiceTerminalDiagnostic.Provider
+        var audioFinalizeMs: Double?
+        var flacEncodeMs: Double?
+        var recognitionMs: Double?
+        var correctionMs: Double?
+        var deliveryMs: Double?
+    }
+
+    private var pendingFinishLatency: PendingFinishLatency?
+    private var completedFinishTraceIDs: [(generation: SessionGeneration, traceID: UUID)] = []
+
     private var liveStream: LiveSpeechStream?
     /// The reducer starts capture in a child task. Stop must join that setup task before it asks
     /// the capture actor to finalize; otherwise the actor may process stop first and a delayed
@@ -211,6 +229,94 @@ public actor VoiceSessionCoordinator {
         _ handler: (@Sendable (VoiceSessionID, Int, Date) -> Void)?
     ) {
         onRecoverableSessionSaved = handler
+    }
+
+    public func setOnFinishLatencyTrace(
+        _ handler: (@Sendable (VoiceFinishLatencyTrace) -> Void)?
+    ) {
+        onFinishLatencyTrace = handler
+    }
+
+    /// Attaches post-delivery diff latency to the recorded trace for `generation`.
+    public func recordDiffLatency(_ diffMs: Double, for generation: SessionGeneration) {
+        guard let entry = completedFinishTraceIDs.last(where: { $0.generation == generation }) else {
+            return
+        }
+        if let updated = diagnosticsRecorder.updateFinishLatencyDiffMs(diffMs, forTraceID: entry.traceID) {
+            onFinishLatencyTrace?(updated)
+        }
+    }
+
+    private static func elapsedMilliseconds(since startNs: UInt64) -> Double {
+        Double(DispatchTime.now().uptimeNanoseconds &- startNs) / 1_000_000.0
+    }
+
+    private func beginFinishLatency(for snapshot: VoiceSessionSnapshot, generation: SessionGeneration) {
+        pendingFinishLatency = PendingFinishLatency(
+            generation: generation,
+            stopStartedAtNs: DispatchTime.now().uptimeNanoseconds,
+            speechProvider: VoiceFinishLatencyTrace.provider(forID: snapshot.effectiveSpeechProvider.id),
+            correctionProvider: VoiceFinishLatencyTrace.provider(forID: snapshot.effectiveCorrectionProvider.id)
+        )
+    }
+
+    private func recordAudioFinalizeLatency(_ ms: Double, for generation: SessionGeneration) {
+        guard pendingFinishLatency?.generation == generation else { return }
+        pendingFinishLatency?.audioFinalizeMs = ms
+    }
+
+    private func recordFLACEncodeLatency(_ ms: Double, for generation: SessionGeneration) {
+        guard pendingFinishLatency?.generation == generation else { return }
+        pendingFinishLatency?.flacEncodeMs = ms
+    }
+
+    private func recordRecognitionLatency(
+        _ ms: Double,
+        providerID: String,
+        for generation: SessionGeneration
+    ) {
+        guard pendingFinishLatency?.generation == generation else { return }
+        pendingFinishLatency?.recognitionMs = ms
+        pendingFinishLatency?.speechProvider = VoiceFinishLatencyTrace.provider(forID: providerID)
+    }
+
+    private func recordCorrectionLatency(
+        _ ms: Double,
+        providerID: String?,
+        for generation: SessionGeneration
+    ) {
+        guard pendingFinishLatency?.generation == generation else { return }
+        pendingFinishLatency?.correctionMs = ms
+        if let providerID {
+            pendingFinishLatency?.correctionProvider = VoiceFinishLatencyTrace.provider(forID: providerID)
+        }
+    }
+
+    private func completeFinishLatency(
+        deliveryMs: Double,
+        for generation: SessionGeneration
+    ) {
+        guard var pending = pendingFinishLatency, pending.generation == generation else { return }
+        pending.deliveryMs = deliveryMs
+        pendingFinishLatency = nil
+
+        let trace = VoiceFinishLatencyTrace(
+            speechProvider: pending.speechProvider,
+            correctionProvider: pending.correctionProvider,
+            audioFinalizeMs: pending.audioFinalizeMs,
+            flacEncodeMs: pending.flacEncodeMs,
+            recognitionMs: pending.recognitionMs,
+            correctionMs: pending.correctionMs,
+            diffMs: nil,
+            deliveryMs: pending.deliveryMs,
+            totalStopToInsertMs: Self.elapsedMilliseconds(since: pending.stopStartedAtNs)
+        )
+        completedFinishTraceIDs.append((generation: generation, traceID: trace.id))
+        if completedFinishTraceIDs.count > 16 {
+            completedFinishTraceIDs.removeFirst(completedFinishTraceIDs.count - 16)
+        }
+        diagnosticsRecorder.recordFinishLatency(trace)
+        onFinishLatencyTrace?(trace)
     }
 
     /// The raw and corrected transcripts of the requested generation, once recognition has run.
@@ -1171,6 +1277,7 @@ public actor VoiceSessionCoordinator {
     /// Closes the microphone and hands the artifact to the reducer, unless this generation
     /// retired first — in which case the artifact belongs to a session nobody is waiting on.
     func performFinalizeAudioCapture(generation: SessionGeneration) async {
+        let finalizeStartNs = DispatchTime.now().uptimeNanoseconds
         do {
             try Task.checkCancellation()
             guard taskBag?.isCurrentGeneration(generation) == true else { return }
@@ -1185,6 +1292,7 @@ public actor VoiceSessionCoordinator {
                 for: generation,
                 playFinishCue: shouldPlayFinishCue
             )
+            recordAudioFinalizeLatency(Self.elapsedMilliseconds(since: finalizeStartNs), for: generation)
             _ = processEvent(.audioFinalized(artifact), generation: generation)
         } catch is CancellationError {
             // Reporting `.zeroFramesCaptured` here turned an ordinary stop into a failure
@@ -1261,6 +1369,7 @@ public actor VoiceSessionCoordinator {
                 _ = taskBag?.add(task)
 
             case .finalizeAudioCapture:
+                beginFinishLatency(for: snapshot, generation: generation)
                 disarmCaptureWatchdog(for: generation)
                 armWatchdog(seconds: snapshot.timeoutSeconds, generation: generation)
                 let task = Task { [weak self] in
@@ -1316,15 +1425,23 @@ public actor VoiceSessionCoordinator {
                     )
 
                     do {
+                        let recognitionStartNs = DispatchTime.now().uptimeNanoseconds
                         let stream = recognizer.transcribe(speechRequest)
                         for try await event in stream {
                             guard await self.taskBag?.isCurrentGeneration(generation) == true else { break }
                             switch event {
                             case .segment(let seg):
                                 _ = await self.processEvent(.speechSegmentReceived(seg), generation: generation)
-                            case .metrics:
-                                break
+                            case .metrics(let sample):
+                                if let flacEncodeMs = sample.flacEncodeMs {
+                                    await self.recordFLACEncodeLatency(flacEncodeMs, for: generation)
+                                }
                             case .completed(let comp):
+                                await self.recordRecognitionLatency(
+                                    Self.elapsedMilliseconds(since: recognitionStartNs),
+                                    providerID: recognizer.descriptor.id,
+                                    for: generation
+                                )
                                 _ = await self.processEvent(.speechCompleted(comp), generation: generation)
                             }
                         }
@@ -1365,6 +1482,7 @@ public actor VoiceSessionCoordinator {
             case .correctTranscript(let raw):
                 let task = Task { [weak self] in
                     guard let self = self else { return }
+                    let correctionStartNs = DispatchTime.now().uptimeNanoseconds
 
                     // Resolution enforces the session's privacy route and probes the
                     // provider, so an endpoint that is down falls back immediately instead
@@ -1376,6 +1494,11 @@ public actor VoiceSessionCoordinator {
                     )
 
                     guard let corrector else {
+                        await self.recordCorrectionLatency(
+                            Self.elapsedMilliseconds(since: correctionStartNs),
+                            providerID: nil,
+                            for: generation
+                        )
                         // No provider can be used — deliver exactly what was recognized. The
                         // reducer is still in `.correcting` here, so use the explicit terminal
                         // correction event rather than pretending validation already happened in
@@ -1408,6 +1531,12 @@ public actor VoiceSessionCoordinator {
                         privacyRoute: snapshot.privacyRoute,
                         sessionID: snapshot.sessionID,
                         generation: generation
+                    )
+                    let resolvedCorrectionID = final.correctionCandidate?.providerID ?? corrector.descriptor.id
+                    await self.recordCorrectionLatency(
+                        Self.elapsedMilliseconds(since: correctionStartNs),
+                        providerID: resolvedCorrectionID,
+                        for: generation
                     )
 
                     // Some adapters have an internal, registered fallback. The candidate is the
@@ -1493,9 +1622,14 @@ public actor VoiceSessionCoordinator {
                 let task = Task { [weak self] in
                     guard let self = self, !Task.isCancelled,
                           deliveryBag.isCurrentGeneration(generation) else { return }
+                    let deliveryStartNs = DispatchTime.now().uptimeNanoseconds
 
                     if let intercept = await self.onDeliveryIntercept,
                        await intercept(finalTranscript.text) {
+                        await self.completeFinishLatency(
+                            deliveryMs: Self.elapsedMilliseconds(since: deliveryStartNs),
+                            for: generation
+                        )
                         _ = await self.processEvent(
                             .deliveryIntercepted(command: finalTranscript.text),
                             generation: generation
@@ -1524,6 +1658,10 @@ public actor VoiceSessionCoordinator {
                     if receipt.evidenceQuality == .targetMismatch {
                         _ = await self.processEvent(.targetLeaseInvalidated(reason: "Target application PID changed before delivery"), generation: generation)
                     } else {
+                        await self.completeFinishLatency(
+                            deliveryMs: Self.elapsedMilliseconds(since: deliveryStartNs),
+                            for: generation
+                        )
                         _ = await self.processEvent(.deliveryCompleted(receipt), generation: generation)
                     }
                 }

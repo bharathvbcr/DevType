@@ -25,6 +25,7 @@
 "ai.selection.fail.concealed" = "선택 영역이 숨김(비밀) 콘텐츠로 표시되어 DevType이 읽기를 거부했습니다. 일반 텍스트를 선택한 뒤 다시 시도하세요.";
 "ai.selection.fail.muted" = "%@에서 DevType이 음소거되어 있습니다. 환경설정 → 앱에서 음소거를 해제하세요.";
 "ai.selection.fail.noFocus" = "키보드 포커스를 가진 텍스트 필드가 없어 읽을 선택 영역이 없습니다. 텍스트를 클릭해 선택한 뒤 다시 시도하세요.";
+"ai.selection.fail.selectionUnsupported" = "포커스된 앱이 손쉬운 사용에 선택한 텍스트를 노출하지 않아 DevType이 가져올 수 없었습니다. 텍스트를 복사하거나 다시 선택한 뒤 시도하세요.";
 "ai.selection.fail.noSource" = "DevType이 앞에 있어 뒤쪽에서 읽을 선택 영역이 없습니다. 원하는 텍스트가 있는 앱으로 이동해 선택한 뒤 단축키를 다시 사용하세요.";
 "ai.selection.fail.tooLarge" = "선택한 텍스트가 %@자로, AI 작업 한도인 %@자를 초과합니다. 더 짧은 부분을 선택한 뒤 다시 시도하세요.";
 "ai.error.emptyInput" = "변환할 텍스트가 없습니다.";
