@@ -12,6 +12,9 @@ public final class XPCLocalLLMRuntimeEngine: LocalLLMRuntimeEngine, @unchecked S
         case endpointProvider(@Sendable () -> NSXPCListenerEndpoint)
     }
 
+    /// Longest a finished generation waits for token callbacks still in flight.
+    private static let tokenDrainTimeout: TimeInterval = 1.0
+
     private let mode: ConnectionMode
     private let lock = NSLock()
     private let tokenRouter = TokenStreamRouter()
@@ -210,7 +213,7 @@ public final class XPCLocalLLMRuntimeEngine: LocalLLMRuntimeEngine, @unchecked S
                     temperature: config.temperature,
                     maxTokens: config.maxTokens,
                     seed: config.seed
-                ) { fullText, _, _, errorCode in
+                ) { fullText, _, tokenCount, errorCode in
                     if let errorCode {
                         let mapped = LocalLLMWorkerErrorCode.runtimeError(from: errorCode)
                         if mapped == .cancelled {
@@ -224,7 +227,14 @@ public final class XPCLocalLLMRuntimeEngine: LocalLLMRuntimeEngine, @unchecked S
                         guardOnce.finish(.failure(LocalLLMRuntimeError.generationFailed))
                         return
                     }
-                    guardOnce.finish(.success(fullText))
+                    // The reply can overtake the token callbacks sent before it. Complete once
+                    // they have all been delivered, bounded in case one never arrives.
+                    self.tokenRouter.whenDelivered(tokenCount, requestID: requestID) {
+                        guardOnce.finish(.success(fullText))
+                    }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + Self.tokenDrainTimeout) {
+                        guardOnce.finish(.success(fullText))
+                    }
                 }
             }
         } onCancel: {
@@ -327,24 +337,53 @@ public final class XPCLocalLLMRuntimeEngine: LocalLLMRuntimeEngine, @unchecked S
 }
 
 private final class TokenStreamRouter: NSObject, LocalLLMWorkerClientProtocol, @unchecked Sendable {
+    private struct Stream {
+        let handler: @Sendable (String) -> Void
+        var delivered = 0
+        var waiter: (expected: Int, completion: @Sendable () -> Void)?
+    }
+
     private let lock = NSLock()
-    private var handlers: [String: @Sendable (String) -> Void] = [:]
+    private var streams: [String: Stream] = [:]
 
     func register(requestID: String, handler: @escaping @Sendable (String) -> Void) {
-        lock.withLock { handlers[requestID] = handler }
+        lock.withLock { streams[requestID] = Stream(handler: handler) }
     }
 
     func unregister(requestID: String) {
-        lock.withLock { _ = handlers.removeValue(forKey: requestID) }
+        lock.withLock { _ = streams.removeValue(forKey: requestID) }
     }
 
     func removeAll() {
-        lock.withLock { handlers.removeAll() }
+        lock.withLock { streams.removeAll() }
+    }
+
+    /// Runs `completion` once `expected` pieces of `requestID` have been handled.
+    func whenDelivered(_ expected: Int, requestID: String, completion: @escaping @Sendable () -> Void) {
+        let ready: Bool = lock.withLock {
+            guard let stream = streams[requestID], stream.delivered < expected else { return true }
+            streams[requestID]?.waiter = (expected, completion)
+            return false
+        }
+        if ready { completion() }
     }
 
     func receiveTokenPiece(_ piece: String, requestID: String) {
-        let handler: (@Sendable (String) -> Void)? = lock.withLock { handlers[requestID] }
+        let handler = lock.withLock { streams[requestID]?.handler }
         handler?(piece)
+        // Counted after the handler returns, so a completed wait means the piece was consumed.
+        let completion: (@Sendable () -> Void)? = lock.withLock {
+            guard var stream = streams[requestID] else { return nil }
+            stream.delivered += 1
+            var due: (@Sendable () -> Void)?
+            if let waiter = stream.waiter, stream.delivered >= waiter.expected {
+                due = waiter.completion
+                stream.waiter = nil
+            }
+            streams[requestID] = stream
+            return due
+        }
+        completion?()
     }
 }
 

@@ -356,7 +356,7 @@
 "fillin.inspector.content" = "Section Content";
 "fillin.inspector.includeByDefault" = "Include by default";
 "fillin.inspector.rememberLastValue" = "Remember last value";
-"fillin.inspector.invalidPartContent" = "Content cannot include %fillpartend%, %fillpart:, %case:, or %caseend%.";
+"fillin.inspector.invalidPartContent" = "Content cannot include fill-part or case markers (the fillpart, fillpartend, case and caseend macros).";
 "fillin.inspector.apply" = "Apply";
 "fillin.tokenBar.label" = "Fill-in macros";
 "fillin.tokenBar.itemLabel" = "%@, %@";

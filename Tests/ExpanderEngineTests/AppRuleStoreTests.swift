@@ -50,7 +50,10 @@ final class AppRuleStoreTests: XCTestCase {
         )
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
-        XCTAssertEqual(store.allRules().map(\.bundleID), ["com.microsoft.vscode"])
+        // Trimmed, with the typed case kept; the same ID in another case replaces the rule.
+        XCTAssertEqual(store.allRules().map(\.bundleID), ["COM.MICROSOFT.VSCODE"])
+        store.setRule(try XCTUnwrap(store.rule(for: "com.microsoft.VSCode")), for: "com.microsoft.VSCode")
+        XCTAssertEqual(store.allRules().map(\.bundleID), ["com.microsoft.VSCode"])
 
         let reloaded = AppRuleStore(fileURL: fileURL)
         XCTAssertEqual(reloaded.filterMode(), .onlyListed)
@@ -471,5 +474,101 @@ final class AppRuleStoreTests: XCTestCase {
         let reloaded = AppRuleStore(fileURL: fileURL)
         XCTAssertEqual(reloaded.aiEgressPolicy(for: "com.apple.Terminal"), .blockAI)
         XCTAssertEqual(reloaded.resolvedAIEgressPolicy(for: "com.apple.Terminal"), .blockAI)
+    }
+
+    // MARK: - Field preservation and unreadable files
+
+    /// Every single-field setter must leave the other fields alone. `aiEgressPolicy` matters most:
+    /// losing it would let text from an app the user blocked reach a cloud provider.
+    func testEverySingleFieldSetterPreservesAllOtherRuleFields() throws {
+        let app = "com.example.guarded"
+        let full = AppRule(
+            enabled: false,
+            expansionPolicy: ExpansionPolicy(delimiterMode: .keepDelimiter, delimiterSet: .whitespaceOnly),
+            injectionPolicy: AppInjectionPolicy(backend: .clipboard),
+            aiIntentProfile: .email,
+            aiActionOrderOverride: [.proofread, .formal],
+            styleLearningPolicy: .mute,
+            styleToneHint: "formal",
+            aiEgressPolicy: .blockAI
+        )
+        let mutations: [(name: String, apply: (AppRuleStore) -> Void, expect: (inout AppRule) -> Void)] = [
+            ("enabled", { $0.setEnabled(true, for: app) }, { $0.enabled = true }),
+            ("egress", { $0.setAIEgressPolicy(.localOnly, for: app) }, { $0.aiEgressPolicy = .localOnly }),
+            ("injection", { $0.setInjectionPolicy(AppInjectionPolicy(backend: .unicode), for: app) },
+             { $0.injectionPolicy = AppInjectionPolicy(backend: .unicode).sanitized() }),
+            ("removeInjection", { $0.removeInjectionPolicy(for: app) }, { $0.injectionPolicy = nil }),
+            ("style", { $0.setStylePreferences(learningPolicy: .pause, toneHint: "casual", for: app) }, {
+                $0.styleLearningPolicy = .pause
+                $0.styleToneHint = "casual"
+            }),
+            ("intent", { $0.setAIIntentProfile(.workChat, for: app) }, { $0.aiIntentProfile = .workChat }),
+            ("order", { $0.setAIActionOrderOverride([.formal], for: app) }, { $0.aiActionOrderOverride = [.formal] }),
+            ("replaceMuted", { $0.replaceMutedApps([]) }, { $0.enabled = true }),
+            ("mergeMuted", { _ = $0.mergeMutedApps([app]) }, { _ in })
+        ]
+        for mutation in mutations {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+            store.setRule(full, for: app)
+            var expected = full
+            mutation.expect(&expected)
+            mutation.apply(store)
+            XCTAssertEqual(store.rule(for: app), expected, mutation.name)
+        }
+    }
+
+    func testUnknownPolicyValuesKeepTheRuleAndResolveToTheStrictestChoice() throws {
+        let json = """
+        {"version": 1, "filterMode": "allExcept", "rules": {
+          "com.example.future": {"enabled": false, "aiEgressPolicy": "someFuturePolicy",
+            "styleLearningPolicy": "someFuturePolicy", "aiIntentProfile": "someFutureProfile",
+            "aiActionOrderOverride": ["proofread", "someFutureAction"]},
+          "com.example.blocked": {"aiEgressPolicy": "blockAI"}}}
+        """
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent(LibraryPackage.appRulesFileName)
+        try Data(json.utf8).write(to: fileURL)
+
+        let store = AppRuleStore(fileURL: fileURL)
+        let future = try XCTUnwrap(store.rule(for: "com.example.future"))
+        XCTAssertFalse(future.enabled)
+        XCTAssertEqual(future.aiEgressPolicy, .blockAI)
+        XCTAssertEqual(future.styleLearningPolicy, .mute)
+        XCTAssertNil(future.aiIntentProfile)
+        XCTAssertEqual(future.aiActionOrderOverride, [.proofread])
+        XCTAssertEqual(store.resolvedAIEgressPolicy(for: "com.example.blocked"), .blockAI)
+    }
+
+    func testUndecodableAppRulesFileIsPreservedBeforeTheNextSave() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent(LibraryPackage.appRulesFileName)
+        let original = Data(#"{"version": 1, "rules": ["not", "a", "dictionary"]}"#.utf8)
+        try original.write(to: fileURL)
+
+        let store = AppRuleStore(fileURL: fileURL)
+        store.setEnabled(false, for: "com.example.muted")
+
+        XCTAssertEqual(try Data(contentsOf: fileURL.appendingPathExtension("unreadable")), original)
+        XCTAssertTrue(AppRuleStore(fileURL: fileURL).isBlocked("com.example.muted"))
+    }
+
+    func testReloadOfAnUndecodableFileKeepsTheRulesInMemoryAndPreservesTheFile() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent(LibraryPackage.appRulesFileName)
+        let store = AppRuleStore(fileURL: fileURL)
+        store.setAIEgressPolicy(.blockAI, for: "com.example.blocked")
+        let damaged = Data("{ truncated".utf8)
+        try damaged.write(to: fileURL)
+
+        store.reloadFromDisk()
+        XCTAssertEqual(store.resolvedAIEgressPolicy(for: "com.example.blocked"), .blockAI)
+        store.setEnabled(false, for: "com.example.muted")
+        XCTAssertEqual(try Data(contentsOf: fileURL.appendingPathExtension("unreadable")), damaged)
+        XCTAssertEqual(AppRuleStore(fileURL: fileURL).resolvedAIEgressPolicy(for: "com.example.blocked"), .blockAI)
     }
 }

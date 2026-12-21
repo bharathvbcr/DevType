@@ -177,20 +177,21 @@ final class AppIntentClassifierTests: XCTestCase {
           "filterMode": "allExcept",
           "globalInjectionPolicy": {
             "backend": "auto",
-            "postPasteActions": "all",
+            "postPasteActions": "cursorAndTrailingKeys",
             "forcePlainText": true
           },
-          "rules": [
-            {
-              "bundleID": "com.apple.mail",
+          "rules": {
+            "com.apple.mail": {
               "enabled": false
             }
-          ]
+          }
         }
         """
         try Data(legacyJSON.utf8).write(to: fileURL)
 
         let store = AppRuleStore(fileURL: fileURL)
+        XCTAssertEqual(store.globalInjectionPolicy().forcePlainText, true)
+        XCTAssertTrue(store.isBlocked("com.apple.mail"))
         let rule = try XCTUnwrap(store.rule(for: "com.apple.mail"))
         XCTAssertFalse(rule.enabled)
         XCTAssertNil(rule.aiIntentProfile)
@@ -358,61 +359,21 @@ final class AppIntentClassifierTests: XCTestCase {
     private final class CapturingBackend: AITransformBackend, @unchecked Sendable {
         let backendID = "test.capturing"
         private let lock = NSLock()
-        private(set) var prewarmContexts: [AppIntentContext?] = []
-        private(set) var transformContexts: [AppIntentContext?] = []
-        private(set) var streamingContexts: [AppIntentContext?] = []
-        private(set) var asyncContexts: [AppIntentContext?] = []
+        private var recordedPrewarms: [AppIntentContext?] = []
+        private var recordedDispatches: [AppIntentContext?] = []
+
+        var prewarmContexts: [AppIntentContext?] { lock.withLock { recordedPrewarms } }
+        /// Intent context of every generation the router dispatched, in order.
+        var dispatchContexts: [AppIntentContext?] { lock.withLock { recordedDispatches } }
 
         func availability() async -> AIModelAvailability { .available }
-
-        func prewarm(kind: AITransformKind, customInstructions: String?) async {
-            await prewarm(kind: kind, customInstructions: customInstructions, intentContext: nil)
-        }
 
         func prewarm(
             kind: AITransformKind,
             customInstructions: String?,
             intentContext: AppIntentContext?
         ) async {
-            lock.lock()
-            prewarmContexts.append(intentContext)
-            lock.unlock()
-        }
-
-        func transform(
-            kind: AITransformKind,
-            input: String,
-            customInstructions: String?,
-            after previous: AITransformDiscardHandle?,
-            completionQueue: DispatchQueue,
-            completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
-        ) -> AITransformDiscardHandle {
-            transform(
-                kind: kind,
-                input: input,
-                customInstructions: customInstructions,
-                intentContext: nil,
-                after: previous,
-                completionQueue: completionQueue,
-                completion: completion
-            )
-        }
-
-        func transform(
-            kind: AITransformKind,
-            input: String,
-            customInstructions: String?,
-            intentContext: AppIntentContext?,
-            after previous: AITransformDiscardHandle?,
-            completionQueue: DispatchQueue,
-            completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
-        ) -> AITransformDiscardHandle {
-            lock.lock()
-            transformContexts.append(intentContext)
-            lock.unlock()
-            let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
-            once.complete(.success(input))
-            return AITransformDiscardHandle(once: once)
+            lock.withLock { recordedPrewarms.append(intentContext) }
         }
 
         func transformStreaming(
@@ -428,7 +389,9 @@ final class AppIntentClassifierTests: XCTestCase {
                 kind: kind,
                 input: input,
                 customInstructions: customInstructions,
+                writingContext: nil,
                 intentContext: nil,
+                styleContext: nil,
                 after: previous,
                 onPartial: onPartial,
                 completionQueue: completionQueue,
@@ -440,15 +403,15 @@ final class AppIntentClassifierTests: XCTestCase {
             kind: AITransformKind,
             input: String,
             customInstructions: String?,
+            writingContext: AIWritingContext?,
             intentContext: AppIntentContext?,
+            styleContext: String?,
             after previous: AITransformDiscardHandle?,
             onPartial: (@Sendable (String?) -> Void)?,
             completionQueue: DispatchQueue,
             completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
         ) -> AITransformDiscardHandle {
-            lock.lock()
-            streamingContexts.append(intentContext)
-            lock.unlock()
+            lock.withLock { recordedDispatches.append(intentContext) }
             let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
             once.complete(.success(input))
             return AITransformDiscardHandle(once: once)
@@ -459,34 +422,19 @@ final class AppIntentClassifierTests: XCTestCase {
             input: String,
             customInstructions: String?
         ) async -> Result<String, AITransformError> {
-            await transform(
-                kind: kind,
-                input: input,
-                customInstructions: customInstructions,
-                intentContext: nil
-            )
-        }
-
-        func transform(
-            kind: AITransformKind,
-            input: String,
-            customInstructions: String?,
-            intentContext: AppIntentContext?
-        ) async -> Result<String, AITransformError> {
-            lock.lock()
-            asyncContexts.append(intentContext)
-            lock.unlock()
-            return .success(input)
+            .success(input)
         }
     }
 
+    /// Every router entry point funnels into one gated backend dispatch, so each call must
+    /// deliver the context there.
     func testRouterForwardsIntentContextAcrossAllMethods() async {
         let backend = CapturingBackend()
         let router = AITransformRouter(
             appleBackend: nil,
-            embeddedBackend: nil,
+            embeddedBackend: backend,
             localBackend: backend,
-            providerModeProvider: { .localLLM },
+            providerModeProvider: { .embeddedLocalLLM },
             isEnabledProvider: { true }
         )
         let context = AppIntentContext(
@@ -506,7 +454,7 @@ final class AppIntentClassifierTests: XCTestCase {
             intentContext: context
         )
         XCTAssertEqual(asyncResult, .success("hello"))
-        XCTAssertEqual(backend.asyncContexts, [context])
+        XCTAssertEqual(backend.dispatchContexts, [context])
 
         let transformExp = expectation(description: "transform completes")
         _ = router.transform(
@@ -520,7 +468,7 @@ final class AppIntentClassifierTests: XCTestCase {
             transformExp.fulfill()
         }
         await fulfillment(of: [transformExp], timeout: 2.0)
-        XCTAssertEqual(backend.transformContexts, [context])
+        XCTAssertEqual(backend.dispatchContexts, [context, context])
 
         let streamExp = expectation(description: "streaming completes")
         _ = router.transformStreaming(
@@ -535,7 +483,7 @@ final class AppIntentClassifierTests: XCTestCase {
             streamExp.fulfill()
         }
         await fulfillment(of: [streamExp], timeout: 2.0)
-        XCTAssertEqual(backend.streamingContexts, [context])
+        XCTAssertEqual(backend.dispatchContexts, [context, context, context])
     }
 
     // MARK: - Voice Compatibility & AppRuleStore Override
@@ -574,7 +522,7 @@ final class AppIntentClassifierTests: XCTestCase {
 
     func testBrowserURLBridgeCachedURLForProcessID() {
         let bridge = BrowserURLBridge(
-            queryExecutor: { _ in .url("https://claude.ai/new") },
+            axURLResolver: { _, _ in .url("https://claude.ai/new") },
             cacheTTL: 60
         )
         XCTAssertNil(bridge.cachedURL(forProcessID: 4_242))

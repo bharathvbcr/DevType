@@ -1596,24 +1596,29 @@ extension SnippetStore {
     }
 
     /// Retires the per-group files after `snippets.json` was written and verified. `manifest.json`
-    /// leaves first, in one rename into a hidden aside folder: from that instant
-    /// `LibraryLocation.packageLayout` reads the package as single-file, so a crash part-way
-    /// leaves a complete `snippets.json` in charge rather than a half-deleted `groups/`.
-    /// Nothing is deleted until everything has moved.
+    /// is unlinked first: from that instant `LibraryLocation.packageLayout` reads the package as
+    /// single-file, so a crash part-way leaves a complete `snippets.json` in charge. It throws only
+    /// while the manifest is still there. After that the rest are inert copies, and throwing would
+    /// make a conversion roll back the `snippets.json` that is now the library.
     static func removePerGroupLayoutFilesThrowing(in root: URL) throws {
         let fm = FileManager.default
-        let paths = [
-            LibraryDirectoryFormat.manifestURL(in: root),
+        let manifest = LibraryDirectoryFormat.manifestURL(in: root)
+        if fm.fileExists(atPath: manifest.path) {
+            try fm.removeItem(at: manifest)
+        }
+        let leftovers = [
             LibraryDirectoryFormat.secretsURL(in: root),
             LibraryDirectoryFormat.groupsDirectoryURL(in: root)
-        ].filter { fm.fileExists(atPath: $0.path) }
-        guard !paths.isEmpty else { return }
-        let aside = root.appendingPathComponent(".devtype-layout-aside-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: aside, withIntermediateDirectories: false)
-        for url in paths {
-            try fm.moveItem(at: url, to: aside.appendingPathComponent(url.lastPathComponent))
+        ]
+        for url in leftovers where fm.fileExists(atPath: url.path) {
+            do {
+                try fm.removeItem(at: url)
+            } catch {
+                DevTypeLog.store.error(
+                    "[Store] Left a retired per-group file behind \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
+            }
         }
-        try fm.removeItem(at: aside)
     }
 
     /// Commits a verified location switch while `rmwLock` is held and returns listener
@@ -1634,11 +1639,6 @@ extension SnippetStore {
         let previousFile = fileURL
         let previousPackageURL = libraryLocation.packageURL
         libraryLocation = location.libraryLocation
-        let newPackageURL = libraryLocation.packageURL
-        if let previousPackageURL,
-           previousPackageURL.standardizedFileURL != newPackageURL?.standardizedFileURL {
-            SecretSyncVault.lock(packageURL: previousPackageURL)
-        }
         expectsExistingLibrary = location.expectsExistingLibrary
         // Invalidate any stale base snapshots for both the previous and target paths before
         // loading the relocated library. A clean load below records a fresh base snapshot.
@@ -1693,7 +1693,7 @@ extension SnippetStore {
         // target (a loose synced `.json`, a per-group directory, or the local default) leaves them in
         // Application Support.
         if let packageURL = libraryLocation.packageURL {
-            appRuleStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
+            appRuleStore?.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
             if !muteStore.isBackedByRuleStore {
                 muteStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
             }
@@ -1717,7 +1717,7 @@ extension SnippetStore {
                 }
             }
         } else {
-            appRuleStore.releaseLibraryPackage()
+            appRuleStore?.releaseLibraryPackage()
             if !muteStore.isBackedByRuleStore {
                 muteStore.releaseLibraryPackage()
             }

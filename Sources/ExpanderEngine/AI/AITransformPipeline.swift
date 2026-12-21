@@ -187,7 +187,7 @@ public enum AITransformPipeline {
         if kind.acceptsIntentSteering,
            let steering = intentContext?.profile.aiSteeringPrompt,
            !steering.isEmpty {
-            resolved += "\n\n" + steering
+            resolved += "\n\nContext: " + steering
         }
         if let boundedStyle = boundedStyleInstructions(styleContext) {
             resolved += "\n\nLocal writing style preferences:\n" + boundedStyle

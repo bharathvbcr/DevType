@@ -354,7 +354,7 @@
 "fillin.inspector.content" = "セクション内容";
 "fillin.inspector.includeByDefault" = "デフォルトで含める";
 "fillin.inspector.rememberLastValue" = "前回の値を記憶";
-"fillin.inspector.invalidPartContent" = "内容に %fillpartend%、%fillpart:、%case:、%caseend% は含められません。";
+"fillin.inspector.invalidPartContent" = "内容には、パートやケースのマーカー（fillpart、fillpartend、case、caseend の各マクロ）を含められません。";
 "fillin.inspector.apply" = "適用";
 "fillin.tokenBar.label" = "フィルインマクロ";
 "fillin.tokenBar.itemLabel" = "%@、%@";

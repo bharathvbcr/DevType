@@ -746,7 +746,7 @@
 "prefs.ai.idleUnload.30m" = "30 minutes";
 "prefs.ai.idleUnload.never" = "Never";
 "prefs.ai.models.title" = "Local Models";
-"prefs.ai.models.hint" = "Downloaded weights are SHA-256 verified and stored in Application Support. Inference runs 100% on-device with no external server.";
+"prefs.ai.models.hint" = "Downloaded weights are SHA-256 verified and stored in Application Support. Inference runs entirely on-device with no external server.";
 "prefs.ai.models.recommended" = "Recommended";
 "prefs.ai.models.status.notDownloaded" = "Not downloaded";
 "prefs.ai.models.status.downloading" = "Downloading %d%%";

@@ -354,7 +354,7 @@
 "fillin.inspector.content" = "섹션 내용";
 "fillin.inspector.includeByDefault" = "기본으로 포함";
 "fillin.inspector.rememberLastValue" = "마지막 값 기억";
-"fillin.inspector.invalidPartContent" = "내용에 %fillpartend%, %fillpart:, %case:, %caseend%를 포함할 수 없습니다.";
+"fillin.inspector.invalidPartContent" = "내용에는 선택 부분이나 케이스 표시자(fillpart, fillpartend, case, caseend 매크로)를 포함할 수 없습니다.";
 "fillin.inspector.apply" = "적용";
 "fillin.tokenBar.label" = "채우기 매크로";
 "fillin.tokenBar.itemLabel" = "%@, %@";
