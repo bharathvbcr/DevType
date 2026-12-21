@@ -133,9 +133,10 @@ public enum PreEgressPrivacyGuard {
         options: []
     )
 
-    /// Runs that read like words: `calculate`, `Buffer`, `HTTP`.
+    /// Runs that read like words: `calculate`, `Buffer`, `HTTP`. Shorter runs do not count, because
+    /// a random password is full of two-letter ones.
     private static let wordRunRegex = try? NSRegularExpression(
-        pattern: #"[A-Z]?[a-z]{2,}|[A-Z]{3,}"#,
+        pattern: #"[A-Z]?[a-z]{3,}|[A-Z]{4,}"#,
         options: []
     )
 
@@ -275,7 +276,7 @@ public enum PreEgressPrivacyGuard {
         let wordLength = wordRunRegex?
             .matches(in: token, options: [], range: range)
             .reduce(0) { $0 + $1.range.length } ?? 0
-        return wordLength * 20 < length * 7
+        return wordLength * 5 < length * 2
     }
 
     private static func isHighEntropyToken(_ token: String) -> Bool {
