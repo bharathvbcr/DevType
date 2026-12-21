@@ -144,19 +144,28 @@ public struct BufferMatchDecision {
     /// the composed Hangul the field actually shows, so there is nothing safe to compare against.
     /// Downstream that disables text verification and falls back to count-only erasing.
     public let fieldText: String?
+    /// Additional in-scope colliding candidates beyond `match.snippet` (empty for single-match).
+    public let additionalCandidates: [SnippetModel]
+
+    /// All in-scope matching candidates in library order, starting with `match.snippet`.
+    public var candidates: [SnippetModel] {
+        additionalCandidates.isEmpty ? [match.snippet] : [match.snippet] + additionalCandidates
+    }
 
     public init(
         match: AbbreviationMatch,
         source: Source,
         backspaces: Int,
         terminator: String,
-        fieldText: String? = nil
+        fieldText: String? = nil,
+        additionalCandidates: [SnippetModel]? = nil
     ) {
         self.match = match
         self.source = source
         self.backspaces = backspaces
         self.terminator = terminator
         self.fieldText = fieldText
+        self.additionalCandidates = additionalCandidates ?? match.additionalCandidates
     }
 }
 

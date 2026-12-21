@@ -334,3 +334,14 @@
 "fillin.inspector.includeByDefault" = "Include by default";
 "fillin.inspector.invalidPartContent" = "Content cannot include %fillpartend%, %fillpart:, %case:, or %caseend%.";
 "fillin.inspector.apply" = "Apply";
+
+/* Trigger Conflict Picker */
+"conflictPicker.title" = "Choose Snippet";
+"conflictPicker.subtitle" = "%@ · %d matches";
+"conflictPicker.list.accessibilityLabel" = "Matching snippets";
+"conflictPicker.hint.pick" = "Pick";
+"conflictPicker.hint.navigate" = "Navigate";
+"conflictPicker.hint.expand" = "Expand";
+"conflictPicker.hint.close" = "Cancel";
+"conflictPicker.row.accessibilityLabel" = "Option %d: %@";
+"conflictPicker.row.accessibilityLabelNoNumber" = "%@";

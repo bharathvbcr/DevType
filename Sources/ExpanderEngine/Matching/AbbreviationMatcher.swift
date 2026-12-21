@@ -23,6 +23,14 @@ public struct AbbreviationMatch: Equatable {
     /// Effective delimiter mode that produced this match (incorporating any per-app `ExpansionPolicy`
     /// override active at match time).
     public let effectiveDelimiterMode: ExpansionDelimiterMode
+    /// Additional in-scope colliding candidates sharing this trigger and delimiter mode (in library
+    /// order, excluding `snippet`). Empty on the common single-match path to avoid heap allocation.
+    public let additionalCandidates: [SnippetModel]
+
+    /// All in-scope matching candidates in library order, starting with the primary `snippet`.
+    public var candidates: [SnippetModel] {
+        additionalCandidates.isEmpty ? [snippet] : [snippet] + additionalCandidates
+    }
 
     public init(
         snippet: SnippetModel,
@@ -32,7 +40,8 @@ public struct AbbreviationMatch: Equatable {
         matchedText: String = "",
         captures: [String: String] = [:],
         needsURLVerification: Bool = false,
-        effectiveDelimiterMode: ExpansionDelimiterMode? = nil
+        effectiveDelimiterMode: ExpansionDelimiterMode? = nil,
+        additionalCandidates: [SnippetModel] = []
     ) {
         self.snippet = snippet
         self.backspaces = backspaces
@@ -42,6 +51,7 @@ public struct AbbreviationMatch: Equatable {
         self.captures = captures
         self.needsURLVerification = needsURLVerification
         self.effectiveDelimiterMode = effectiveDelimiterMode ?? snippet.resolvedDelimiterMode
+        self.additionalCandidates = additionalCandidates
     }
 }
 
@@ -60,6 +70,12 @@ public struct AbbreviationMatcher {
     /// that actually collide, so the common library carries no extra storage.
     private let exactVariants: [String: [SnippetModel]]
     private let insensitiveVariants: [String: [SnippetModel]]
+    /// True when any same-table collision bucket or exact/insensitive case-shadow overlap exists.
+    /// When `false`, the hot path stays on the original single-match zero-allocation lookup.
+    private let hasAnyCollisions: Bool
+    /// Library-order rank by snippet ID, populated only when `hasAnyCollisions` is `true` so
+    /// mixed exact + insensitive collisions preserve deterministic library order.
+    private let libraryOrder: [UUID: Int]
 
     /// §4.4: `true` when any snippet declares `includeApps` / `excludeApps`. When `false` the
     /// matcher takes the original, allocation-identical lookup path and ignores `bundleID`.
@@ -262,8 +278,25 @@ public struct AbbreviationMatcher {
         self.insensitive = insensitive
         // Only keep the collision lists — single-entry buckets are answered from `exact` /
         // `insensitive` directly.
-        self.exactVariants = exactVariants.filter { $0.value.count > 1 }
-        self.insensitiveVariants = insensitiveVariants.filter { $0.value.count > 1 }
+        let filteredExactVariants = exactVariants.filter { $0.value.count > 1 }
+        let filteredInsensitiveVariants = insensitiveVariants.filter { $0.value.count > 1 }
+        let hasCrossTableOverlap = exact.keys.contains { insensitive[$0.lowercased()] != nil }
+        let hasCollisions = !filteredExactVariants.isEmpty
+            || !filteredInsensitiveVariants.isEmpty
+            || hasCrossTableOverlap
+        self.exactVariants = filteredExactVariants
+        self.insensitiveVariants = filteredInsensitiveVariants
+        self.hasAnyCollisions = hasCollisions
+        if hasCollisions {
+            var order: [UUID: Int] = [:]
+            order.reserveCapacity(snippets.count)
+            for (index, snippet) in snippets.enumerated() where order[snippet.id] == nil {
+                order[snippet.id] = index
+            }
+            self.libraryOrder = order
+        } else {
+            self.libraryOrder = [:]
+        }
         self.hasAppScopedSnippets = scoped
         self.overlongTriggers = overlong
         let indices = Self.makeLengthIndices(literalTriggers)
@@ -318,6 +351,8 @@ public struct AbbreviationMatcher {
         self.insensitive = insensitive
         self.exactVariants = [:]
         self.insensitiveVariants = [:]
+        self.hasAnyCollisions = exact.keys.contains { insensitive[$0.lowercased()] != nil }
+        self.libraryOrder = [:]
         self.hasAppScopedSnippets = scopedExact || scopedInsensitive
         self.overlongTriggers = overlong
         // This initializer is handed the tables directly, so the trigger a snippet is filed
@@ -415,6 +450,60 @@ public struct AbbreviationMatcher {
             return snippet
         }
         return nil
+    }
+
+    /// Multi-candidate lookup used only when `hasAnyCollisions` is `true`. Collects every in-scope
+    /// snippet from `exactVariants`, `exact`, `insensitiveVariants`, and `insensitive` satisfying
+    /// `matchesRule`, deduplicated by `snippet.id` in library order.
+    private func lookupAll(
+        _ key: String,
+        scopeContext: ScopeMatchContext,
+        matchesRule: (SnippetModel) -> Bool
+    ) -> [SnippetModel] {
+        var found: [SnippetModel] = []
+        var seenIDs: Set<UUID> = []
+        var hadExact = false
+        var hadInsensitive = false
+
+        func consider(_ snippet: SnippetModel, fromExact: Bool) {
+            guard !seenIDs.contains(snippet.id) else { return }
+            if hasAppScopedSnippets,
+               !snippet.appliesTo(context: scopeContext, compiledScope: compiledScopeRules[snippet.id]) {
+                return
+            }
+            guard matchesRule(snippet) else { return }
+            seenIDs.insert(snippet.id)
+            found.append(snippet)
+            if fromExact {
+                hadExact = true
+            } else {
+                hadInsensitive = true
+            }
+        }
+
+        if !exactVariants.isEmpty, let variants = exactVariants[key] {
+            for snippet in variants {
+                consider(snippet, fromExact: true)
+            }
+        } else if let snippet = exact[key] {
+            consider(snippet, fromExact: true)
+        }
+
+        let lowered = key.lowercased()
+        if !insensitiveVariants.isEmpty, let variants = insensitiveVariants[lowered] {
+            for snippet in variants {
+                consider(snippet, fromExact: false)
+            }
+        } else if let snippet = insensitive[lowered] {
+            consider(snippet, fromExact: false)
+        }
+
+        if hadExact, hadInsensitive, found.count > 1, !libraryOrder.isEmpty {
+            found.sort { lhs, rhs in
+                (libraryOrder[lhs.id] ?? Int.max) < (libraryOrder[rhs.id] ?? Int.max)
+            }
+        }
+        return found
     }
 
     /// Trigger lengths worth testing when a trigger would end at `character`, descending and
@@ -553,7 +642,30 @@ public struct AbbreviationMatcher {
                 // (1) Immediate mode (bare-word or punctuation-started) — fire as soon as trigger ends.
                 if trySuffix {
                     let suffixKey = String(chars[start..<n])
-                    if let snippet = lookup(suffixKey, scopeContext: scopeContext) {
+                    if hasAnyCollisions {
+                        let hits = lookupAll(suffixKey, scopeContext: scopeContext) { snippet in
+                            let effectiveMode = policyOverride?.delimiterMode
+                                ?? snippet.resolvedDelimiterMode(forTrigger: suffixKey)
+                            return effectiveMode == .immediate
+                        }
+                        if let primary = hits.first {
+                            let effectiveMode = policyOverride?.delimiterMode
+                                ?? primary.resolvedDelimiterMode(forTrigger: suffixKey)
+                            let needsURL = hits.contains {
+                                $0.requiresDeferredURLVerification(for: scopeContext)
+                            }
+                            return AbbreviationMatch(
+                                snippet: primary,
+                                backspaces: len,
+                                terminator: "",
+                                triggerLength: len,
+                                matchedText: suffixKey,
+                                needsURLVerification: needsURL,
+                                effectiveDelimiterMode: effectiveMode,
+                                additionalCandidates: hits.count > 1 ? Array(hits.dropFirst()) : []
+                            )
+                        }
+                    } else if let snippet = lookup(suffixKey, scopeContext: scopeContext) {
                         let effectiveMode = policyOverride?.delimiterMode
                             ?? snippet.resolvedDelimiterMode(forTrigger: suffixKey)
                         if effectiveMode == .immediate {
@@ -585,7 +697,32 @@ public struct AbbreviationMatcher {
                     if leftBoundaryOK,
                        hasCustomDelimiterSets || overrideHasCustomDelimiters || !Self.isWordCharacter(trailingChar) {
                         let innerKey = String(chars[abbrevStart..<abbrevEnd])
-                        if let snippet = lookup(innerKey, scopeContext: scopeContext) {
+                        if hasAnyCollisions {
+                            let hits = lookupAll(innerKey, scopeContext: scopeContext) { snippet in
+                                let effectiveMode = policyOverride?.delimiterMode
+                                    ?? snippet.resolvedDelimiterMode(forTrigger: innerKey)
+                                return effectiveMode.requiresDelimiter
+                                    && isDelimiter(trailingChar, for: snippet, override: compiledOverrideDelimiterSet)
+                            }
+                            if let primary = hits.first {
+                                let effectiveMode = policyOverride?.delimiterMode
+                                    ?? primary.resolvedDelimiterMode(forTrigger: innerKey)
+                                let terminator = String(trailingChar)
+                                let needsURL = hits.contains {
+                                    $0.requiresDeferredURLVerification(for: scopeContext)
+                                }
+                                return AbbreviationMatch(
+                                    snippet: primary,
+                                    backspaces: len + terminator.count,
+                                    terminator: terminator,
+                                    triggerLength: len,
+                                    matchedText: innerKey,
+                                    needsURLVerification: needsURL,
+                                    effectiveDelimiterMode: effectiveMode,
+                                    additionalCandidates: hits.count > 1 ? Array(hits.dropFirst()) : []
+                                )
+                            }
+                        } else if let snippet = lookup(innerKey, scopeContext: scopeContext) {
                             let effectiveMode = policyOverride?.delimiterMode
                                 ?? snippet.resolvedDelimiterMode(forTrigger: innerKey)
                             if effectiveMode.requiresDelimiter,

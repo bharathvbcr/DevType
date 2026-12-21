@@ -611,6 +611,8 @@ extension EventTapEngine {
             erasePlan = .counted(match.eraseCount)
         }
         let matchedSnippet = match.snippet
+        let matchedAdditionalCandidates = match.additionalCandidates
+        let matchedTypedTrigger = match.fieldText
         let matchedCaptures = match.captures
         let pendingURLContext: FrontmostContext? = match.needsURLVerification ? context : nil
         let expansionPolicyOverride = context.expansionPolicyOverride
@@ -618,6 +620,8 @@ extension EventTapEngine {
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
                 snippet: matchedSnippet,
+                additionalCandidates: matchedAdditionalCandidates,
+                typedTrigger: matchedTypedTrigger,
                 triggerUTF16Length: utf16Trigger,
                 lastEventUTF16Count: charCount,
                 swallowed: swallowed,

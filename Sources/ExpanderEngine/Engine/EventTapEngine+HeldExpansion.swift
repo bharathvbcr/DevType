@@ -247,6 +247,7 @@ extension EventTapEngine {
         resetBuffer()
 
         let snippet = hold.payload.match.snippet
+        let matchedAdditionalCandidates = hold.payload.match.additionalCandidates
         let matchedCaptures = hold.payload.match.captures
         let focusPID = hold.focusPID
         let pendingURLContext: FrontmostContext? = hold.payload.match.needsURLVerification
@@ -257,6 +258,8 @@ extension EventTapEngine {
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
                 snippet: snippet,
+                additionalCandidates: matchedAdditionalCandidates,
+                typedTrigger: trigger,
                 triggerUTF16Length: eraseText.utf16.count,
                 lastEventUTF16Count: 0,
                 swallowed: .notSwallowed,

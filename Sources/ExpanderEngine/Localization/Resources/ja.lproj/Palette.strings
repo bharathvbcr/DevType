@@ -332,3 +332,14 @@
 "fillin.inspector.includeByDefault" = "デフォルトで含める";
 "fillin.inspector.invalidPartContent" = "内容に %fillpartend%、%fillpart:、%case:、%caseend% は含められません。";
 "fillin.inspector.apply" = "適用";
+
+/* Trigger Conflict Picker */
+"conflictPicker.title" = "スニペットを選択";
+"conflictPicker.subtitle" = "%@ · %d 件の一致";
+"conflictPicker.list.accessibilityLabel" = "一致するスニペット";
+"conflictPicker.hint.pick" = "選択";
+"conflictPicker.hint.navigate" = "移動";
+"conflictPicker.hint.expand" = "展開";
+"conflictPicker.hint.close" = "キャンセル";
+"conflictPicker.row.accessibilityLabel" = "候補 %d: %@";
+"conflictPicker.row.accessibilityLabelNoNumber" = "%@";

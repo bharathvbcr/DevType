@@ -393,7 +393,8 @@ final class InteractiveOverlayCoordinatorTests: XCTestCase {
             "Sources/DevTypeAppCore/FillInPanel.swift",
             "Sources/DevTypeAppCore/InlineSearchPanel.swift",
             "Sources/DevTypeAppCore/AIActionPanel.swift",
-            "Sources/DevTypeAppCore/AIPreviewPanel.swift"
+            "Sources/DevTypeAppCore/AIPreviewPanel.swift",
+            "Sources/DevTypeAppCore/TriggerConflictPickerPanel.swift"
         ]
         for path in panelPaths {
             let text = try SourceTree.text(path)

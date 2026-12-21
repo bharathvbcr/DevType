@@ -894,6 +894,13 @@ public struct SnippetMatch: Equatable {
     /// Effective delimiter mode that produced this match (incorporating any per-app `ExpansionPolicy`
     /// override active at match time).
     public let effectiveDelimiterMode: ExpansionDelimiterMode
+    /// Additional in-scope colliding candidates beyond `snippet` (empty for single-match).
+    public let additionalCandidates: [SnippetModel]
+
+    /// All in-scope matching candidates in library order, starting with the primary `snippet`.
+    public var candidates: [SnippetModel] {
+        additionalCandidates.isEmpty ? [snippet] : [snippet] + additionalCandidates
+    }
 
     public init(
         snippet: SnippetModel,
@@ -904,7 +911,8 @@ public struct SnippetMatch: Equatable {
         fieldText: String? = nil,
         captures: [String: String] = [:],
         needsURLVerification: Bool = false,
-        effectiveDelimiterMode: ExpansionDelimiterMode? = nil
+        effectiveDelimiterMode: ExpansionDelimiterMode? = nil,
+        additionalCandidates: [SnippetModel] = []
     ) {
         self.snippet = snippet
         self.triggerLength = triggerLength
@@ -915,6 +923,7 @@ public struct SnippetMatch: Equatable {
         self.captures = captures
         self.needsURLVerification = needsURLVerification
         self.effectiveDelimiterMode = effectiveDelimiterMode ?? snippet.resolvedDelimiterMode
+        self.additionalCandidates = additionalCandidates
     }
 
     /// The case this expansion takes, read from the trigger as typed (`fieldText`).

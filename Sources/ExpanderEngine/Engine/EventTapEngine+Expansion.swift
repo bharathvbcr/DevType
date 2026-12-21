@@ -10,6 +10,8 @@ extension EventTapEngine {
     /// On refuse after swallow, reinjects the trigger key (InjectionPlanner contract).
     func performDeferredExpand(
         snippet: SnippetModel,
+        additionalCandidates: [SnippetModel] = [],
+        typedTrigger: String? = nil,
         triggerUTF16Length: Int,
         lastEventUTF16Count: Int,
         swallowed: SwallowedKey,
@@ -39,6 +41,10 @@ extension EventTapEngine {
         )
         let quiescence = inputClock.arm()
 
+        var survivingCandidates: [SnippetModel] = additionalCandidates.isEmpty
+            ? [snippet]
+            : [snippet] + additionalCandidates
+
         if let pendingURLContext {
             trace.beginURLVerify()
             let result = browserURLBridge.resolveBlocking(
@@ -54,13 +60,15 @@ extension EventTapEngine {
                 }
                 contextLock.unlock()
             }
-            let verified = snippet.appliesTo(
-                bundleID: pendingURLContext.bundleID,
-                windowTitle: pendingURLContext.windowTitle,
-                browserURL: resolvedURL,
-                allowPendingURL: false
-            )
-            if !verified {
+            survivingCandidates = survivingCandidates.filter { candidate in
+                candidate.appliesTo(
+                    bundleID: pendingURLContext.bundleID,
+                    windowTitle: pendingURLContext.windowTitle,
+                    browserURL: resolvedURL,
+                    allowPendingURL: false
+                )
+            }
+            if survivingCandidates.isEmpty {
                 refuseAfterSwallow(
                     reason: "URL scope mismatch — expand aborted",
                     drop: .urlScopeMismatch,
@@ -150,10 +158,116 @@ extension EventTapEngine {
             return
         }
 
+        let effectiveTypedTrigger = typedTrigger ?? erasePlan.expectedText
+        if survivingCandidates.count >= 2,
+           triggerConflictPickerEnabledProvider(),
+           let presenter = presentTriggerConflictPicker {
+            trace.cancel()
+            let candidatesToPresent = survivingCandidates
+            let triggerLabel = effectiveTypedTrigger ?? survivingCandidates[0].triggerKeyword
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                presenter(triggerLabel, candidatesToPresent, armedFocusPID) { chosen, focusRestored in
+                    self.processingQueue.async {
+                        guard let chosen else {
+                            let reinjectKey: SwallowedKey = focusRestored ? swallowed : .notSwallowed
+                            let reason = focusRestored
+                                ? "Trigger conflict picker cancelled"
+                                : "Trigger conflict picker cancelled (target focus unavailable)"
+                            self.refuseAfterSwallow(
+                                reason: reason,
+                                drop: .conflictPickerCancelled,
+                                erasePlan: erasePlan,
+                                swallowed: reinjectKey
+                            )
+                            return
+                        }
+                        guard focusRestored else {
+                            self.refuseAfterSwallow(
+                                reason: "Trigger conflict picker target focus did not return",
+                                drop: .conflictPickerCancelled,
+                                erasePlan: erasePlan,
+                                swallowed: .notSwallowed
+                            )
+                            return
+                        }
+                        // Re-arm quiescence after panel close so the picker's selection key does
+                        // not abort the chosen expansion.
+                        let postPickerQuiescence = self.inputClock.arm()
+                        let chosenCaseShape = TriggerCaseShape.forExpansion(
+                            of: chosen,
+                            typedTrigger: effectiveTypedTrigger
+                        )
+                        self.continueDeferredExpandAfterSelection(
+                            snippet: chosen,
+                            triggerUTF16Length: triggerUTF16Length,
+                            lastEventUTF16Count: lastEventUTF16Count,
+                            swallowed: swallowed,
+                            terminator: terminator,
+                            eraseCountOverride: eraseCountOverride,
+                            erasePlan: erasePlan,
+                            quiescence: postPickerQuiescence,
+                            armedFocusPID: armedFocusPID,
+                            textSuffix: textSuffix,
+                            caseShape: chosenCaseShape,
+                            captures: captures,
+                            gateFocus: nil,
+                            expansionPolicyOverride: expansionPolicyOverride,
+                            trace: nil,
+                            env: env
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        let selectedSnippet = survivingCandidates[0]
+        let resolvedCaseShape = selectedSnippet.id == snippet.id
+            ? caseShape
+            : TriggerCaseShape.forExpansion(of: selectedSnippet, typedTrigger: effectiveTypedTrigger)
+        continueDeferredExpandAfterSelection(
+            snippet: selectedSnippet,
+            triggerUTF16Length: triggerUTF16Length,
+            lastEventUTF16Count: lastEventUTF16Count,
+            swallowed: swallowed,
+            terminator: terminator,
+            eraseCountOverride: eraseCountOverride,
+            erasePlan: erasePlan,
+            quiescence: quiescence,
+            armedFocusPID: armedFocusPID,
+            textSuffix: textSuffix,
+            caseShape: resolvedCaseShape,
+            captures: captures,
+            gateFocus: mainProbe.decision.focus.element,
+            expansionPolicyOverride: expansionPolicyOverride,
+            trace: trace,
+            env: env
+        )
+    }
+
+    private func continueDeferredExpandAfterSelection(
+        snippet: SnippetModel,
+        triggerUTF16Length: Int,
+        lastEventUTF16Count: Int,
+        swallowed: SwallowedKey,
+        terminator: String,
+        eraseCountOverride: Int?,
+        erasePlan: ErasePlan,
+        quiescence: InputQuiescenceGuard,
+        armedFocusPID: pid_t?,
+        textSuffix: String,
+        caseShape: TriggerCaseShape,
+        captures: [String: String],
+        gateFocus: AXUIElement?,
+        expansionPolicyOverride: ExpansionPolicy?,
+        trace: ExpansionTraceRecorder?,
+        env: ExpansionEnvironment
+    ) {
         // Typed AI transform: erase the trigger under fresh gates, end expansion immediately,
         // then hand off to the panel off-pipeline. Never hold `_isExpanding` across the model call.
         if !snippet.aiTransform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            trace.cancel()
+            trace?.cancel()
             let clipboardSnapshot = readClipboardIfBoardFree(env: env)
             handleTypedAITransformExpand(
                 snippet: snippet,
@@ -177,7 +291,7 @@ extension EventTapEngine {
         let selectedText: String
         if MacroRenderer.referencesSelection(inResolvedContent: nestedResolved, captures: captures),
            env.isSelectionCachingEnabled(),
-           let cached = env.consumeCachedSelection(mainProbe.decision.focus.element),
+           let cached = env.consumeCachedSelection(gateFocus),
            cached.count <= SelectionReader.maxSelectionCharacters {
             selectedText = cached
         } else {
@@ -237,7 +351,7 @@ extension EventTapEngine {
                 quiescence: quiescence,
                 armedFocusPID: armedFocusPID,
                 textSuffix: textSuffix,
-                gateFocus: mainProbe.decision.focus.element,
+                gateFocus: gateFocus,
                 trace: trace,
                 triggerCaseShape: caseShape,
                 captures: captures
@@ -262,10 +376,10 @@ extension EventTapEngine {
             context: renderContext,
             caseShape: caseShape
         )
-        trace.markMacroRenderCompleted()
+        trace?.markMacroRenderCompleted()
 
         if firstPass.needsFillIn {
-            trace.cancel()
+            trace?.cancel()
             let fields = firstPass.fillFields
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -444,8 +558,9 @@ extension EventTapEngine {
             armedFocusPID: armedFocusPID,
             textSuffix: textSuffix,
             // §2.2: no panel came between the gate and the inject, so the element the gate
-            // approved is the target. The fill-in path above re-resolves: focus left for the panel.
-            gateFocus: mainProbe.decision.focus.element,
+            // approved is the target. The fill-in and conflict-picker paths re-resolve: focus left
+            // for the panel.
+            gateFocus: gateFocus,
             trace: trace,
             renderContext: renderContext,
             caseShape: caseShape,

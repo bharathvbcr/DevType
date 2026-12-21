@@ -126,6 +126,7 @@
 "ax.announce.expansion.refused.inlineKey" = "展開がブロックされました：ここでは本文中のキーマクロを実行できません";
 "ax.announce.expansion.refused.userInput" = "展開をキャンセルしました：入力が続いています";
 "ax.announce.expansion.refused.fillInAborted" = "展開をキャンセルしました";
+"ax.announce.expansion.refused.conflictPickerCancelled" = "展開をキャンセルしました：トリガー競合ピッカーを閉じました";
 "ax.announce.expansion.refused.pipelineRefused" = "展開が拒否されました：対象フィールドにテキストを挿入できませんでした";
 "ax.announce.expansion.refused.pipelineFailedSilent" = "展開を中止しました：テキストを最後まで挿入できませんでした";
 "ax.announce.expansion.undoSucceeded" = "展開を取り消しました";

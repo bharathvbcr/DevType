@@ -283,6 +283,22 @@ struct ModalSheetKeyboardPolicy: Equatable {
         handlesArrowNavigation: true
     )
 
+    /// Floating trigger conflict picker: keyboard-only list (`1`–`9`, `⌘1`–`⌘9`, `↑`/`↓`,
+    /// `↩`, `⎋`) with no text input field editor.
+    static let conflictPicker = ModalSheetKeyboardPolicy(
+        returnBehavior: .paletteCommit,
+        multilineReturnInsertsNewline: false,
+        plainReturnRoutesToInlineActionFields: false,
+        commandReturnSubmits: false,
+        escapeCancelsInlineEditBeforeDismiss: false,
+        escapeDismissesSheet: true,
+        respectsIMEMarkedText: true,
+        passthroughActivableControlReturn: false,
+        allowBareDigitQuickPickWhenNotEditing: true,
+        supportedShortcuts: [.commandDigits],
+        handlesArrowNavigation: true
+    )
+
     /// Floating inline search palette: IME-safe search, `⌘1`–`⌘9`, `⌘K`, `⌘Y`, `⌘↩`, `⌘E`, `⌘D`,
     /// `⌘⌫`, activable-control Return passthrough for Actions, and modal popover key trapping.
     static let inlineSearchPalette = ModalSheetKeyboardPolicy(

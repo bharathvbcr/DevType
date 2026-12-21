@@ -173,6 +173,8 @@
 "prefs.snippets.restore.kind.pre-migration" = "ディレクトリ移行前";
 "prefs.snippets.restore.kind.corrupted" = "読み込めないライブラリファイル";
 "prefs.snippets.conflicts" = "トリガーの競合";
+"prefs.snippets.conflicts.picker" = "同じトリガーのスニペットが複数あるときに選択ピッカーを表示";
+"prefs.snippets.conflicts.picker.hint" = "有効にすると、同じトリガーを持つ有効なスニペットが複数ある場合に、最初の一致を自動展開する代わりにキーボード専用の選択ピッカーを開きます。";
 "prefs.snippets.conflicts.none" = "競合するトリガーはありません。";
 "prefs.snippets.conflict.empty" = "トリガーが空のため、このスニペットは実行されません (%@)。";
 "prefs.snippets.conflict.duplicate" = "「%@」が複数定義されています — 最初の一致が優先されます (%@)。";

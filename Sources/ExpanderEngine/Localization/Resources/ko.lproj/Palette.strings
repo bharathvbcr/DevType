@@ -332,3 +332,14 @@
 "fillin.inspector.includeByDefault" = "기본으로 포함";
 "fillin.inspector.invalidPartContent" = "내용에 %fillpartend%, %fillpart:, %case:, %caseend%를 포함할 수 없습니다.";
 "fillin.inspector.apply" = "적용";
+
+/* Trigger Conflict Picker */
+"conflictPicker.title" = "스니펫 선택";
+"conflictPicker.subtitle" = "%@ · %d개 일치";
+"conflictPicker.list.accessibilityLabel" = "일치하는 스니펫";
+"conflictPicker.hint.pick" = "선택";
+"conflictPicker.hint.navigate" = "이동";
+"conflictPicker.hint.expand" = "확장";
+"conflictPicker.hint.close" = "취소";
+"conflictPicker.row.accessibilityLabel" = "항목 %d: %@";
+"conflictPicker.row.accessibilityLabelNoNumber" = "%@";
