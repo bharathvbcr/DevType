@@ -333,13 +333,15 @@ let package = Package(
         ),
         // Test support, not product code: the headless injection harness (fake AX tree, real
         // PasteboardBroker / HIDKeyPoster / EraseExecutor / TextInjectionPipeline wiring) shared by
-        // `ExpanderEngineTests` and the release-clean `DevTypeBenchmarkTests`. It relies on no
-        // `#if DEBUG` hook, so it builds under `DEVTYPE_BENCH_ONLY=1` without `-DDEBUG`; consumers
-        // `@testable import` it (the benchmark build passes `-enable-testing`).
+        // `ExpanderEngineTests` and the release-clean `DevTypeBenchmarkTests`; consumers
+        // `@testable import` it. `swift build` compiles every non-test target, and a release build
+        // has no testability to import ExpanderEngine with, so the sources compile only in debug or
+        // under `DEVTYPE_BENCH_ONLY=1` (which builds with `-enable-testing` and without `-DDEBUG`).
         .target(
             name: "InjectionTestSupport",
             dependencies: ["ExpanderEngine"],
-            path: "Tests/InjectionTestSupport"
+            path: "Tests/InjectionTestSupport",
+            swiftSettings: benchmarkOnly ? [.define("DEVTYPE_BENCH_ONLY")] : []
         ),
         // Test support, not product code: keeps every window a test creates transparent at the
         // WindowServer so a test run never shows windows over the person's work. ObjC because it
