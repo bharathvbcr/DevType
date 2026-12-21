@@ -188,3 +188,7 @@
 "ai.panel.customPromptLabel" = "사용자 지정 AI 지침";
 "ai.undo.restored" = "원본 텍스트를 복원했습니다";
 "ai.undo.empty" = "실행 취소할 항목이 없습니다";
+"ai.preview.expand" = "확대";
+"ai.preview.compact" = "축소";
+"ai.preview.announce.expanded" = "AI 미리 보기를 확대했습니다";
+"ai.preview.announce.compact" = "AI 미리 보기를 축소했습니다";

@@ -1348,7 +1348,8 @@ final class SourceContractTests: XCTestCase {
     /// which left `positionNearTop` centring a width the panel never had.
     func testAnimatedPreviewPanelBoundsItsOwnContentSize() throws {
         let preview = try source("Sources/DevTypeAppCore/AIPreviewPanel.swift")
-        XCTAssertTrue(preview.contains("panel.dtLockContentSize(panelSize)"), "the preview must lock its content size")
+        XCTAssertTrue(preview.contains("panel.dtLockContentSize("), "the preview must lock its content size")
+        XCTAssertTrue(preview.contains("fitting: initialPolicy"), "the preview must use two-state FittingPolicy")
         XCTAssertTrue(preview.contains("errorLabel.preferredMaxLayoutWidth = max(200, targetWidth - 36)"))
         XCTAssertTrue(preview.contains("errorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)"))
         for yielding in [

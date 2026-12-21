@@ -195,6 +195,16 @@ public final class EventTapEngine {
     /// suspension is invisible in every other counter — the tap still runs, the engine is still
     /// enabled, permissions are still granted, and not one snippet expands.
     var _matchingSuspendOwners: [(id: UUID?, reason: String, since: Date)] = []
+    /// Events forwarded synchronously on the tap thread to a passive non-activating overlay
+    /// (such as `.ghostText`). Bare `Tab` and bare `Esc` may be consumed by returning `true`;
+    /// mouse down and non-accepting keystrokes dismiss the overlay while passing through.
+    public enum PassiveOverlayKeyEvent: Equatable, Sendable {
+        case acceptTab
+        case dismissEscape
+        case dismissOtherKey
+        case dismissMouseDown
+    }
+
     var _isSecureInputActive: Bool = false
     var _onEscapeKey: (@Sendable () -> Bool)?
     var _onProactiveCompletionKey: (@Sendable (ProactiveCompletionKeyAction) -> Bool)?
@@ -206,6 +216,7 @@ public final class EventTapEngine {
     var _proactiveCompletionAllowedProvider: @Sendable (String) -> Bool = {
         AIPreferences.isProactiveCompletionAllowed(bundleID: $0)
     }
+    var _onPassiveOverlayEvent: (@Sendable (PassiveOverlayKeyEvent) -> Bool)?
     var _onExpansionRefused: ((ExpansionRefusalReason) -> Void)?
     var _onMutedContextChanged: ((Bool) -> Void)?
     var _onPauseStateChanged: ((TemporaryPauseMode?) -> Void)?
@@ -523,6 +534,15 @@ public final class EventTapEngine {
     public var onEscapeKey: (@Sendable () -> Bool)? {
         get { lock.withLock { _onEscapeKey } }
         set { lock.withLock { _onEscapeKey = newValue } }
+    }
+
+    /// Synchronous lock-guarded hook invoked on the tap thread for passive overlays (`.ghostText`).
+    /// Returning `true` for `.acceptTab` or `.dismissEscape` swallows the key event without
+    /// leaking it to the frontmost app; `.dismissOtherKey` and `.dismissMouseDown` notify the
+    /// overlay to clear while always passing the event through.
+    public var onPassiveOverlayEvent: (@Sendable (PassiveOverlayKeyEvent) -> Bool)? {
+        get { lock.withLock { _onPassiveOverlayEvent } }
+        set { lock.withLock { _onPassiveOverlayEvent = newValue } }
     }
 
     // MARK: - Voice modifier push-to-talk & Escape swallow

@@ -88,7 +88,11 @@ extension EventTapEngine {
             let holdPID = _typeAhead.holdPID
             let wasHolding = _typeAhead.isHolding
             let stranded = _typeAhead.flushForCaretChange()
+            let onPassiveOverlayEvent = _onPassiveOverlayEvent
             lock.unlock()
+            if !isSynthetic, let onPassiveOverlayEvent {
+                _ = onPassiveOverlayEvent(.dismissMouseDown)
+            }
             // The click abandons an inject that has not begun writing. Its terminator is settled,
             // not typed: whether a post from here lands before or after the click is unverified,
             // and after it the caret is wherever the user clicked (see the surrender's doc).
@@ -138,6 +142,7 @@ extension EventTapEngine {
         let replayInFlight = _replayInFlight
         let onEscapeKey = _onEscapeKey
         let onProactiveCompletionKey = _onProactiveCompletionKey
+        let onPassiveOverlayEvent = _onPassiveOverlayEvent
         lock.unlock()
 
         // Pass through while inject+restore owns the critical section.
@@ -180,6 +185,34 @@ extension EventTapEngine {
                 }
             }
             return Unmanaged.passUnretained(event)
+        }
+
+        // Allow passive floating overlays (e.g. `.ghostText`) to accept on bare Tab or dismiss on
+        // bare Escape without stealing focus or leaking the keystroke to the host app, and clear
+        // the overlay on any other keystroke while passing that keystroke through.
+        if let onPassiveOverlayEvent {
+            let tapKeyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            let tapIsAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            let tapHasNoModifiers = event.flags.isDisjoint(with: [
+                .maskCommand, .maskAlternate, .maskControl, .maskShift
+            ])
+            if !tapIsAutorepeat, tapHasNoModifiers, tapKeyCode == 48 {
+                if onPassiveOverlayEvent(.acceptTab) {
+                    noteBypassedRealKey()
+                    resetBuffer()
+                    pipeline.clearLastExpansion()
+                    return nil
+                }
+            } else if !tapIsAutorepeat, tapHasNoModifiers, tapKeyCode == 53 {
+                if onPassiveOverlayEvent(.dismissEscape) {
+                    noteBypassedRealKey()
+                    resetBuffer()
+                    pipeline.clearLastExpansion()
+                    return nil
+                }
+            } else {
+                _ = onPassiveOverlayEvent(.dismissOtherKey)
+            }
         }
 
         // Allow non-activating overlays (e.g. VoiceHUDPanel) to cancel on bare Escape without

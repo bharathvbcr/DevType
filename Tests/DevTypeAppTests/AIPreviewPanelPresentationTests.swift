@@ -1134,6 +1134,90 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         XCTAssertEqual(kindPopup.selectedItem?.representedObject as? String, AITransformKind.proofread.rawValue)
         XCTAssertTrue(kindPopup.isEnabled)
     }
+
+    // MARK: - Compact caret-anchored mode & in-place expansion
+
+    func testShortSingleLineRewriteOpensCompactAndExpandsInPlaceWithoutRestartingGeneration() throws {
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_440, height: 900)
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        var runnerInvocations = 0
+        var capturedPartial: (@Sendable (String?) -> Void)?
+        var capturedCompletion: (@Sendable (Result<String, AITransformError>) -> Void)?
+
+        AIPreviewPanel.present(
+            input: "make this short sentence clearer",
+            kind: .rewrite,
+            sourceApp: nil,
+            modelAvailable: true,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in },
+            generationRunner: { _, _, _, _, onPartial, _, completion in
+                runnerInvocations += 1
+                capturedPartial = onPartial
+                capturedCompletion = completion
+                return AITransformDiscardHandle()
+            }
+        )
+
+        let panel = try openPanel()
+        let content = try XCTUnwrap(panel.contentView)
+        content.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(AIPreviewPanel.activeLayoutModeForTesting, .compact)
+        XCTAssertEqual(
+            content.frame.width,
+            AIPreviewPanel.compactFittingPolicy.baseWidth,
+            accuracy: 1,
+            "Short single-line rewrites must open in compact layout mode"
+        )
+        XCTAssertLessThanOrEqual(content.frame.height, AIPreviewPanel.compactFittingPolicy.maxHeight + 1)
+        XCTAssertEqual(runnerInvocations, 1)
+
+        // Stream a partial, then expand in place: generation must NOT restart.
+        capturedPartial?("Make this sentence clearer.")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        AIPreviewPanel.setLayoutModeForTesting(.expanded)
+        content.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(AIPreviewPanel.activeLayoutModeForTesting, .expanded)
+        XCTAssertEqual(runnerInvocations, 1, "Expanding must preserve the active stream without restarting")
+        XCTAssertEqual(content.frame.width, AIPreviewPanel.panelSize.width, accuracy: 1)
+        XCTAssertEqual(content.frame.height, AIPreviewPanel.panelSize.height, accuracy: 1)
+
+        capturedCompletion?(.success("Make this short sentence clearer."))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let views = descendants(of: content)
+        let textView = try XCTUnwrap(views.compactMap { $0 as? NSTextView }.first)
+        XCTAssertEqual(textView.string, "Make this short sentence clearer.")
+        XCTAssertTrue(try button(action: "replaceTapped", in: panel).isEnabled)
+    }
+
+    func testCompactPreviewUsesCaretAnchorAndPreservesKeyViewLoop() throws {
+        let caretRect = CGRect(x: 240, y: 200, width: 2, height: 18)
+        AIPreviewPanel.present(
+            input: "**bold** phrase",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            caretBounds: caretRect,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in }
+        )
+
+        let panel = try openPanel()
+        let content = try XCTUnwrap(panel.contentView)
+        content.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(AIPreviewPanel.activeLayoutModeForTesting, .compact)
+        let focusManager = try XCTUnwrap(AIPreviewPanel.activeFocusManagerForTesting)
+        XCTAssertFalse(
+            focusManager.activeViews.isEmpty,
+            "Compact mode must maintain an active WindowFocusManager key-view loop"
+        )
+        XCTAssertTrue(try button(action: "toggleLayoutModeTapped", in: panel).isEnabled)
+    }
 }
 
 private actor PreviewStaleProbeGate {
