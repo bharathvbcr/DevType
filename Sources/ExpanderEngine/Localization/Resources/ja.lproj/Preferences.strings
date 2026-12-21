@@ -672,6 +672,7 @@
 "prefs.general.appRules.customDelimiters" = "カスタム区切り文字";
 "prefs.general.appRules.customDelimiters.placeholder" = "例: .,:;";
 "prefs.general.appRules.error.emptyCustomDelimiters" = "カスタム区切り文字を 1 文字以上入力してください。";
+"prefs.general.appRules.error.existingRuleLoaded" = "%@ のルールはすでに存在します。保存済みの設定を表示しました。変更してもう一度保存してください。";
 "prefs.general.appRules.saveRule" = "ルールを保存";
 "prefs.general.appRules.announced.saved" = "%@ のルールを保存しました。";
 "prefs.general.appRules.announced.removed" = "%@ のルールを削除しました。";

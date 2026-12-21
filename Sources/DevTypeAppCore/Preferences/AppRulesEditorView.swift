@@ -80,6 +80,8 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
     private var tableHeightConstraint: NSLayoutConstraint?
     private var settleDelayWidthConstraint: NSLayoutConstraint?
     private var rules: [(bundleID: String, rule: AppRule)] = []
+    /// Bundle ID of the stored rule whose values the form is showing, if any.
+    private var formRuleBundleID: String?
     private var trackerToken: UUID?
     private var keyWindowObserver: NSObjectProtocol?
 
@@ -1178,16 +1180,34 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
 
     @objc private func quickActionTapped() {
         guard let bundleID = tracker.lastExternalApp?.bundleIdentifier else { return }
-        bundleIDField.stringValue = bundleID
-        clearFeedback()
+        fillBundleID(bundleID)
     }
 
     @objc private func chooseAppTapped() {
         AppBundlePicker.present(from: window, prompt: loc.s("appscope.chooseApp")) { [weak self] bundleIDs in
             guard let first = bundleIDs.first else { return }
-            self?.bundleIDField.stringValue = first
-            self?.clearFeedback()
+            self?.fillBundleID(first)
         }
+    }
+
+    /// Puts a picked app in the form, along with its stored rule when it has one.
+    func fillBundleID(_ bundleID: String) {
+        bundleIDField.stringValue = bundleID
+        clearFeedback()
+        if let row = ruleRow(for: bundleID) {
+            showStoredRule(at: row)
+        }
+    }
+
+    private func ruleRow(for bundleID: String) -> Int? {
+        guard let canonical = AppRuleStore.normalizeBundleID(bundleID) else { return nil }
+        return rules.firstIndex { $0.bundleID.caseInsensitiveCompare(canonical) == .orderedSame }
+    }
+
+    /// Selects the row too, so Remove acts on the rule the form shows.
+    private func showStoredRule(at row: Int) {
+        rulesTableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        loadRuleIntoForm(rules[row])
     }
 
     @objc func saveRuleTapped() {
@@ -1200,6 +1220,14 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
            !selfID.isEmpty,
            canonical.caseInsensitiveCompare(selfID) == .orderedSame {
             showFeedback(loc.s("applist.error.selfExcluded"))
+            return
+        }
+        // A typed or picked app may already have a rule the form never loaded, and saving would
+        // replace it (AI policy included) with the form's values. Show the stored rule instead.
+        if formRuleBundleID?.caseInsensitiveCompare(canonical) != .orderedSame,
+           let row = ruleRow(for: canonical) {
+            showStoredRule(at: row)
+            showFeedback(loc.s("prefs.general.appRules.error.existingRuleLoaded", rules[row].bundleID))
             return
         }
 
@@ -1281,6 +1309,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
     }
 
     private func resetForm() {
+        formRuleBundleID = nil
         bundleIDField.stringValue = ""
         selectAppEnabled(true)
         selectAppTriggerMode(nil)
@@ -1374,7 +1403,11 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         refreshRemoveButton()
         let row = rulesTableView.selectedRow
         guard row >= 0, row < rules.count else { return }
-        let entry = rules[row]
+        loadRuleIntoForm(rules[row])
+    }
+
+    private func loadRuleIntoForm(_ entry: (bundleID: String, rule: AppRule)) {
+        formRuleBundleID = entry.bundleID
         bundleIDField.stringValue = entry.bundleID
         selectAppEnabled(entry.rule.enabled)
         if let expansion = entry.rule.expansionPolicy {

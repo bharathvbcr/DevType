@@ -411,4 +411,26 @@ final class InjectTimingStoreTests: XCTestCase {
             accuracy: 1e-9
         )
     }
+
+    /// App rules match bundle IDs regardless of case, so their settle delays must too, including
+    /// delays already saved under a mixed-case key.
+    func testPostPasteSettleProfilesMatchBundleIDsRegardlessOfCase() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-timing-case-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent("inject-timing.json")
+        try Data(#"{"version":2,"samples":{},"settleProfiles":{"com.Example.Saved":0.3}}"#.utf8)
+            .write(to: fileURL)
+
+        let store = InjectTimingStore(fileURL: fileURL)
+        XCTAssertEqual(store.persistedPostPasteSettleProfile(forBundleID: "com.Example.Saved"), 0.3)
+        XCTAssertEqual(store.persistedPostPasteSettleProfile(forBundleID: "com.example.saved"), 0.3)
+
+        store.setPostPasteSettleProfile(0.2, forBundleID: "com.example.TYPED")
+        XCTAssertEqual(store.postPasteSettleDelay(bundleID: "com.Example.typed"), 0.2)
+
+        store.setPostPasteSettleProfile(nil, forBundleID: "COM.EXAMPLE.SAVED")
+        XCTAssertNil(store.persistedPostPasteSettleProfile(forBundleID: "com.Example.Saved"))
+    }
 }

@@ -677,6 +677,7 @@
 "prefs.general.appRules.customDelimiters" = "Custom delimiter characters";
 "prefs.general.appRules.customDelimiters.placeholder" = "e.g. .,:;";
 "prefs.general.appRules.error.emptyCustomDelimiters" = "Enter at least one custom delimiter character.";
+"prefs.general.appRules.error.existingRuleLoaded" = "%@ already has a rule. Its settings are now shown; change them and save again.";
 "prefs.general.appRules.saveRule" = "Save Rule";
 "prefs.general.appRules.announced.saved" = "Saved rule for %@.";
 "prefs.general.appRules.announced.removed" = "Removed rule for %@.";
