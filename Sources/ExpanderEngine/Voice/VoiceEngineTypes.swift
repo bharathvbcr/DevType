@@ -172,36 +172,10 @@ public enum ToneCategory: String, CaseIterable, Sendable, Codable {
         }
     }
 
-    /// Resolves a tone category from a macOS app bundle identifier.
+    /// Resolves a tone category from a macOS app bundle identifier via the shared
+    /// `AppIntentClassifier`.
     public static func category(forBundleID bundleID: String?) -> ToneCategory {
-        guard let bundleID else { return .neutral }
-        switch bundleID {
-        case "com.apple.mail",
-             "com.google.Gmail",
-             "com.readdle.smartemail-Mac",
-             "com.superhuman.electron",
-             "com.microsoft.Outlook":
-            return .email
-        case "com.tinyspeck.slackmacgap",
-             "com.microsoft.teams2",
-             "com.hnc.Discord",
-             "ru.keepcoder.Telegram",
-             "net.whatsapp.WhatsApp",
-             "com.facebook.archon":
-            return .workChat
-        case "com.apple.MobileSMS":
-            return .personalChat
-        case "com.apple.Terminal",
-             "com.apple.dt.Xcode",
-             "com.microsoft.VSCode",
-             "com.googlecode.iterm2",
-             "dev.warp.Warp-Stable",
-             "com.jetbrains.intellij",
-             "com.sublimetext.4":
-            return .code
-        default:
-            return .neutral
-        }
+        AppIntentClassifier.profile(forBundleID: bundleID).voiceToneCategory
     }
 }
 

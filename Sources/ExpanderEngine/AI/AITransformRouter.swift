@@ -571,13 +571,14 @@ public actor AITransformRouter: AITransformBackend {
         kind: AITransformKind = .proofread,
         customInstructions: String? = nil
     ) async {
-        await prewarm(kind: kind, customInstructions: customInstructions, trigger: "router")
+        await prewarm(kind: kind, customInstructions: customInstructions, intentContext: nil, trigger: "router")
     }
 
     public func prewarm(
         kind: AITransformKind = .proofread,
         customInstructions: String? = nil,
-        trigger: String
+        intentContext: AppIntentContext? = nil,
+        trigger: String = "router"
     ) async {
         guard isEnabledProvider() else {
             diagnosticsStore.recordPrewarmEvent(
@@ -613,7 +614,7 @@ public actor AITransformRouter: AITransformBackend {
         switch providerModeProvider() {
         case .appleIntelligence:
             if let appleBackend, case .available = await appleBackend.availability() {
-                await appleBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                await appleBackend.prewarm(kind: kind, customInstructions: customInstructions, intentContext: intentContext)
                 diagnosticsStore.recordPrewarmEvent(
                     AIDiagnosticsStore.PrewarmEvent(trigger: trigger, didPrewarm: true)
                 )
@@ -621,7 +622,7 @@ public actor AITransformRouter: AITransformBackend {
             }
         case .embeddedLocalLLM:
             if let embeddedBackend, case .available = await embeddedBackend.availability() {
-                await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions, intentContext: intentContext)
                 diagnosticsStore.recordPrewarmEvent(
                     AIDiagnosticsStore.PrewarmEvent(trigger: trigger, didPrewarm: true)
                 )
@@ -633,14 +634,14 @@ public actor AITransformRouter: AITransformBackend {
             return
         case .automatic:
             if let appleBackend, case .available = await appleBackend.availability() {
-                await appleBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                await appleBackend.prewarm(kind: kind, customInstructions: customInstructions, intentContext: intentContext)
                 diagnosticsStore.recordPrewarmEvent(
                     AIDiagnosticsStore.PrewarmEvent(trigger: trigger, didPrewarm: true)
                 )
                 return
             }
             if let embeddedBackend, case .available = await embeddedBackend.availability() {
-                await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions, intentContext: intentContext)
                 diagnosticsStore.recordPrewarmEvent(
                     AIDiagnosticsStore.PrewarmEvent(trigger: trigger, didPrewarm: true)
                 )
@@ -670,6 +671,29 @@ public actor AITransformRouter: AITransformBackend {
             input: input,
             customInstructions: customInstructions,
             writingContext: nil,
+            intentContext: nil,
+            after: previous,
+            onPartial: nil,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        intentContext: AppIntentContext?,
+        after previous: AITransformDiscardHandle? = nil,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: intentContext,
             after: previous,
             onPartial: nil,
             completionQueue: completionQueue,
@@ -734,6 +758,7 @@ public actor AITransformRouter: AITransformBackend {
             input: input,
             customInstructions: customInstructions,
             writingContext: nil,
+            intentContext: nil,
             after: previous,
             priority: .explicit,
             onPartial: onPartial,
@@ -757,6 +782,7 @@ public actor AITransformRouter: AITransformBackend {
             input: input,
             customInstructions: customInstructions,
             writingContext: nil,
+            intentContext: nil,
             after: previous,
             priority: priority,
             onPartial: onPartial,
@@ -769,7 +795,32 @@ public actor AITransformRouter: AITransformBackend {
         kind: AITransformKind,
         input: String,
         customInstructions: String? = nil,
+        intentContext: AppIntentContext?,
+        after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: intentContext,
+            after: previous,
+            priority: .explicit,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
         writingContext: AIWritingContext?,
+        intentContext: AppIntentContext? = nil,
         after previous: AITransformDiscardHandle? = nil,
         priority: AIRequestPriority = .explicit,
         onPartial: (@Sendable (String?) -> Void)?,
@@ -903,6 +954,7 @@ public actor AITransformRouter: AITransformBackend {
                         input: input,
                         customInstructions: customInstructions,
                         writingContext: writingContext,
+                        intentContext: intentContext,
                         after: nil,
                         onPartial: onPartial,
                         completionQueue: completionQueue,
@@ -947,6 +999,7 @@ public actor AITransformRouter: AITransformBackend {
             input: input,
             customInstructions: customInstructions,
             writingContext: nil,
+            intentContext: nil,
             priority: .explicit
         )
     }
@@ -962,6 +1015,7 @@ public actor AITransformRouter: AITransformBackend {
             input: input,
             customInstructions: customInstructions,
             writingContext: nil,
+            intentContext: nil,
             priority: priority
         )
     }
@@ -971,6 +1025,7 @@ public actor AITransformRouter: AITransformBackend {
         input: String,
         customInstructions: String? = nil,
         writingContext: AIWritingContext?,
+        intentContext: AppIntentContext? = nil,
         priority: AIRequestPriority = .explicit
     ) async -> Result<String, AITransformError> {
         await withCheckedContinuation { continuation in
@@ -979,6 +1034,7 @@ public actor AITransformRouter: AITransformBackend {
                 input: input,
                 customInstructions: customInstructions,
                 writingContext: writingContext,
+                intentContext: intentContext,
                 after: nil,
                 priority: priority,
                 onPartial: nil,

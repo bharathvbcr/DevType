@@ -38,10 +38,14 @@ public enum VoiceSessionSnapshotFactory {
         generation: SessionGeneration,
         engine: TranscriptionEngine = VoicePreferences.effectiveEngine,
         locale: Locale? = nil,
-        dictationLanguage: DictationLanguage = VoicePreferences.dictationLanguage
+        dictationLanguage: DictationLanguage = VoicePreferences.dictationLanguage,
+        appRuleStore: AppRuleStore = .shared
     ) -> VoiceSessionSnapshot {
         let route = privacyRoute(for: engine)
-        let tone = VoicePreferences.effectiveToneCategory(forBundleID: bundleIdentifier)
+        let tone = VoicePreferences.effectiveToneCategory(
+            forBundleID: bundleIdentifier,
+            appRuleStore: appRuleStore
+        )
         let correctionPlan = correctionProviderPlan(for: engine, route: route)
         let customDictionary = VoicePreferences.customDictionary
         let effectiveLocale = locale ?? dictationLanguage.resolvedLocale()

@@ -245,6 +245,28 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            intentContext: nil,
+            after: previous,
+            onPartial: nil,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        intentContext: AppIntentContext?,
+        after previous: AITransformDiscardHandle? = nil,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            intentContext: intentContext,
             after: previous,
             onPartial: nil,
             completionQueue: completionQueue,
@@ -266,6 +288,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             input: input,
             customInstructions: customInstructions,
             writingContext: nil,
+            intentContext: nil,
             after: previous,
             onPartial: onPartial,
             completionQueue: completionQueue,
@@ -278,6 +301,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         input: String,
         customInstructions: String? = nil,
         writingContext: AIWritingContext?,
+        intentContext: AppIntentContext?,
         after previous: AITransformDiscardHandle? = nil,
         onPartial: (@Sendable (String?) -> Void)?,
         completionQueue: DispatchQueue = .main,
@@ -297,6 +321,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                 input: input,
                 customInstructions: customInstructions,
                 writingContext: writingContext,
+                intentContext: intentContext,
                 streamPartials: onPartial != nil,
                 onPartial: { text in
                     guard let onPartial else { return }
@@ -314,6 +339,20 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         input: String,
         customInstructions: String? = nil
     ) async -> Result<String, AITransformError> {
+        await transform(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            intentContext: nil
+        )
+    }
+
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        intentContext: AppIntentContext?
+    ) async -> Result<String, AITransformError> {
         await withCheckedContinuation { continuation in
             let once = AITransformOnceCompletion(queue: .global(qos: .userInitiated)) { result in
                 continuation.resume(returning: result)
@@ -323,6 +362,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                     kind: kind,
                     input: input,
                     customInstructions: customInstructions,
+                    intentContext: intentContext,
                     streamPartials: false,
                     onPartial: { _ in },
                     once: once
@@ -410,6 +450,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         input: String,
         customInstructions: String?,
         writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext?,
         streamPartials: Bool,
         onPartial: @escaping @Sendable (String?) -> Void,
         once: AITransformOnceCompletion
@@ -465,7 +506,8 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         let instructions = Self.resolvedInstructions(
             kind: kind,
             customInstructions: customInstructions,
-            writingContext: writingContext
+            writingContext: writingContext,
+            intentContext: intentContext
         )
         let markdownPolicy = AIMarkdownStripper.policy(
             for: kind,
@@ -680,19 +722,23 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
     static func resolvedInstructions(
         kind: AITransformKind,
         customInstructions: String?,
-        writingContext: AIWritingContext? = nil
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil
     ) -> String {
-        var base = kind.instructions
         if kind == .toTable {
-            base += "\n\nFormat the output as a GitHub-flavored Markdown pipe table (with a header row, a | --- | separator row, and one row per record). Return ONLY the Markdown table — no code fences, preamble, or commentary."
+            let base = kind.instructions
+                + "\n\nFormat the output as a GitHub-flavored Markdown pipe table (with a header row, a | --- | separator row, and one row per record). Return ONLY the Markdown table — no code fences, preamble, or commentary."
+            guard let extra = AIActionSelection.normalized(customInstructions ?? "") else {
+                return base
+            }
+            return base + "\n\nAdditional instructions:\n" + extra
         }
-        if let extra = AIActionSelection.normalized(customInstructions ?? "") {
-            base += "\n\nAdditional instructions:\n" + extra
-        }
-        if let contextSection = writingContext?.formattedPromptSection() {
-            base += "\n\n" + contextSection
-        }
-        return base
+        return AITransformPipeline.resolvedInstructions(
+            kind: kind,
+            customInstructions: customInstructions,
+            writingContext: writingContext,
+            intentContext: intentContext
+        )
     }
 
     static func resolvedTemperature(kind: AITransformKind, attempt: Int) -> Double {

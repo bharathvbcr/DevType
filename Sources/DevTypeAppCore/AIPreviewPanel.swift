@@ -115,6 +115,7 @@ enum AIPreviewPanel {
         sourceApp: NSRunningApplication?,
         customInstructions: String? = nil,
         writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
         restoreOnCancel: String? = nil,
         modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
@@ -140,6 +141,7 @@ enum AIPreviewPanel {
             deliveryContext: deliveryContext ?? .externalApp(sourceApp),
             customInstructions: customInstructions,
             writingContext: writingContext,
+            intentContext: intentContext,
             restoreOnCancel: restoreOnCancel,
             modelAvailable: modelAvailable,
             loc: loc,
@@ -201,6 +203,7 @@ enum AIPreviewPanel {
         deliveryContext: AIDeliveryContext,
         customInstructions: String?,
         writingContext: AIWritingContext?,
+        intentContext: AppIntentContext?,
         restoreOnCancel: String?,
         modelAvailable: Bool?,
         loc: LocalizationManager,
@@ -247,6 +250,7 @@ enum AIPreviewPanel {
             sourceApp: sourceApp,
             customInstructions: customInstructions,
             writingContext: writingContext,
+            intentContext: intentContext,
             superseding: inherited,
             modelAvailable: modelAvailable,
             initialLayoutMode: initialLayoutMode,
@@ -922,6 +926,7 @@ private final class AIPreviewController: NSViewController {
     private var refusalGeneration: UInt64?
     private var kind: AITransformKind
     private let sourceApp: NSRunningApplication?
+    private let intentContext: AppIntentContext?
     /// The user's own instruction, fixed for the life of the panel.
     private let authoredInstructions: String?
     private let writingContext: AIWritingContext?
@@ -1074,6 +1079,7 @@ private final class AIPreviewController: NSViewController {
         sourceApp: NSRunningApplication?,
         customInstructions: String?,
         writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
         superseding: AITransformDiscardHandle?,
         modelAvailable: Bool? = nil,
         initialLayoutMode: AIPreviewPanel.LayoutMode = .expanded,
@@ -1095,6 +1101,7 @@ private final class AIPreviewController: NSViewController {
         self.authoredInstructions = customInstructions
         self.writingContext = writingContext
         self.initialResult = initialResult
+        self.intentContext = intentContext
         let resolvedModelAvailable = modelAvailable
             ?? (generationRunner != nil || AITextTransformSupport.availability == .available)
         self.modelAvailable = resolvedModelAvailable
@@ -1657,7 +1664,10 @@ private final class AIPreviewController: NSViewController {
     private func rebuildKindPopup() {
         guard kindPopup != nil else { return }
         kindPopup.removeAllItems()
-        var availableKinds = AITransformKind.palette(modelAvailable: modelAvailable)
+        var availableKinds = AITransformKind.palette(
+            modelAvailable: modelAvailable,
+            intentProfile: intentContext?.profile ?? .neutral
+        )
         if authoredInstructions != nil, !availableKinds.contains(.custom) {
             availableKinds.insert(.custom, at: 0)
         }
@@ -1764,6 +1774,7 @@ private final class AIPreviewController: NSViewController {
             input: input,
             customInstructions: customInstructions,
             writingContext: writingContext,
+            intentContext: intentContext,
             after: superseded,
             onPartial: publishPartial,
             completionQueue: .main,
