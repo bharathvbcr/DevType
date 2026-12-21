@@ -126,6 +126,28 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         completionQueue: DispatchQueue = .main,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            after: previous,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        writingContext: AIWritingContext?,
+        after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
         let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
         let handle = AITransformDiscardHandle(once: once)
         let partialQueue = completionQueue
@@ -139,6 +161,7 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
                 kind: kind,
                 input: input,
                 customInstructions: customInstructions,
+                writingContext: writingContext,
                 streamPartials: onPartial != nil,
                 onPartial: onPartial.map { callback in
                     { text in
@@ -161,6 +184,7 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            writingContext: nil,
             streamPartials: false,
             onPartial: nil
         )
@@ -170,6 +194,7 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         kind: AITransformKind,
         input: String,
         customInstructions: String?,
+        writingContext: AIWritingContext? = nil,
         streamPartials: Bool,
         onPartial: (@Sendable (String?) -> Void)?
     ) async -> Result<String, AITransformError> {
@@ -214,7 +239,8 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
 
         let instructions = AITransformPipeline.resolvedInstructions(
             kind: kind,
-            customInstructions: customInstructions
+            customInstructions: customInstructions,
+            writingContext: writingContext
         )
         let attempt = repeats.attempt(
             for: kind.rawValue + "\u{1f}" + instructions + "\u{1f}" + trimmed
@@ -228,6 +254,7 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            writingContext: writingContext,
             contextSize: contextSize,
             attempt: attempt,
             streamPartials: streamPartials,

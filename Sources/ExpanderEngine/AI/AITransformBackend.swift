@@ -31,6 +31,17 @@ public protocol AITransformBackend: Sendable {
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle
 
+    func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        writingContext: AIWritingContext?,
+        after previous: AITransformDiscardHandle?,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle
+
     func transform(
         kind: AITransformKind,
         input: String,
@@ -44,6 +55,27 @@ public extension AITransformBackend {
         customInstructions: String? = nil
     ) async {}
 
+    func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        writingContext _: AIWritingContext?,
+        after previous: AITransformDiscardHandle?,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: previous,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
     func transform(
         kind: AITransformKind,
         input: String,
@@ -56,6 +88,27 @@ public extension AITransformBackend {
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            after: previous,
+            onPartial: nil,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        writingContext: AIWritingContext?,
+        after previous: AITransformDiscardHandle? = nil,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: writingContext,
             after: previous,
             onPartial: nil,
             completionQueue: completionQueue,

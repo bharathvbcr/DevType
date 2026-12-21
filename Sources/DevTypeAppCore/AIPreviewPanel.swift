@@ -74,6 +74,7 @@ enum AIPreviewPanel {
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
         customInstructions: String? = nil,
+        writingContext: AIWritingContext? = nil,
         restoreOnCancel: String? = nil,
         modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
@@ -95,6 +96,7 @@ enum AIPreviewPanel {
             kind: kind,
             deliveryContext: deliveryContext ?? .externalApp(sourceApp),
             customInstructions: customInstructions,
+            writingContext: writingContext,
             restoreOnCancel: restoreOnCancel,
             modelAvailable: modelAvailable,
             loc: loc,
@@ -145,6 +147,7 @@ enum AIPreviewPanel {
         kind: AITransformKind,
         deliveryContext: AIDeliveryContext,
         customInstructions: String?,
+        writingContext: AIWritingContext?,
         restoreOnCancel: String?,
         modelAvailable: Bool?,
         loc: LocalizationManager,
@@ -183,6 +186,7 @@ enum AIPreviewPanel {
             kind: kind,
             sourceApp: sourceApp,
             customInstructions: customInstructions,
+            writingContext: writingContext,
             superseding: inherited,
             modelAvailable: modelAvailable,
             loc: loc,
@@ -831,6 +835,7 @@ private final class AIPreviewController: NSViewController {
     private let sourceApp: NSRunningApplication?
     /// The user's own instruction, fixed for the life of the panel.
     private let authoredInstructions: String?
+    private let writingContext: AIWritingContext?
     private var modelAvailable: Bool
     private let shouldProbeModelAvailability: Bool
     private let availabilityProbe: (@Sendable () async -> AIModelAvailability)?
@@ -961,6 +966,7 @@ private final class AIPreviewController: NSViewController {
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
         customInstructions: String?,
+        writingContext: AIWritingContext? = nil,
         superseding: AITransformDiscardHandle?,
         modelAvailable: Bool? = nil,
         loc: LocalizationManager,
@@ -977,6 +983,7 @@ private final class AIPreviewController: NSViewController {
         self.kind = kind
         self.sourceApp = sourceApp
         self.authoredInstructions = customInstructions
+        self.writingContext = writingContext
         let resolvedModelAvailable = modelAvailable
             ?? (generationRunner != nil || AITextTransformSupport.availability == .available)
         self.modelAvailable = resolvedModelAvailable
@@ -1616,6 +1623,7 @@ private final class AIPreviewController: NSViewController {
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            writingContext: writingContext,
             after: superseded,
             onPartial: publishPartial,
             completionQueue: .main,

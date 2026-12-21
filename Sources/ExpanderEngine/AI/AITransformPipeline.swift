@@ -1,5 +1,117 @@
 import Foundation
 
+/// Bounded surrounding writing context metadata (text immediately around the caret and/or
+/// sanitized active browser URL) passed into AI transform prompts without full-document reads.
+public struct AIWritingContext: Equatable, Sendable {
+    public static let maxPreCaretCharacters = SelectionReader.defaultCaretPreCharacters
+    public static let maxPostCaretCharacters = SelectionReader.defaultCaretPostCharacters
+    public static let maxBrowserURLCharacters = 256
+
+    public let preCaretText: String?
+    public let postCaretText: String?
+    public let browserURL: String?
+    public let appBundleID: String?
+
+    public init(
+        preCaretText: String? = nil,
+        postCaretText: String? = nil,
+        browserURL: String? = nil,
+        appBundleID: String? = nil
+    ) {
+        self.preCaretText = Self.boundedPreCaret(preCaretText)
+        self.postCaretText = Self.boundedPostCaret(postCaretText)
+        self.browserURL = Self.sanitizedBrowserURL(browserURL)
+        self.appBundleID = Self.normalizedIdentifier(appBundleID)
+    }
+
+    public init(
+        caretContext: SelectionReader.CaretContext?,
+        browserURL: String?
+    ) {
+        self.init(
+            preCaretText: caretContext?.preCaretText,
+            postCaretText: caretContext?.postCaretText,
+            browserURL: browserURL,
+            appBundleID: caretContext?.bundleID
+        )
+    }
+
+    public var isEmpty: Bool {
+        preCaretText == nil && postCaretText == nil && browserURL == nil && appBundleID == nil
+    }
+
+    /// Renders a bounded, sanitized metadata section for system instructions, or `nil` when empty.
+    public func formattedPromptSection() -> String? {
+        var lines: [String] = []
+        if let browserURL {
+            lines.append("Active page: \(browserURL)")
+        } else if let appBundleID {
+            lines.append("Active app: \(appBundleID)")
+        }
+        if let preCaretText {
+            lines.append("Text before cursor: \(preCaretText)")
+        }
+        if let postCaretText {
+            lines.append("Text after cursor: \(postCaretText)")
+        }
+        guard !lines.isEmpty else { return nil }
+        return "Context metadata (for reference only — do not echo this metadata in your response):\n"
+            + lines.joined(separator: "\n")
+    }
+
+    /// Strips credentials, query parameters, and fragments from a browser URL and bounds its length.
+    public static func sanitizedBrowserURL(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              var components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host,
+              !host.isEmpty else {
+            return nil
+        }
+        components.user = nil
+        components.password = nil
+        components.query = nil
+        components.fragment = nil
+        guard let sanitized = components.string, !sanitized.isEmpty else {
+            return nil
+        }
+        if sanitized.count > maxBrowserURLCharacters {
+            return String(sanitized.prefix(maxBrowserURLCharacters))
+        }
+        return sanitized
+    }
+
+    private static func boundedPreCaret(_ raw: String?) -> String? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        if raw.count > maxPreCaretCharacters {
+            return String(raw.suffix(maxPreCaretCharacters))
+        }
+        return raw
+    }
+
+    private static func boundedPostCaret(_ raw: String?) -> String? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        if raw.count > maxPostCaretCharacters {
+            return String(raw.prefix(maxPostCaretCharacters))
+        }
+        return raw
+    }
+
+    private static func normalizedIdentifier(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+}
+
 /// Shared macOS 14+ text transform pipeline reused across `EmbeddedLocalLLMBackend`
 /// and `LocalHTTPTransformBackend` so every backend shares the same prompt framing,
 /// token budgeting, paragraph/line chunking, echo/leak defense, refusal screening,
@@ -34,15 +146,21 @@ public enum AITransformPipeline {
         }
     }
 
-    /// Resolves the canonical system instructions for a transform kind and optional custom prompt.
+    /// Resolves the canonical system instructions for a transform kind, optional custom prompt,
+    /// and optional bounded writing context metadata.
     public static func resolvedInstructions(
         kind: AITransformKind,
-        customInstructions: String?
+        customInstructions: String?,
+        writingContext: AIWritingContext? = nil
     ) -> String {
-        guard let extra = AIActionSelection.normalized(customInstructions ?? "") else {
-            return kind.instructions
+        var resolved = kind.instructions
+        if let extra = AIActionSelection.normalized(customInstructions ?? "") {
+            resolved += "\n\nAdditional instructions:\n" + extra
         }
-        return kind.instructions + "\n\nAdditional instructions:\n" + extra
+        if let contextSection = writingContext?.formattedPromptSection() {
+            resolved += "\n\n" + contextSection
+        }
+        return resolved
     }
 
     /// Formats a chat-style prompt for raw completion engines (such as `llama.cpp`) using
@@ -63,6 +181,7 @@ public enum AITransformPipeline {
         kind: AITransformKind,
         input: String,
         customInstructions: String?,
+        writingContext: AIWritingContext? = nil,
         contextSize: Int,
         attempt: Int,
         streamPartials: Bool,
@@ -84,7 +203,11 @@ public enum AITransformPipeline {
             return .failure(.missingInstructions)
         }
 
-        let instructions = resolvedInstructions(kind: kind, customInstructions: customInstructions)
+        let instructions = resolvedInstructions(
+            kind: kind,
+            customInstructions: customInstructions,
+            writingContext: writingContext
+        )
         let markdownPolicy = AIMarkdownStripper.policy(
             for: kind,
             customInstructions: customInstructions,

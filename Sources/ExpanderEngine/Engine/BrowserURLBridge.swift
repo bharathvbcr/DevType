@@ -23,8 +23,10 @@ public struct BrowserURLCacheKey: Hashable, Sendable {
 ///
 /// Guardrails:
 /// - Never executes Apple Events or Accessibility tree traversal on the `CGEventTap` thread.
-/// - Never queries unless the active snippet snapshot contains at least one enabled URL-scoped
-///   snippet applicable to the frontmost browser.
+/// - Snippet-scoped queries run only when an enabled URL-scoped snippet applies to the browser.
+/// - AI web-app context queries run in `.nonPromptingAI` mode, checking `liveAutomationStatus(for:)`
+///   without prompting and falling back to Tier 2 `liveAXQueryActiveURL` unless Automation is
+///   already `.authorized`.
 /// - Enforces a strict timeout, depth limit, and node visit cap on every query.
 /// - Expires cache entries after `defaultCacheTTL` so SPA route changes do not serve stale URLs.
 public final class BrowserURLBridge {
@@ -129,6 +131,18 @@ public final class BrowserURLBridge {
         case appleEvents(SupportedBrowser)
         case accessibilityFallback(SupportedBrowser)
         case unsupported
+    }
+
+    /// Controls whether Tier 1 Apple Events may be invoked unconditionally for scriptable
+    /// browsers or must stay strictly non-prompting and fall back to Tier 2 Accessibility.
+    public enum ResolutionMode: Equatable, Sendable {
+        /// Explicit URL-scoped snippet resolution: uses Tier 1 Apple Events for scriptable
+        /// browsers and Tier 2 Accessibility for non-scriptable browsers and installed web apps.
+        case snippetScoped
+        /// Demand-driven AI web-app context: checks `automationStatus(for:)` without prompting,
+        /// uses Tier 1 Apple Events only when `.authorized`, and falls back to Tier 2
+        /// `liveAXQueryActiveURL` when Automation is `.notDetermined`, `.denied`, or unavailable.
+        case nonPromptingAI
     }
 
     public enum AutomationPermissionStatus: Equatable, Sendable {
@@ -239,11 +253,17 @@ public final class BrowserURLBridge {
     }
 
     /// True when `bundleID` names a supported browser or installed web app whose URL can be
-    /// resolved (and whose Automation permission has not been denied when using Apple Events).
-    /// Fast, lock-only check safe to call on the `CGEventTap` thread.
-    public func canResolveURL(for bundleID: String?) -> Bool {
+    /// resolved (and whose Automation permission has not been denied when using Apple Events in
+    /// `.snippetScoped` mode). Fast, lock-only check safe to call on the `CGEventTap` thread.
+    public func canResolveURL(
+        for bundleID: String?,
+        mode: ResolutionMode = .snippetScoped
+    ) -> Bool {
         switch Self.resolutionStrategy(for: bundleID) {
         case .appleEvents(let browser):
+            if mode == .nonPromptingAI {
+                return true
+            }
             return lock.withLock { !deniedBrowsers.contains(browser) }
         case .accessibilityFallback:
             return true
@@ -321,6 +341,7 @@ public final class BrowserURLBridge {
     public func refreshAsync(
         key: BrowserURLCacheKey,
         bundleID: String?,
+        mode: ResolutionMode = .snippetScoped,
         timeout: TimeInterval = defaultQueryTimeout,
         completion: @escaping (QueryResult) -> Void
     ) {
@@ -330,6 +351,26 @@ public final class BrowserURLBridge {
             completion(.unsupported)
             return
         case .appleEvents(let browser):
+            if mode == .nonPromptingAI {
+                let shouldStart: Bool = lock.withLock {
+                    guard !inFlightKeys.contains(key) else { return false }
+                    inFlightKeys.insert(key)
+                    return true
+                }
+                guard shouldStart else { return }
+                queryQueue.async { [weak self] in
+                    guard let self else { return }
+                    let result = self.executeNonPromptingAI(
+                        browser: browser,
+                        key: key,
+                        timeout: timeout
+                    )
+                    self.lock.withLock { _ = self.inFlightKeys.remove(key) }
+                    completion(result)
+                }
+                return
+            }
+
             let shouldStart: Bool = lock.withLock {
                 guard !deniedBrowsers.contains(browser) else { return false }
                 guard !inFlightKeys.contains(key) else { return false }
@@ -375,6 +416,7 @@ public final class BrowserURLBridge {
     public func resolveBlocking(
         key: BrowserURLCacheKey?,
         bundleID: String?,
+        mode: ResolutionMode = .snippetScoped,
         timeout: TimeInterval = defaultQueryTimeout
     ) -> QueryResult {
         if let cached = cachedURL(for: key) {
@@ -384,6 +426,9 @@ public final class BrowserURLBridge {
         case .unsupported:
             return .unsupported
         case .appleEvents(let browser):
+            if mode == .nonPromptingAI {
+                return executeNonPromptingAI(browser: browser, key: key, timeout: timeout)
+            }
             if lock.withLock({ deniedBrowsers.contains(browser) }) {
                 return .permissionDenied
             }
@@ -398,6 +443,32 @@ public final class BrowserURLBridge {
             recordQueryOutcome(result, browser: nil, key: key)
             return result
         }
+    }
+
+    /// Non-prompting AI resolution: uses Tier 1 Apple Events only when `automationStatus(for:)`
+    /// is `.authorized`, otherwise falls back to Tier 2 `axURLResolver` (`liveAXQueryActiveURL`)
+    /// without ever triggering an unsolicited macOS Automation TCC prompt.
+    private func executeNonPromptingAI(
+        browser: SupportedBrowser,
+        key: BrowserURLCacheKey?,
+        timeout: TimeInterval
+    ) -> QueryResult {
+        if automationStatus(for: browser) == .authorized {
+            let result = executeWithTimeout(browser: browser, timeout: timeout)
+            recordQueryOutcome(result, browser: browser, key: key)
+            if case .permissionDenied = result, let pid = key?.processID, pid > 0 {
+                let fallback = executeAXWithTimeout(processID: pid, timeout: timeout)
+                recordQueryOutcome(fallback, browser: nil, key: key)
+                return fallback
+            }
+            return result
+        }
+        guard let pid = key?.processID, pid > 0 else {
+            return .noActiveTab
+        }
+        let fallback = executeAXWithTimeout(processID: pid, timeout: timeout)
+        recordQueryOutcome(fallback, browser: nil, key: key)
+        return fallback
     }
 
     private func executeWithTimeout(browser: SupportedBrowser, timeout: TimeInterval) -> QueryResult {
