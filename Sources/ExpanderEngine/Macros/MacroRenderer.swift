@@ -99,6 +99,7 @@ public final class MacroRenderContext {
     public let clipboardText: String
     public let selectedText: String
     public let captures: [String: String]
+    public let contextSnapshot: ExpansionContextSnapshot
     public let environment: MacroEnvironment
     private let compileLock = NSLock()
     private var compiled: (source: String, tokens: Result<[MacroToken], MacroRenderFailure>)?
@@ -108,7 +109,8 @@ public final class MacroRenderContext {
         selectedText: String = "",
         now: Date = Date(),
         environment: MacroEnvironment = .default,
-        captures: [String: String] = [:]
+        captures: [String: String] = [:],
+        contextSnapshot: ExpansionContextSnapshot? = nil
     ) {
         let id = UUID()
         operationID = id
@@ -117,10 +119,13 @@ public final class MacroRenderContext {
         self.selectedText = selectedText
         let resolvedCaptures = captures.isEmpty ? environment.regexCaptures : captures
         self.captures = resolvedCaptures
+        let resolvedContextSnapshot = contextSnapshot ?? environment.contextSnapshot
+        self.contextSnapshot = resolvedContextSnapshot
         var scoped = environment
         scoped.memoSalt = id.uuidString
         scoped.volatileValues = MacroVolatileStore()
         scoped.regexCaptures = resolvedCaptures
+        scoped.contextSnapshot = resolvedContextSnapshot
         self.environment = scoped
     }
     private init(sharingOperationOf parent: MacroRenderContext) {
@@ -129,6 +134,7 @@ public final class MacroRenderContext {
         clipboardText = parent.clipboardText
         selectedText = parent.selectedText
         captures = parent.captures
+        contextSnapshot = parent.contextSnapshot
         environment = parent.environment
     }
 
@@ -248,6 +254,73 @@ public enum MacroRenderer {
             let bodyRange = NSRange(location: op.range.location + 2, length: op.range.length - 4)
             let body = ns.substring(with: bodyRange)
             if MustacheTagParser.parse(body: body, bodyRange: bodyRange, captureNames: captureNames) == .clipboard {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns `true` when `content` (after resolving nested snippets) contains a `%url%` /
+    /// `%url:...%` token or a `{{url}}` / `{{url:...}}` Mustache tag (including inside fill-in defaults).
+    public static func referencesBrowserURL(
+        _ content: String,
+        lookup: (String) -> String? = { _ in nil },
+        captures: [String: String] = [:]
+    ) -> Bool {
+        let resolved = NestedSnippetResolver.resolve(content, lookup: lookup)
+        return referencesBrowserURL(inResolvedContent: resolved, captures: captures)
+    }
+
+    /// Returns `true` when already-nested-resolved template content contains a browser URL macro.
+    public static func referencesBrowserURL(
+        inResolvedContent resolved: String,
+        captures: [String: String] = [:]
+    ) -> Bool {
+        let tokens = MacroParser.parse(resolved)
+        for token in tokens {
+            switch token {
+            case .url:
+                return true
+            case .fillText(_, let defaultValue), .fillArea(_, let defaultValue):
+                if !defaultValue.isEmpty,
+                   referencesBrowserURLInRawText(defaultValue, captures: captures) {
+                    return true
+                }
+            default:
+                continue
+            }
+        }
+        return containsMustacheBrowserURL(in: resolved, captures: captures)
+    }
+
+    private static func referencesBrowserURLInRawText(
+        _ text: String,
+        captures: [String: String]
+    ) -> Bool {
+        if MacroParser.parse(text).contains(where: {
+            if case .url = $0 { return true }
+            return false
+        }) {
+            return true
+        }
+        return containsMustacheBrowserURL(in: text, captures: captures)
+    }
+
+    private static func containsMustacheBrowserURL(
+        in text: String,
+        captures: [String: String]
+    ) -> Bool {
+        guard text.contains("{{") else { return false }
+        let captureNames = Set(captures.keys)
+        var doc = MacroDocument(text)
+        doc.compileMustacheTags()
+        guard doc.failure == nil else { return false }
+        let ns = doc.text as NSString
+        for op in doc.operations {
+            guard case .tag = op.kind, op.range.length >= 4 else { continue }
+            let bodyRange = NSRange(location: op.range.location + 2, length: op.range.length - 4)
+            let body = ns.substring(with: bodyRange)
+            if case .url = MustacheTagParser.parse(body: body, bodyRange: bodyRange, captureNames: captureNames) {
                 return true
             }
         }
@@ -487,7 +560,8 @@ public enum MacroRenderer {
             let tokens = MacroParser.parse(rawDefault)
             for token in tokens {
                 switch token {
-                case .clipboard, .selection, .date, .uuid, .random, .counter, .caseStart:
+                case .clipboard, .selection, .date, .uuid, .random, .counter, .caseStart,
+                     .url, .app, .appID, .window, .user, .username:
                     return true
                 default:
                     continue
@@ -505,7 +579,8 @@ public enum MacroRenderer {
             let bodyRange = NSRange(location: op.range.location + 2, length: op.range.length - 4)
             let body = ns.substring(with: bodyRange)
             switch MustacheTagParser.parse(body: body, bodyRange: bodyRange, captureNames: captureNames) {
-            case .clipboard, .selection, .date, .time, .calc, .uuid, .random, .counter, .transform, .capture:
+            case .clipboard, .selection, .date, .time, .calc, .uuid, .random, .counter, .transform, .capture,
+                 .url, .app, .appID, .window, .user, .username:
                 return true
             case .cursor, .shell, .script, .snippet, .unknown:
                 continue
@@ -579,6 +654,18 @@ public enum MacroRenderer {
                 volatileOccurrence += 1
             case .counter(let name, let step):
                 out.append(safeEnvironment.counterValue(name: name, step: step), literal: true)
+            case .url(let spec):
+                out.append(context.contextSnapshot.urlValue(spec: spec), literal: true)
+            case .app:
+                out.append(context.contextSnapshot.appName ?? "", literal: true)
+            case .appID:
+                out.append(context.contextSnapshot.appBundleID ?? "", literal: true)
+            case .window:
+                out.append(context.contextSnapshot.windowTitle ?? "", literal: true)
+            case .user:
+                out.append(context.contextSnapshot.userFullName ?? "", literal: true)
+            case .username:
+                out.append(context.contextSnapshot.userShortName ?? "", literal: true)
             case .caseStart(let transform):
                 caseStack.append((transform: transform, start: out.length))
             case .caseEnd:

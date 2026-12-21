@@ -21,7 +21,8 @@ extension EventTapEngine {
         updateFrontmostContext(
             bundleID: app?.bundleIdentifier,
             processID: app?.processIdentifier,
-            executablePath: app?.executableURL?.path
+            executablePath: app?.executableURL?.path,
+            appName: app?.localizedName
         )
         // Enable Chromium/Electron manual accessibility for the already-frontmost app at startup
         // so the very first expansion does not wait for an app switch.
@@ -37,7 +38,8 @@ extension EventTapEngine {
     func updateFrontmostContext(
         bundleID: String?,
         processID: pid_t?,
-        executablePath: String? = nil
+        executablePath: String? = nil,
+        appName: String? = nil
     ) {
         // Pure lookups behind `AppRuleStore`'s lock — no AppKit, so the tap thread never repeats them.
         let muted = bundleID.map { AppRuleStore.shared.isBlocked($0) } ?? false
@@ -51,8 +53,10 @@ extension EventTapEngine {
         let retainedTitle = sameApp ? _frontmostContext.windowTitle : nil
         let retainedURL = sameApp ? _frontmostContext.browserURL : nil
         let resolvedExecutablePath = executablePath ?? (sameApp ? _frontmostContext.executablePath : nil)
+        let resolvedAppName = appName ?? (sameApp ? _frontmostContext.appName : nil)
         let updated = FrontmostContext(
             bundleID: bundleID,
+            appName: resolvedAppName,
             canonicalBundleID: canonical,
             processID: processID,
             executablePath: resolvedExecutablePath,
@@ -412,7 +416,8 @@ extension EventTapEngine {
                 self.updateFrontmostContext(
                     bundleID: app.bundleIdentifier,
                     processID: app.processIdentifier,
-                    executablePath: app.executableURL?.path
+                    executablePath: app.executableURL?.path,
+                    appName: app.localizedName
                 )
                 // Ask a Chromium app to publish its accessibility tree now, on the switch,
                 // rather than while a trigger is mid-expansion. Without the tree there is no

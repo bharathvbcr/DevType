@@ -112,6 +112,12 @@
 "voice.speech.macro.selection" = "選択テキスト";
 "voice.speech.macro.uuid" = "UUID";
 "voice.speech.macro.random" = "ランダム値";
+"voice.speech.macro.url" = "URL";
+"voice.speech.macro.app" = "アプリケーション";
+"voice.speech.macro.appID" = "アプリケーション識別子";
+"voice.speech.macro.window" = "ウィンドウタイトル";
+"voice.speech.macro.user" = "ユーザー名";
+"voice.speech.macro.username" = "アカウント名";
 
 /* Dictation History Browser */
 "voice.history.title" = "ディクテーション履歴";

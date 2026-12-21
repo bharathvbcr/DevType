@@ -382,6 +382,18 @@ public final class DynamicTemplateEngine {
                     return .unchanged
                 }
                 return .replace(MacroDocument(captured, literal: true))
+            case .url(let spec):
+                return .replace(MacroDocument(environment.contextSnapshot.urlValue(spec: spec), literal: true))
+            case .app:
+                return .replace(MacroDocument(environment.contextSnapshot.appName ?? "", literal: true))
+            case .appID:
+                return .replace(MacroDocument(environment.contextSnapshot.appBundleID ?? "", literal: true))
+            case .window:
+                return .replace(MacroDocument(environment.contextSnapshot.windowTitle ?? "", literal: true))
+            case .user:
+                return .replace(MacroDocument(environment.contextSnapshot.userFullName ?? "", literal: true))
+            case .username:
+                return .replace(MacroDocument(environment.contextSnapshot.userShortName ?? "", literal: true))
             case .unknown:
                 return .unchanged
             }

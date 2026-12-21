@@ -576,6 +576,61 @@ public final class MacroVolatileStore: @unchecked Sendable {
     }
 }
 
+// MARK: - Expansion context snapshot
+
+/// Immutable snapshot of frontmost app, window, browser URL, and macOS user context captured once
+/// per expansion. Always injected explicitly by the caller (`EventTapEngine` or tests) so macro
+/// rendering never queries `NSWorkspace`, `BrowserURLBridge`, or system user APIs implicitly.
+public struct ExpansionContextSnapshot: Equatable, Hashable, Sendable {
+    public let browserURL: String?
+    public let appName: String?
+    public let appBundleID: String?
+    public let windowTitle: String?
+    public let userFullName: String?
+    public let userShortName: String?
+
+    public static let empty = ExpansionContextSnapshot()
+
+    public init(
+        browserURL: String? = nil,
+        appName: String? = nil,
+        appBundleID: String? = nil,
+        windowTitle: String? = nil,
+        userFullName: String? = nil,
+        userShortName: String? = nil
+    ) {
+        self.browserURL = browserURL
+        self.appName = appName
+        self.appBundleID = appBundleID
+        self.windowTitle = windowTitle
+        self.userFullName = userFullName
+        self.userShortName = userShortName
+    }
+
+    /// Resolves `{{url}}`, `{{url:host}}`, `{{url:path}}` (and percent equivalents) from the
+    /// frozen `browserURL`. Returns an empty string when unavailable or invalid.
+    public func urlValue(spec: String? = nil) -> String {
+        guard let raw = browserURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return ""
+        }
+        guard let normalizedSpec = spec?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalizedSpec.isEmpty else {
+            return raw
+        }
+        guard let components = URLComponents(string: raw) else {
+            return ""
+        }
+        switch normalizedSpec {
+        case "host":
+            return components.host ?? ""
+        case "path":
+            return components.path
+        default:
+            return ""
+        }
+    }
+}
+
 // MARK: - Macro environment
 
 /// Injectable collaborators. Each environment owns an operation memo by default; the counter
@@ -604,6 +659,10 @@ public struct MacroEnvironment {
     /// Optional explicit clipboard provider used when `clipboardText` is omitted by a caller.
     /// Nil by default so template rendering never reads `NSPasteboard.general` implicitly.
     public var clipboardProvider: (() -> String?)?
+    /// Frozen host/app/browser/user context for native context macros (`{{url}}`, `{{app}}`,
+    /// `{{app_id}}`, `{{window}}`, `{{user}}`, `{{username}}`). Empty by default so previews and
+    /// unit tests stay local-first and side-effect-free.
+    public var contextSnapshot: ExpansionContextSnapshot
 
     public init(
         locale: Locale = .current,
@@ -614,7 +673,8 @@ public struct MacroEnvironment {
         peekCounters: Bool = false,
         regexCaptures: [String: String] = [:],
         scriptResolver: ((ScriptMacroKind, String) -> Result<String, ScriptExecutionFailure>)? = nil,
-        clipboardProvider: (() -> String?)? = nil
+        clipboardProvider: (() -> String?)? = nil,
+        contextSnapshot: ExpansionContextSnapshot = .empty
     ) {
         self.locale = locale
         self.timeZone = timeZone
@@ -625,6 +685,7 @@ public struct MacroEnvironment {
         self.regexCaptures = regexCaptures
         self.scriptResolver = scriptResolver
         self.clipboardProvider = clipboardProvider
+        self.contextSnapshot = contextSnapshot
     }
 
     public static var `default`: MacroEnvironment { MacroEnvironment() }

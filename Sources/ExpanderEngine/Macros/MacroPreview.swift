@@ -249,6 +249,28 @@ public enum MacroPreview {
 
             case .script:
                 emit("[script]")
+
+            case .url(let spec):
+                if let spec, !spec.isEmpty {
+                    emit("[url:\(spec)]")
+                } else {
+                    emit("[url]")
+                }
+
+            case .app:
+                emit("[app]")
+
+            case .appID:
+                emit("[app_id]")
+
+            case .window:
+                emit("[window]")
+
+            case .user:
+                emit("[user]")
+
+            case .username:
+                emit("[username]")
             }
             i += 1
         }
