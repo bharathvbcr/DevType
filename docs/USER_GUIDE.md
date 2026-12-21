@@ -279,11 +279,11 @@ Values are AES-GCM encrypted with a master key in Keychain. Secret metadata occu
 Easily migrate your entire snippet library:
 1. Open **Preferences → Snippets** (or use the Snippet Manager or Command Palette) and choose **Import Snippets…**.
 <!-- CAPABILITIES:START:user-guide-importers -->
-2. Select your export file or folder from any of the 11 supported formats:
+2. Select your export file or folder from any of the 12 supported formats:
    - **TextExpander**: a settings bundle (`.textexpandersettings`) or backup (`.textexpanderbackup`) — DevType auto-detects common sync locations.
    - **Espanso**: a config folder, `match` directory, package, or any `.yml` match file.
    - **Typinator**: a `Sets` folder (`~/Library/Application Support/Typinator/Sets/`), `.tyset` set, or `.typinator` archive — DevType auto-detects local Typinator libraries, adapts Typinator macros, and preserves set hierarchy and app rules.
-   - **aText**: a local aText data folder or `.atext` backup — DevType auto-detects local aText folders, preserves group hierarchy, rich text (`.rtfd`), images, delimiter/case rules, and app scopes, adapts aText placeholders, and flags scripts for explicit approval.
+   - **aText**: aText snippet library.
    - **DevType Package**: a DevType library package (`.devtype` or `.devtype.zip`).
    - **DevType Archive**: a DevType library archive (`.devtypelib`).
    - **DevType JSON**: a native DevType library export (`.json`).
