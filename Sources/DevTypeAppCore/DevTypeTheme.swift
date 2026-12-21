@@ -1014,6 +1014,17 @@ final class ThemedImageView: NSImageView, ThemeReactive {
 
 /// Layer-backed `NSButton` that re-resolves dynamic `NSColor` fills/borders on appearance changes.
 final class ThemedButton: NSButton, ThemeReactive {
+    enum SizeConstraintMode {
+        case exact
+        case minimum
+    }
+
+    enum CornerRadiusBehavior {
+        case fixed(CGFloat)
+        case scaled(CGFloat)
+        case capsule
+    }
+
     private struct ThemedAttributedTitleSpec {
         let title: String
         let style: DevTypeTextStyle
@@ -1022,11 +1033,32 @@ final class ThemedButton: NSButton, ThemeReactive {
         let colorProvider: () -> NSColor
     }
 
+    private struct ThemedSymbolSpec {
+        let symbolName: String
+        let basePointSize: CGFloat
+        let weight: NSFont.Weight
+        let tintProvider: () -> NSColor
+    }
+
+    private struct ScalableMetricsSpec {
+        let baseWidth: CGFloat
+        let baseHeight: CGFloat
+        let mode: SizeConstraintMode
+        let cornerRadius: CornerRadiusBehavior
+    }
+
     private let focusRing = DevTypeFocusRing()
     private var themedAttributedTitle: ThemedAttributedTitleSpec?
+    private var themedSymbol: ThemedSymbolSpec?
+    private var scalableMetrics: ScalableMetricsSpec?
+    private var scaledWidthConstraint: NSLayoutConstraint?
+    private var scaledHeightConstraint: NSLayoutConstraint?
     private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
 
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+    private(set) var currentSymbolPointSizeForTesting: CGFloat?
+    var scaledWidthConstraintForTesting: NSLayoutConstraint? { scaledWidthConstraint }
+    var scaledHeightConstraintForTesting: NSLayoutConstraint? { scaledHeightConstraint }
 
     var backgroundColorProvider: (() -> NSColor?)? {
         didSet { applyThemeColors() }
@@ -1087,10 +1119,124 @@ final class ThemedButton: NSButton, ThemeReactive {
         ThemeEngine.shared.register(self)
     }
 
+    /// Binds an SF Symbol image whose point size scales with `ThemeSnapshot.textScale` and whose
+    /// tint re-resolves on `ThemeEngine` and effective appearance updates.
+    func setThemedSymbol(
+        _ symbolName: String,
+        basePointSize: CGFloat,
+        weight: NSFont.Weight = .medium,
+        tint: @escaping () -> NSColor
+    ) {
+        themedSymbol = ThemedSymbolSpec(
+            symbolName: symbolName,
+            basePointSize: basePointSize,
+            weight: weight,
+            tintProvider: tint
+        )
+        ThemeEngine.shared.register(self)
+    }
+
+    /// Binds width/height Auto Layout constraints and corner radius to scale automatically with
+    /// `ThemeSnapshot.textScale` on `ThemeEngine` updates.
+    func setScalableMetrics(
+        baseWidth: CGFloat,
+        baseHeight: CGFloat,
+        mode: SizeConstraintMode = .exact,
+        cornerRadius: CornerRadiusBehavior = .capsule
+    ) {
+        scaledWidthConstraint?.isActive = false
+        scaledHeightConstraint?.isActive = false
+        translatesAutoresizingMaskIntoConstraints = false
+
+        let widthConstraint: NSLayoutConstraint
+        let heightConstraint: NSLayoutConstraint
+        switch mode {
+        case .exact:
+            widthConstraint = widthAnchor.constraint(equalToConstant: baseWidth)
+            heightConstraint = heightAnchor.constraint(equalToConstant: baseHeight)
+        case .minimum:
+            widthConstraint = widthAnchor.constraint(greaterThanOrEqualToConstant: baseWidth)
+            heightConstraint = heightAnchor.constraint(greaterThanOrEqualToConstant: baseHeight)
+        }
+        widthConstraint.isActive = true
+        heightConstraint.isActive = true
+        scaledWidthConstraint = widthConstraint
+        scaledHeightConstraint = heightConstraint
+        scalableMetrics = ScalableMetricsSpec(
+            baseWidth: baseWidth,
+            baseHeight: baseHeight,
+            mode: mode,
+            cornerRadius: cornerRadius
+        )
+        ThemeEngine.shared.register(self)
+    }
+
+    /// Convenience binder that configures both scalable frame metrics and a reactive SF Symbol
+    /// image so `ThemeEngine` updates automatically resize constraints, corner radius, symbol
+    /// point size, and tint.
+    func configureScalableSymbol(
+        baseWidth: CGFloat,
+        baseHeight: CGFloat,
+        sizeMode: SizeConstraintMode = .exact,
+        cornerRadius: CornerRadiusBehavior = .capsule,
+        symbol: String,
+        baseSymbolPointSize: CGFloat,
+        weight: NSFont.Weight = .medium,
+        tint: @escaping () -> NSColor
+    ) {
+        themedSymbol = ThemedSymbolSpec(
+            symbolName: symbol,
+            basePointSize: baseSymbolPointSize,
+            weight: weight,
+            tintProvider: tint
+        )
+        setScalableMetrics(
+            baseWidth: baseWidth,
+            baseHeight: baseHeight,
+            mode: sizeMode,
+            cornerRadius: cornerRadius
+        )
+    }
+
     func applyTheme(_ snapshot: ThemeSnapshot) {
         lastSnapshot = snapshot
         applyThemeColors()
+        refreshScalableMetrics(using: snapshot)
+        refreshThemedSymbol(using: snapshot)
         refreshThemedAttributedTitle(using: snapshot)
+    }
+
+    private func refreshScalableMetrics(using snapshot: ThemeSnapshot) {
+        guard let spec = scalableMetrics else { return }
+        let scaledWidth = snapshot.scaled(spec.baseWidth)
+        let scaledHeight = snapshot.scaled(spec.baseHeight)
+        scaledWidthConstraint?.constant = scaledWidth
+        scaledHeightConstraint?.constant = scaledHeight
+        switch spec.cornerRadius {
+        case .fixed(let radius):
+            layer?.cornerRadius = radius
+        case .scaled(let baseRadius):
+            layer?.cornerRadius = snapshot.scaled(baseRadius)
+        case .capsule:
+            layer?.cornerRadius = scaledHeight / 2
+        }
+        invalidateIntrinsicContentSize()
+    }
+
+    private func refreshThemedSymbol(using snapshot: ThemeSnapshot) {
+        guard let spec = themedSymbol else { return }
+        let scaledPointSize = (spec.basePointSize * snapshot.textScale * 2).rounded() / 2
+        currentSymbolPointSizeForTesting = scaledPointSize
+        dtPerformWithEffectiveAppearance {
+            let tint = spec.tintProvider()
+            contentTintColor = tint
+            image = DevTypeTheme.tintedSymbol(
+                spec.symbolName,
+                size: scaledPointSize,
+                weight: spec.weight,
+                color: tint
+            ) ?? NSImage()
+        }
     }
 
     private func refreshThemedAttributedTitle(using snapshot: ThemeSnapshot) {
@@ -1113,6 +1259,7 @@ final class ThemedButton: NSButton, ThemeReactive {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyThemeColors()
+        refreshThemedSymbol(using: lastSnapshot)
         refreshThemedAttributedTitle(using: lastSnapshot)
         needsDisplay = true
     }

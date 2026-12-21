@@ -58,15 +58,14 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
 
     private let clipboardWriter: (String) -> Bool
     private let announcer: (String, NSAccessibilityPriorityLevel, Bool, Bool) -> Void
-    private let frontmostApplicationProvider: () -> NSRunningApplication?
-    private let appActivator: (NSRunningApplication) -> Void
+    private let focusController: NonActivatingHUDFocusController
     private let isEscapeTapAvailableProvider: () -> Bool
     private var lastAnnouncedState: AnnouncedState?
     private var isExplicitFocusActive: Bool { accessibilityCoordinator.isExplicitFocusActive }
     private var isTerminalState = false
     private var lastThemeSnapshot: ThemeSnapshot
     private var layoutMetrics: VoiceOverlayLayoutMetrics
-    private var priorFrontmostApplication: NSRunningApplication?
+    private let headerStack = NSStackView()
     /// Full user-authored/result text. The label is only a bounded visual preview and may
     /// truncate or render a diff, so user actions must never read their payload back from it.
     private var canonicalTranscript = ""
@@ -98,7 +97,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
     private var recordingTimer: DispatchSourceTimer?
     private var elapsedSeconds = 0
 
-    private var lockBtn: NSButton!
+    private var lockBtn: ThemedButton!
     private var escHintBadge: NSView!
 
     /// Injectable stop hook for speech playback; defaults to `VoiceSpeechController.shared.stop()`.
@@ -201,8 +200,11 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         let loc = LocalizationManager.shared
         self.clipboardWriter = clipboardWriter
         self.announcer = announcer
-        self.frontmostApplicationProvider = frontmostApplicationProvider
-        self.appActivator = appActivator
+        self.focusController = NonActivatingHUDFocusController(
+            logContext: "VoiceHUD",
+            frontmostApplicationProvider: frontmostApplicationProvider,
+            appActivator: appActivator
+        )
         self.isEscapeTapAvailableProvider = isEscapeTapAvailableProvider
         self.stateLabel = DevTypeTheme.makeLabel(
             loc.s("voice.hud.status.listening"),
@@ -314,7 +316,6 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         blobContainer.contentHost.addSubview(rootStack)
 
-        let headerStack = NSStackView()
         headerStack.orientation = .horizontal
         headerStack.alignment = .centerY
         headerStack.spacing = 5
@@ -457,37 +458,38 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         size: CGFloat = 22,
         showsCircularBackdrop: Bool = false
     ) -> ThemedButton {
-        let icon = DevTypeTheme.tintedSymbol(
-            symbol,
-            size: 11,
-            weight: .medium,
-            color: DevTypeTheme.textSecondary
-        ) ?? NSImage()
         let btn = ThemedButton(
             background: showsCircularBackdrop ? { DevTypeTheme.contrastOverlay(0.06) } : nil,
             cornerRadius: size / 2,
             observesDisplayOptions: true
         )
         btn.title = ""
-        btn.image = icon
         btn.imagePosition = .imageOnly
         btn.target = self
         btn.action = action
         btn.isBordered = false
         btn.bezelStyle = .regularSquare
         btn.setAccessibilityRole(.button)
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.widthAnchor.constraint(equalToConstant: size).isActive = true
-        btn.heightAnchor.constraint(equalToConstant: size).isActive = true
+        btn.configureScalableSymbol(
+            baseWidth: size,
+            baseHeight: size,
+            sizeMode: .exact,
+            cornerRadius: .capsule,
+            symbol: symbol,
+            baseSymbolPointSize: 11,
+            weight: .medium,
+            tint: { DevTypeTheme.textSecondary }
+        )
         return btn
     }
 
-    private func makeLockButton(title: String, tooltip: String) -> NSButton {
+    private func makeLockButton(title: String, tooltip: String) -> ThemedButton {
         let btn = ThemedButton(
             background: { DevTypeTheme.accent.withAlphaComponent(0.14) },
             border: { DevTypeTheme.accent.withAlphaComponent(0.32) },
             borderWidth: 0.75,
-            cornerRadius: 9
+            cornerRadius: 9,
+            observesDisplayOptions: true
         )
         btn.identifier = NSUserInterfaceItemIdentifier("voice.hud.lock")
         btn.title = title
@@ -495,17 +497,22 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         btn.action = #selector(lockHandsFree)
         btn.isBordered = false
         btn.dtBindFont(style: .tiny, weight: .semibold)
-        btn.contentTintColor = DevTypeTheme.accent
-        btn.image = DevTypeTheme.tintedSymbol("lock.open", size: 9.5, weight: .semibold, color: DevTypeTheme.accent)
         btn.imagePosition = .imageLeading
         btn.toolTip = tooltip
         btn.setAccessibilityRole(.button)
         btn.setAccessibilityLabel(title)
-        btn.translatesAutoresizingMaskIntoConstraints = false
         btn.setContentHuggingPriority(.required, for: .horizontal)
         btn.setContentCompressionResistancePriority(.required, for: .horizontal)
-        btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 20).isActive = true
-        btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
+        btn.configureScalableSymbol(
+            baseWidth: 52,
+            baseHeight: 20,
+            sizeMode: .minimum,
+            cornerRadius: .scaled(9),
+            symbol: "lock.open",
+            baseSymbolPointSize: 9.5,
+            weight: .semibold,
+            tint: { DevTypeTheme.accent }
+        )
         return btn
     }
 
@@ -549,24 +556,15 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
     @discardableResult
     public func focusForKeyboardInteraction() -> Bool {
         guard isVisible else { return false }
-        capturePriorFrontmostApplicationIfNeeded()
         accessibilityCoordinator.hudDidFocusForKeyboardInteraction()
         refreshSpeakingEscHintIfNeeded()
         cancelAutoDismiss()
         updateKeyViewLoop()
-        // Explicit keyboard focus is the one time the HUD takes key (PR #272). Order it front and
-        // make it key through the ObjC catches; the panel is non-activating, so DevType itself
-        // stays inactive and `makeKeyAndOrderFront` (which would pull focus) is never sent.
-        WindowOrdering.logCaught(DTOrderFrontRegardlessCatchingException(self), context: "VoiceHUD.focus")
-        WindowOrdering.logCaught(DTMakeKeyCatchingException(self), context: "VoiceHUD.focus")
-        if let initial = initialFirstResponder {
-            makeFirstResponder(initial)
-        }
-        return true
+        return focusController.focusPanel(self)
     }
 
     public override func becomeKey() {
-        capturePriorFrontmostApplicationIfNeeded()
+        focusController.capturePriorFrontmostApplicationIfNeeded()
         super.becomeKey()
         refreshSpeakingEscHintIfNeeded()
         cancelAutoDismiss()
@@ -585,14 +583,9 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             terminalDismissDelay: terminalDismissDelay
         )
         refreshSpeakingEscHintIfNeeded()
-        // Key moved away from the HUD. If the user has since switched to another app, the
-        // captured app is no longer the one to give focus back to: forget it so hide()/close()
-        // cannot pull the user back out of the app they chose.
-        if decision.shouldClearPriorFrontmostAppIfSwitched,
-           let frontmost = frontmostApplicationProvider(),
-           frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            priorFrontmostApplication = nil
-        }
+        focusController.handleResignKey(
+            shouldClearPriorIfSwitched: decision.shouldClearPriorFrontmostAppIfSwitched
+        )
         if let delay = decision.autoDismissDelay {
             scheduleAutoDismiss(after: delay)
         }
@@ -607,24 +600,6 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             cancelRecording()
             return
         }
-        releaseKeyFocusAndRestorePriorApp()
-    }
-
-    public override func close() {
-        accessibilityCoordinator.hudDidDismiss()
-        super.close()
-        restorePriorFrontmostApplication()
-    }
-
-    private func capturePriorFrontmostApplicationIfNeeded() {
-        guard priorFrontmostApplication == nil else { return }
-        let frontmost = frontmostApplicationProvider()
-        if let frontmost, frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            priorFrontmostApplication = frontmost
-        }
-    }
-
-    private func releaseKeyFocusAndRestorePriorApp() {
         let delay = accessibilityCoordinator.hudDidReleaseFocus(
             isPinned: isPinned,
             isVisible: isVisible,
@@ -632,24 +607,17 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             terminalDismissDelay: terminalDismissDelay
         )
         refreshSpeakingEscHintIfNeeded()
-        if isKeyWindow {
-            resignKey()
-        }
-        restorePriorFrontmostApplication()
+        focusController.releaseKeyFocusAndRestorePriorApp(from: self)
         if let delay {
             scheduleAutoDismiss(after: delay)
         }
     }
 
-    private func restorePriorFrontmostApplication() {
-        guard let prior = priorFrontmostApplication else { return }
-        priorFrontmostApplication = nil
-        // Only hand focus back while DevType itself is frontmost. If another app is frontmost the
-        // user already left (or never left) the prior app, and activating it would steal focus.
-        guard let frontmost = frontmostApplicationProvider(),
-              frontmost.processIdentifier == ProcessInfo.processInfo.processIdentifier,
-              prior.processIdentifier != frontmost.processIdentifier else { return }
-        appActivator(prior)
+    public override func close() {
+        accessibilityCoordinator.hudDidDismiss()
+        focusController.performDismissal {
+            super.close()
+        }
     }
 
     private func updateKeyViewLoop() {
@@ -667,8 +635,13 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
     @objc private func togglePin() {
         isPinned.toggle()
         let iconName = isPinned ? "pin.fill" : "pin"
-        let tint = isPinned ? DevTypeTheme.accent : DevTypeTheme.textSecondary
-        pinBtn.image = DevTypeTheme.tintedSymbol(iconName, size: 11, weight: .medium, color: tint)
+        let pinned = isPinned
+        pinBtn.setThemedSymbol(
+            iconName,
+            basePointSize: 11,
+            weight: .medium,
+            tint: { pinned ? DevTypeTheme.accent : DevTypeTheme.textSecondary }
+        )
         let loc = LocalizationManager.shared
         let pinTitle = loc.s(isPinned ? "voice.hud.unpin" : "voice.hud.pin")
         pinBtn.toolTip = pinTitle
@@ -694,11 +667,11 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         isCompactMode.toggle()
         isShowingErrorMessage = false
         updateTranscriptSurfaceVisibility()
-        compactBtn.image = DevTypeTheme.tintedSymbol(
+        compactBtn.setThemedSymbol(
             isCompactMode ? "rectangle.expand.vertical" : "rectangle.compress.vertical",
-            size: 11,
+            basePointSize: 11,
             weight: .medium,
-            color: DevTypeTheme.textSecondary
+            tint: { DevTypeTheme.textSecondary }
         )
         let actionTitle = LocalizationManager.shared.s(
             isCompactMode ? "voice.hud.expand" : "voice.hud.compact"
@@ -786,12 +759,12 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             content = .aiFailure(title: title, message: message, canRetry: canRetry)
         }
 
-        capturePriorFrontmostApplicationIfNeeded()
+        focusController.capturePriorFrontmostApplicationIfNeeded()
         cancelAutoDismiss()
         accessibilityCoordinator.popoverWillPresent(isHUDKeyWindow: isKeyWindow)
         weak var presentedController: VoiceRecoveryPopoverController?
         let controller = VoiceRecoveryPopoverController(
-            initialTargetApp: priorFrontmostApplication,
+            initialTargetApp: focusController.priorFrontmostApplication,
             onDidCloseWithReason: { [weak self] reason in
                 guard let self else { return }
                 // A late callback from a popover closed programmatically must not drop a newer one.
@@ -1174,8 +1147,12 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         guard isSpeaking else { return }
         let symbol = isPaused ? "play.fill" : "pause.fill"
         let title = loc.s(isPaused ? "voice.hud.resumeSpeaking" : "voice.hud.pauseSpeaking")
-        let iconColor: NSColor = isPaused ? .white : DevTypeTheme.textSecondary
-        pauseBtn.image = DevTypeTheme.tintedSymbol(symbol, size: 11, weight: .medium, color: iconColor)
+        pauseBtn.setThemedSymbol(
+            symbol,
+            basePointSize: 11,
+            weight: .medium,
+            tint: { isPaused ? .white : DevTypeTheme.textSecondary }
+        )
         pauseBtn.backgroundColorProvider = isPaused
             ? { DevTypeTheme.accent }
             : { DevTypeTheme.contrastOverlay(0.06) }
@@ -1389,6 +1366,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         if textScaleChanged {
             hudStreamingMemory = nil
             pendingTargetSize = nil
+            contentView?.needsLayout = true
             if isVisible {
                 let activeText = (isCompactMode && !isShowingErrorMessage)
                     ? ""
@@ -1467,7 +1445,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
     private func measuredSize(forText text: String) -> CGSize {
         let metrics = currentLayoutMetrics()
         layoutMetrics = metrics
-        return LiquidBlobGeometry.streamingHUDSize(
+        let baseSize = LiquidBlobGeometry.streamingHUDSize(
             forText: text,
             font: lastThemeSnapshot.font(for: .subheadline, weight: .regular),
             chromeHeight: metrics.hudChromeHeight,
@@ -1475,6 +1453,19 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             maximum: metrics.hudMaxSize,
             memory: &hudStreamingMemory
         ).size
+        let headerFit = headerStack.fittingSize
+        let requiredWidth = min(
+            metrics.hudMaxSize.width,
+            ceil(headerFit.width) + VoiceOverlayLayoutMetrics.defaultHUDHorizontalContentInset
+        )
+        let requiredHeight = min(
+            metrics.hudMaxSize.height,
+            ceil(headerFit.height) + 20
+        )
+        return CGSize(
+            width: max(baseSize.width, requiredWidth),
+            height: max(baseSize.height, requiredHeight)
+        )
     }
 
     /// Streaming updates arrive per recognizer partial. The text is only remembered here and
@@ -1691,8 +1682,9 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         updateKeyViewLoop()
         stopTimer()
         pauseAnimation()
-        orderOut(nil)
-        restorePriorFrontmostApplication()
+        focusController.performDismissal {
+            orderOut(nil)
+        }
     }
 
     // MARK: - Internal test hooks
@@ -1714,7 +1706,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
     var stateLabelForTesting: NSTextField { stateLabel }
     var currentModelNameForTesting: String { currentModelName }
     var keyViewLoopCoordinatorForTesting: KeyViewLoopCoordinator { keyViewLoopCoordinator }
-    var priorFrontmostApplicationForTesting: NSRunningApplication? { priorFrontmostApplication }
+    var priorFrontmostApplicationForTesting: NSRunningApplication? { focusController.priorFrontmostApplication }
     var hasScheduledAutoDismissForTesting: Bool { dismissWorkItem != nil }
     var accessibilityCoordinatorForTesting: VoiceOverlayAccessibilityCoordinator { accessibilityCoordinator }
     var layoutMetricsForTesting: VoiceOverlayLayoutMetrics { layoutMetrics }
