@@ -96,13 +96,19 @@ public struct AppRule: Codable, Equatable, Sendable {
         enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         expansionPolicy = try container.decodeIfPresent(ExpansionPolicy.self, forKey: .expansionPolicy)
         injectionPolicy = try container.decodeIfPresent(AppInjectionPolicy.self, forKey: .injectionPolicy)?.sanitized()
-        aiIntentProfile = try container.decodeIfPresent(AppIntentProfile.self, forKey: .aiIntentProfile)
-        let rawOrder = try container.decodeIfPresent([AITransformKind].self, forKey: .aiActionOrderOverride)
-        aiActionOrderOverride = Self.sanitizeActionOrder(rawOrder)
-        styleLearningPolicy = try container.decodeIfPresent(AppStyleLearningPolicy.self, forKey: .styleLearningPolicy)
+        // A newer build may write values this one does not know. Failing the decode would drop every
+        // rule in the file, so an unknown preference falls back to inheriting, and an unknown privacy
+        // policy falls back to its strictest choice.
+        aiIntentProfile = try container.decodeIfPresent(String.self, forKey: .aiIntentProfile)
+            .flatMap(AppIntentProfile.init(rawValue:))
+        let rawOrder = try container.decodeIfPresent([String].self, forKey: .aiActionOrderOverride)
+        aiActionOrderOverride = Self.sanitizeActionOrder(rawOrder?.compactMap(AITransformKind.init(rawValue:)))
+        styleLearningPolicy = try container.decodeIfPresent(String.self, forKey: .styleLearningPolicy)
+            .map { AppStyleLearningPolicy(rawValue: $0) ?? .mute }
         let rawToneHint = try container.decodeIfPresent(String.self, forKey: .styleToneHint)
         styleToneHint = Self.sanitizedToneHint(rawToneHint)
-        aiEgressPolicy = try container.decodeIfPresent(AIEgressPolicy.self, forKey: .aiEgressPolicy)
+        aiEgressPolicy = try container.decodeIfPresent(String.self, forKey: .aiEgressPolicy)
+            .map { AIEgressPolicy(rawValue: $0) ?? .blockAI }
     }
 
     var hasStyleOverride: Bool {
@@ -844,27 +850,7 @@ public final class AppRuleStore {
             return
         }
         persistSynchronized { doc in
-            let existing = Self.popMatching(canonical, in: &doc.rules)
-            let updated = AppRule(
-                enabled: enabled,
-                expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: existing?.injectionPolicy,
-                aiIntentProfile: existing?.aiIntentProfile,
-                aiActionOrderOverride: existing?.aiActionOrderOverride,
-                styleLearningPolicy: existing?.styleLearningPolicy,
-                styleToneHint: existing?.styleToneHint,
-                aiEgressPolicy: existing?.aiEgressPolicy
-            )
-            let isRedundantDefault: Bool
-            switch doc.filterMode {
-            case .allExcept:
-                isRedundantDefault = updated.enabled && !updated.hasOverrides
-            case .onlyListed:
-                isRedundantDefault = !updated.enabled && !updated.hasOverrides
-            }
-            if !isRedundantDefault {
-                doc.rules[canonical] = updated
-            }
+            Self.updateRule(canonical, in: &doc) { $0.enabled = enabled }
         }
     }
 
@@ -883,29 +869,7 @@ public final class AppRuleStore {
         }
         let normalizedPolicy: AIEgressPolicy? = policy == .inherit ? nil : policy
         persistSynchronized { doc in
-            let existing = Self.popMatching(canonical, in: &doc.rules)
-            let updated = AppRule(
-                enabled: existing?.enabled ?? true,
-                expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: existing?.injectionPolicy,
-                aiEgressPolicy: normalizedPolicy
-            )
-            let isRedundantDefault: Bool
-            switch doc.filterMode {
-            case .allExcept:
-                isRedundantDefault = updated.enabled
-                    && updated.expansionPolicy == nil
-                    && updated.injectionPolicy == nil
-                    && !updated.hasExplicitAIEgressPolicy
-            case .onlyListed:
-                isRedundantDefault = !updated.enabled
-                    && updated.expansionPolicy == nil
-                    && updated.injectionPolicy == nil
-                    && !updated.hasExplicitAIEgressPolicy
-            }
-            if !isRedundantDefault {
-                doc.rules[canonical] = updated
-            }
+            Self.updateRule(canonical, in: &doc) { $0.aiEgressPolicy = normalizedPolicy }
         }
     }
 
@@ -916,17 +880,7 @@ public final class AppRuleStore {
         }
         let clean = policy.sanitized()
         persistSynchronized { doc in
-            let existing = Self.popMatching(canonical, in: &doc.rules)
-            doc.rules[canonical] = AppRule(
-                enabled: existing?.enabled ?? true,
-                expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: clean,
-                aiIntentProfile: existing?.aiIntentProfile,
-                aiActionOrderOverride: existing?.aiActionOrderOverride,
-                styleLearningPolicy: existing?.styleLearningPolicy,
-                styleToneHint: existing?.styleToneHint,
-                aiEgressPolicy: existing?.aiEgressPolicy
-            )
+            Self.updateRule(canonical, in: &doc) { $0.injectionPolicy = clean }
         }
     }
 
@@ -940,25 +894,9 @@ public final class AppRuleStore {
             return
         }
         persistSynchronized { doc in
-            let existing = Self.popMatching(canonical, in: &doc.rules)
-            let updated = AppRule(
-                enabled: existing?.enabled ?? true,
-                expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: existing?.injectionPolicy,
-                aiIntentProfile: existing?.aiIntentProfile,
-                aiActionOrderOverride: existing?.aiActionOrderOverride,
-                styleLearningPolicy: learningPolicy == .inherit ? nil : learningPolicy,
-                styleToneHint: toneHint
-            ).sanitized()
-            let isRedundantDefault: Bool
-            switch doc.filterMode {
-            case .allExcept:
-                isRedundantDefault = updated.enabled && !updated.hasOverrides
-            case .onlyListed:
-                isRedundantDefault = !updated.enabled && !updated.hasOverrides
-            }
-            if !isRedundantDefault {
-                doc.rules[canonical] = updated
+            Self.updateRule(canonical, in: &doc) {
+                $0.styleLearningPolicy = learningPolicy
+                $0.styleToneHint = toneHint
             }
         }
     }
@@ -984,22 +922,7 @@ public final class AppRuleStore {
             return
         }
         persistSynchronized { doc in
-            let existing = Self.popMatching(canonical, in: &doc.rules)
-            let updated = AppRule(
-                enabled: existing?.enabled ?? true,
-                expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: existing?.injectionPolicy,
-                aiIntentProfile: profile,
-                aiActionOrderOverride: existing?.aiActionOrderOverride,
-                styleLearningPolicy: existing?.styleLearningPolicy,
-                styleToneHint: existing?.styleToneHint
-            )
-            let isRedundantDefault = doc.filterMode == .allExcept
-                && updated.enabled
-                && !updated.hasOverrides
-            if !isRedundantDefault {
-                doc.rules[canonical] = updated
-            }
+            Self.updateRule(canonical, in: &doc) { $0.aiIntentProfile = profile }
         }
     }
 
@@ -1010,22 +933,7 @@ public final class AppRuleStore {
             return
         }
         persistSynchronized { doc in
-            let existing = Self.popMatching(canonical, in: &doc.rules)
-            let updated = AppRule(
-                enabled: existing?.enabled ?? true,
-                expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: existing?.injectionPolicy,
-                aiIntentProfile: existing?.aiIntentProfile,
-                aiActionOrderOverride: order,
-                styleLearningPolicy: existing?.styleLearningPolicy,
-                styleToneHint: existing?.styleToneHint
-            )
-            let isRedundantDefault = doc.filterMode == .allExcept
-                && updated.enabled
-                && !updated.hasOverrides
-            if !isRedundantDefault {
-                doc.rules[canonical] = updated
-            }
+            Self.updateRule(canonical, in: &doc) { $0.aiActionOrderOverride = order }
         }
     }
 
@@ -1054,17 +962,9 @@ public final class AppRuleStore {
                 }
             }
             for canonical in sanitizedIDs.sorted() {
-                let existing = Self.popMatching(canonical, in: &doc.rules)
-                doc.rules[canonical] = AppRule(
-                    enabled: false,
-                    expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: existing?.injectionPolicy,
-                    aiIntentProfile: existing?.aiIntentProfile,
-                    aiActionOrderOverride: existing?.aiActionOrderOverride,
-                    styleLearningPolicy: existing?.styleLearningPolicy,
-                    styleToneHint: existing?.styleToneHint,
-                    aiEgressPolicy: existing?.aiEgressPolicy
-                )
+                var rule = Self.popMatching(canonical, in: &doc.rules) ?? AppRule()
+                rule.enabled = false
+                doc.rules[canonical] = rule
             }
         }
     }
@@ -1087,16 +987,9 @@ public final class AppRuleStore {
                 if existing?.enabled != false {
                     addedCount += 1
                 }
-                doc.rules[canonical] = AppRule(
-                    enabled: false,
-                    expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: existing?.injectionPolicy,
-                    aiIntentProfile: existing?.aiIntentProfile,
-                    aiActionOrderOverride: existing?.aiActionOrderOverride,
-                    styleLearningPolicy: existing?.styleLearningPolicy,
-                    styleToneHint: existing?.styleToneHint,
-                    aiEgressPolicy: existing?.aiEgressPolicy
-                )
+                var rule = existing ?? AppRule()
+                rule.enabled = false
+                doc.rules[canonical] = rule
             }
         }
         return addedCount
@@ -1121,17 +1014,9 @@ public final class AppRuleStore {
                       !isSelfBundleIdentifier(canonical) else {
                     continue
                 }
-                let existing = Self.popMatching(canonical, in: &doc.rules)
-                doc.rules[canonical] = AppRule(
-                    enabled: existing?.enabled ?? true,
-                    expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: rawPolicy.sanitized(),
-                    aiIntentProfile: existing?.aiIntentProfile,
-                    aiActionOrderOverride: existing?.aiActionOrderOverride,
-                    styleLearningPolicy: existing?.styleLearningPolicy,
-                    styleToneHint: existing?.styleToneHint,
-                    aiEgressPolicy: existing?.aiEgressPolicy
-                )
+                var rule = Self.popMatching(canonical, in: &doc.rules) ?? AppRule()
+                rule.injectionPolicy = rawPolicy.sanitized()
+                doc.rules[canonical] = rule
             }
         }
     }
@@ -1151,6 +1036,23 @@ public final class AppRuleStore {
     public func reset() {
         persistSynchronized { doc in
             doc = AppRuleSnapshot()
+        }
+    }
+
+    /// The one way to change part of a rule. It edits the stored rule instead of rebuilding it, so
+    /// a field a caller does not mention, including one added later, always survives. A rule left
+    /// with nothing to say in the current filter mode is dropped.
+    private static func updateRule(
+        _ canonical: String,
+        in document: inout AppRuleSnapshot,
+        _ change: (inout AppRule) -> Void
+    ) {
+        var rule = popMatching(canonical, in: &document.rules) ?? AppRule()
+        change(&rule)
+        rule = rule.sanitized()
+        let defaultEnabled = document.filterMode == .allExcept
+        if rule.enabled != defaultEnabled || rule.hasOverrides {
+            document.rules[canonical] = rule
         }
     }
 
@@ -1408,9 +1310,9 @@ public final class AppRuleStore {
             guard !data.isEmpty else { return nil }
             return try decodeSnapshot(from: data)
         } catch {
-            DevTypeLog.store.error(
-                "[Store] Failed to read app rules \(DevTypeLog.errorMetadata(error), privacy: .public)"
-            )
+            // Starting empty would let the next save erase the user's mutes and AI blocks, so the
+            // original is moved aside first. If that fails, `permitWrite` refuses the save.
+            PersistedFileLoader.quarantineUnreadableFile(store: "AppRuleStore", fileURL: fileURL, error: error)
             return nil
         }
     }
