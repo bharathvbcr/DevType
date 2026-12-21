@@ -16,19 +16,19 @@ extension VoicePreferencesViewController {
 
         let hint = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.localTTS.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
 
         let endpointLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.localTTS.endpointLabel"),
-            font: DevTypeTheme.font(11.5, .medium),
+            style: .caption, weight: .medium,
             color: DevTypeTheme.textPrimary
         )
 
         localTTSEndpointField.translatesAutoresizingMaskIntoConstraints = false
-        localTTSEndpointField.font = DevTypeTheme.font(12)
+        localTTSEndpointField.dtBindFont(style: .footnote)
         localTTSEndpointField.placeholderString = VoicePreferences.defaultLocalTTSEndpoint.absoluteString
         localTTSEndpointField.target = self
         localTTSEndpointField.action = #selector(localTTSEndpointChanged)
@@ -54,14 +54,15 @@ extension VoicePreferencesViewController {
         statusPill.translatesAutoresizingMaskIntoConstraints = false
         localTTSStatusPill = statusPill
 
-        let endpointRow = NSStackView(views: [localTTSEndpointField, probeButton, statusPill])
-        endpointRow.orientation = .horizontal
-        endpointRow.spacing = 8
-        endpointRow.alignment = .centerY
-        endpointRow.translatesAutoresizingMaskIntoConstraints = false
+        let endpointRow = AdaptiveFlowRow(
+            views: [localTTSEndpointField, probeButton, statusPill],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        localTTSEndpointRow = endpointRow
 
         localTTSModelField.translatesAutoresizingMaskIntoConstraints = false
-        localTTSModelField.font = DevTypeTheme.font(12)
+        localTTSModelField.dtBindFont(style: .footnote)
         localTTSModelField.placeholderString = VoicePreferences.defaultLocalTTSModel
         localTTSModelField.target = self
         localTTSModelField.action = #selector(localTTSModelChanged)
@@ -69,7 +70,7 @@ extension VoicePreferencesViewController {
         localTTSModelField.setAccessibilityLabel(loc.s("prefs.voice.localTTS.modelLabel"))
 
         localTTSVoiceField.translatesAutoresizingMaskIntoConstraints = false
-        localTTSVoiceField.font = DevTypeTheme.font(12)
+        localTTSVoiceField.dtBindFont(style: .footnote)
         localTTSVoiceField.placeholderString = VoicePreferences.defaultLocalTTSVoice
         localTTSVoiceField.target = self
         localTTSVoiceField.action = #selector(localTTSVoiceChanged)
@@ -79,17 +80,19 @@ extension VoicePreferencesViewController {
         let modelRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.localTTS.modelLabel"),
             control: localTTSModelField,
-            font: DevTypeTheme.font(11.5, .medium)
+            style: .caption,
+            weight: .medium
         )
         let voiceRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.localTTS.voiceLabel"),
             control: localTTSVoiceField,
-            font: DevTypeTheme.font(11.5, .medium)
+            style: .caption,
+            weight: .medium
         )
 
         let privacyNote = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.localTTS.privacyNote"),
-            font: DevTypeTheme.font(10),
+            style: .tiny,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -126,7 +129,7 @@ extension VoicePreferencesViewController {
         guard let url = Self.validateAndSaveLocalTTSEndpoint(localTTSEndpointField.stringValue) else {
             localTTSEndpointField.stringValue = VoicePreferences.localTTSEndpoint.absoluteString
             localTTSReadinessDisplayState = .invalidEndpoint
-            applyLocalTTSReadinessPresentation()
+            applyLocalTTSReadinessPresentation(announce: true)
             DevTypeAlert.warn(
                 title: loc.s("prefs.voice.localTTS.endpointInvalid.title"),
                 message: loc.s("prefs.voice.localTTS.endpointInvalid.message"),
@@ -169,19 +172,22 @@ extension VoicePreferencesViewController {
             let provider = LocalNeuralTTSProvider(endpointURL: endpoint)
             let readiness = await provider.probe()
             guard !Task.isCancelled else { return }
-            let displayState = LocalTTSReadinessDisplayState.resolve(readiness)
             await MainActor.run { [weak self] in
                 guard let self,
                       self.localTTSReadinessRefresh.claim(
                           request,
                           currentEndpoint: VoicePreferences.localTTSEndpoint
                       ) else { return }
-                self.localTTSReadinessTask = nil
-                self.localTTSProbeButton?.isEnabled = true
-                self.localTTSReadinessDisplayState = displayState
-                self.applyLocalTTSReadinessPresentation()
+                self.applyLocalTTSReadinessResult(readiness)
             }
         }
+    }
+
+    func applyLocalTTSReadinessResult(_ readiness: ProviderReadiness) {
+        localTTSReadinessTask = nil
+        localTTSProbeButton?.isEnabled = true
+        localTTSReadinessDisplayState = LocalTTSReadinessDisplayState.resolve(readiness)
+        applyLocalTTSReadinessPresentation(announce: true)
     }
 
     func invalidateLocalTTSReadiness(resetPresentation: Bool) {
@@ -194,10 +200,14 @@ extension VoicePreferencesViewController {
         applyLocalTTSReadinessPresentation()
     }
 
-    func applyLocalTTSReadinessPresentation() {
+    func applyLocalTTSReadinessPresentation(announce: Bool = false) {
         let state = localTTSReadinessDisplayState
         let text = loc.s(state.statusKey)
         localTTSStatusPill?.update(text: text, tint: state.tint)
         localTTSStatusPill?.setAccessibilityLabel(text)
+        localTTSEndpointRow?.invalidateLayout()
+        if announce, state != .idle {
+            statusAnnouncer.announce(text, priority: .medium, deduplicate: false)
+        }
     }
 }

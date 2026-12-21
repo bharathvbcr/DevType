@@ -2462,4 +2462,111 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
             XCTAssertFalse(followSyncedButton.isHidden)
         }
     }
+
+    func testSpeechOutputCardHeaderSlotPreventsOverlapAt15xAndLongTitle() throws {
+        let previousTextScale = DevTypeAccessibility.textScaleOverride
+        defer {
+            DevTypeAccessibility.textScaleOverride = previousTextScale
+            ThemeEngine.shared.resetSimulation()
+        }
+
+        DevTypeAccessibility.textScaleOverride = 1.5
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        let statusPill = PillBadgeView(
+            text: LocalizationManager.shared.s("prefs.voice.speech.status.enabled"),
+            tint: DevTypeTheme.statusGreen,
+            showsDot: true
+        )
+        let toggle = NSSwitch()
+        toggle.controlSize = .small
+        let headerControls = NSStackView(views: [statusPill, toggle])
+        headerControls.orientation = .horizontal
+        headerControls.alignment = .centerY
+        headerControls.spacing = 8
+
+        let card = controller.makeCard(
+            title: "Very Long Localized Speech Output Configuration Card Title That Should Never Overlap",
+            symbol: "speaker.wave.2",
+            trailingAccessory: headerControls
+        )
+
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 120))
+        host.addSubview(card)
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: host.topAnchor),
+            card.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            card.widthAnchor.constraint(equalToConstant: 380),
+            card.heightAnchor.constraint(equalToConstant: 120)
+        ])
+        host.layoutSubtreeIfNeeded()
+        card.layoutSubtreeIfNeeded()
+
+        let badge = try XCTUnwrap(card.contentView.subviews.first { $0 is IconBadgeView })
+        let headerLabel = try XCTUnwrap(card.contentView.subviews.compactMap { $0 as? NSTextField }.first)
+
+        XCTAssertLessThanOrEqual(
+            headerLabel.frame.maxX,
+            headerControls.frame.minX - 7.5,
+            "Card header title must not overlap trailing headerControls at 1.5x text scale"
+        )
+        XCTAssertLessThanOrEqual(
+            headerControls.frame.maxX,
+            card.contentView.bounds.maxX + 0.5,
+            "headerControls must stay inside card content bounds"
+        )
+        XCTAssertEqual(
+            headerControls.frame.midY,
+            badge.frame.midY,
+            accuracy: 1.0,
+            "headerControls must align vertically with the header badge"
+        )
+    }
+
+    func testSpeechOutputEnableSwitchAndResetPostLocalizedVoiceOverAnnouncements() {
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        defer { DevTypeAccessibility.announcementObserverForTesting = previousObserver }
+
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announcements.append((message, priority))
+        }
+
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+        announcements.removeAll()
+
+        let loc = LocalizationManager.shared
+
+        controller.voiceSpeechEnabledSwitch.state = .off
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+        XCTAssertEqual(announcements.last?.message, loc.s("prefs.voice.speech.announce.disabled"))
+        XCTAssertEqual(announcements.last?.priority, .medium)
+
+        controller.voiceSpeechEnabledSwitch.state = .on
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+        XCTAssertEqual(announcements.last?.message, loc.s("prefs.voice.speech.announce.enabled"))
+        XCTAssertEqual(announcements.last?.priority, .medium)
+
+        controller.voiceSpeechResetButtonTapped()
+        XCTAssertEqual(announcements.last?.message, loc.s("prefs.voice.speech.announce.reset"))
+        XCTAssertEqual(announcements.last?.priority, .medium)
+
+        for language in AppLanguage.concreteCases {
+            let table = LocalizationManager.stringTable(for: language)
+            for key in [
+                "prefs.voice.speech.announce.enabled",
+                "prefs.voice.speech.announce.disabled",
+                "prefs.voice.speech.announce.reset"
+            ] {
+                let value = table[key]
+                XCTAssertNotNil(value, "Missing key \(key) in \(language.rawValue)")
+                XCTAssertFalse(value?.isEmpty ?? true, "Empty value for \(key) in \(language.rawValue)")
+            }
+        }
+    }
 }

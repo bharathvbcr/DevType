@@ -514,6 +514,9 @@
 "prefs.voice.speech.preview" = "Preview Voice";
 "prefs.voice.speech.stopPreview" = "Stop Preview";
 "prefs.voice.speech.reset" = "Reset to Defaults";
+"prefs.voice.speech.announce.enabled" = "Speech Output enabled";
+"prefs.voice.speech.announce.disabled" = "Speech Output disabled";
+"prefs.voice.speech.announce.reset" = "Speech Output reset to defaults";
 "prefs.voice.speech.samplePhrase" = "DevType speaks locally using your selected voice and cadence.";
 "prefs.ai.disclaimer.macos27" = "Disclaimer: On-device AI tools and Foundation Models require macOS 27 to function properly (tested on macOS 26: AI features not operational).";
 "prefs.voice.status.notDownloaded" = "Not Downloaded";

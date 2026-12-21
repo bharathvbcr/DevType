@@ -25,8 +25,6 @@ enum SpeechVoiceScopePresentation: Equatable {
 extension VoicePreferencesViewController {
 
     func makeVoiceSpeechOutputCard() -> GlassCardView {
-        let speechCard = makeCard(title: loc.s("prefs.voice.speech.card"), symbol: "speaker.wave.2")
-
         let statusPill = PillBadgeView(
             text: loc.s("prefs.voice.speech.status.enabled"),
             tint: DevTypeTheme.statusGreen,
@@ -45,12 +43,12 @@ extension VoicePreferencesViewController {
         headerControls.orientation = .horizontal
         headerControls.alignment = .centerY
         headerControls.spacing = 8
-        headerControls.translatesAutoresizingMaskIntoConstraints = false
-        speechCard.contentView.addSubview(headerControls)
-        NSLayoutConstraint.activate([
-            headerControls.trailingAnchor.constraint(equalTo: speechCard.contentView.trailingAnchor, constant: -14),
-            headerControls.centerYAnchor.constraint(equalTo: speechCard.contentView.topAnchor, constant: 25)
-        ])
+
+        let speechCard = makeCard(
+            title: loc.s("prefs.voice.speech.card"),
+            symbol: "speaker.wave.2",
+            trailingAccessory: headerControls
+        )
 
         speechDisabledNoticeLabel.stringValue = loc.s("prefs.voice.speech.disabledNotice")
         speechDisabledNoticeLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -758,6 +756,10 @@ extension VoicePreferencesViewController {
         }
         applySpeechEnabledPresentation(isEnabled: isEnabled)
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        DevTypeAccessibility.announce(
+            loc.s(isEnabled ? "prefs.voice.speech.announce.enabled" : "prefs.voice.speech.announce.disabled"),
+            priority: .medium
+        )
     }
 
     @objc func voiceSpeechVoicePopupChanged(_ sender: NSPopUpButton) {
@@ -911,5 +913,9 @@ extension VoicePreferencesViewController {
         VoicePreferences.resetSpeechOutputDefaults()
         reloadSpeechOutputControls()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        DevTypeAccessibility.announce(
+            loc.s("prefs.voice.speech.announce.reset"),
+            priority: .medium
+        )
     }
 }
