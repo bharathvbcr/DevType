@@ -773,59 +773,112 @@ extension SnippetManagerViewController {
         if !tableView.selectedRowIndexes.contains(row) {
             tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
-        let snippet = snippets[row]
+        let selectedRows = IndexSet(tableView.selectedRowIndexes.filter { $0 >= 0 && $0 < snippets.count })
+        guard !selectedRows.isEmpty else { return }
+        let isMultiSelection = selectedRows.count > 1
 
-        // §5.4: real key equivalents. Delete deletes, Return edits, ⌘D duplicates
-        // — all also handled directly in `handleSnippetKeyDown`.
-        let edit = NSMenuItem(title: loc.s("manager.edit"), action: #selector(editSelectedSnippet), keyEquivalent: "\r")
-        edit.keyEquivalentModifierMask = []
-        edit.target = self
-        edit.image = DevTypeTheme.menuIcon("pencil")
+        var items: [NSMenuItem] = []
+        let delete: NSMenuItem
 
-        let pin = NSMenuItem(
-            title: loc.s(snippet.isPinned ? "manager.snippet.unpin" : "manager.snippet.pin"),
-            action: #selector(toggleSelectedSnippetPinned),
-            keyEquivalent: ""
-        )
-        pin.target = self
-        pin.image = DevTypeTheme.menuIcon(snippet.isPinned ? "pin.slash" : "pin")
+        if isMultiSelection {
+            let selectedSnippets = selectedRows.map { snippets[$0] }
+            let hasUnpinned = selectedSnippets.contains { !$0.isPinned }
+            let hasPinned = selectedSnippets.contains { $0.isPinned }
 
-        let duplicate = NSMenuItem(
-            title: loc.s("manager.duplicate"),
-            action: #selector(duplicateSelectedSnippet),
-            keyEquivalent: "d"
-        )
-        duplicate.keyEquivalentModifierMask = [.command]
-        duplicate.target = self
-        duplicate.image = DevTypeTheme.menuIcon("plus.square.on.square")
+            if hasUnpinned {
+                let pin = NSMenuItem(
+                    title: loc.s("manager.bulk.pin"),
+                    action: #selector(bulkPinSelected),
+                    keyEquivalent: ""
+                )
+                pin.target = self
+                pin.image = DevTypeTheme.menuIcon("pin")
+                items.append(pin)
+            }
+            if hasPinned {
+                let unpin = NSMenuItem(
+                    title: loc.s("manager.bulk.unpin"),
+                    action: #selector(bulkUnpinSelected),
+                    keyEquivalent: ""
+                )
+                unpin.target = self
+                unpin.image = DevTypeTheme.menuIcon("pin.slash")
+                items.append(unpin)
+            }
 
-        let delete = NSMenuItem(
-            title: loc.s("manager.delete"),
-            action: #selector(deleteSnippet),
-            keyEquivalent: "\u{8}"
-        )
-        delete.keyEquivalentModifierMask = []
-        delete.target = self
-        delete.image = DevTypeTheme.menuIcon("trash")
+            let duplicate = NSMenuItem(
+                title: loc.s("manager.bulk.duplicate"),
+                action: #selector(bulkDuplicateSelected),
+                keyEquivalent: "d"
+            )
+            duplicate.keyEquivalentModifierMask = [.command]
+            duplicate.target = self
+            duplicate.image = DevTypeTheme.menuIcon("plus.square.on.square")
+            items.append(duplicate)
 
-        var items: [NSMenuItem] = [edit]
-        if VoiceSpeechController.shared.isSpeechSynthesisEnabled,
-           !snippet.isSecret,
-           !snippet.isImageSnippet,
-           !snippet.isAITransformSnippet {
-            let listen = NSMenuItem(
-                title: loc.s("manager.snippet.listen"),
-                action: #selector(listenToSelectedSnippet),
+            delete = NSMenuItem(
+                title: loc.s("manager.bulk.delete"),
+                action: #selector(bulkDeleteSelected),
+                keyEquivalent: "\u{8}"
+            )
+            delete.keyEquivalentModifierMask = []
+            delete.target = self
+            delete.image = DevTypeTheme.menuIcon("trash")
+        } else {
+            let snippet = snippets[row]
+
+            // §5.4: real key equivalents. Delete deletes, Return edits, ⌘D duplicates
+            // — all also handled directly in `handleSnippetKeyDown`.
+            let edit = NSMenuItem(title: loc.s("manager.edit"), action: #selector(editSelectedSnippet), keyEquivalent: "\r")
+            edit.keyEquivalentModifierMask = []
+            edit.target = self
+            edit.image = DevTypeTheme.menuIcon("pencil")
+
+            let pin = NSMenuItem(
+                title: loc.s(snippet.isPinned ? "manager.snippet.unpin" : "manager.snippet.pin"),
+                action: #selector(toggleSelectedSnippetPinned),
                 keyEquivalent: ""
             )
-            listen.target = self
-            listen.image = DevTypeTheme.menuIcon("speaker.wave.2")
-            items.append(listen)
+            pin.target = self
+            pin.image = DevTypeTheme.menuIcon(snippet.isPinned ? "pin.slash" : "pin")
+
+            let duplicate = NSMenuItem(
+                title: loc.s("manager.duplicate"),
+                action: #selector(duplicateSelectedSnippet),
+                keyEquivalent: "d"
+            )
+            duplicate.keyEquivalentModifierMask = [.command]
+            duplicate.target = self
+            duplicate.image = DevTypeTheme.menuIcon("plus.square.on.square")
+
+            delete = NSMenuItem(
+                title: loc.s("manager.delete"),
+                action: #selector(deleteSnippet),
+                keyEquivalent: "\u{8}"
+            )
+            delete.keyEquivalentModifierMask = []
+            delete.target = self
+            delete.image = DevTypeTheme.menuIcon("trash")
+
+            items.append(edit)
+            if VoiceSpeechController.shared.isSpeechSynthesisEnabled,
+               !snippet.isSecret,
+               !snippet.isImageSnippet,
+               !snippet.isAITransformSnippet {
+                let listen = NSMenuItem(
+                    title: loc.s("manager.snippet.listen"),
+                    action: #selector(listenToSelectedSnippet),
+                    keyEquivalent: ""
+                )
+                listen.target = self
+                listen.image = DevTypeTheme.menuIcon("speaker.wave.2")
+                items.append(listen)
+            }
+            items.append(contentsOf: [pin, duplicate])
         }
-        items.append(contentsOf: [pin, duplicate])
 
         // "Move to Group" submenu listing every other group in tree order.
-        if let submenu = buildMoveToGroupMenu(for: IndexSet(integer: row)) {
+        if let submenu = buildMoveToGroupMenu(for: selectedRows) {
             let move = NSMenuItem(title: loc.s("manager.moveToGroup"), action: nil, keyEquivalent: "m")
             move.keyEquivalentModifierMask = [.control, .command]
             move.image = DevTypeTheme.menuIcon("folder")
@@ -834,7 +887,6 @@ extension SnippetManagerViewController {
         }
 
         if canReorderSnippets {
-            let selectedRows = tableView.selectedRowIndexes
             let upKey = UnicodeScalar(NSUpArrowFunctionKey).map(String.init) ?? ""
             let downKey = UnicodeScalar(NSDownArrowFunctionKey).map(String.init) ?? ""
 

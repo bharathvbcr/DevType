@@ -1979,6 +1979,109 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
     }
 
     @MainActor
+    func testSnippetContextMenuRoutesMultiRowSelectionToBulkHandlers() throws {
+        defer { SnippetManagerViewController.libraryOverride = nil }
+
+        let (controller, window, groupA, groupB) = try makeManagerWithTwoGroups()
+        defer { window.close() }
+
+        let loc = LocalizationManager.shared
+        controller.selectSidebarRow(for: .allSnippets)
+        XCTAssertEqual(controller.snippets.count, 2)
+
+        // Single-row selection keeps single-row actions and excludes the snippet's current group.
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        let singleSnippet = controller.snippets[0]
+        controller.menuNeedsUpdate(controller.snippetContextMenu)
+
+        let singleItems = controller.snippetContextMenu.items
+        XCTAssertEqual(
+            singleItems.first { $0.title == loc.s("manager.edit") }?.action,
+            #selector(SnippetManagerViewController.editSelectedSnippet)
+        )
+        let expectedSinglePinTitle = loc.s(singleSnippet.isPinned ? "manager.snippet.unpin" : "manager.snippet.pin")
+        let singlePinItem = singleItems.first { $0.title == expectedSinglePinTitle }
+        XCTAssertNotNil(singlePinItem)
+        XCTAssertNotEqual(singlePinItem?.action, #selector(SnippetManagerViewController.bulkPinSelected))
+        XCTAssertNotEqual(singlePinItem?.action, #selector(SnippetManagerViewController.bulkUnpinSelected))
+        XCTAssertEqual(
+            singleItems.first { $0.title == loc.s("manager.duplicate") }?.action,
+            #selector(SnippetManagerViewController.duplicateSelectedSnippet)
+        )
+        XCTAssertEqual(
+            singleItems.first { $0.title == loc.s("manager.delete") }?.action,
+            #selector(SnippetManagerViewController.deleteSnippet)
+        )
+        let singleMoveSubmenu = singleItems.first { $0.title == loc.s("manager.moveToGroup") }?.submenu
+        XCTAssertEqual(singleMoveSubmenu?.items.count, 1)
+        XCTAssertEqual(
+            singleMoveSubmenu?.items.first?.action,
+            #selector(SnippetManagerViewController.moveSelectedSnippetToGroup(_:))
+        )
+
+        // Multi-row selection with mixed pin states (one unpinned, one pinned).
+        controller.tableView.selectRowIndexes(IndexSet([0, 1]), byExtendingSelection: false)
+        controller.menuNeedsUpdate(controller.snippetContextMenu)
+
+        let mixedItems = controller.snippetContextMenu.items
+        XCTAssertNil(mixedItems.first { $0.title == loc.s("manager.edit") })
+        XCTAssertNil(mixedItems.first { $0.action == #selector(SnippetManagerViewController.editSelectedSnippet) })
+        XCTAssertNil(mixedItems.first { $0.title == loc.s("manager.snippet.listen") })
+        XCTAssertNil(mixedItems.first { $0.action == #selector(SnippetManagerViewController.listenToSelectedSnippet) })
+
+        let mixedPinItem = mixedItems.first { $0.title == loc.s("manager.bulk.pin") }
+        XCTAssertEqual(mixedPinItem?.action, #selector(SnippetManagerViewController.bulkPinSelected))
+        let mixedUnpinItem = mixedItems.first { $0.title == loc.s("manager.bulk.unpin") }
+        XCTAssertEqual(mixedUnpinItem?.action, #selector(SnippetManagerViewController.bulkUnpinSelected))
+
+        let bulkDuplicateItem = mixedItems.first { $0.title == loc.s("manager.bulk.duplicate") }
+        XCTAssertEqual(bulkDuplicateItem?.action, #selector(SnippetManagerViewController.bulkDuplicateSelected))
+        XCTAssertEqual(bulkDuplicateItem?.keyEquivalent, "d")
+        XCTAssertEqual(bulkDuplicateItem?.keyEquivalentModifierMask, [.command])
+
+        let bulkDeleteItem = mixedItems.first { $0.title == loc.s("manager.bulk.delete") }
+        XCTAssertEqual(bulkDeleteItem?.action, #selector(SnippetManagerViewController.bulkDeleteSelected))
+        XCTAssertEqual(bulkDeleteItem?.keyEquivalent, "\u{8}")
+        XCTAssertEqual(bulkDeleteItem?.keyEquivalentModifierMask, [])
+
+        let bulkMoveSubmenu = mixedItems.first { $0.title == loc.s("manager.moveToGroup") }?.submenu
+        XCTAssertEqual(bulkMoveSubmenu?.items.count, 2)
+        XCTAssertEqual(
+            Set(bulkMoveSubmenu?.items.compactMap { $0.representedObject as? UUID } ?? []),
+            Set([groupA.id, groupB.id])
+        )
+        for item in bulkMoveSubmenu?.items ?? [] {
+            XCTAssertEqual(item.action, #selector(SnippetManagerViewController.confirmBulkMove(_:)))
+        }
+
+        // Uniform pinned selection shows only Unpin (no Pin).
+        controller.bulkPinSelected()
+        controller.tableView.selectRowIndexes(IndexSet([0, 1]), byExtendingSelection: false)
+        XCTAssertTrue(controller.snippets.allSatisfy(\.isPinned))
+        controller.menuNeedsUpdate(controller.snippetContextMenu)
+
+        let allPinnedItems = controller.snippetContextMenu.items
+        XCTAssertNil(allPinnedItems.first { $0.title == loc.s("manager.bulk.pin") })
+        XCTAssertEqual(
+            allPinnedItems.first { $0.title == loc.s("manager.bulk.unpin") }?.action,
+            #selector(SnippetManagerViewController.bulkUnpinSelected)
+        )
+
+        // Uniform unpinned selection shows only Pin (no Unpin).
+        controller.bulkUnpinSelected()
+        controller.tableView.selectRowIndexes(IndexSet([0, 1]), byExtendingSelection: false)
+        XCTAssertTrue(controller.snippets.allSatisfy { !$0.isPinned })
+        controller.menuNeedsUpdate(controller.snippetContextMenu)
+
+        let allUnpinnedItems = controller.snippetContextMenu.items
+        XCTAssertEqual(
+            allUnpinnedItems.first { $0.title == loc.s("manager.bulk.pin") }?.action,
+            #selector(SnippetManagerViewController.bulkPinSelected)
+        )
+        XCTAssertNil(allUnpinnedItems.first { $0.title == loc.s("manager.bulk.unpin") })
+    }
+
+    @MainActor
     func testDirectKeyboardCommandsForAddSubgroupAndMoveToGroup() throws {
         defer { SnippetManagerViewController.libraryOverride = nil }
 
