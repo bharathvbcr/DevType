@@ -238,10 +238,16 @@ final class PermissionOnboardingUXTests: XCTestCase {
         }
     }
 
-    func testWizardHasFourFocusedStepsWithoutVerify() {
+    func testWizardHasThreeFocusedStepsWithoutWelcomeOrVerify() {
+        // #475 keeps Welcome in the enum for anomalous installs; a clean /Applications install runs
+        // the three focused steps without Welcome or Verify.
         XCTAssertEqual(
             PermissionOnboardingController.Step.allCases,
             [.welcome, .inputMonitoring, .accessibilityAndPost, .done]
+        )
+        XCTAssertEqual(
+            PermissionOnboardingController.activeSteps(bundleInstallState: .installedAtPreferredPath, hasSiblings: false),
+            [.inputMonitoring, .accessibilityAndPost, .done]
         )
     }
 
@@ -251,10 +257,29 @@ final class PermissionOnboardingUXTests: XCTestCase {
         let axOnly = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
         let bothGranted = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
 
+        // Default (`includeWelcome: true`, anomalous installs) opens on Welcome (#475); the clean
+        // install path without Welcome is asserted with `includeWelcome: false` below.
         XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: noneGranted), .welcome)
         XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: listenOnly), .welcome)
         XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: axOnly), .welcome)
         XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: bothGranted), .done)
+
+        XCTAssertEqual(
+            PermissionOnboardingController.nextActionableStep(after: nil, snapshot: noneGranted, includeWelcome: false),
+            .inputMonitoring
+        )
+        XCTAssertEqual(
+            PermissionOnboardingController.nextActionableStep(after: nil, snapshot: listenOnly, includeWelcome: false),
+            .accessibilityAndPost
+        )
+        XCTAssertEqual(
+            PermissionOnboardingController.nextActionableStep(after: nil, snapshot: axOnly, includeWelcome: false),
+            .inputMonitoring
+        )
+        XCTAssertEqual(
+            PermissionOnboardingController.nextActionableStep(after: nil, snapshot: bothGranted, includeWelcome: false),
+            .done
+        )
 
         XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .welcome, snapshot: noneGranted), .inputMonitoring)
         XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .welcome, snapshot: listenOnly), .accessibilityAndPost)
@@ -273,6 +298,25 @@ final class PermissionOnboardingUXTests: XCTestCase {
 
         XCTAssertEqual(controller.currentStepForTesting, .done)
         XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, true)
+    }
+
+    func testInitialPresentationSkipsGrantedInputMonitoringToAccessibility() {
+        // A clean /Applications install skips Welcome (#475), so presentation lands on the first
+        // missing permission step.
+        _ = NSApplication.shared
+        let listenOnly = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { listenOnly },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app", isDirectory: true) },
+            bundleInstallStateProvider: { .installedAtPreferredPath },
+            siblingPathsProvider: { [] },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.renderForTesting()
+
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
     }
 
     func testWelcomeAdvancesPastGrantedInputMonitoringToAccessibility() {
@@ -576,6 +620,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
             permissionSnapshotProvider: { snapshot },
             isTapRunningProvider: { false },
             requestPermissionHandler: { requestedKinds.append($0) },
+            isApplicationActiveProvider: { true },
             requestSettleInterval: 0.02,
             onFinished: { _ in }
         )
@@ -929,7 +974,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
             XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
         }
 
-        // Branch 3: Close to Menu Bar persists deferral and calls onFinished(false) without opening Home.
+        // Branch 3: Close to Menu Bar persists deferral, calls onDeferred to open Home, and calls onFinished(false).
         do {
             let suite = "com.devtype.tests.onboarding.closeSheet.menuBar.\(UUID().uuidString)"
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -952,7 +997,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
             window.delegate = controller
 
             XCTAssertFalse(controller.windowShouldClose(window))
-            XCTAssertEqual(deferredCount, 0)
+            XCTAssertEqual(deferredCount, 1)
             XCTAssertEqual(finishedFlags, [false])
             XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
             XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
@@ -1096,6 +1141,9 @@ final class PermissionOnboardingUXTests: XCTestCase {
             "onboarding.closeSheet.closeToMenuBar",
             "menu.completeSetup",
             "menu.setupWizard",
+            "status.setupIncomplete",
+            "status.tooltip.setupIncomplete.generic",
+            "status.tooltip.setupIncomplete",
             "home.setupIncomplete.title",
             "home.setupIncomplete.message",
             "home.setupIncomplete.resume",
@@ -1139,6 +1187,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertTrue(controller.didAttemptAccessibilityRequestForTesting)
 
         controller.prepareForPresentation()
+        // The test bundle is not a clean /Applications install, so restart lands on Welcome (#475).
         XCTAssertEqual(controller.currentStepForTesting, .welcome)
         XCTAssertFalse(controller.isAutoAdvancePausedForTesting)
         XCTAssertFalse(controller.didAttemptInputMonitoringRequestForTesting)
@@ -1313,6 +1362,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
             requestPermissionHandler: { requestedKinds.append($0) },
             dragCompanion: companion,
             workspaceNotificationCenter: NotificationCenter(),
+            isApplicationActiveProvider: { true },
             requestSettleInterval: 0.02,
             onFinished: { _ in }
         )
@@ -1489,6 +1539,165 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertTrue(axOnlyBanner.isHidden)
     }
 
+    func testCleanApplicationsInstallSkipsWelcomeWithThreeStepIndicatorAndHiddenBackButton() {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let missingAll = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { missingAll },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app", isDirectory: true) },
+            bundleInstallStateProvider: { .installedAtPreferredPath },
+            siblingPathsProvider: { [] },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.renderForTesting()
+
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+        XCTAssertEqual(controller.stepIndicatorTextForTesting, loc.s("onboarding.step", 1, 3))
+        XCTAssertEqual(controller.visibleProgressSegmentCountForTesting, 3)
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, true)
+
+        // Back on the first active step cannot step back into the skipped Welcome screen.
+        controller.backButtonForTesting?.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+
+        // Advancing to Accessibility shows Step 2 of 3 and reveals Back to Input Monitoring.
+        controller.setStepForTesting(.accessibilityAndPost)
+        XCTAssertEqual(controller.stepIndicatorTextForTesting, loc.s("onboarding.step", 2, 3))
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, false)
+        controller.backButtonForTesting?.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, true)
+    }
+
+    func testAnomalousInstallsKeepWelcomeStepWithFourStepIndicator() {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let missingAll = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+
+        let cases: [(BundleInstallState, [String], String)] = [
+            (.relocatedAppBundle, [], "relocated"),
+            (.unpackaged, [], "unpackaged"),
+            (.installedAtPreferredPath, ["/Users/tester/Downloads/DevType.app"], "siblings")
+        ]
+
+        for (installState, siblings, label) in cases {
+            let controller = PermissionOnboardingController(
+                permissionSnapshotProvider: { missingAll },
+                bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app", isDirectory: true) },
+                bundleInstallStateProvider: { installState },
+                siblingPathsProvider: { siblings },
+                onFinished: { _ in }
+            )
+            let window = NSWindow(contentViewController: controller)
+            window.setContentSize(NSSize(width: 620, height: 640))
+            controller.renderForTesting()
+
+            XCTAssertEqual(controller.currentStepForTesting, .welcome, "Expected .welcome for \(label)")
+            XCTAssertEqual(
+                controller.stepIndicatorTextForTesting,
+                loc.s("onboarding.step", 1, 4),
+                "Expected 1-of-4 indicator for \(label)"
+            )
+            XCTAssertEqual(
+                controller.visibleProgressSegmentCountForTesting,
+                4,
+                "Expected 4 progress segments for \(label)"
+            )
+            XCTAssertEqual(controller.backButtonForTesting?.isHidden, true, "Back hidden on Welcome for \(label)")
+        }
+    }
+
+    func testDeferredHomePermissionButtonsRouteToSetupInsteadOfRecovery() throws {
+        _ = NSApplication.shared
+        let pausedKey = ProcessIdentity.userPausedDefaultsKey
+        let previousPausedValue = UserDefaults.standard.object(forKey: pausedKey)
+        defer {
+            if let previousPausedValue {
+                UserDefaults.standard.set(previousPausedValue, forKey: pausedKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: pausedKey)
+            }
+        }
+        let suite = "com.devtype.tests.home.deferredRouting.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-deferred-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        let checklistStore = OnboardingChecklistStore(
+            defaults: defaults,
+            notificationCenter: NotificationCenter()
+        )
+        let engine = EventTapEngine()
+        engine.isEnabled = true
+
+        var onboardingCalls = 0
+        var recoveryCalls = 0
+        let snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+
+        let home = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            defaults: defaults,
+            engine: engine,
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { false },
+            openOnboarding: { onboardingCalls += 1 },
+            openPermissionRecovery: { recoveryCalls += 1 }
+        )
+        home.view.frame = NSRect(x: 0, y: 0, width: 700, height: 600)
+        home.view.layoutSubtreeIfNeeded()
+
+        let buttons = descendants(of: home.view).compactMap { $0 as? NSButton }
+        let fixPermissionsBtn = try XCTUnwrap(
+            buttons.first { $0.action == NSSelectorFromString("statusActionTapped") }
+        )
+        let enableListeningBtn = try XCTUnwrap(
+            buttons.first { $0.action == NSSelectorFromString("scratchpadRecoveryTapped") }
+        )
+        let milestoneBtn = try XCTUnwrap(
+            buttons.first { $0.action == NSSelectorFromString("focusScratchpadMilestoneTapped") }
+        )
+
+        fixPermissionsBtn.performClick(nil)
+        enableListeningBtn.performClick(nil)
+        milestoneBtn.performClick(nil)
+
+        XCTAssertEqual(onboardingCalls, 3)
+        XCTAssertEqual(recoveryCalls, 0)
+
+        // Once onboarding is completed, the same Home permission buttons route to Permission Recovery.
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "hash-complete",
+            path: "/Applications/DevType.app",
+            posture: .completedFull,
+            defaults: defaults
+        )
+        home.refresh()
+
+        let postCompleteButtons = descendants(of: home.view).compactMap { $0 as? NSButton }
+        let postCompleteMilestoneBtn = try XCTUnwrap(
+            postCompleteButtons.first { $0.action == NSSelectorFromString("focusScratchpadMilestoneTapped") }
+        )
+        fixPermissionsBtn.performClick(nil)
+        enableListeningBtn.performClick(nil)
+        postCompleteMilestoneBtn.performClick(nil)
+
+        XCTAssertEqual(onboardingCalls, 3)
+        XCTAssertEqual(recoveryCalls, 3)
+    }
+
     func testStartupRoutingDelegatesToPermissionLaunchRouter() throws {
         let startupSource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Startup.swift")
         let body = try SourceTree.functionBody(
@@ -1499,5 +1708,274 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertFalse(body.contains("snapshot.blocksDefaultEventTap"))
         XCTAssertTrue(body.contains("isOnboardingVisible || onboardingPresentationInFlight"))
         XCTAssertTrue(body.contains("isPermissionRecoveryVisible"))
+    }
+
+    func testOnboardingRequestDefersWarningBypassBannerAndTapAlertWhileInactiveAndResolvesOnReturn() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var isAppActive = false
+        var requestedKinds: [PermissionKind] = []
+        var tapAlertFlags: [Bool] = []
+
+        let companion = PermissionDragCompanionController(
+            probe: { snapshot },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0.08
+        )
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { false },
+            requestPermissionHandler: { requestedKinds.append($0) },
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter(),
+            isApplicationActiveProvider: { isAppActive },
+            requestSettleInterval: 0.02,
+            refreshCoordinator: { tapAlertFlags.append($0) },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        defer { controller.viewDidDisappear() }
+
+        // Step 2: Click Request while macOS prompt holds focus (DevType inactive).
+        controller.setStepForTesting(.inputMonitoring)
+        let primaryButton = try XCTUnwrap(controller.primaryButtonForTesting)
+        primaryButton.performClick(nil)
+        primaryButton.performClick(nil)
+        XCTAssertEqual(requestedKinds, [.inputMonitoring])
+        XCTAssertTrue(controller.requestInFlightForTesting)
+        XCTAssertFalse(primaryButton.isEnabled)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(tapAlertFlags.isEmpty)
+
+        let imDeferred = expectation(description: "Input Monitoring settle defers while inactive")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            imDeferred.fulfill()
+        }
+        wait(for: [imDeferred], timeout: 1.0)
+
+        XCTAssertEqual(
+            controller.presentationCoordinatorForTesting.settleState,
+            .deferredUntilActivation(.inputMonitoring)
+        )
+        XCTAssertTrue(controller.requestInFlightForTesting)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertFalse(controller.statusLabelTextForTesting.contains(loc.s("onboarding.im.stillMissing")))
+        XCTAssertTrue(tapAlertFlags.isEmpty)
+
+        // Returning to DevType with permission still denied resolves settle cleanly.
+        isAppActive = true
+        controller.refreshFromAppActivation()
+        XCTAssertFalse(controller.requestInFlightForTesting)
+        XCTAssertTrue(primaryButton.isEnabled)
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(controller.statusLabelTextForTesting.contains(loc.s("onboarding.im.stillMissing")))
+        XCTAssertEqual(tapAlertFlags, [true])
+
+        // Step 3: Click Request while inactive, grant AX before return -> auto-advances without flashing failure text.
+        controller.setStepForTesting(.accessibilityAndPost)
+        isAppActive = false
+        tapAlertFlags.removeAll()
+        primaryButton.performClick(nil)
+        XCTAssertEqual(requestedKinds, [.inputMonitoring, .accessibility])
+
+        let axDeferred = expectation(description: "Accessibility settle defers while inactive")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            axDeferred.fulfill()
+        }
+        wait(for: [axDeferred], timeout: 1.0)
+        XCTAssertEqual(
+            controller.presentationCoordinatorForTesting.settleState,
+            .deferredUntilActivation(.accessibility)
+        )
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertFalse(controller.statusLabelTextForTesting.contains(loc.s("onboarding.ax.stillMissing")))
+        XCTAssertTrue(tapAlertFlags.isEmpty)
+
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        isAppActive = true
+        controller.refreshFromAppActivation()
+        XCTAssertEqual(controller.currentStepForTesting, .done)
+        XCTAssertFalse(controller.requestInFlightForTesting)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertFalse(controller.statusLabelTextForTesting.contains(loc.s("onboarding.ax.stillMissing")))
+        XCTAssertEqual(tapAlertFlags, [true])
+    }
+
+    func testOnboardingSuppressedPromptSettlesFrontmostAndBackOrDisappearCancelsSettle() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var isAppActive = true
+        var tapAlertFlags: [Bool] = []
+
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { denied },
+            isTapRunningProvider: { false },
+            requestPermissionHandler: { _ in },
+            workspaceNotificationCenter: NotificationCenter(),
+            isApplicationActiveProvider: { isAppActive },
+            requestSettleInterval: 0.02,
+            refreshCoordinator: { tapAlertFlags.append($0) },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        defer { controller.viewDidDisappear() }
+
+        // Suppressed repeat TCC prompt: DevType stays active, so settle completes after interval.
+        controller.setStepForTesting(.inputMonitoring)
+        let primaryButton = try XCTUnwrap(controller.primaryButtonForTesting)
+        primaryButton.performClick(nil)
+        XCTAssertTrue(controller.requestInFlightForTesting)
+        XCTAssertFalse(primaryButton.isEnabled)
+
+        let frontmostSettled = expectation(description: "Suppressed prompt settles while frontmost")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            frontmostSettled.fulfill()
+        }
+        wait(for: [frontmostSettled], timeout: 1.0)
+
+        XCTAssertFalse(controller.requestInFlightForTesting)
+        XCTAssertTrue(primaryButton.isEnabled)
+        XCTAssertTrue(controller.statusLabelTextForTesting.contains(loc.s("onboarding.im.stillMissing")))
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertEqual(tapAlertFlags, [true])
+
+        // Clicking Back cancels a pending settle and resets coordinator state.
+        controller.setStepForTesting(.accessibilityAndPost)
+        isAppActive = false
+        primaryButton.performClick(nil)
+        XCTAssertTrue(controller.requestInFlightForTesting)
+        controller.backButtonForTesting?.performClick(nil)
+        XCTAssertFalse(controller.requestInFlightForTesting)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.settleState, .idle)
+
+        // Closing the window (viewDidDisappear) also cancels any pending settle.
+        primaryButton.performClick(nil)
+        XCTAssertTrue(controller.requestInFlightForTesting)
+        controller.viewDidDisappear()
+        XCTAssertFalse(controller.requestInFlightForTesting)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.settleState, .idle)
+    }
+
+    func testOnboardingVoiceOverAnnouncementsAreGatedOnApplicationFocus() {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var isAppActive = true
+        var announced: [String] = []
+
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { false },
+            // A clean /Applications install skips Welcome (#475), so the first announcement is
+            // Step 1 rather than the Welcome screen this test does not exercise.
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app", isDirectory: true) },
+            bundleInstallStateProvider: { .installedAtPreferredPath },
+            siblingPathsProvider: { [] },
+            isApplicationActiveProvider: { isAppActive },
+            refreshCoordinator: { _ in },
+            accessibilityAnnouncementPoster: { _, announcement in
+                announced.append(announcement)
+            },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        window.isReleasedWhenClosed = false
+        window.orderFront(nil)
+        defer {
+            window.orderOut(nil)
+            controller.viewDidDisappear()
+        }
+
+        controller.setStepForTesting(.inputMonitoring)
+        XCTAssertEqual(announced.count, 1)
+        XCTAssertTrue(announced[0].contains(loc.s("onboarding.im.title")))
+
+        // While DevType is inactive (macOS permission dialog or System Settings is frontmost),
+        // background updates must not interrupt VoiceOver.
+        isAppActive = false
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        XCTAssertTrue(controller.handleLiveRefreshTickForTesting())
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
+        XCTAssertEqual(announced.count, 1)
+
+        // Once DevType becomes active again, the updated status is announced.
+        isAppActive = true
+        controller.refreshFromAppActivation()
+        XCTAssertEqual(announced.count, 2)
+        XCTAssertTrue(announced[1].contains(loc.s("onboarding.ax.title")))
+    }
+
+    func testHomePermissionActionsOpenSetupWhenDeferredAndRecoveryWhenCompleted() throws {
+        _ = NSApplication.shared
+
+        let suite = "com.devtype.tests.home.deferredRouting.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let missingSnapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var onboardingCalls = 0
+        var recoveryCalls = 0
+        let engine = EventTapEngine()
+        engine.isEnabled = true
+
+        let home = HomeViewController(
+            defaults: defaults,
+            engine: engine,
+            permissionSnapshotProvider: { missingSnapshot },
+            isTapRunningProvider: { false },
+            openOnboarding: { onboardingCalls += 1 },
+            openPermissionRecovery: { recoveryCalls += 1 }
+        )
+        home.view.frame = NSRect(x: 0, y: 0, width: 700, height: 600)
+        home.view.layoutSubtreeIfNeeded()
+
+        func allButtons(in view: NSView) -> [NSButton] {
+            let own = (view as? NSButton).map { [$0] } ?? []
+            return own + view.subviews.flatMap { allButtons(in: $0) }
+        }
+        let buttons = allButtons(in: home.view)
+        let statusActionButton = try XCTUnwrap(buttons.first {
+            $0.action == NSSelectorFromString("statusActionTapped")
+        })
+        let scratchpadRecoveryButton = try XCTUnwrap(buttons.first {
+            $0.action == NSSelectorFromString("scratchpadRecoveryTapped")
+        })
+
+        // Deferred posture routes Home permission buttons to Setup.
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        home.refresh()
+
+        statusActionButton.performClick(nil)
+        scratchpadRecoveryButton.performClick(nil)
+        XCTAssertEqual(onboardingCalls, 2)
+        XCTAssertEqual(recoveryCalls, 0)
+
+        // Completed posture routes Home permission buttons to Permission Recovery.
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "completed-hash",
+            path: "/Applications/DevType.app",
+            posture: .completedFull,
+            defaults: defaults
+        )
+        home.refresh()
+
+        statusActionButton.performClick(nil)
+        scratchpadRecoveryButton.performClick(nil)
+        XCTAssertEqual(onboardingCalls, 2)
+        XCTAssertEqual(recoveryCalls, 2)
     }
 }

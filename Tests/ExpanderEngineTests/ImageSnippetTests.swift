@@ -139,7 +139,7 @@ final class ImageSnippetTests: XCTestCase {
             "./",
             "escape.png",
             "linked-dir/outside.png",
-            "dangling.png",
+            "dangling.png"
         ] {
             XCTAssertNil(store.containedURL(forImagePath: rejected), "containedURL should reject \(rejected)")
         }

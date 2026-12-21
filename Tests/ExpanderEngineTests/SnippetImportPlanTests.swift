@@ -29,6 +29,17 @@ final class SnippetImportPlanTests: XCTestCase {
         SnippetStore(fileURL: directory.appendingPathComponent("\(name)-snippets.json"))
     }
 
+    private func makeIsolatedStore(in directory: URL, name: String) -> SnippetStore {
+        SnippetStore(
+            location: .init(
+                fileURL: directory.appendingPathComponent("\(name)-snippets.json"),
+                expectsExistingLibrary: false
+            ),
+            localSupportDirectory: directory,
+            watcherFactory: { _ in nil }
+        )
+    }
+
     func testCrossGroupDuplicateTriggerIsNewInPreviewAndMerge() throws {
         let directory = try makeTemporaryDirectory("cross-group")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -469,5 +480,495 @@ final class SnippetImportPlanTests: XCTestCase {
         XCTAssertEqual(merged.triggerAliases, [":sg"])
         XCTAssertEqual(summary.snippetsUpdated, 1)
     }
-}
 
+    func testNativeMergeAppliesIncomingPinAndForwardsTriggerAndAffixFlags() throws {
+        let directory = try makeTemporaryDirectory("merge-flags")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = makeIsolatedStore(in: directory, name: "merge-flags")
+
+        let localGroup = SnippetGroup(name: "Library", snippets: [
+            SnippetModel(
+                title: "Pinned",
+                triggerKeyword: ":pin",
+                triggerAliases: [":favorite"],
+                replacementText: "old pin",
+                isPinned: true
+            ),
+            SnippetModel(
+                title: "Regex",
+                triggerKeyword: ":num\\d+",
+                replacementText: "old regex",
+                isRegexTrigger: true,
+                isPinned: true
+            ),
+            SnippetModel(
+                title: "Param",
+                triggerKeyword: ":pr{num:digits}",
+                replacementText: "old param",
+                isParameterizedTrigger: true
+            ),
+            SnippetModel(
+                title: "Affix",
+                triggerKeyword: ":raw",
+                triggerAliases: [":rawalias"],
+                replacementText: "old affix",
+                ignoreGroupAffixes: true
+            )
+        ])
+        XCTAssertEqual(store.saveGroups([localGroup]), .saved)
+
+        let incomingGroup = SnippetGroup(name: "Library", snippets: [
+            SnippetModel(
+                title: "Pinned",
+                triggerKeyword: ":pin",
+                replacementText: "new pin",
+                isPinned: false
+            ),
+            SnippetModel(
+                title: "Regex",
+                triggerKeyword: ":num\\d+",
+                replacementText: "new regex",
+                isRegexTrigger: true,
+                isPinned: false
+            ),
+            SnippetModel(
+                title: "Param",
+                triggerKeyword: ":pr{num:digits}",
+                replacementText: "new param",
+                isParameterizedTrigger: true
+            ),
+            SnippetModel(
+                title: "Affix",
+                triggerKeyword: ":raw",
+                replacementText: "new affix",
+                ignoreGroupAffixes: true
+            )
+        ])
+
+        let summary = store.importGroups([incomingGroup], mode: .merge)
+        XCTAssertEqual(summary.outcome, .saved)
+        XCTAssertEqual(summary.snippetsUpdated, 4)
+        XCTAssertEqual(summary.snippetsUnchanged, 0)
+
+        let reloadedStore = makeIsolatedStore(in: directory, name: "merge-flags")
+        let snippets = reloadedStore.loadSnippetGroups().flatMap(\.snippets)
+
+        // Direct `importGroups` merges with `.allNative` capabilities (PR #418), so the incoming
+        // `isPinned: false` is authoritative; lossy sources keep the local pin (checked below).
+        let pinned = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":pin" })
+        XCTAssertEqual(pinned.replacementText, "new pin")
+        XCTAssertFalse(pinned.isPinned)
+        XCTAssertEqual(pinned.triggerAliases, [":favorite"])
+
+        let regex = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":num\\d+" })
+        XCTAssertEqual(regex.replacementText, "new regex")
+        XCTAssertFalse(regex.isPinned)
+        XCTAssertTrue(regex.isRegexTrigger)
+        XCTAssertFalse(regex.isParameterizedTrigger)
+        XCTAssertTrue(regex.triggerAliases.isEmpty)
+
+        let param = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":pr{num:digits}" })
+        XCTAssertEqual(param.replacementText, "new param")
+        XCTAssertTrue(param.isParameterizedTrigger)
+        XCTAssertFalse(param.isRegexTrigger)
+        XCTAssertTrue(param.triggerAliases.isEmpty)
+
+        let affix = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":raw" })
+        XCTAssertEqual(affix.replacementText, "new affix")
+        XCTAssertTrue(affix.ignoreGroupAffixes)
+        XCTAssertEqual(affix.triggerAliases, [":rawalias"])
+
+        // A source that cannot carry pins (CSV) leaves an unpinned incoming row from unpinning
+        // the local snippets while still applying the new text.
+        let lossy = SnippetStore.mergeSnippets(
+            incoming: incomingGroup.snippets,
+            into: localGroup.snippets,
+            capabilities: SnippetImporter.SourceKind.csv.mergeFieldCapabilities
+        )
+        XCTAssertEqual(lossy.updated, 4)
+        let lossyPinned = try XCTUnwrap(lossy.snippets.first { $0.triggerKeyword == ":pin" })
+        XCTAssertEqual(lossyPinned.replacementText, "new pin")
+        XCTAssertTrue(lossyPinned.isPinned)
+        XCTAssertEqual(lossyPinned.triggerAliases, [":favorite"])
+        let lossyRegex = try XCTUnwrap(lossy.snippets.first { $0.triggerKeyword == ":num\\d+" })
+        XCTAssertTrue(lossyRegex.isPinned)
+        XCTAssertTrue(lossyRegex.isRegexTrigger)
+    }
+
+    func testMergeClearsAliasesWhenRegexOrParameterizedTriggerBecomesActive() throws {
+        let directory = try makeTemporaryDirectory("merge-alias-invariants")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = makeIsolatedStore(in: directory, name: "merge-alias-invariants")
+
+        let localGroup = SnippetGroup(name: "Library", snippets: [
+            SnippetModel(
+                title: "LiteralToRegex",
+                triggerKeyword: ":rx",
+                triggerAliases: [":r1", ":r2"],
+                replacementText: "body"
+            ),
+            SnippetModel(
+                title: "LiteralToParam",
+                triggerKeyword: ":pm",
+                triggerAliases: [":p1"],
+                replacementText: "body"
+            )
+        ])
+        XCTAssertEqual(store.saveGroups([localGroup]), .saved)
+
+        let activateSummary = store.importGroups([
+            SnippetGroup(name: "Library", snippets: [
+                SnippetModel(
+                    title: "LiteralToRegex",
+                    triggerKeyword: ":rx",
+                    replacementText: "body",
+                    isRegexTrigger: true
+                ),
+                SnippetModel(
+                    title: "LiteralToParam",
+                    triggerKeyword: ":pm",
+                    replacementText: "body",
+                    isParameterizedTrigger: true
+                )
+            ])
+        ], mode: .merge)
+        XCTAssertEqual(activateSummary.outcome, .saved)
+        XCTAssertEqual(activateSummary.snippetsUpdated, 2)
+
+        var snippets = store.loadSnippetGroups().flatMap(\.snippets)
+        let rx = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":rx" })
+        XCTAssertTrue(rx.isRegexTrigger)
+        XCTAssertFalse(rx.isParameterizedTrigger)
+        XCTAssertTrue(rx.triggerAliases.isEmpty)
+
+        let pm = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":pm" })
+        XCTAssertTrue(pm.isParameterizedTrigger)
+        XCTAssertFalse(pm.isRegexTrigger)
+        XCTAssertTrue(pm.triggerAliases.isEmpty)
+
+        // Switching back to a literal trigger allows incoming aliases to be applied.
+        let restoreSummary = store.importGroups([
+            SnippetGroup(name: "Library", snippets: [
+                SnippetModel(
+                    title: "LiteralToRegex",
+                    triggerKeyword: ":rx",
+                    triggerAliases: [":restored"],
+                    replacementText: "body",
+                    isRegexTrigger: false
+                )
+            ])
+        ], mode: .merge)
+        XCTAssertEqual(restoreSummary.outcome, .saved)
+        XCTAssertEqual(restoreSummary.snippetsUpdated, 1)
+
+        snippets = store.loadSnippetGroups().flatMap(\.snippets)
+        let restored = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":rx" })
+        XCTAssertFalse(restored.isRegexTrigger)
+        XCTAssertEqual(restored.triggerAliases, [":restored"])
+    }
+
+    func testMergeDetectsFlagOnlyChangesAndTriggersPreMergeBackup() throws {
+        let directory = try makeTemporaryDirectory("merge-flag-only")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = makeIsolatedStore(in: directory, name: "merge-flag-only")
+
+        let base = SnippetModel(title: "Item", triggerKeyword: ":flag", replacementText: "same body")
+        XCTAssertEqual(store.saveGroups([SnippetGroup(name: "Team", snippets: [base])]), .saved)
+
+        // 1. Flag-only isPinned false -> true is detected as an update and triggers preMergeImport.
+        let pinSummary = store.importGroups([
+            SnippetGroup(name: "Team", snippets: [
+                SnippetModel(title: "Item", triggerKeyword: ":flag", replacementText: "same body", isPinned: true)
+            ])
+        ], mode: .merge)
+        XCTAssertEqual(pinSummary.outcome, .saved)
+        XCTAssertEqual(pinSummary.snippetsUpdated, 1)
+        XCTAssertEqual(pinSummary.snippetsUnchanged, 0)
+        XCTAssertEqual(store.backups.entries().first?.kind, .preMergeImport)
+        XCTAssertTrue(try XCTUnwrap(store.loadSnippetGroups().flatMap(\.snippets).first).isPinned)
+
+        // 2. Flag-only isPinned true -> false is also detected: direct `importGroups` merges
+        // with `.allNative` capabilities (PR #418), which are authoritative for pins.
+        let unpinSummary = store.importGroups([
+            SnippetGroup(name: "Team", snippets: [
+                SnippetModel(title: "Item", triggerKeyword: ":flag", replacementText: "same body", isPinned: false)
+            ])
+        ], mode: .merge)
+        XCTAssertEqual(unpinSummary.outcome, .saved)
+        XCTAssertEqual(unpinSummary.snippetsUpdated, 1)
+        XCTAssertEqual(unpinSummary.snippetsUnchanged, 0)
+        XCTAssertEqual(store.backups.entries().first?.kind, .preMergeImport)
+        XCTAssertFalse(try XCTUnwrap(store.loadSnippetGroups().flatMap(\.snippets).first).isPinned)
+
+        // 3. Flag-only isRegexTrigger change.
+        let regexSummary = store.importGroups([
+            SnippetGroup(name: "Team", snippets: [
+                SnippetModel(title: "Item", triggerKeyword: ":flag", replacementText: "same body", isRegexTrigger: true)
+            ])
+        ], mode: .merge)
+        XCTAssertEqual(regexSummary.outcome, .saved)
+        XCTAssertEqual(regexSummary.snippetsUpdated, 1)
+        XCTAssertEqual(store.backups.entries().first?.kind, .preMergeImport)
+        XCTAssertTrue(try XCTUnwrap(store.loadSnippetGroups().flatMap(\.snippets).first).isRegexTrigger)
+
+        // 4. Flag-only switch to isParameterizedTrigger.
+        let paramSummary = store.importGroups([
+            SnippetGroup(name: "Team", snippets: [
+                SnippetModel(
+                    title: "Item",
+                    triggerKeyword: ":flag",
+                    replacementText: "same body",
+                    isParameterizedTrigger: true
+                )
+            ])
+        ], mode: .merge)
+        XCTAssertEqual(paramSummary.outcome, .saved)
+        XCTAssertEqual(paramSummary.snippetsUpdated, 1)
+        let afterParam = try XCTUnwrap(store.loadSnippetGroups().flatMap(\.snippets).first)
+        XCTAssertTrue(afterParam.isParameterizedTrigger)
+        XCTAssertFalse(afterParam.isRegexTrigger)
+
+        // 5. Flag-only ignoreGroupAffixes change.
+        let affixSummary = store.importGroups([
+            SnippetGroup(name: "Team", snippets: [
+                SnippetModel(
+                    title: "Item",
+                    triggerKeyword: ":flag",
+                    replacementText: "same body",
+                    isParameterizedTrigger: true,
+                    ignoreGroupAffixes: true
+                )
+            ])
+        ], mode: .merge)
+        XCTAssertEqual(affixSummary.outcome, .saved)
+        XCTAssertEqual(affixSummary.snippetsUpdated, 1)
+        let afterAffix = try XCTUnwrap(store.loadSnippetGroups().flatMap(\.snippets).first)
+        XCTAssertTrue(afterAffix.ignoreGroupAffixes)
+        XCTAssertFalse(afterAffix.isPinned)
+    }
+
+    func testMergeProtectsLocalSecretSnippetsFromNonSecretUpdates() throws {
+        let directory = try makeTemporaryDirectory("merge-secret")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let localSecret = SnippetModel(
+            title: "Vault Token",
+            triggerKeyword: ":secret",
+            replacementText: "",
+            isSecret: true,
+            isPinned: true
+        )
+        let incomingNonSecret = SnippetModel(
+            title: "Overwritten",
+            triggerKeyword: ":secret",
+            replacementText: "plaintext-overwrite",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            imagePath: "attack.png",
+            rtfdPath: "attack.rtfd",
+            aiTransform: "summarize",
+            isRegexTrigger: true,
+            ignoreGroupAffixes: true
+        )
+
+        // PR #418's merge seam still applies metadata (title, and the pin under `.allNative`)
+        // to a local secret, but never content, attachments, AI transforms or trigger modes.
+        let mergeResult = SnippetStore.mergeSnippets(incoming: [incomingNonSecret], into: [localSecret])
+        XCTAssertEqual(mergeResult.updated, 1)
+        XCTAssertEqual(mergeResult.unchanged, 0)
+        XCTAssertEqual(mergeResult.statuses, [.isUpdate])
+
+        let preserved = try XCTUnwrap(mergeResult.snippets.first)
+        XCTAssertEqual(preserved.id, localSecret.id)
+        XCTAssertEqual(preserved.title, "Overwritten")
+        XCTAssertTrue(preserved.isSecret)
+        XCTAssertTrue(preserved.replacementText.isEmpty)
+        XCTAssertTrue(preserved.isPlainText)
+        XCTAssertNil(preserved.contentFormat)
+        XCTAssertTrue(preserved.imagePath.isEmpty)
+        XCTAssertTrue(preserved.rtfdPath.isEmpty)
+        XCTAssertTrue(preserved.aiTransform.isEmpty)
+        XCTAssertFalse(preserved.isRegexTrigger)
+        XCTAssertFalse(preserved.ignoreGroupAffixes)
+        XCTAssertFalse(preserved.isPinned)
+
+        // Preview uses the same mergeSnippets seam (with the source's capabilities), so its
+        // status for the secret match is the one a commit would produce, and no payload lands.
+        let source = try writeEspanso(
+            [(trigger: ":secret", replacement: "incoming")],
+            named: "Vault",
+            in: directory
+        )
+        let plan = try SnippetImporter.prepareImport(from: source)
+        let importedGroupName = try XCTUnwrap(plan.groups.first?.name)
+        let preview = SnippetStore.previewImport(
+            plan,
+            against: [SnippetGroup(name: importedGroupName, snippets: [localSecret])],
+            mode: .merge
+        )
+        let seam = SnippetStore.mergeSnippets(
+            incoming: try XCTUnwrap(plan.groups.first).snippets,
+            into: [localSecret],
+            capabilities: plan.mergeCapabilities(forGroupAt: 0)
+        )
+        XCTAssertEqual(preview.items.map(\.status), seam.statuses)
+        let previewedSecret = try XCTUnwrap(seam.snippets.first)
+        XCTAssertTrue(previewedSecret.isSecret)
+        XCTAssertTrue(previewedSecret.replacementText.isEmpty)
+    }
+
+    func testMergeTextUpdateClearsStaleImagePathBeforeAndAfterReload() throws {
+        let directory = try makeTemporaryDirectory("merge-clear-image")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = makeIsolatedStore(in: directory, name: "merge-clear-image")
+
+        let localImage = SnippetModel(
+            title: "Logo",
+            triggerKeyword: ":logo",
+            replacementText: "",
+            imagePath: "stale-logo.png"
+        )
+        XCTAssertTrue(localImage.isImageSnippet)
+        XCTAssertEqual(store.saveGroups([SnippetGroup(name: "Brand", snippets: [localImage])]), .saved)
+
+        let incomingText = SnippetModel(
+            title: "Logo",
+            triggerKeyword: ":logo",
+            replacementText: "DevType",
+            isPlainText: true,
+            imagePath: ""
+        )
+        let summary = store.importGroups([SnippetGroup(name: "Brand", snippets: [incomingText])], mode: .merge)
+        XCTAssertEqual(summary.outcome, .saved)
+        XCTAssertEqual(summary.snippetsUpdated, 1)
+        XCTAssertEqual(store.backups.entries().first?.kind, .preMergeImport)
+
+        let immediate = try XCTUnwrap(store.loadSnippetGroups().flatMap(\.snippets).first { $0.triggerKeyword == ":logo" })
+        XCTAssertEqual(immediate.replacementText, "DevType")
+        XCTAssertTrue(immediate.imagePath.isEmpty)
+        XCTAssertFalse(immediate.isImageSnippet)
+
+        let reloadedStore = makeIsolatedStore(in: directory, name: "merge-clear-image")
+        let reloaded = try XCTUnwrap(reloadedStore.loadSnippetGroups().flatMap(\.snippets).first { $0.triggerKeyword == ":logo" })
+        XCTAssertEqual(reloaded.replacementText, "DevType")
+        XCTAssertTrue(reloaded.imagePath.isEmpty)
+        XCTAssertFalse(reloaded.isImageSnippet)
+    }
+
+    func testMergeTextMarkdownOrPackagelessRTFDClearsStaleRTFDPathAndAllowsOrphanCollection() throws {
+        let directory = try makeTemporaryDirectory("merge-clear-rtfd")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = makeIsolatedStore(in: directory, name: "merge-clear-rtfd")
+        let rtfdDir = directory.appendingPathComponent("RichText", isDirectory: true)
+        try FileManager.default.createDirectory(at: rtfdDir, withIntermediateDirectories: true)
+        let richTextStore = RichTextDocumentStore(directory: rtfdDir)
+
+        let plainTargetPath = try richTextStore.save(attributedString: NSAttributedString(string: "Rich 1"))
+        let markdownTargetPath = try richTextStore.save(attributedString: NSAttributedString(string: "Rich 2"))
+        let packagelessTargetPath = try richTextStore.save(attributedString: NSAttributedString(string: "Rich 3"))
+
+        let localGroup = SnippetGroup(name: "Docs", snippets: [
+            SnippetModel(
+                title: "Doc 1",
+                triggerKeyword: ":doc1",
+                replacementText: "Rich 1",
+                isPlainText: false,
+                contentFormat: .rtfd,
+                rtfdPath: plainTargetPath
+            ),
+            SnippetModel(
+                title: "Doc 2",
+                triggerKeyword: ":doc2",
+                replacementText: "Rich 2",
+                isPlainText: false,
+                contentFormat: .rtfd,
+                rtfdPath: markdownTargetPath
+            ),
+            SnippetModel(
+                title: "Doc 3",
+                triggerKeyword: ":doc3",
+                replacementText: "Rich 3",
+                isPlainText: false,
+                contentFormat: .rtfd,
+                rtfdPath: packagelessTargetPath
+            )
+        ])
+        XCTAssertEqual(store.saveGroups([localGroup]), .saved)
+
+        let incomingGroup = SnippetGroup(name: "Docs", snippets: [
+            SnippetModel(
+                title: "Doc 1",
+                triggerKeyword: ":doc1",
+                replacementText: "Plain replacement",
+                isPlainText: true,
+                contentFormat: nil,
+                rtfdPath: ""
+            ),
+            SnippetModel(
+                title: "Doc 2",
+                triggerKeyword: ":doc2",
+                replacementText: "**Markdown replacement**",
+                isPlainText: false,
+                contentFormat: .markdown,
+                rtfdPath: ""
+            ),
+            SnippetModel(
+                title: "Doc 3",
+                triggerKeyword: ":doc3",
+                replacementText: "Packageless fallback",
+                isPlainText: false,
+                contentFormat: .rtfd,
+                rtfdPath: ""
+            )
+        ])
+
+        let summary = store.importGroups([incomingGroup], mode: .merge)
+        XCTAssertEqual(summary.outcome, .saved)
+        XCTAssertEqual(summary.snippetsUpdated, 3)
+        XCTAssertEqual(store.backups.entries().first?.kind, .preMergeImport)
+
+        // Reload from disk to verify neither encode(to:) nor init(from:) revives stale RTFD state.
+        let reloadedStore = makeIsolatedStore(in: directory, name: "merge-clear-rtfd")
+        let reloadedSnippets = reloadedStore.loadSnippetGroups().flatMap(\.snippets)
+
+        let doc1 = try XCTUnwrap(reloadedSnippets.first { $0.triggerKeyword == ":doc1" })
+        XCTAssertEqual(doc1.replacementText, "Plain replacement")
+        XCTAssertTrue(doc1.isPlainText)
+        XCTAssertTrue(doc1.rtfdPath.isEmpty)
+        XCTAssertFalse(doc1.isRTFDFormatted)
+
+        let doc2 = try XCTUnwrap(reloadedSnippets.first { $0.triggerKeyword == ":doc2" })
+        XCTAssertEqual(doc2.replacementText, "**Markdown replacement**")
+        XCTAssertEqual(doc2.contentFormat, .markdown)
+        XCTAssertTrue(doc2.isMarkdownFormatted)
+        XCTAssertTrue(doc2.rtfdPath.isEmpty)
+        XCTAssertFalse(doc2.isRTFDFormatted)
+
+        let doc3 = try XCTUnwrap(reloadedSnippets.first { $0.triggerKeyword == ":doc3" })
+        XCTAssertEqual(doc3.replacementText, "Packageless fallback")
+        XCTAssertNil(doc3.contentFormat)
+        XCTAssertTrue(doc3.rtfdPath.isEmpty)
+        XCTAssertFalse(doc3.isRTFDFormatted)
+
+        let allOldPaths = Set([plainTargetPath, markdownTargetPath, packagelessTargetPath])
+
+        // While preMergeImport backup exists, none of the old packages are live, and all are protected by backup.
+        let whileBackedUp = reloadedStore.collectOrphanedRTFDPackagesChecked(dryRun: true, richTextStore: richTextStore)
+        guard case .completed(let backedUpReport) = whileBackedUp else {
+            return XCTFail("Expected completed orphan check, got \(whileBackedUp)")
+        }
+        XCTAssertTrue(backedUpReport.removed.isEmpty)
+        XCTAssertEqual(Set(backedUpReport.protectedByBackups), allOldPaths)
+
+        // Once backups expire/are removed, orphan collection treats all three old packages as removable.
+        for entry in reloadedStore.backups.entries() {
+            try FileManager.default.removeItem(at: entry.url)
+        }
+        let afterBackupExpiry = reloadedStore.collectOrphanedRTFDPackagesChecked(dryRun: true, richTextStore: richTextStore)
+        guard case .completed(let expiredReport) = afterBackupExpiry else {
+            return XCTFail("Expected completed orphan check after backup removal, got \(afterBackupExpiry)")
+        }
+        XCTAssertEqual(Set(expiredReport.removed), allOldPaths)
+        XCTAssertTrue(expiredReport.protectedByBackups.isEmpty)
+    }
+}

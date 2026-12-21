@@ -14,7 +14,12 @@ final class ClipboardPublicationTests: XCTestCase {
                     return index != failure
                 } }
                 let result = PasteboardBroker.publishClipboard(
-                    clearContents: { count += 1; return count },
+                    policy: .secret,
+                    prepareForNewContents: { options in
+                        XCTAssertEqual(options, .currentHostOnly)
+                        count += 1
+                        return count
+                    },
                     currentChangeCount: { count }, writes: writes
                 )
                 XCTAssertEqual(result, .writeFailed(ownedChangeCount: 101))
@@ -35,7 +40,9 @@ final class ClipboardPublicationTests: XCTestCase {
                         return takeover == index + 1 ? writeSucceeds : true
                     } }
                     let result = PasteboardBroker.publishClipboard(
-                        clearContents: {
+                        policy: .secret,
+                        prepareForNewContents: { options in
+                            XCTAssertEqual(options, .currentHostOnly)
                             count += 1
                             let owned = count
                             if takeover == 0 { count += 1 }
@@ -53,7 +60,12 @@ final class ClipboardPublicationTests: XCTestCase {
     func testPreparedPublicationRetainsTheClearCount() {
         var count = 20
         let result = PasteboardBroker.publishClipboard(
-            clearContents: { count += 1; return count },
+            policy: .transientExpansion,
+            prepareForNewContents: { options in
+                XCTAssertEqual(options, .currentHostOnly)
+                count += 1
+                return count
+            },
             currentChangeCount: { count }, writes: [{ true }, { true }]
         )
         XCTAssertEqual(result, .published(ownedChangeCount: 21))
@@ -62,7 +74,11 @@ final class ClipboardPublicationTests: XCTestCase {
     func testEmptyOrOversizedPublicationDoesNotClearClipboard() {
         for count in [0, 17] {
             let result = PasteboardBroker.publishClipboard(
-                clearContents: { XCTFail("Unprepared publication must leave the clipboard intact."); return 0 },
+                policy: .clipboardRestore,
+                prepareForNewContents: { _ in
+                    XCTFail("Unprepared publication must leave the clipboard intact.")
+                    return 0
+                },
                 currentChangeCount: { 0 }, writes: Array(repeating: { true }, count: count)
             )
             XCTAssertEqual(result, .notPrepared)
@@ -72,7 +88,8 @@ final class ClipboardPublicationTests: XCTestCase {
     func testOwnershipLostBeforeClearDoesNotClear() {
         let count = 5
         let result = PasteboardBroker.publishClipboard(
-            clearContents: {
+            policy: .clipboardRestore,
+            prepareForNewContents: { _ in
                 XCTFail("A mismatched expected count must not clear")
                 return 0
             },

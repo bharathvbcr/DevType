@@ -286,7 +286,7 @@ final class OnboardingIdentityTests: XCTestCase {
         XCTAssertFalse(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
     }
 
-    func testPromoteDeferredOnboardingToCompletedRequiresAXAndLoadedIdentity() throws {
+    func testPromoteDeferredOnboardingToCompletedRequiresAXInputMonitoringAndLoadedIdentity() throws {
         let suite = "devtype.tests.onboarding.promote.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -295,6 +295,7 @@ final class OnboardingIdentityTests: XCTestCase {
         XCTAssertFalse(
             ProcessIdentity.promoteDeferredOnboardingIfReady(
                 canUseAX: true,
+                canListenTap: true,
                 cdHash: "hash1",
                 path: "/Applications/DevType.app",
                 cdHashLoadFinished: true,
@@ -309,6 +310,7 @@ final class OnboardingIdentityTests: XCTestCase {
         XCTAssertFalse(
             ProcessIdentity.promoteDeferredOnboardingIfReady(
                 canUseAX: false,
+                canListenTap: true,
                 cdHash: "hash1",
                 path: "/Applications/DevType.app",
                 cdHashLoadFinished: true,
@@ -317,11 +319,28 @@ final class OnboardingIdentityTests: XCTestCase {
         )
         XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
         XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .deferred)
+
+        // Input Monitoring still missing (AX-only grant): must stay deferred.
+        XCTAssertFalse(
+            ProcessIdentity.promoteDeferredOnboardingIfReady(
+                canUseAX: true,
+                canListenTap: false,
+                cdHash: "hash1",
+                path: "/Applications/DevType.app",
+                cdHashLoadFinished: true,
+                defaults: defaults
+            )
+        )
+        XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+        XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .deferred)
 
         // Identity not finished loading yet: must wait.
         XCTAssertFalse(
             ProcessIdentity.promoteDeferredOnboardingIfReady(
                 canUseAX: true,
+                canListenTap: true,
                 cdHash: nil,
                 path: "/Applications/DevType.app",
                 cdHashLoadFinished: false,
@@ -331,10 +350,11 @@ final class OnboardingIdentityTests: XCTestCase {
         XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
         XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
 
-        // Accessibility granted + identity loaded: promotes to completed and clears deferred.
+        // Accessibility + Input Monitoring granted + identity loaded: promotes to completedFull and clears deferred.
         XCTAssertTrue(
             ProcessIdentity.promoteDeferredOnboardingIfReady(
                 canUseAX: true,
+                canListenTap: true,
                 cdHash: "hash1",
                 path: "/Applications/DevType.app",
                 designatedRequirement: "identifier \"com.devtype.app\"",
@@ -344,6 +364,7 @@ final class OnboardingIdentityTests: XCTestCase {
         )
         XCTAssertTrue(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
         XCTAssertFalse(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .completedFull)
         XCTAssertEqual(defaults.string(forKey: ProcessIdentity.onboardingCDHashDefaultsKey), "hash1")
         XCTAssertEqual(
             defaults.string(forKey: ProcessIdentity.onboardingDesignatedRequirementDefaultsKey),
@@ -354,6 +375,7 @@ final class OnboardingIdentityTests: XCTestCase {
         XCTAssertFalse(
             ProcessIdentity.promoteDeferredOnboardingIfReady(
                 canUseAX: true,
+                canListenTap: true,
                 cdHash: "hash1",
                 path: "/Applications/DevType.app",
                 cdHashLoadFinished: true,
@@ -483,6 +505,42 @@ final class OnboardingIdentityTests: XCTestCase {
                 bundlePath: symlinkURL.path,
                 homeDirectory: fakeHome.path
             )
+        )
+    }
+
+    func testDeferredOnboardingRemainsDeferredUntilExplicitCompletion() throws {
+        let suite = "devtype.tests.onboarding.deferred.explicit.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+        XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .deferred)
+
+        // Granting Input Monitoring outside the wizard does not auto-promote `.deferred`.
+        XCTAssertFalse(
+            ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: true, defaults: defaults)
+        )
+        XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+        XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .deferred)
+
+        // Explicit completion via Finish on Step 3 transitions `.deferred` to completed.
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "hash1",
+            path: "/Applications/DevType.app",
+            designatedRequirement: "identifier \"com.devtype.app\"",
+            posture: .completedFull,
+            defaults: defaults
+        )
+        XCTAssertTrue(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+        XCTAssertFalse(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .completedFull)
+        XCTAssertEqual(defaults.string(forKey: ProcessIdentity.onboardingCDHashDefaultsKey), "hash1")
+        XCTAssertEqual(
+            defaults.string(forKey: ProcessIdentity.onboardingDesignatedRequirementDefaultsKey),
+            "identifier \"com.devtype.app\""
         )
     }
 }

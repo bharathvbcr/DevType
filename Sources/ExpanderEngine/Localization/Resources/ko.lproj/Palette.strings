@@ -197,6 +197,9 @@
 "macro.case.lower" = "소문자";
 "macro.case.title" = "제목 형식";
 "macro.case.sentence" = "문장 형식";
+"macro.case.trim" = "앞뒤 공백 제거";
+"macro.case.percentEncoded" = "퍼센트 인코딩 (URL)";
+"macro.case.jsonEncoded" = "JSON 이스케이프 문자열";
 "macro.case.detail" = "TextExpander 블록 형식 — 두 표시 사이의 모든 텍스트가 변환됩니다.";
 "macro.mustacheCase.detail" = "mustache 인라인 형식 — 감싼 텍스트가 변환됩니다.";
 "macro.uuid" = "UUID";
@@ -237,6 +240,9 @@
 "shortcut.clear" = "지우기";
 "shortcut.help" = "조합 키를 하나 이상 포함하여 눌러 주세요.";
 "shortcut.needsModifier" = "키에 ⌘, ⌥, ⌃ 또는 ⇧를 추가하세요.";
+"shortcut.saved" = "단축키가 %@(으)로 설정되었습니다";
+"shortcut.cleared" = "단축키가 지워졌습니다";
+"shortcut.cancelled" = "단축키 기록이 취소되었습니다";
 "palette.voice.dictation" = "스마트 받아쓰기";
 "palette.voice.dictation.detail" = "음성을 녹음하여 다듬어진 텍스트로 삽입합니다";
 "palette.nav.voice" = "음성 및 받아쓰기 설정";

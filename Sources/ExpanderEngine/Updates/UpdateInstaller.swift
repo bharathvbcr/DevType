@@ -389,12 +389,42 @@ public actor UpdateInstaller {
         return clearPendingCleanLaunchMarkerIfMatching(currentVersion: currentVersion, markerURL: markerURL)
     }
 
+    private static let relaunchHandoffLock = NSLock()
+    private static var relaunchHandoffActive = false
+
+    static var isRelaunchHandoffActive: Bool {
+        relaunchHandoffLock.lock()
+        defer { relaunchHandoffLock.unlock() }
+        return relaunchHandoffActive
+    }
+
+    private static func markRelaunchHandoffActive() {
+        relaunchHandoffLock.lock()
+        relaunchHandoffActive = true
+        relaunchHandoffLock.unlock()
+    }
+
+    static func resetRelaunchHandoffForTesting() {
+        relaunchHandoffLock.lock()
+        relaunchHandoffActive = false
+        relaunchHandoffLock.unlock()
+    }
+
     /// Clears the file-backed clean-launch marker on an intentional clean termination
-    /// (`applicationWillTerminate`) so quitting DevType during startup does not trigger a false rollback.
+    /// (`applicationWillTerminate`) when it matches `currentVersion` and no update relaunch
+    /// handoff is active, so quitting DevType during startup does not trigger a false rollback
+    /// while quitting the outgoing build to relaunch an update leaves the marker for the watchdog.
     public static func noteCleanTermination(
+        currentVersion: AppVersion? = AppVersion.current(),
         markerURL: URL = pendingCleanLaunchMarkerURL()
     ) {
-        try? FileManager.default.removeItem(at: markerURL)
+        if isRelaunchHandoffActive {
+            DevTypeLog.updates.notice(
+                "clean-launch marker left in place during update relaunch handoff"
+            )
+            return
+        }
+        _ = clearPendingCleanLaunchMarkerIfMatching(currentVersion: currentVersion, markerURL: markerURL)
     }
 
     /// Reads and consumes the rollback-completed marker written by the detached relaunch helper,
@@ -971,6 +1001,23 @@ public actor UpdateInstaller {
         previousBackupURL: URL?,
         currentPID: Int32 = ProcessInfo.processInfo.processIdentifier
     ) throws {
+        _ = try spawnRelaunchHelperProcess(
+            appURL: appURL,
+            previousBackupURL: previousBackupURL,
+            currentPID: currentPID
+        )
+    }
+
+    static func spawnRelaunchHelperProcess(
+        appURL: URL,
+        previousBackupURL: URL?,
+        currentPID: Int32 = ProcessInfo.processInfo.processIdentifier,
+        pollInterval: String = relaunchPollInterval,
+        maxPolls: Int = relaunchMaxPolls,
+        opener: String = "/usr/bin/open",
+        watchdogMaxPolls: Int = relaunchWatchdogMaxPolls,
+        processProbe: String? = nil
+    ) throws -> Process {
         let rollbackDir = previousBackupURL?.deletingLastPathComponent()
         let cleanLaunchMarker = rollbackDir.map { pendingCleanLaunchMarkerURL(in: $0) }
         let rollbackCompletedMarker = rollbackDir.map { rollbackCompletedMarkerURL(in: $0) }
@@ -981,8 +1028,13 @@ public actor UpdateInstaller {
             appURL: appURL,
             previousBackupURL: previousBackupURL,
             currentPID: currentPID,
+            pollInterval: pollInterval,
+            maxPolls: maxPolls,
+            opener: opener,
             cleanLaunchMarkerURL: cleanLaunchMarker,
-            rollbackCompletedMarkerURL: rollbackCompletedMarker
+            rollbackCompletedMarkerURL: rollbackCompletedMarker,
+            watchdogMaxPolls: watchdogMaxPolls,
+            processProbe: processProbe
         )
         process.standardInput = nil
         process.standardOutput = nil
@@ -992,6 +1044,10 @@ public actor UpdateInstaller {
         } catch {
             throw UpdateInstallError.relaunchFailed
         }
+        if previousBackupURL != nil {
+            markRelaunchHandoffActive()
+        }
+        return process
     }
 
     // MARK: - Verification Helpers

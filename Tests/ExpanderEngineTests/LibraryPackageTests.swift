@@ -1239,7 +1239,7 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertTrue(batchPlan.hasEncryptedSyncVault)
     }
 
-    func testAppMuteStoreMergeUnionsEntriesAndExcludesEmptyAndSelfBundleIDs() throws {
+    func testAppMuteStoreMergeUnionsEntriesAndExcludesEmptyAndSelfBundleIDs() {
         let muteFile = root.appendingPathComponent("muted-apps.json")
         let store = AppMuteStore(fileURL: muteFile)
         store.selfBundleIdentifierProvider = { "com.devtype.app" }
@@ -1503,6 +1503,7 @@ final class LibraryPackageTests: XCTestCase {
             iterations: fastIterations
         )
         XCTAssertTrue(SecretSyncVault.isUnlocked(for: pkgA))
+        let originalVaultBytes = try SecretSyncVault.readEncryptedVault(in: pkgA)
 
         let deletedID = UUID()
         let deletedAt = Date()
@@ -1518,9 +1519,11 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertTrue(moveResult.success, "Move Library failed: \(moveResult.message ?? "")")
         XCTAssertFalse(moveResult.hasLockedSecretSyncVault)
         XCTAssertTrue(moveResult.secretSyncVaultRemainedUnlocked)
+        XCTAssertFalse(moveResult.secretSyncVaultMigrated)
         XCTAssertFalse(SecretSyncVault.isUnlocked(for: pkgA), "Previous package must be locked after move")
         XCTAssertTrue(SecretSyncVault.isUnlocked(for: pkgB), "Destination package must stay unlocked after move")
         XCTAssertTrue(SecretSyncVault.hasSyncVault(in: pkgB))
+        XCTAssertEqual(try SecretSyncVault.readEncryptedVault(in: pkgB), originalVaultBytes)
 
         // Verify 0600 permissions on migrated vault.
         let attrs = try FileManager.default.attributesOfItem(atPath: SecretSyncVault.vaultURL(in: pkgB).path)
@@ -1529,7 +1532,11 @@ final class LibraryPackageTests: XCTestCase {
 
         // Verify pending deletion tombstones moved from pkgA to pkgB.
         XCTAssertTrue(SecretSyncVault.localTombstones(for: pkgA, secretStore: secretStore).isEmpty)
-        XCTAssertEqual(SecretSyncVault.localTombstones(for: pkgB, secretStore: secretStore)[deletedID], deletedAt)
+        XCTAssertEqual(
+            SecretSyncVault.localTombstones(for: pkgB, secretStore: secretStore)[deletedID]?.timeIntervalSince1970 ?? 0,
+            deletedAt.timeIntervalSince1970,
+            accuracy: 1.0
+        )
 
         // Verify subsequent background push succeeds at the new path without re-unlocking.
         let pushed = try SecretSyncVault.pushLocalChangesIfUnlocked(
@@ -1602,6 +1609,7 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertFalse(SecretSyncVault.isUnlocked(for: pkgB), "Digest mismatch must decline session handoff")
         XCTAssertTrue(moveResult.hasLockedSecretSyncVault)
         XCTAssertFalse(moveResult.secretSyncVaultRemainedUnlocked)
+        XCTAssertTrue(moveResult.secretSyncVaultMigrated)
     }
 
     func testMoveLibraryMigratesLockedSecretSyncVaultWithoutUnlocking() throws {
@@ -1640,26 +1648,30 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertFalse(SecretSyncVault.isUnlocked(for: pkgB))
         XCTAssertTrue(moveResult.hasLockedSecretSyncVault)
         XCTAssertFalse(moveResult.secretSyncVaultRemainedUnlocked)
+        XCTAssertTrue(moveResult.secretSyncVaultMigrated)
     }
 
-    func testMoveLibraryRemovesStaleDestinationSecretSyncVaultWithBackup() throws {
+    func testMoveLibraryOverwritingExistingPackageBacksUpAndReplacesOldVault() throws {
         defer { SecretSyncVault.resetSessionForTesting() }
         let fastIterations = SecretSyncVault.minimumIterations
+        let passphrase = "overwrite-vault-passphrase"
 
-        let dirA = try makeSubdir("move-stale-a")
-        let dirB = try makeSubdir("move-stale-b")
+        let dirA = try makeSubdir("overwrite-vault-a")
+        let dirB = try makeSubdir("overwrite-vault-b")
         let pkgA = LibraryPackage.packageURL(in: dirA)
         let pkgB = LibraryPackage.packageURL(in: dirB)
         try LibraryPackage.ensurePackageStructure(at: pkgA)
         try LibraryPackage.ensurePackageStructure(at: pkgB)
 
-        let staleVaultBytes = try SecretSyncVault.encrypt(
-            records: [],
-            passphrase: "stale-destination-passphrase",
+        let emptyLibrary = try SnippetStore.encodeLibrary([])
+        try emptyLibrary.write(to: LibraryPackage.snippetsFileURL(in: pkgB))
+        let oldSecret = SecretModel(id: UUID(), title: "Old Target", label: "old")
+        let oldVaultBytes = try SecretSyncVault.encrypt(
+            records: [.live(secret: oldSecret, value: "old-val")],
+            passphrase: passphrase,
             iterations: fastIterations
         )
-        try SecretSyncVault.writeEncryptedVault(staleVaultBytes, in: pkgB)
-        try SnippetStore.encodeLibrary([]).write(to: LibraryPackage.snippetsFileURL(in: pkgB))
+        try SecretSyncVault.writeEncryptedVault(oldVaultBytes, in: pkgB)
 
         let secretStore = SecretStore(backing: InMemorySecretBackingStore())
         let store = SnippetStore(
@@ -1669,80 +1681,218 @@ final class LibraryPackageTests: XCTestCase {
             watcherFactory: { _ in nil },
             secretStore: secretStore
         )
-
-        XCTAssertFalse(SecretSyncVault.hasSyncVault(in: pkgA))
-        XCTAssertTrue(SecretSyncVault.hasSyncVault(in: pkgB))
-
-        let moveResult = store.saveSnippetsAs(toDirectory: dirB)
-        XCTAssertTrue(moveResult.success)
-        XCTAssertFalse(SecretSyncVault.hasSyncVault(in: pkgB), "Stale destination vault must be removed when source has no vault")
-        XCTAssertFalse(moveResult.hasLockedSecretSyncVault)
-        XCTAssertFalse(moveResult.secretSyncVaultRemainedUnlocked)
-
-        // Verify a local backup of the removed vault was written to Backups/.
-        let backupsDir = root.appendingPathComponent("Backups", isDirectory: true)
-        let backupNames = try FileManager.default.contentsOfDirectory(atPath: backupsDir.path)
-        let vaultBackups = backupNames.filter { $0.hasSuffix(".syncvault.bak") }
-        XCTAssertEqual(vaultBackups.count, 1)
-        if let firstBackup = vaultBackups.first {
-            let backedUpBytes = try Data(contentsOf: backupsDir.appendingPathComponent(firstBackup))
-            XCTAssertEqual(backedUpBytes, staleVaultBytes)
+        let sourceSecret = SecretModel(id: UUID(), title: "Source", label: "src")
+        _ = secretStore.store("src-val", for: sourceSecret.id)
+        _ = store.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = [sourceSecret]
+            groups = doc.transactionGroups
+            return true
         }
+        _ = try SecretSyncVault.enableSync(
+            in: pkgA,
+            passphrase: passphrase,
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: fastIterations
+        )
+        let sourceVaultBytes = try SecretSyncVault.readEncryptedVault(in: pkgA)
+
+        let result = store.saveSnippetsAs(toDirectory: dirB)
+        XCTAssertTrue(result.success, "Overwrite move failed: \(result.message ?? "no message")")
+        XCTAssertFalse(result.hasLockedSecretSyncVault)
+        XCTAssertTrue(result.secretSyncVaultRemainedUnlocked)
+        XCTAssertFalse(result.secretSyncVaultMigrated)
+        XCTAssertTrue(SecretSyncVault.isUnlocked(for: pkgB))
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: pkgA))
+        XCTAssertEqual(try SecretSyncVault.readEncryptedVault(in: pkgB), sourceVaultBytes)
+
+        let backupDir = root.appendingPathComponent("Backups", isDirectory: true)
+        let vaultBackups = try FileManager.default.contentsOfDirectory(atPath: backupDir.path)
+            .filter { $0.hasPrefix("secrets-syncvault-pre-save-as-") && $0.hasSuffix(".bak") }
+        XCTAssertEqual(vaultBackups.count, 1)
+        let backedUpBytes = try Data(contentsOf: backupDir.appendingPathComponent(vaultBackups[0]))
+        XCTAssertEqual(backedUpBytes, oldVaultBytes)
     }
 
-    func testMoveLibraryMaterializesEvictedSecretSyncVaultPlaceholder() throws {
+    func testMoveLibraryWithoutVaultOverwritingPackageWithStaleVaultBacksUpAndRemovesStaleVault() throws {
         defer { SecretSyncVault.resetSessionForTesting() }
         let fastIterations = SecretSyncVault.minimumIterations
+        let passphrase = "stale-vault-passphrase"
 
-        let dirA = try makeSubdir("move-evicted-a")
-        let dirB = try makeSubdir("move-evicted-b")
+        let dirA = try makeSubdir("novault-src")
+        let dirB = try makeSubdir("stale-vault-dst")
+        let pkgA = LibraryPackage.packageURL(in: dirA)
+        let pkgB = LibraryPackage.packageURL(in: dirB)
+        try LibraryPackage.ensurePackageStructure(at: pkgA)
+        try LibraryPackage.ensurePackageStructure(at: pkgB)
+
+        let emptyLibrary = try SnippetStore.encodeLibrary([])
+        try emptyLibrary.write(to: LibraryPackage.snippetsFileURL(in: pkgB))
+        let staleSecret = SecretModel(id: UUID(), title: "Stale", label: "stale")
+        let staleVaultBytes = try SecretSyncVault.encrypt(
+            records: [.live(secret: staleSecret, value: "stale-val")],
+            passphrase: passphrase,
+            iterations: fastIterations
+        )
+        try SecretSyncVault.writeEncryptedVault(staleVaultBytes, in: pkgB)
+
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        SecretSyncVault.recordLocalDeletion(id: UUID(), packageURL: pkgB, secretStore: secretStore)
+        let store = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkgA), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+
+        let result = store.saveSnippetsAs(toDirectory: dirB)
+        XCTAssertTrue(result.success, "Overwrite move without vault failed: \(result.message ?? "no message")")
+        XCTAssertFalse(result.hasLockedSecretSyncVault)
+        XCTAssertFalse(result.secretSyncVaultRemainedUnlocked)
+        XCTAssertFalse(result.secretSyncVaultMigrated)
+        XCTAssertFalse(SecretSyncVault.hasSyncVault(in: pkgB))
+        XCTAssertTrue(SecretSyncVault.localTombstones(for: pkgB, secretStore: secretStore).isEmpty)
+
+        let backupDir = root.appendingPathComponent("Backups", isDirectory: true)
+        let vaultBackups = try FileManager.default.contentsOfDirectory(atPath: backupDir.path)
+            .filter { $0.hasPrefix("secrets-syncvault-pre-save-as-") && $0.hasSuffix(".bak") }
+        XCTAssertEqual(vaultBackups.count, 1)
+        let backedUpBytes = try Data(contentsOf: backupDir.appendingPathComponent(vaultBackups[0]))
+        XCTAssertEqual(backedUpBytes, staleVaultBytes)
+    }
+
+    func testMoveLibraryMaterializesEvictedSecretSyncVaultAndHandlesTimeoutWithoutFalseWait() throws {
+        defer { SecretSyncVault.resetSessionForTesting() }
+        let fastIterations = SecretSyncVault.minimumIterations
+        let passphrase = "evicted-vault-passphrase"
+        let fm = FileManager.default
+
+        // 1. Evicted `.secrets.syncvault.icloud` triggers download and migrates once materialized.
+        let dirA = try makeSubdir("evicted-src")
+        let dirB = try makeSubdir("evicted-dst")
         let pkgA = LibraryPackage.packageURL(in: dirA)
         let pkgB = LibraryPackage.packageURL(in: dirB)
         try LibraryPackage.ensurePackageStructure(at: pkgA)
 
-        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
-        let store = SnippetStore(
+        let vaultSecret = SecretModel(id: UUID(), title: "Evicted", label: "ev")
+        let vaultBytes = try SecretSyncVault.encrypt(
+            records: [.live(secret: vaultSecret, value: "evicted-val")],
+            passphrase: passphrase,
+            iterations: fastIterations
+        )
+        let vaultURLA = SecretSyncVault.vaultURL(in: pkgA)
+        let placeholderA = SecretSyncVault.evictedPlaceholderURL(in: pkgA)
+        try Data("icloud-placeholder".utf8).write(to: placeholderA)
+
+        let storeA = SnippetStore(
             location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkgA), expectsExistingLibrary: false),
             deviceDefaults: defaults,
             localSupportDirectory: root,
             watcherFactory: { _ in nil },
-            secretStore: secretStore
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
         )
-
-        let vaultBytes = try SecretSyncVault.encrypt(
-            records: [],
-            passphrase: "evicted-vault-passphrase",
-            iterations: fastIterations
-        )
-        let placeholderURL = pkgA.appendingPathComponent(".\(SecretSyncVault.fileName).icloud")
-        try Data("placeholder".utf8).write(to: placeholderURL)
-
-        var downloadedURLs: [URL] = []
-        let done = expectation(description: "evicted vault move completed")
-        var result: SnippetStore.RelocationResult?
-        store.saveSnippetsAsAsync(
+        var requestedDownloads: [URL] = []
+        let materializedDone = expectation(description: "evicted vault materialized")
+        var materializedResult: SnippetStore.RelocationResult?
+        storeA.saveSnippetsAsAsync(
             toDirectory: dirB,
-            materializationTimeout: 2.0,
-            materializationPollInterval: 0.02,
+            materializationTimeout: 5.0,
+            materializationPollInterval: 0.01,
             startUbiquitousDownload: { url in
-                downloadedURLs.append(url)
-                if url.lastPathComponent == SecretSyncVault.fileName {
-                    try SecretSyncVault.writeEncryptedVault(vaultBytes, in: pkgA)
-                    try? FileManager.default.removeItem(at: placeholderURL)
+                requestedDownloads.append(url)
+                if url == vaultURLA {
+                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.02) {
+                        try? vaultBytes.write(to: vaultURLA)
+                        try? fm.removeItem(at: placeholderA)
+                    }
                 }
             },
-            completion: { moveResult in
-                result = moveResult
-                done.fulfill()
+            completion: { res in
+                materializedResult = res
+                materializedDone.fulfill()
             }
         )
-        wait(for: [done], timeout: 10.0)
+        wait(for: [materializedDone], timeout: 5.0)
 
-        let moveResult = try XCTUnwrap(result)
-        XCTAssertTrue(moveResult.success, "Move failed: \(moveResult.message ?? "")")
-        XCTAssertTrue(downloadedURLs.contains { $0.lastPathComponent == SecretSyncVault.fileName })
+        let moved = try XCTUnwrap(materializedResult)
+        XCTAssertTrue(moved.success, "Expected materialized move to succeed: \(moved.message ?? "no message")")
+        XCTAssertTrue(requestedDownloads.contains(vaultURLA))
+        XCTAssertTrue(moved.hasLockedSecretSyncVault)
+        XCTAssertTrue(moved.secretSyncVaultMigrated)
         XCTAssertEqual(try SecretSyncVault.readEncryptedVault(in: pkgB), vaultBytes)
-        XCTAssertTrue(moveResult.hasLockedSecretSyncVault)
+
+        // 2. Evicted placeholder that never materializes times out cleanly.
+        let dirC = try makeSubdir("evicted-timeout-src")
+        let dirD = try makeSubdir("evicted-timeout-dst")
+        let pkgC = LibraryPackage.packageURL(in: dirC)
+        try LibraryPackage.ensurePackageStructure(at: pkgC)
+        try Data("icloud-placeholder".utf8).write(to: SecretSyncVault.evictedPlaceholderURL(in: pkgC))
+
+        let storeC = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkgC), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil },
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
+        )
+        let timeoutDone = expectation(description: "evicted vault timed out")
+        var timeoutResult: SnippetStore.RelocationResult?
+        storeC.saveSnippetsAsAsync(
+            toDirectory: dirD,
+            materializationTimeout: 0.06,
+            materializationPollInterval: 0.01,
+            startUbiquitousDownload: { _ in },
+            completion: { res in
+                timeoutResult = res
+                timeoutDone.fulfill()
+            }
+        )
+        wait(for: [timeoutDone], timeout: 5.0)
+
+        let timedOut = try XCTUnwrap(timeoutResult)
+        XCTAssertFalse(timedOut.success)
+        XCTAssertEqual(timedOut.failureKind, .materializationTimedOut(pendingFiles: [SecretSyncVault.fileName]))
+
+        // 3. Package in an iCloud container path with NO vault and NO placeholder never waits or times out.
+        let cloudRoot = root
+            .appendingPathComponent("com~apple~CloudDocs", isDirectory: true)
+            .appendingPathComponent("NoVaultCloud", isDirectory: true)
+        try fm.createDirectory(at: cloudRoot, withIntermediateDirectories: true)
+        let cloudPkg = LibraryPackage.packageURL(in: cloudRoot)
+        try LibraryPackage.ensurePackageStructure(at: cloudPkg)
+        let cloudTarget = try makeSubdir("cloud-novault-dst")
+
+        let cloudStore = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: cloudPkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil },
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
+        )
+        let noWaitDone = expectation(description: "no-vault iCloud move completed without download wait")
+        var noWaitResult: SnippetStore.RelocationResult?
+        var unexpectedDownloads: [URL] = []
+        cloudStore.saveSnippetsAsAsync(
+            toDirectory: cloudTarget,
+            materializationTimeout: 0.05,
+            materializationPollInterval: 0.01,
+            startUbiquitousDownload: { url in
+                unexpectedDownloads.append(url)
+            },
+            completion: { res in
+                noWaitResult = res
+                noWaitDone.fulfill()
+            }
+        )
+        wait(for: [noWaitDone], timeout: 5.0)
+
+        let cloudMoved = try XCTUnwrap(noWaitResult)
+        XCTAssertTrue(cloudMoved.success)
+        XCTAssertTrue(unexpectedDownloads.isEmpty)
+        XCTAssertFalse(cloudMoved.hasLockedSecretSyncVault)
+        XCTAssertFalse(cloudMoved.secretSyncVaultMigrated)
     }
 
     func testMoveLibraryCancellationRollsBackStagedAndOverwrittenVaultsAndKeepsSourceUnlocked() throws {
@@ -1775,7 +1925,6 @@ final class LibraryPackageTests: XCTestCase {
             watcherFactory: { _ in nil },
             secretStore: secretStore
         )
-
         _ = try SecretSyncVault.enableSync(
             in: pkgA,
             passphrase: passphrase,
@@ -1826,6 +1975,236 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertEqual(try SecretSyncVault.readEncryptedVault(in: pkgC), existingCBytes)
         XCTAssertFalse(SecretSyncVault.isUnlocked(for: pkgC))
         XCTAssertTrue(SecretSyncVault.isUnlocked(for: pkgA))
+    }
+
+    func testMoveLibraryRollbackRestoresOverwrittenVaultAndRemovesNewlyStagedVault() throws {
+        defer { SecretSyncVault.resetSessionForTesting() }
+        let fastIterations = SecretSyncVault.minimumIterations
+        let passphrase = "rollback-vault-passphrase"
+
+        let dirA = try makeSubdir("rollback-src")
+        let pkgA = LibraryPackage.packageURL(in: dirA)
+        try LibraryPackage.ensurePackageStructure(at: pkgA)
+
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let store = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkgA), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+        let secretA = SecretModel(id: UUID(), title: "Src", label: "s")
+        _ = secretStore.store("src-secret", for: secretA.id)
+        _ = store.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = [secretA]
+            groups = doc.transactionGroups
+            return true
+        }
+        _ = try SecretSyncVault.enableSync(
+            in: pkgA,
+            passphrase: passphrase,
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: fastIterations
+        )
+
+        // 1. Fresh destination: concurrent edit triggers rollback and deletes newly staged vault.
+        let freshDir = try makeSubdir("rollback-fresh-dst")
+        let freshPkg = LibraryPackage.packageURL(in: freshDir)
+        let freshDone = expectation(description: "fresh rollback finished")
+        var freshResult: SnippetStore.RelocationResult?
+        store.saveSnippetsAsAsync(
+            toDirectory: freshDir,
+            afterMaterializationHook: {
+                _ = store.mutateGroups { groups in
+                    groups.append(SnippetGroup(name: "Concurrent", snippets: []))
+                    return true
+                }
+            },
+            completion: { res in
+                freshResult = res
+                freshDone.fulfill()
+            }
+        )
+        wait(for: [freshDone], timeout: 5.0)
+        XCTAssertEqual(freshResult?.failureKind, .concurrentModification)
+        XCTAssertFalse(SecretSyncVault.hasSyncVault(in: freshPkg))
+
+        // 2. Existing destination with a vault: concurrent edit restores the original destination vault.
+        let existingDir = try makeSubdir("rollback-existing-dst")
+        let existingPkg = LibraryPackage.packageURL(in: existingDir)
+        try LibraryPackage.ensurePackageStructure(at: existingPkg)
+        try SnippetStore.encodeLibrary([]).write(to: LibraryPackage.snippetsFileURL(in: existingPkg))
+        let existingSecret = SecretModel(id: UUID(), title: "Existing", label: "e")
+        let existingVaultBytes = try SecretSyncVault.encrypt(
+            records: [.live(secret: existingSecret, value: "existing-val")],
+            passphrase: passphrase,
+            iterations: fastIterations
+        )
+        try SecretSyncVault.writeEncryptedVault(existingVaultBytes, in: existingPkg)
+
+        let existingDone = expectation(description: "overwrite rollback finished")
+        var existingResult: SnippetStore.RelocationResult?
+        store.saveSnippetsAsAsync(
+            toDirectory: existingDir,
+            afterMaterializationHook: {
+                _ = store.mutateGroups { groups in
+                    groups.append(SnippetGroup(name: "Concurrent2", snippets: []))
+                    return true
+                }
+            },
+            completion: { res in
+                existingResult = res
+                existingDone.fulfill()
+            }
+        )
+        wait(for: [existingDone], timeout: 5.0)
+        XCTAssertEqual(existingResult?.failureKind, .concurrentModification)
+        XCTAssertEqual(try SecretSyncVault.readEncryptedVault(in: existingPkg), existingVaultBytes)
+
+        let backupDir = root.appendingPathComponent("Backups", isDirectory: true)
+        let orphanedBackups = (try? FileManager.default.contentsOfDirectory(atPath: backupDir.path))?
+            .filter { $0.hasPrefix("secrets-syncvault-") } ?? []
+        XCTAssertTrue(orphanedBackups.isEmpty)
+    }
+
+    /// #482 backs up a destination vault it cannot read as a hard link. If the move is then rolled
+    /// back, the restore cannot read that backup either. The move must say so, keep the backup and
+    /// lock the destination, instead of reporting a plain failure and deleting the only copy.
+    func testMoveLibraryRollbackThatCannotRestoreTheDestinationVaultKeepsTheBackupAndSaysSo() throws {
+        defer { SecretSyncVault.resetSessionForTesting() }
+        let fastIterations = SecretSyncVault.minimumIterations
+        let passphrase = "restore-failure-passphrase"
+
+        let dirA = try makeSubdir("restore-failure-src")
+        let pkgA = LibraryPackage.packageURL(in: dirA)
+        try LibraryPackage.ensurePackageStructure(at: pkgA)
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let store = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkgA), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+        let secretA = SecretModel(id: UUID(), title: "Src", label: "s")
+        _ = secretStore.store("src-secret", for: secretA.id)
+        _ = store.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = [secretA]
+            groups = doc.transactionGroups
+            return true
+        }
+        _ = try SecretSyncVault.enableSync(
+            in: pkgA,
+            passphrase: passphrase,
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: fastIterations
+        )
+
+        // The destination holds a vault this session unlocked, which then becomes unreadable.
+        let existingDir = try makeSubdir("restore-failure-dst")
+        let existingPkg = LibraryPackage.packageURL(in: existingDir)
+        try LibraryPackage.ensurePackageStructure(at: existingPkg)
+        try SnippetStore.encodeLibrary([]).write(to: LibraryPackage.snippetsFileURL(in: existingPkg))
+        _ = try SecretSyncVault.enableSync(
+            in: existingPkg,
+            passphrase: passphrase,
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: fastIterations
+        )
+        XCTAssertTrue(SecretSyncVault.isUnlocked(for: existingPkg))
+        let destinationVault = SecretSyncVault.vaultURL(in: existingPkg)
+        let previousDestinationBytes = try SecretSyncVault.readEncryptedVault(in: existingPkg)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: destinationVault.path)
+
+        let done = expectation(description: "rolled-back move finished")
+        var result: SnippetStore.RelocationResult?
+        store.saveSnippetsAsAsync(
+            toDirectory: existingDir,
+            afterMaterializationHook: {
+                _ = store.mutateGroups { groups in
+                    groups.append(SnippetGroup(name: "Concurrent", snippets: []))
+                    return true
+                }
+            },
+            completion: { res in
+                result = res
+                done.fulfill()
+            }
+        )
+        wait(for: [done], timeout: 5.0)
+        let outcome = try XCTUnwrap(result)
+        XCTAssertFalse(outcome.success)
+        XCTAssertEqual(outcome.failureKind, .concurrentModification)
+        XCTAssertEqual(outcome.activeLocation.standardizedFileURL, LibraryPackage.snippetsFileURL(in: pkgA).standardizedFileURL)
+
+        // The backup of the destination's previous vault is kept, unchanged, and the result names it.
+        let backupDir = root.appendingPathComponent("Backups", isDirectory: true)
+        let keptBackups = ((try? FileManager.default.contentsOfDirectory(atPath: backupDir.path)) ?? [])
+            .filter { $0.hasPrefix("secrets-syncvault-") }
+        XCTAssertEqual(keptBackups.count, 1, "a failed restore must not delete the only copy of the previous vault")
+        if let name = keptBackups.first {
+            let keptURL = backupDir.appendingPathComponent(name)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keptURL.path)
+            XCTAssertEqual(try Data(contentsOf: keptURL), previousDestinationBytes)
+            let failure = try XCTUnwrap(outcome.secretSyncVaultRestoreFailure, "the failed restore must reach the caller")
+            XCTAssertEqual(failure.backupURL?.lastPathComponent, name)
+            XCTAssertEqual(failure.vaultURL.standardizedFileURL, destinationVault.standardizedFileURL)
+        }
+
+        // What is at the destination is no longer the vault this session unlocked, so it is locked.
+        // The library that stayed active keeps its session.
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: existingPkg))
+        XCTAssertTrue(SecretSyncVault.isUnlocked(for: pkgA))
+    }
+
+    func testStopSyncingAndLinkToSnippetsLeaveSecretSyncVaultUntouched() throws {
+        defer { SecretSyncVault.resetSessionForTesting() }
+        let fastIterations = SecretSyncVault.minimumIterations
+        let passphrase = "isolation-vault-passphrase"
+
+        let dirA = try makeSubdir("isolation-src")
+        let pkgA = LibraryPackage.packageURL(in: dirA)
+        try LibraryPackage.ensurePackageStructure(at: pkgA)
+
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let store = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkgA), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+        _ = try SecretSyncVault.enableSync(
+            in: pkgA,
+            passphrase: passphrase,
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: fastIterations
+        )
+        let originalBytes = try SecretSyncVault.readEncryptedVault(in: pkgA)
+
+        // stopSyncing moves to local default without touching pkgA's vault.
+        let stopResult = store.stopSyncing()
+        XCTAssertTrue(stopResult.success)
+        XCTAssertFalse(stopResult.hasLockedSecretSyncVault)
+        XCTAssertFalse(stopResult.secretSyncVaultRemainedUnlocked)
+        XCTAssertFalse(stopResult.secretSyncVaultMigrated)
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: pkgA))
+        XCTAssertEqual(try SecretSyncVault.readEncryptedVault(in: pkgA), originalBytes)
+
+        // linkToSnippets adopts pkgA without migrating or mutating its vault.
+        let linkResult = store.linkToSnippets(at: pkgA)
+        XCTAssertTrue(linkResult.success)
+        XCTAssertTrue(linkResult.hasLockedSecretSyncVault)
+        XCTAssertFalse(linkResult.secretSyncVaultRemainedUnlocked)
+        XCTAssertFalse(linkResult.secretSyncVaultMigrated)
+        XCTAssertEqual(try SecretSyncVault.readEncryptedVault(in: pkgA), originalBytes)
     }
 
     // MARK: - Per-Group Package Layout

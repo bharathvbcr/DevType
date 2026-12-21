@@ -263,7 +263,7 @@ final class FillInLivePreviewAndBuilderTests: XCTestCase {
             (textToken, FillInSpec(kind: .text, name: "First Name", defaultValue: "Ada")),
             (areaToken, FillInSpec(kind: .area, name: "Summary", defaultValue: "Line 1\nLine 2")),
             (popupToken, FillInSpec(kind: .popup, name: "Status", defaultValue: "Closed", options: ["Open", "Closed"])),
-            (partToken, FillInSpec(kind: .part, name: "Signature", includeByDefault: false, content: "Best regards")),
+            (partToken, FillInSpec(kind: .part, name: "Signature", includeByDefault: false, content: "Best regards"))
         ]
 
         for (token, expectedSpec) in samples {

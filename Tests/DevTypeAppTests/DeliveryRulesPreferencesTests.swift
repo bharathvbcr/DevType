@@ -246,6 +246,103 @@ final class DeliveryRulesPreferencesTests: XCTestCase {
         )
     }
 
+    func testPerAppKeystrokeAndBackspaceDelayValidationPresetsAndPersistence() throws {
+        _ = NSApplication.shared
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var announcements: [String] = []
+        let editor = DeliveryRulesEditorView(
+            policyStore: store,
+            excludedSelfBundleID: { "com.devtype.DevType" },
+            announcement: { announcements.append($0) },
+            feedbackSound: {}
+        )
+
+        // Default placeholder reflects Auto (0–50) for non-preset bundle IDs.
+        XCTAssertEqual(
+            editor.appKeystrokeDelayField.placeholderString,
+            LocalizationManager.shared.s("prefs.general.deliveryRules.delayDefaultPlaceholder")
+        )
+        XCTAssertEqual(
+            editor.appBackspaceDelayField.placeholderString,
+            LocalizationManager.shared.s("prefs.general.deliveryRules.delayDefaultPlaceholder")
+        )
+
+        // Entering a remote preset bundle ID updates placeholders to show active preset values.
+        editor.bundleIDField.stringValue = "com.microsoft.rdc.macos"
+        editor.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: editor.bundleIDField)
+        )
+        XCTAssertEqual(
+            editor.appKeystrokeDelayField.placeholderString,
+            LocalizationManager.shared.s("prefs.general.deliveryRules.delayPresetPlaceholder", 8)
+        )
+        XCTAssertEqual(
+            editor.appBackspaceDelayField.placeholderString,
+            LocalizationManager.shared.s("prefs.general.deliveryRules.delayPresetPlaceholder", 12)
+        )
+
+        // Invalid keystroke delay (> 50 or non-numeric) is rejected and announced.
+        editor.appKeystrokeDelayField.stringValue = "99"
+        editor.saveRuleTapped()
+        let expectedKeystrokeError = LocalizationManager.shared.s(
+            "prefs.general.deliveryRules.error.invalidKeystrokeDelay"
+        )
+        XCTAssertEqual(editor.validationFeedback, expectedKeystrokeError)
+        XCTAssertEqual(announcements.last, expectedKeystrokeError)
+        XCTAssertNil(store.policy(for: "com.microsoft.rdc.macos"))
+
+        // Invalid backspace delay (< 0) is rejected and announced.
+        editor.appKeystrokeDelayField.stringValue = "10"
+        editor.appBackspaceDelayField.stringValue = "-5"
+        editor.saveRuleTapped()
+        let expectedBackspaceError = LocalizationManager.shared.s(
+            "prefs.general.deliveryRules.error.invalidBackspaceDelay"
+        )
+        XCTAssertEqual(editor.validationFeedback, expectedBackspaceError)
+        XCTAssertEqual(announcements.last, expectedBackspaceError)
+        XCTAssertNil(store.policy(for: "com.microsoft.rdc.macos"))
+
+        // Valid explicit delays (including 0 ms override) save, show in summary, and reload on selection.
+        editor.appKeystrokeDelayField.stringValue = "0"
+        editor.appBackspaceDelayField.stringValue = "14"
+        editor.saveRuleTapped()
+        XCTAssertNil(editor.validationFeedback)
+        XCTAssertEqual(store.policy(for: "com.microsoft.rdc.macos")?.keystrokeDelayMs, 0)
+        XCTAssertEqual(store.policy(for: "com.microsoft.rdc.macos")?.backspaceDelayMs, 14)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.microsoft.rdc.macos").keystrokeDelayMs, 0)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.microsoft.rdc.macos").backspaceDelayMs, 14)
+
+        let rowLabel = try XCTUnwrap(
+            editor.tableView(editor.rulesTableView, viewFor: nil, row: 0) as? NSTextField
+        )
+        XCTAssertTrue(
+            rowLabel.stringValue.contains(
+                LocalizationManager.shared.s("prefs.general.deliveryRules.keystrokeDelayValue", 0)
+            )
+        )
+        XCTAssertTrue(
+            rowLabel.stringValue.contains(
+                LocalizationManager.shared.s("prefs.general.deliveryRules.backspaceDelayValue", 14)
+            )
+        )
+
+        editor.rulesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        editor.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification))
+        XCTAssertEqual(editor.appKeystrokeDelayField.stringValue, "0")
+        XCTAssertEqual(editor.appBackspaceDelayField.stringValue, "14")
+
+        // Clearing both fields removes explicit overrides and restores built-in preset resolution.
+        editor.appKeystrokeDelayField.stringValue = ""
+        editor.appBackspaceDelayField.stringValue = ""
+        editor.saveRuleTapped()
+        XCTAssertNil(store.policy(for: "com.microsoft.rdc.macos")?.keystrokeDelayMs)
+        XCTAssertNil(store.policy(for: "com.microsoft.rdc.macos")?.backspaceDelayMs)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.microsoft.rdc.macos").keystrokeDelayMs, 8)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.microsoft.rdc.macos").backspaceDelayMs, 12)
+    }
+
     func testDeliveryRulesLocalizationKeysResolveInAllLanguages() {
         let keys = [
             "prefs.general.deliveryRules",
@@ -290,7 +387,19 @@ final class DeliveryRulesPreferencesTests: XCTestCase {
             "prefs.general.deliveryRules.forcePlainText.off",
             "prefs.general.deliveryRules.forcePlainText.on",
             "prefs.general.deliveryRules.inheritForcePlainText",
-            "prefs.general.deliveryRules.forcePlainText.help"
+            "prefs.general.deliveryRules.forcePlainText.help",
+            "prefs.general.deliveryRules.keystrokeDelay",
+            "prefs.general.deliveryRules.backspaceDelay",
+            "prefs.general.deliveryRules.appKeystrokeDelay",
+            "prefs.general.deliveryRules.appBackspaceDelay",
+            "prefs.general.deliveryRules.keystrokeDelay.help",
+            "prefs.general.deliveryRules.backspaceDelay.help",
+            "prefs.general.deliveryRules.delayDefaultPlaceholder",
+            "prefs.general.deliveryRules.delayPresetPlaceholder",
+            "prefs.general.deliveryRules.keystrokeDelayValue",
+            "prefs.general.deliveryRules.backspaceDelayValue",
+            "prefs.general.deliveryRules.error.invalidKeystrokeDelay",
+            "prefs.general.deliveryRules.error.invalidBackspaceDelay"
         ]
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)

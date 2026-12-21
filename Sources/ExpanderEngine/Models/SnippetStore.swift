@@ -125,6 +125,7 @@ public final class SnippetStore {
     let muteStore: AppMuteStore
     let preferencesStore: SyncedPreferencesStore
     let injectionPolicyStore: AppInjectionPolicyStore
+    let appRuleStore: AppRuleStore
     /// See `purgeOrphanSecrets`: off for partial / scratch stores, on for `shared`.
     let secretPurgeEnabled: Bool
 
@@ -150,12 +151,29 @@ public final class SnippetStore {
         case blockedByNewerSchema
         case blockedByRemoteChange
         case failed(String)
+        /// Refused before anything touched disk: the library (or one of its per-group files)
+        /// would be `byteCount` bytes, over the `limit` every library read enforces, so DevType
+        /// could not read it back. The library in memory and on disk is unchanged.
+        case libraryTooLarge(byteCount: Int, limit: Int)
 
         public var didSave: Bool {
             switch self {
             case .saved, .savedWithoutBackup: return true
-            case .blockedByNewerSchema, .blockedByRemoteChange, .failed: return false
+            case .blockedByNewerSchema, .blockedByRemoteChange, .failed, .libraryTooLarge: return false
             }
+        }
+
+        /// The user-facing explanation of a `.libraryTooLarge` refusal.
+        public static func libraryTooLargeMessage(
+            byteCount: Int,
+            limit: Int,
+            loc: LocalizationManager = .shared
+        ) -> String {
+            loc.s(
+                "library.save.tooLarge",
+                ByteCountFormatter.string(fromByteCount: Int64(byteCount), countStyle: .file),
+                ByteCountFormatter.string(fromByteCount: Int64(limit), countStyle: .file)
+            )
         }
 
         /// Stable, content-free label for public diagnostics. The associated failure prose is
@@ -168,6 +186,7 @@ public final class SnippetStore {
             case .blockedByNewerSchema: return "blockedByNewerSchema"
             case .blockedByRemoteChange: return "blockedByRemoteChange"
             case .failed: return "failed"
+            case .libraryTooLarge: return "libraryTooLarge"
             }
         }
     }
@@ -290,13 +309,25 @@ public final class SnippetStore {
         }
     }
 
+    /// Identifies which trigger slot of a snippet participates in a conflict or is being edited.
+    public enum TriggerSlot: Equatable, Hashable {
+        case primary
+        case alias(raw: String)
+    }
+
     /// A conflict-row action, expressed as an idempotent domain mutation rather than a UI
     /// toggle. The resolver can be stale by the time the user clicks; `disable` still converges
     /// on the requested state if another surface already disabled the snippet.
     public enum TriggerConflictResolutionAction: Equatable {
         case disable
         case delete
-        case renameTrigger(String)
+        case rename(slot: TriggerSlot, to: String)
+        case removeAlias(String)
+
+        /// Compatibility wrapper that forwards primary-trigger renames to `.rename(slot: .primary, to:)`.
+        public static func renameTrigger(_ newTrigger: String) -> TriggerConflictResolutionAction {
+            .rename(slot: .primary, to: newTrigger)
+        }
     }
 
     /// Stable identity for one rendered occurrence in a malformed library that may contain
@@ -428,19 +459,24 @@ public final class SnippetStore {
         /// `prefixShadow` only: the triggers `trigger` makes unreachable. Naming them is what
         /// makes the warning actionable — a group name does not tell you which trigger is dead.
         public let blockedTriggers: [String]
+        /// Parallel to `snippetIDs`: the trigger slot (`.primary` or `.alias(raw:)`) through which
+        /// each participant enters this conflict.
+        public let triggerSlots: [TriggerSlot]
 
         public init(
             kind: Kind,
             trigger: String,
             snippetIDs: [UUID],
             groupNames: [String],
-            blockedTriggers: [String] = []
+            blockedTriggers: [String] = [],
+            triggerSlots: [TriggerSlot]? = nil
         ) {
             self.kind = kind
             self.trigger = trigger
             self.snippetIDs = snippetIDs
             self.groupNames = groupNames
             self.blockedTriggers = blockedTriggers
+            self.triggerSlots = triggerSlots ?? Array(repeating: .primary, count: snippetIDs.count)
         }
 
         /// Comma-joined `blockedTriggers`, or `nil` when there are none.
@@ -506,12 +542,6 @@ public final class SnippetStore {
             public let snippet: SnippetModel
             public let groupName: String
             public let status: Status
-
-            init(snippet: SnippetModel, groupName: String, status: Status) {
-                self.snippet = snippet
-                self.groupName = groupName
-                self.status = status
-            }
         }
 
         /// The exact parsed payload these rows describe and confirmation commits.
@@ -631,6 +661,21 @@ public final class SnippetStore {
         }
     }
 
+    /// A relocation that was rolled back could not put the destination's secret sync vault back
+    /// the way it was. The destination is locked, and `backupURL`, when the destination had a
+    /// vault before the move, is the device-local copy of it that was kept.
+    public struct SecretSyncVaultRestoreFailure: Equatable {
+        /// The destination `secrets.syncvault` that is not in its pre-move state.
+        public let vaultURL: URL
+        /// The kept backup of the destination's previous vault; `nil` when it had none.
+        public let backupURL: URL?
+
+        public init(vaultURL: URL, backupURL: URL?) {
+            self.vaultURL = vaultURL
+            self.backupURL = backupURL
+        }
+    }
+
     /// `message` explains a failure, or — on success — something the user should still know,
     /// such as a local backup that could not be written before a link.
     public struct RelocationResult: Equatable {
@@ -642,6 +687,9 @@ public final class SnippetStore {
         public let imageMigration: ImageAttachmentStore.ImageMigrationResult?
         public let hasLockedSecretSyncVault: Bool
         public let secretSyncVaultRemainedUnlocked: Bool
+        public let secretSyncVaultMigrated: Bool
+        /// Set when the failed relocation's rollback could not restore the destination's vault.
+        public let secretSyncVaultRestoreFailure: SecretSyncVaultRestoreFailure?
 
         public init(
             success: Bool,
@@ -651,7 +699,9 @@ public final class SnippetStore {
             failureKind: RelocationFailureKind? = nil,
             imageMigration: ImageAttachmentStore.ImageMigrationResult? = nil,
             hasLockedSecretSyncVault: Bool = false,
-            secretSyncVaultRemainedUnlocked: Bool = false
+            secretSyncVaultRemainedUnlocked: Bool = false,
+            secretSyncVaultMigrated: Bool = false,
+            secretSyncVaultRestoreFailure: SecretSyncVaultRestoreFailure? = nil
         ) {
             self.success = success
             self.backupURL = backupURL
@@ -661,6 +711,8 @@ public final class SnippetStore {
             self.imageMigration = imageMigration
             self.hasLockedSecretSyncVault = hasLockedSecretSyncVault
             self.secretSyncVaultRemainedUnlocked = secretSyncVaultRemainedUnlocked
+            self.secretSyncVaultMigrated = secretSyncVaultMigrated
+            self.secretSyncVaultRestoreFailure = secretSyncVaultRestoreFailure
         }
     }
 
@@ -737,6 +789,8 @@ public final class SnippetStore {
     /// Every copy this store keeps of a library file it is about to replace: rolling copies from
     /// saves, and the one-off safety copies taken before an overwrite, restore or relocation.
     let backups: LibraryBackupStore
+    /// Device-local last-synced base snapshots for three-way conflict merges (never synced).
+    let baseSnapshots: SyncBaseSnapshotStore
     var conflictRecoveryRoot: URL {
         localSupportDirectory.appendingPathComponent("ConflictRecovery", isDirectory: true)
     }
@@ -846,6 +900,14 @@ public final class SnippetStore {
         lock.lock()
         defer { lock.unlock() }
         return _lastLoadIssue
+    }
+
+    /// The directory where device-local three-way sync base snapshots are stored.
+    public var syncBaseSnapshotDirectory: URL { baseSnapshots.directory }
+
+    /// Loads the stored base snapshot for the active library path, if present.
+    public func currentBaseSnapshot() -> SnippetDocument? {
+        baseSnapshots.load(for: fileURL)
     }
 
     public var activeLibraryLocation: LibraryLocation { libraryLocation }
@@ -973,12 +1035,14 @@ public final class SnippetStore {
         secretCleanupHoldDirectory: URL = SnippetStore.defaultSecretCleanupHoldDirectory,
         muteStore: AppMuteStore = .shared,
         preferencesStore: SyncedPreferencesStore = .shared,
-        injectionPolicyStore: AppInjectionPolicyStore = .shared
+        injectionPolicyStore: AppInjectionPolicyStore = .shared,
+        appRuleStore: AppRuleStore = .shared
     ) {
         self.secretStore = secretStore
         self.muteStore = muteStore
         self.preferencesStore = preferencesStore
         self.injectionPolicyStore = injectionPolicyStore
+        self.appRuleStore = appRuleStore
         self.secretPurgeEnabled = secretPurgeEnabled
         // Every store that owns the user's library keeps the record, whether or not it purges:
         // the CLI writes the library too, and the app must still see the hold afterwards.
@@ -994,6 +1058,9 @@ public final class SnippetStore {
             directory: localSupportDirectory.appendingPathComponent("Backups", isDirectory: true)
         )
         self.backups = backups
+        self.baseSnapshots = SyncBaseSnapshotStore(
+            directory: localSupportDirectory.appendingPathComponent("SyncBaseSnapshots", isDirectory: true)
+        )
 
         // Before the first load: a hold from an earlier launch must decide that load.
         restoreCleanupHoldFromRecord()
@@ -1005,6 +1072,9 @@ public final class SnippetStore {
         // a blank file. The latch, digest, and load issue are still recorded.
         if loaded.decodeSucceeded {
             _cachedGroups = loaded.groups
+            if loaded.conflicts.isEmpty && loaded.hardFailure == nil && loaded.blocked == nil {
+                baseSnapshots.save(groups: loaded.groups, for: location.fileURL)
+            }
         }
         _lastLoadIssue = loaded.loadIssue
         _pendingConflicts = loaded.conflicts

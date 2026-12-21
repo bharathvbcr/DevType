@@ -410,6 +410,50 @@ public enum SecretSyncVault {
         }
     }
 
+    /// Clears pending tombstones for `packageURL` when an overwritten package's stale vault is removed.
+    static func clearPendingTombstones(for packageURL: URL, secretStore: SecretStore) {
+        clearTombstones(for: packageURL, secretStore: secretStore)
+    }
+
+    /// Moves pending durable and in-memory deletion tombstones from `oldPackageURL` to
+    /// `newPackageURL` after a `.devtype` library move migrates `secrets.syncvault`.
+    /// Never acquires `reconciliationLock` so callers may invoke it while holding `rmwLock`.
+    public static func migrateTombstones(
+        from oldPackageURL: URL,
+        to newPackageURL: URL,
+        secretStore: SecretStore,
+        now: Date = Date()
+    ) {
+        let oldKey = packageKey(oldPackageURL)
+        let newKey = packageKey(newPackageURL)
+        guard oldKey != newKey else { return }
+
+        sessionLock.lock()
+        let movedSession = localTombstonesByPackagePath.removeValue(forKey: oldKey)
+        if let movedSession, !movedSession.isEmpty {
+            let bounded = boundedTombstones(movedSession, now: now)
+            localTombstonesByPackagePath[newKey] = bounded.isEmpty ? nil : bounded
+        } else {
+            localTombstonesByPackagePath.removeValue(forKey: newKey)
+        }
+        sessionLock.unlock()
+
+        let persisted = secretStore.updateSyncTombstones { map in
+            let movedDurable = map.removeValue(forKey: oldKey)
+            if let movedDurable, !movedDurable.isEmpty {
+                let bounded = boundedTombstones(movedDurable, now: now)
+                map[newKey] = bounded.isEmpty ? nil : bounded
+            } else {
+                map.removeValue(forKey: newKey)
+            }
+        }
+        if !persisted {
+            DevTypeLog.store.error(
+                "[SecretSync] Could not migrate deletion tombstones in secrets.enc to the new library path"
+            )
+        }
+    }
+
     public static func lastKnownVaultDigest(for packageURL: URL) -> Data? {
         let key = packageURL.standardizedFileURL.path
         sessionLock.lock()
@@ -478,6 +522,19 @@ public enum SecretSyncVault {
 
     public static func hasSyncVault(in packageURL: URL) -> Bool {
         FileManager.default.fileExists(atPath: vaultURL(in: packageURL).path)
+    }
+
+    /// The iCloud Drive placeholder path (`.secrets.syncvault.icloud`) for an evicted sync vault.
+    public static func evictedPlaceholderURL(in packageURL: URL) -> URL {
+        packageURL.appendingPathComponent(".\(fileName).icloud")
+    }
+
+    /// True only when `secrets.syncvault` is absent on disk AND its `.secrets.syncvault.icloud`
+    /// placeholder file exists. Checking the placeholder directly avoids false waits/timeouts on
+    /// packages in an iCloud container that have never enabled secret sync.
+    public static func hasEvictedPlaceholder(in packageURL: URL) -> Bool {
+        !hasSyncVault(in: packageURL)
+            && FileManager.default.fileExists(atPath: evictedPlaceholderURL(in: packageURL).path)
     }
 
     // MARK: - Encrypt / Decrypt
@@ -697,7 +754,13 @@ public enum SecretSyncVault {
         }
     }
 
-    static func removeSyncVault(in packageURL: URL) throws {
+    /// Removes `secrets.syncvault` from `packageURL` using coordinated deletion and locks any
+    /// in-memory session for that package path. Used during relocation staging and rollback.
+    static func removeVaultFile(in packageURL: URL) throws {
+        try removeSyncVault(in: packageURL)
+    }
+
+    private static func removeSyncVault(in packageURL: URL) throws {
         lock(packageURL: packageURL)
         let target = vaultURL(in: packageURL)
         let fm = FileManager.default

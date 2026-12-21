@@ -236,7 +236,7 @@ final class BulkOperationsAndEmptyFilterTests: XCTestCase {
 
     // MARK: - BulkTriggerEditSheet UI & integration
 
-    func testBulkTriggerEditSheetLivePreviewAndKeyboardHandling() throws {
+    func testBulkTriggerEditSheetLivePreviewAndKeyboardHandling() {
         LocalizationManager.shared.language = .en
         let snippets = [
             SnippetModel(title: "Work Signature", triggerKeyword: "sig", replacementText: "Hi"),

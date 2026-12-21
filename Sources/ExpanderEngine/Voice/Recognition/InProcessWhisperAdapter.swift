@@ -119,7 +119,7 @@ public final class InProcessWhisperAdapter: SpeechRecognizer, @unchecked Sendabl
                     try Task.checkCancellation()
 
                     let text = inferenceResult.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let latencyMs = Date().timeIntervalSince(startTime) * 1000
+                    let latencyMs = Date().timeIntervalSince(startTime) * 1_000
                     let resolvedLocaleID = inferenceResult.detectedLanguage
                         ?? request.locale.identifier
 
@@ -241,8 +241,8 @@ public final class InProcessWhisperAdapter: SpeechRecognizer, @unchecked Sendabl
                 redactedDetail: "Embedded Whisper runtime could not load the selected model"
             )
         case .insufficientMemory(let requiredBytes, let availableBytes):
-            let requiredMB = requiredBytes / (1024 * 1024)
-            let availableMB = availableBytes / (1024 * 1024)
+            let requiredMB = requiredBytes / (1_024 * 1_024)
+            let availableMB = availableBytes / (1_024 * 1_024)
             return VoiceFailure(
                 stage: .recognition,
                 code: .modelLoadFailed,

@@ -16,7 +16,7 @@ final class ParameterizedTriggerTests: XCTestCase {
         XCTAssertEqual(dual.prefix, ":gh")
         XCTAssertEqual(dual.slots, [
             ParameterizedSlot(name: "org", kind: .word),
-            ParameterizedSlot(name: "num", kind: .digits),
+            ParameterizedSlot(name: "num", kind: .digits)
         ])
         XCTAssertEqual(dual.separator, "/")
         XCTAssertTrue(dual.trailingLiteral.isEmpty)
@@ -178,6 +178,19 @@ final class ParameterizedTriggerTests: XCTestCase {
 
         // Non-digits in second slot must not match.
         XCTAssertNil(matcher.match(buffer: ":ghapple/abc "))
+    }
+
+    func testParameterizedMatcherIsEmptyTracksCompiledTriggerCount() {
+        XCTAssertTrue(ParameterizedTriggerMatcher.empty.isEmpty)
+        let snippet = SnippetModel(
+            title: "GitHub PR",
+            triggerKeyword: ":gh{org:word}/{num:digits}",
+            replacementText: "https://github.com/{{org}}/repo/pull/{{num}}",
+            isParameterizedTrigger: true
+        )
+        let matcher = ParameterizedTriggerMatcher(snippets: [snippet])
+        XCTAssertEqual(matcher.count, 1)
+        XCTAssertFalse(matcher.isEmpty)
     }
 
     func testParameterizedTriggerHonorsDelimiterSetAndAppScopeAndImmediateGuardrail() {

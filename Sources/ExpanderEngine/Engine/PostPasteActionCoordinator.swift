@@ -240,21 +240,23 @@ public final class PostPasteActionCoordinator {
         }
     }
 
-    /// Multi-segment expansions: may the key that follows a text segment whose delivery could not
-    /// be confirmed (a Unicode post, or a paste AX could not read back) still be pressed?
+    /// Multi-segment expansions: may the inline `%key:` macro that follows a text segment whose
+    /// delivery could not be confirmed (a Unicode post, or a paste AX could not read back) still
+    /// be pressed?
     ///
-    /// The same rule as a trailing key after an unverified paste, from the same owner: only when
-    /// the resolved `PostPasteActionMode` for `bundleID` is `.cursorAndTrailingKeys`, and then
-    /// only after the host-aware settle delay and a fresh `canContinue` check. Every other mode
-    /// calls `stop` at once — a Tab or Return must not act on a field that may never have
-    /// received its text.
+    /// Decoupled from the global `.disabled` `postPasteActions` default (which remains the gate for
+    /// single-segment trailing keys): explicit multi-segment key macros proceed after the host-aware
+    /// settle delay and a fresh `canContinue` check when the prior text segment was `.axUnreadable`
+    /// (including `.unicode` posts). When an AX-readable host reports a delivery miss
+    /// (`.axReadableMiss`), this still stops immediately without pressing the key.
     public func continueAfterUnverifiedSegment(
         bundleID: String?,
+        unverifiedReason: PasteboardBroker.UnverifiedPasteReason = .axUnreadable,
         canContinue: @escaping () -> Bool,
         proceed: @escaping () -> Void,
         stop: @escaping () -> Void
     ) {
-        guard effectivePostPasteActionMode(for: bundleID) == .cursorAndTrailingKeys else {
+        guard unverifiedReason == .axUnreadable else {
             stop()
             return
         }

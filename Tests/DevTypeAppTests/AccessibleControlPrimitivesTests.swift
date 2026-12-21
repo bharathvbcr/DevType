@@ -384,6 +384,218 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
     }
 
     @MainActor
+    func testShortcutRecorderAnnouncesTransitionsAndPostsValueChangedNotifications() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+
+        var announcements: [String] = []
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        DevTypeAccessibility.announcementObserverForTesting = { message, _ in
+            announcements.append(message)
+        }
+        defer { DevTypeAccessibility.announcementObserverForTesting = previousObserver }
+
+        let panel = makeKeyPanel()
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        panel.contentView = root
+        defer { panel.close() }
+
+        let recorder = ShortcutRecorderView(
+            shortcut: nil,
+            accessibilityLabel: loc.s("prefs.hotkeys.inlineSearch")
+        )
+        var valueChangedPosts: [String] = []
+        recorder.valueChangedObserverForTesting = { valueChangedPosts.append($0) }
+        recorder.frame = NSRect(x: 16, y: 24, width: 180, height: 28)
+        root.addSubview(recorder)
+        XCTAssertTrue(panel.makeFirstResponder(recorder))
+
+        XCTAssertTrue(announcements.isEmpty, "Initial setup must not emit VoiceOver announcements")
+        XCTAssertTrue(valueChangedPosts.isEmpty, "Initial setup must not post .valueChanged")
+
+        // Programmatic setShortcut must stay silent for VoiceOver announcements and avoid duplicate .valueChanged.
+        recorder.setShortcut(.inlineSearchDefault)
+        XCTAssertTrue(announcements.isEmpty, "Programmatic setShortcut(_:) must not announce")
+        XCTAssertEqual(valueChangedPosts, [DevTypeShortcut.inlineSearchDefault.displayString])
+        recorder.setShortcut(.inlineSearchDefault)
+        XCTAssertEqual(valueChangedPosts.count, 1, "Unchanged shortcut must not post duplicate .valueChanged")
+        valueChangedPosts.removeAll()
+
+        func makeKeyEvent(
+            type: NSEvent.EventType = .keyDown,
+            keyCode: Int,
+            characters: String,
+            modifiers: NSEvent.ModifierFlags = []
+        ) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: type,
+                    location: .zero,
+                    modifierFlags: modifiers,
+                    timestamp: 0,
+                    windowNumber: panel.windowNumber,
+                    context: nil,
+                    characters: characters,
+                    charactersIgnoringModifiers: characters,
+                    isARepeat: false,
+                    keyCode: UInt16(keyCode)
+                )
+            )
+        }
+
+        // 1. Arm via accessibilityPerformPress -> announces recording prompt and posts .valueChanged once.
+        XCTAssertTrue(recorder.accessibilityPerformPress())
+        XCTAssertEqual(announcements, [loc.s("shortcut.recording")])
+        XCTAssertEqual(valueChangedPosts, [loc.s("shortcut.recording")])
+        announcements.removeAll()
+        valueChangedPosts.removeAll()
+
+        // 2. Capture chord -> announces saved shortcut and posts .valueChanged once (no duplicate).
+        let chordEvent = try makeKeyEvent(
+            keyCode: kVK_ANSI_K,
+            characters: "k",
+            modifiers: [.command, .option]
+        )
+        let expectedChord = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_K),
+            carbonModifiers: UInt32(cmdKey | optionKey)
+        )
+        recorder.keyDown(with: chordEvent)
+        XCTAssertEqual(recorder.shortcut, expectedChord)
+        XCTAssertEqual(announcements, [loc.s("shortcut.saved", expectedChord.displayString)])
+        XCTAssertEqual(valueChangedPosts, [expectedChord.displayString])
+        announcements.removeAll()
+        valueChangedPosts.removeAll()
+
+        // 3. Arm via mouseDown and clear with Delete -> announces cleared and posts .valueChanged once.
+        let mouseEvent = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            )
+        )
+        recorder.mouseDown(with: mouseEvent)
+        XCTAssertEqual(announcements, [loc.s("shortcut.recording")])
+        XCTAssertEqual(valueChangedPosts, [loc.s("shortcut.recording")])
+        announcements.removeAll()
+        valueChangedPosts.removeAll()
+
+        let deleteEvent = try makeKeyEvent(keyCode: kVK_Delete, characters: "\u{7f}")
+        recorder.keyDown(with: deleteEvent)
+        XCTAssertNil(recorder.shortcut)
+        XCTAssertEqual(announcements, [loc.s("shortcut.cleared")])
+        XCTAssertEqual(valueChangedPosts, [loc.s("shortcut.none")])
+        announcements.removeAll()
+        valueChangedPosts.removeAll()
+
+        // 4. Arm via Space keyDown and cancel with Escape -> announces cancelled and posts .valueChanged once.
+        let spaceEvent = try makeKeyEvent(keyCode: kVK_Space, characters: " ")
+        recorder.keyDown(with: spaceEvent)
+        XCTAssertEqual(announcements, [loc.s("shortcut.recording")])
+        XCTAssertEqual(valueChangedPosts, [loc.s("shortcut.recording")])
+        announcements.removeAll()
+        valueChangedPosts.removeAll()
+
+        let escapeEvent = try makeKeyEvent(keyCode: kVK_Escape, characters: "\u{1B}")
+        recorder.keyDown(with: escapeEvent)
+        XCTAssertFalse(recorder.isRecording)
+        XCTAssertEqual(announcements, [loc.s("shortcut.cancelled")])
+        XCTAssertEqual(valueChangedPosts, [loc.s("shortcut.none")])
+        announcements.removeAll()
+        valueChangedPosts.removeAll()
+
+        // 5. Resigning first responder while armed must disarm without announcing.
+        XCTAssertTrue(recorder.accessibilityPerformPress())
+        announcements.removeAll()
+        valueChangedPosts.removeAll()
+        XCTAssertTrue(panel.makeFirstResponder(nil))
+        XCTAssertFalse(recorder.isRecording)
+        XCTAssertTrue(announcements.isEmpty, "resignFirstResponder() must not emit VoiceOver announcements")
+        XCTAssertEqual(valueChangedPosts, [loc.s("shortcut.none")])
+    }
+
+    @MainActor
+    func testShortcutRecorderAnnouncesModifierOnlyCapture() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+
+        var announcements: [String] = []
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        DevTypeAccessibility.announcementObserverForTesting = { message, _ in
+            announcements.append(message)
+        }
+        defer { DevTypeAccessibility.announcementObserverForTesting = previousObserver }
+
+        let panel = makeKeyPanel()
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        panel.contentView = root
+        defer { panel.close() }
+
+        let recorder = ShortcutRecorderView(
+            shortcut: nil,
+            accessibilityLabel: "Voice Dictation",
+            allowsModifierOnly: true
+        )
+        var valueChangedPosts: [String] = []
+        recorder.valueChangedObserverForTesting = { valueChangedPosts.append($0) }
+        recorder.frame = NSRect(x: 16, y: 24, width: 180, height: 28)
+        root.addSubview(recorder)
+        XCTAssertTrue(panel.makeFirstResponder(recorder))
+
+        XCTAssertTrue(recorder.accessibilityPerformPress())
+        XCTAssertEqual(announcements, [loc.s("shortcut.recording")])
+        XCTAssertEqual(valueChangedPosts, [loc.s("shortcut.recording")])
+        announcements.removeAll()
+        valueChangedPosts.removeAll()
+
+        let pressEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .flagsChanged,
+                location: .zero,
+                modifierFlags: [.option],
+                timestamp: 0,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                characters: "",
+                charactersIgnoringModifiers: "",
+                isARepeat: false,
+                keyCode: UInt16(kVK_RightOption)
+            )
+        )
+        let releaseEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .flagsChanged,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                characters: "",
+                charactersIgnoringModifiers: "",
+                isARepeat: false,
+                keyCode: UInt16(kVK_RightOption)
+            )
+        )
+        recorder.flagsChanged(with: pressEvent)
+        recorder.flagsChanged(with: releaseEvent)
+
+        let expectedModifier = DevTypeShortcut.modifierOnly(.rightOption)
+        XCTAssertEqual(recorder.shortcut, expectedModifier)
+        XCTAssertFalse(recorder.isRecording)
+        XCTAssertEqual(announcements, [loc.s("shortcut.saved", expectedModifier.displayString)])
+        XCTAssertEqual(valueChangedPosts, [expectedModifier.displayString])
+    }
+
+    @MainActor
     func testAllFivePreferencesShortcutRecordersHaveDistinctLocalizedLabels() {
         _ = NSApplication.shared
         LocalizationManager.shared.language = .en
@@ -399,11 +611,11 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
 
         // 8 since PR #318 added the Toggle Expansion and Toggle Mute recorders to Hotkeys; 12 since
         // PR #385 added Snippet from Selection / Snippet from Clipboard / Edit Last Expanded Snippet
-        // and PR #411 added Cancel Active Task.
-        XCTAssertEqual(recorders.count, 12, "Expected 12 ShortcutRecorderView instances across Preferences")
+        // and PR #411 added Cancel Active Task; 13 since PR #486 added Focus Activity HUD.
+        XCTAssertEqual(recorders.count, 13, "Expected 13 ShortcutRecorderView instances across Preferences")
         let labels = recorders.compactMap { $0.accessibilityLabel() }.filter { !$0.isEmpty }
-        XCTAssertEqual(labels.count, 12, "Every ShortcutRecorderView must expose a non-empty accessibilityLabel")
-        XCTAssertEqual(Set(labels).count, 12, "All 12 ShortcutRecorderView instances must expose distinct labels")
+        XCTAssertEqual(labels.count, 13, "Every ShortcutRecorderView must expose a non-empty accessibilityLabel")
+        XCTAssertEqual(Set(labels).count, 13, "All 13 ShortcutRecorderView instances must expose distinct labels")
     }
 
     @MainActor
@@ -706,7 +918,7 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
     }
 
     @MainActor
-    func testShortcutRecorderShowsFocusRingForClickFocusWithoutFullKeyboardAccess() throws {
+    func testShortcutRecorderShowsFocusRingForClickFocusWithoutFullKeyboardAccess() {
         _ = NSApplication.shared
         let panel = makeKeyPanel()
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))

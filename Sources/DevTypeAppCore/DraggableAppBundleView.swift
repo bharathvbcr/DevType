@@ -15,6 +15,7 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
     }
 
     var onDragStarted: ((URL) -> Void)?
+    var onDragEnded: ((URL, NSDragOperation) -> Void)?
     var onActivate: ((URL) -> Void)?
     var onCopyPath: ((URL) -> Void)?
 
@@ -235,9 +236,14 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
         endedAt screenPoint: NSPoint,
         operation: NSDragOperation
     ) {
+        finishDragSession(operation: operation)
+    }
+
+    func finishDragSession(operation: NSDragOperation) {
         mouseDownPoint = nil
         didStartDragForCurrentPress = false
         applyEnabledState()
+        onDragEnded?(bundleURL, operation)
     }
 
     // MARK: - Layout

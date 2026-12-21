@@ -198,6 +198,17 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
     @MainActor
     func testApplyCoordinatorStatusDeduplicatesUnchangedSignature() {
         _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let axKey = ProcessIdentity.accessibilityGrantedCDHashDefaultsKey
+        let previousGrantedHash = defaults.object(forKey: axKey)
+        defaults.removeObject(forKey: axKey)
+        defer {
+            if let previousGrantedHash {
+                defaults.set(previousGrantedHash, forKey: axKey)
+            } else {
+                defaults.removeObject(forKey: axKey)
+            }
+        }
         let initialStatus = PermissionCoordinator.Status(
             snapshot: PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false),
             tapRunning: false,
@@ -219,12 +230,16 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
 
         let countAfterLoad = controller.renderCountForTesting
         XCTAssertGreaterThanOrEqual(countAfterLoad, 1)
+        let loc = LocalizationManager.shared
+        XCTAssertEqual(controller.relaunchButtonForTesting?.buttonStyle, CapsuleButton.Style.secondary)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.title, loc.s("recovery.relaunch"))
+        XCTAssertEqual(controller.guidanceTextForTesting, loc.s("recovery.guidance.finishGranting"))
 
         // Identical status delivery must stay a no-op.
         controller.applyCoordinatorStatus(initialStatus)
         XCTAssertEqual(controller.renderCountForTesting, countAfterLoad)
 
-        // Changing relaunch recommendation must trigger a re-render.
+        // Changing relaunch recommendation must trigger a re-render and promote Relaunch.
         let relaunchStatus = PermissionCoordinator.Status(
             snapshot: initialStatus.snapshot,
             tapRunning: false,
@@ -232,6 +247,8 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
         )
         controller.applyCoordinatorStatus(relaunchStatus)
         XCTAssertEqual(controller.renderCountForTesting, countAfterLoad + 1)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.buttonStyle, CapsuleButton.Style.primary)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.title, loc.s("recovery.relaunchRecommended"))
 
         // Repeating the same relaunch status must be a no-op.
         controller.applyCoordinatorStatus(relaunchStatus)
@@ -442,5 +459,220 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
         XCTAssertEqual(recoveryLatestStatusCalls, 0)
         XCTAssertEqual(recoverySnapshotCalls, 0)
         XCTAssertEqual(onboardingSnapshotCalls, 0)
+    }
+
+    @MainActor
+    private func withCleanIdentityDefaults(_ body: () -> Void) {
+        let defaults = UserDefaults.standard
+        let keys = [
+            ProcessIdentity.onboardingCompletedDefaultsKey,
+            ProcessIdentity.onboardingPathDefaultsKey,
+            ProcessIdentity.onboardingCDHashDefaultsKey,
+            ProcessIdentity.onboardingDesignatedRequirementDefaultsKey,
+            ProcessIdentity.accessibilityGrantedCDHashDefaultsKey
+        ]
+        var saved: [String: Any] = [:]
+        for key in keys {
+            if let existing = defaults.object(forKey: key) {
+                saved[key] = existing
+            }
+            defaults.removeObject(forKey: key)
+        }
+        defer {
+            for key in keys {
+                if let value = saved[key] {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+        body()
+    }
+
+    @MainActor
+    func testOrdinaryMissingCapabilitiesUseSecondaryRelaunchAndCollapsedMismatchGuidance() {
+        _ = NSApplication.shared
+        withCleanIdentityDefaults {
+            let missingSnapshot = PermissionSnapshot(
+                canListenTap: false,
+                canUseAX: true,
+                canPostEvents: false
+            )
+            let status = PermissionCoordinator.Status(
+                snapshot: missingSnapshot,
+                tapRunning: false,
+                recommendsRelaunchForAX: false
+            )
+            let controller = PermissionRecoveryController(
+                permissionSnapshotProvider: { missingSnapshot },
+                bundlePathProvider: { ProcessIdentity.preferredInstalledAppPath },
+                refreshCoordinatorStatus: { _ in status },
+                latestCoordinatorStatusProvider: { status },
+                engineStateProvider: {
+                    PermissionRecoveryController.EngineState(
+                        isEnabled: true,
+                        isSecureInputActive: false,
+                        hasAttemptedTapStart: false
+                    )
+                }
+            )
+            _ = controller.view
+
+            let loc = LocalizationManager.shared
+            let copy = PermissionCopy.localized(using: loc)
+
+            XCTAssertEqual(controller.relaunchButtonForTesting?.buttonStyle, CapsuleButton.Style.secondary)
+            XCTAssertEqual(controller.relaunchButtonForTesting?.title, loc.s("recovery.relaunch"))
+            // Accessibility granted with Input Monitoring missing is PermissionRecoveryGuidancePolicy's
+            // `.skippedInputMonitoring` state (#453), which carries its own secondary-tone guidance.
+            XCTAssertEqual(controller.guidanceTextForTesting, loc.s("recovery.guidance.skippedInputMonitoring"))
+            XCTAssertEqual(controller.guidanceTextColorForTesting, DevTypeTheme.textSecondary)
+            XCTAssertFalse(
+                controller.guidanceTextForTesting.contains(loc.s("permission.identity.settingsMismatch.intro"))
+            )
+
+            // Technical mismatch and TCC reset copy starts collapsed behind the disclosure toggle.
+            XCTAssertEqual(controller.extendedGuidanceToggleForTesting?.isHidden, false)
+            XCTAssertTrue(controller.isExtendedGuidanceHiddenForTesting)
+
+            // Expanding the disclosure reveals mismatch, legacy bundle ID, and stale TCC guidance.
+            controller.extendedGuidanceToggleForTesting?.performClick(nil)
+            XCTAssertFalse(controller.isExtendedGuidanceHiddenForTesting)
+            let extended = controller.extendedGuidanceTextForTesting
+            XCTAssertTrue(extended.contains(loc.s("permission.identity.settingsMismatch.intro")))
+            XCTAssertTrue(
+                extended.contains(
+                    loc.s("permission.identity.settingsMismatch.binary", ProcessIdentity.shared.executablePath)
+                )
+            )
+            XCTAssertTrue(extended.contains(copy.staleLegacyBundleIdGuidance))
+            XCTAssertTrue(extended.contains(copy.staleTCCRecordGuidance))
+        }
+    }
+
+    @MainActor
+    func testPostRequestRelaunchRecommendationPromotesPrimaryCTAAndShowsRelaunchGuidance() {
+        _ = NSApplication.shared
+        withCleanIdentityDefaults {
+            let missingSnapshot = PermissionSnapshot(
+                canListenTap: false,
+                canUseAX: false,
+                canPostEvents: false
+            )
+            let initialStatus = PermissionCoordinator.Status(
+                snapshot: missingSnapshot,
+                tapRunning: false,
+                recommendsRelaunchForAX: false
+            )
+            let controller = PermissionRecoveryController(
+                permissionSnapshotProvider: { missingSnapshot },
+                bundlePathProvider: { ProcessIdentity.preferredInstalledAppPath },
+                refreshCoordinatorStatus: { _ in initialStatus },
+                latestCoordinatorStatusProvider: { initialStatus },
+                engineStateProvider: {
+                    PermissionRecoveryController.EngineState(
+                        isEnabled: true,
+                        isSecureInputActive: false,
+                        hasAttemptedTapStart: false
+                    )
+                }
+            )
+            _ = controller.view
+
+            let loc = LocalizationManager.shared
+            let copy = PermissionCopy.localized(using: loc)
+
+            XCTAssertEqual(controller.relaunchButtonForTesting?.buttonStyle, CapsuleButton.Style.secondary)
+            XCTAssertEqual(controller.relaunchButtonForTesting?.title, loc.s("recovery.relaunch"))
+            XCTAssertEqual(controller.guidanceTextForTesting, loc.s("recovery.guidance.finishGranting"))
+
+            let relaunchStatus = PermissionCoordinator.Status(
+                snapshot: missingSnapshot,
+                tapRunning: false,
+                recommendsRelaunchForAX: true
+            )
+            controller.applyCoordinatorStatus(relaunchStatus)
+
+            XCTAssertEqual(controller.relaunchButtonForTesting?.buttonStyle, CapsuleButton.Style.primary)
+            XCTAssertEqual(controller.relaunchButtonForTesting?.title, loc.s("recovery.relaunchRecommended"))
+            XCTAssertEqual(
+                controller.guidanceTextForTesting,
+                copy.relaunchAfterSettingsGuidance(missingNames: copy.missingCapabilityNames(missingSnapshot))
+            )
+            // PermissionRecoveryGuidancePolicy (#453) gives the post-request relaunch guidance a warning tone.
+            XCTAssertEqual(controller.guidanceTextColorForTesting, DevTypeTheme.statusOrange)
+            XCTAssertEqual(controller.extendedGuidanceToggleForTesting?.isHidden, false)
+            XCTAssertTrue(controller.isExtendedGuidanceHiddenForTesting)
+        }
+    }
+
+    @MainActor
+    func testIdentityChangeAndAccessibilityResetPreserveOrangeWarningAndPrimaryRelaunch() {
+        _ = NSApplication.shared
+        withCleanIdentityDefaults {
+            let defaults = UserDefaults.standard
+            let loc = LocalizationManager.shared
+            let missingSnapshot = PermissionSnapshot(
+                canListenTap: false,
+                canUseAX: false,
+                canPostEvents: false
+            )
+            let status = PermissionCoordinator.Status(
+                snapshot: missingSnapshot,
+                tapRunning: false,
+                recommendsRelaunchForAX: false
+            )
+
+            // Case 1: binary identity changed (stored onboarding path differs from current path).
+            defaults.set(true, forKey: ProcessIdentity.onboardingCompletedDefaultsKey)
+            defaults.set("/Users/tester/Old/DevType.app", forKey: ProcessIdentity.onboardingPathDefaultsKey)
+
+            let identityController = PermissionRecoveryController(
+                permissionSnapshotProvider: { missingSnapshot },
+                bundlePathProvider: { ProcessIdentity.preferredInstalledAppPath },
+                refreshCoordinatorStatus: { _ in status },
+                latestCoordinatorStatusProvider: { status },
+                engineStateProvider: {
+                    PermissionRecoveryController.EngineState(
+                        isEnabled: true,
+                        isSecureInputActive: false,
+                        hasAttemptedTapStart: false
+                    )
+                }
+            )
+            _ = identityController.view
+
+            XCTAssertEqual(identityController.relaunchButtonForTesting?.buttonStyle, CapsuleButton.Style.primary)
+            XCTAssertEqual(identityController.relaunchButtonForTesting?.title, loc.s("recovery.relaunchRecommended"))
+            XCTAssertEqual(identityController.guidanceTextColorForTesting, DevTypeTheme.statusOrange)
+            XCTAssertTrue(identityController.guidanceTextForTesting.contains(loc.s("permission.identity.changed")))
+
+            // Case 2: Accessibility previously granted for this binary, now reset.
+            defaults.removeObject(forKey: ProcessIdentity.onboardingCompletedDefaultsKey)
+            defaults.removeObject(forKey: ProcessIdentity.onboardingPathDefaultsKey)
+            let currentHash = ProcessIdentity.shared.cachedCodeDirectoryHash ?? "test-cdhash"
+            defaults.set(currentHash, forKey: ProcessIdentity.accessibilityGrantedCDHashDefaultsKey)
+
+            let resetController = PermissionRecoveryController(
+                permissionSnapshotProvider: { missingSnapshot },
+                bundlePathProvider: { ProcessIdentity.preferredInstalledAppPath },
+                refreshCoordinatorStatus: { _ in status },
+                latestCoordinatorStatusProvider: { status },
+                engineStateProvider: {
+                    PermissionRecoveryController.EngineState(
+                        isEnabled: true,
+                        isSecureInputActive: false,
+                        hasAttemptedTapStart: false
+                    )
+                }
+            )
+            _ = resetController.view
+
+            XCTAssertEqual(resetController.relaunchButtonForTesting?.buttonStyle, CapsuleButton.Style.primary)
+            XCTAssertEqual(resetController.relaunchButtonForTesting?.title, loc.s("recovery.relaunchRecommended"))
+            XCTAssertEqual(resetController.guidanceTextColorForTesting, DevTypeTheme.statusOrange)
+            XCTAssertTrue(resetController.guidanceTextForTesting.contains(loc.s("permission.identity.changed")))
+        }
     }
 }

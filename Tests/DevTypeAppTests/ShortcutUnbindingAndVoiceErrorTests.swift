@@ -147,7 +147,7 @@ final class ShortcutUnbindingAndVoiceErrorTests: XCTestCase {
             handler?(0)
         }
         HotkeyBindingApply.commitApplyHook = { _, _ in
-            OSStatus(-9878)
+            OSStatus(-9_878)
         }
 
         let collidingChord = DevTypeShortcut(

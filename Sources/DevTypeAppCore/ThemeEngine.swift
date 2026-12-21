@@ -167,7 +167,7 @@ final class ThemeEngine {
 
     private static let snapshotLock = NSLock()
     /// Guarded by `snapshotLock`; read off the main actor by `currentSnapshot`.
-    nonisolated(unsafe) private static var mirroredSnapshot: ThemeSnapshot = ThemeSnapshot.currentFromSystem()
+    private nonisolated(unsafe) static var mirroredSnapshot: ThemeSnapshot = ThemeSnapshot.currentFromSystem()
 
     /// Thread-safe read of the active snapshot for non-isolated helpers such as
     /// `DevTypeTheme.font(_:_:)`.
@@ -456,6 +456,164 @@ class ThemedTextField: NSTextField, ThemeReactive {
     }
 }
 
+// MARK: - Theme-Aware Text View
+
+/// `FormMultilineTextView` bound to a semantic `DevTypeTextStyle`, weight, and `DevTypeFontFamily`
+/// that rescales its font live whenever `ThemeEngine` publishes a new `ThemeSnapshot`
+/// without recording undo actions or clearing temporary layout-manager attributes.
+class ThemedTextView: FormMultilineTextView, ThemeReactive {
+    private var textStyle: DevTypeTextStyle = .body
+    private var fontWeight: NSFont.Weight = .regular
+    private var fontFamily: DevTypeFontFamily = .system
+
+    // No designated initializer is overridden: Swift then inherits NSTextView's convenience
+    // `init(frame:)`, which builds the text system. Overriding `init(frame:textContainer:)`
+    // hides it ("missing argument for parameter 'textContainer'"), so registration with
+    // `ThemeEngine` happens here instead.
+    convenience init(
+        style: DevTypeTextStyle = .body,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) {
+        self.init(frame: .zero)
+        ThemeEngine.shared.register(self)
+        setTextStyle(style, weight: weight, family: family)
+    }
+
+    func setTextStyle(
+        _ style: DevTypeTextStyle,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) {
+        textStyle = style
+        fontWeight = weight
+        fontFamily = family
+        applyTheme(ThemeEngine.shared.snapshot)
+    }
+
+    /// While `true`, theme broadcasts leave `font` alone: assigning `font` restyles every run, which
+    /// would flatten an attributed (RTFD) document's own fonts and dirty its draft. Turning it back
+    /// off re-applies the current theme font.
+    var preservesAttributedFonts = false {
+        didSet {
+            guard oldValue != preservesAttributedFonts, !preservesAttributedFonts else { return }
+            applyTheme(ThemeEngine.shared.snapshot)
+        }
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        guard !preservesAttributedFonts else { return }
+        let resolvedFont = snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
+        guard font != resolvedFont else { return }
+        let activeUndoManager = undoManager
+        activeUndoManager?.disableUndoRegistration()
+        defer { activeUndoManager?.enableUndoRegistration() }
+        font = resolvedFont
+    }
+}
+
+/// Editable `NSSecureTextField` bound to a semantic `DevTypeTextStyle` that scales its font,
+/// attributed placeholder, and intrinsic minimum height live on `ThemeEngine` broadcasts
+/// without relying on unscaled fixed height constraints.
+///
+/// Preserves all `NSSecureTextField` security guarantees: never logs, never reads `stringValue`
+/// during layout measurement, and never exposes plaintext values in accessibility attributes.
+class ThemedSecureTextField: NSSecureTextField, ThemeReactive {
+    private var textStyle: DevTypeTextStyle
+    private var fontWeight: NSFont.Weight
+    private var fontFamily: DevTypeFontFamily
+    private var baseMinimumHeight: CGFloat?
+    private var lastSnapshot: ThemeSnapshot
+
+    private var themedPlaceholderText: String?
+    private var themedPlaceholderStyle: DevTypeTextStyle?
+    private var themedPlaceholderWeight: NSFont.Weight?
+    private var themedPlaceholderColor: NSColor?
+
+    init(
+        style: DevTypeTextStyle = .body,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system,
+        minimumHeight: CGFloat? = nil
+    ) {
+        self.textStyle = style
+        self.fontWeight = weight
+        self.fontFamily = family
+        self.baseMinimumHeight = minimumHeight
+        self.lastSnapshot = ThemeEngine.shared.snapshot
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentCompressionResistancePriority(.required, for: .vertical)
+        ThemeEngine.shared.register(self)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setTextStyle(
+        _ style: DevTypeTextStyle,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) {
+        textStyle = style
+        fontWeight = weight
+        fontFamily = family
+        applyTheme(ThemeEngine.shared.snapshot)
+    }
+
+    func setMinimumHeight(_ height: CGFloat?) {
+        baseMinimumHeight = height
+        invalidateIntrinsicContentSize()
+    }
+
+    /// Installs a theme-reactive attributed placeholder whose font re-scales on every
+    /// `ThemeEngine` broadcast. Pass `style`/`weight` only when the placeholder should differ
+    /// from the field's own text style.
+    func setThemedPlaceholder(
+        _ text: String,
+        style: DevTypeTextStyle? = nil,
+        weight: NSFont.Weight? = nil,
+        color: NSColor = DevTypeTheme.textTertiary
+    ) {
+        themedPlaceholderText = text
+        themedPlaceholderStyle = style
+        themedPlaceholderWeight = weight
+        themedPlaceholderColor = color
+        refreshThemedPlaceholder(using: lastSnapshot)
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let base = super.intrinsicContentSize
+        let resolvedFont = font ?? lastSnapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
+        let lineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: resolvedFont]).height)
+        let verticalPadding: CGFloat = isBezeled ? 6 : 4
+        let scaledMinimum = baseMinimumHeight.map { lastSnapshot.scaled($0) } ?? 0
+        let height = max(base.height, scaledMinimum, lineHeight + verticalPadding)
+        return NSSize(width: base.width, height: height)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        font = snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
+        refreshThemedPlaceholder(using: snapshot)
+        invalidateIntrinsicContentSize()
+    }
+
+    private func refreshThemedPlaceholder(using snapshot: ThemeSnapshot) {
+        guard let text = themedPlaceholderText else { return }
+        let placeholderStyle = themedPlaceholderStyle ?? textStyle
+        let placeholderWeight = themedPlaceholderWeight ?? fontWeight
+        let placeholderColor = themedPlaceholderColor ?? DevTypeTheme.textTertiary
+        placeholderAttributedString = NSAttributedString(
+            string: text,
+            attributes: [
+                .foregroundColor: placeholderColor,
+                .font: snapshot.font(for: placeholderStyle, weight: placeholderWeight, family: fontFamily)
+            ]
+        )
+    }
+}
+
 // MARK: - Weak Associated Bindings for Controls, Text Views, and Tables
 
 private var dtControlFontBindingKey: UInt8 = 0
@@ -591,6 +749,10 @@ extension NSControl {
                 themedField.setTextStyle(style, weight: weight, family: family)
                 return
             }
+            if let themedSecureField = self as? ThemedSecureTextField {
+                themedSecureField.setTextStyle(style, weight: weight, family: family)
+                return
+            }
             let binding = ControlFontThemeBinding(
                 control: self,
                 style: style,
@@ -617,6 +779,10 @@ extension NSTextView {
         family: DevTypeFontFamily = .system
     ) {
         MainActor.assumeIsolated {
+            if let themedTextView = self as? ThemedTextView {
+                themedTextView.setTextStyle(style, weight: weight, family: family)
+                return
+            }
             let binding = TextViewFontThemeBinding(
                 textView: self,
                 style: style,

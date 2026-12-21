@@ -113,7 +113,7 @@ final class LinearRegexEngineTests: XCTestCase {
             let compiled = try LinearRegex(pattern: pattern)
             let start = CFAbsoluteTimeGetCurrent()
             let match = compiled.matchSuffix(in: input64)
-            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1_000
             XCTAssertNil(match)
             XCTAssertLessThan(elapsedMs, 25.0, "Pattern \(pattern) exceeded linear-time budget: \(elapsedMs)ms")
         }

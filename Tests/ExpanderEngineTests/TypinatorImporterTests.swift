@@ -43,7 +43,7 @@ final class TypinatorImporterTests: XCTestCase {
             let localOffset = UInt32(archive.count)
 
             // Local file header (stored, method 0)
-            appendUInt32(0x0403_4b50, to: &archive)
+            appendUInt32(0x04034B50, to: &archive)
             appendUInt16(20, to: &archive)
             appendUInt16(0, to: &archive)
             appendUInt16(0, to: &archive)
@@ -58,7 +58,7 @@ final class TypinatorImporterTests: XCTestCase {
             archive.append(entry.data)
 
             // Central directory header
-            appendUInt32(0x0201_4b50, to: &centralDirectory)
+            appendUInt32(0x02014B50, to: &centralDirectory)
             appendUInt16(20, to: &centralDirectory)
             appendUInt16(20, to: &centralDirectory)
             appendUInt16(0, to: &centralDirectory)
@@ -82,7 +82,7 @@ final class TypinatorImporterTests: XCTestCase {
         archive.append(centralDirectory)
 
         // End of central directory record
-        appendUInt32(0x0605_4b50, to: &archive)
+        appendUInt32(0x06054B50, to: &archive)
         appendUInt16(0, to: &archive)
         appendUInt16(0, to: &archive)
         appendUInt16(UInt16(entries.count), to: &archive)
@@ -163,7 +163,12 @@ final class TypinatorImporterTests: XCTestCase {
                 ],
                 [
                     "abbreviation": "",
-                    "expansion": "Skipped empty trigger",
+                    "expansion": "Search only expansion",
+                    "description": "Search Only Item"
+                ],
+                [
+                    "abbreviation": "",
+                    "expansion": "",
                     "description": "Missing"
                 ]
             ]
@@ -174,7 +179,7 @@ final class TypinatorImporterTests: XCTestCase {
 
         let plan = try SnippetImporter.prepareImport(from: tysetURL)
         XCTAssertEqual(plan.kind, .typinator)
-        XCTAssertEqual(plan.snippetCount, 2)
+        XCTAssertEqual(plan.snippetCount, 3)
         XCTAssertEqual(plan.groups.count, 1)
 
         let group = try XCTUnwrap(plan.groups.first)
@@ -204,6 +209,11 @@ final class TypinatorImporterTests: XCTestCase {
         XCTAssertEqual(idSnippet.delimiterModeOverride, .immediate)
         XCTAssertFalse(idSnippet.requireWordBoundary)
         XCTAssertEqual(idSnippet.replacementText, "ID-{{date:year}}-{{date:MM}}-{{date:day:+7d}}")
+
+        let searchOnly = try XCTUnwrap(group.snippets.first { $0.title == "Search Only Item" })
+        XCTAssertTrue(searchOnly.triggerKeyword.isEmpty)
+        XCTAssertEqual(searchOnly.invocationMode, .searchOnly)
+        XCTAssertEqual(searchOnly.replacementText, "Search only expansion")
 
         XCTAssertTrue(plan.diagnostics.contains { $0.reason == .missingTrigger })
         XCTAssertTrue(plan.diagnostics.contains { $0.reason == .caseAdaptationPreserved })
@@ -436,7 +446,7 @@ final class TypinatorImporterTests: XCTestCase {
         // Snippet count limit exceeded
         let tightLimits = SnippetImporter.ResourceLimits(
             maxFileCount: 16,
-            maxAggregateBytes: 1024 * 1024,
+            maxAggregateBytes: 1_024 * 1_024,
             maxSnippetCount: 1
         )
         XCTAssertThrowsError(try TypinatorImporter.importSource(url, limits: tightLimits)) { error in
@@ -494,4 +504,3 @@ final class TypinatorImporterTests: XCTestCase {
         XCTAssertThrowsError(try SnippetImporter.prepareImport(from: nestedURL))
     }
 }
-
