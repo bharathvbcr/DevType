@@ -528,6 +528,7 @@
 "library.save.title" = "Changes Were Not Saved";
 "library.save.blockedRemote" = "Another device (or another copy of DevType) changed the file first. Reload to pick up the newer version, then re-apply your edit.";
 "library.save.blockedSchema" = "The file on disk was written by a newer version of DevType. Update DevType before editing this library.";
+"library.save.blockedSchema.banner" = "Library is read-only — written by a newer version of DevType.";
 "library.save.failed" = "Writing the library failed: %@";
 "library.save.tooLarge" = "The library would be %1$@, over the %2$@ limit DevType can read back. Nothing was saved, and your library is unchanged. Remove snippets or shorten long text, then save again.";
 "library.save.banner" = "Last change was not saved.";

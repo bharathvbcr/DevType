@@ -45,6 +45,8 @@ enum LibraryCondition {
             return loc.s("library.corrupted.title")
         case .emptyFile:
             return loc.s("library.empty.title")
+        case .saveFailed(.blockedByNewerSchema):
+            return loc.s("library.save.blockedSchema.banner")
         case .saveFailed:
             return loc.s("library.save.banner")
         case .backupFailed:
@@ -384,6 +386,10 @@ final class LibraryHealthBannerView: NSView, AccessibleAlertBanner {
 
 enum LibraryHealthPresenter {
 
+    #if DEBUG
+    static var checkForUpdatesOverride: ((_ window: NSWindow?) -> Void)?
+    #endif
+
     /// Opens the full recovery flow for whatever condition is current.
     static func present(
         _ condition: LibraryCondition,
@@ -490,7 +496,17 @@ enum LibraryHealthPresenter {
         case .blockedByRemoteChange:
             detail = loc.s("library.save.blockedRemote")
         case .blockedByNewerSchema:
-            detail = loc.s("library.save.blockedSchema")
+            DevTypeAlert.present(
+                title: loc.s("library.save.title"),
+                message: loc.s("library.save.blockedSchema"),
+                style: .warning,
+                buttons: [loc.s("menu.checkForUpdates"), loc.s("common.ok")],
+                window: window
+            ) { index in
+                guard index == 0 else { return }
+                checkForUpdates(window: window)
+            }
+            return
         case .failed(let reason):
             detail = loc.s("library.save.failed", reason)
         case .libraryTooLarge(let byteCount, let limit):
@@ -650,6 +666,18 @@ enum LibraryHealthPresenter {
     }
 
     // MARK: Actions
+
+    private static func checkForUpdates(window: NSWindow?) {
+        #if DEBUG
+        if let checkForUpdatesOverride {
+            checkForUpdatesOverride(window)
+            return
+        }
+        #endif
+        Task { @MainActor in
+            UpdateFlow.checkManually(window: window)
+        }
+    }
 
     private static func retryRead(window: NSWindow?, store: SnippetStore) {
         let loc = LocalizationManager.shared

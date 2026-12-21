@@ -1124,6 +1124,9 @@ public final class SnippetStore {
         saveBlockLock.lock()
         _saveBlocked = loaded.hardFailure ?? loaded.blocked
         _hardFailure = loaded.hardFailure
+        if loaded.hardFailure == nil && loaded.blocked == .blockedByNewerSchema {
+            _lastSaveFailure = .blockedByNewerSchema
+        }
         saveBlockLock.unlock()
         recordLoadedDigest(loaded)
 
