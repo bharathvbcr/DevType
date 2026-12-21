@@ -152,6 +152,9 @@ extension AppDelegate {
         EventTapEngine.shared.onEscapeKey = {
             ExpansionFeedbackCoordinator.shared.handleEscapeKey()
         }
+        EventTapEngine.shared.onPassiveOverlayEvent = { event in
+            InteractiveOverlayCoordinator.shared.handlePassiveOverlayEvent(event)
+        }
     }
 
     func registerHotkeys() {

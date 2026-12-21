@@ -415,4 +415,226 @@ final class InteractiveOverlayCoordinatorTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Passive floating overlays (.ghostText)
+
+    func testPassiveFloatingGhostTextSkipsMatchingSuspensionKeyFocusAndOverlayHold() {
+        let center = NotificationCenter()
+        let activationCoordinator = AppActivationPolicyCoordinator(
+            currentPolicy: { .accessory },
+            applyPolicy: { _ in true },
+            notificationCenter: center
+        )
+
+        var activateAppCalls = 0
+        var externalKeyOrders = 0
+        var passiveFrontOrders: [(NSWindow, String)] = []
+        var suspendCalls = 0
+
+        let coordinator = InteractiveOverlayCoordinator(
+            activationCoordinator: activationCoordinator,
+            notificationCenter: center,
+            sourceAppProvider: { nil },
+            suspendMatching: { reason in
+                suspendCalls += 1
+                return EventTapEngine.shared.suspendMatching(reason: reason)
+            },
+            activateApp: { activateAppCalls += 1 },
+            orderExternalOverlay: { _, _ in externalKeyOrders += 1 },
+            orderPassiveOverlay: { window, context in
+                passiveFrontOrders.append((window, context))
+            },
+            orderInAppOverlay: { _, _ in },
+            installDismissWatchers: true
+        )
+
+        let panel = coordinator.makePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 220, height: 32),
+            keyboardPolicy: .palette,
+            title: "Ghost Text",
+            presentationMode: .passiveFloating
+        )
+        let session = coordinator.present(kind: .ghostText, panel: panel)
+
+        XCTAssertEqual(session.presentationMode, .passiveFloating)
+        XCTAssertFalse(panel.canBecomeKey, "Passive ghost-text panel must never become key")
+        XCTAssertFalse(panel.canBecomeMain, "Passive ghost-text panel must never become main")
+        XCTAssertTrue(panel.ignoresMouseEvents, "Passive ghost-text panel must ignore mouse events")
+        XCTAssertEqual(suspendCalls, 0, "Passive ghost-text must not suspend snippet matching")
+        XCTAssertFalse(EventTapEngine.shared.matchingSuspended)
+        XCTAssertEqual(activateAppCalls, 0)
+        XCTAssertEqual(externalKeyOrders, 0, "Passive ghost-text must not call orderNonActivatingKey")
+        XCTAssertEqual(passiveFrontOrders.count, 1)
+        XCTAssertTrue(passiveFrontOrders.first?.0 === panel)
+        XCTAssertEqual(passiveFrontOrders.first?.1, "GhostText")
+        XCTAssertFalse(activationCoordinator.hasActiveOverlayHold)
+
+        coordinator.dismiss(sessionID: session.id, kind: .ghostText)
+        XCTAssertNil(coordinator.activeSession)
+    }
+
+    func testModalOverlayAutomaticallySupersedesActivePassiveGhostTextSession() {
+        let center = NotificationCenter()
+        let activationCoordinator = AppActivationPolicyCoordinator(
+            currentPolicy: { .accessory },
+            applyPolicy: { _ in true },
+            notificationCenter: center
+        )
+
+        let coordinator = InteractiveOverlayCoordinator(
+            activationCoordinator: activationCoordinator,
+            notificationCenter: center,
+            sourceAppProvider: { nil },
+            activateApp: {},
+            orderExternalOverlay: { _, _ in },
+            orderPassiveOverlay: { _, _ in },
+            orderInAppOverlay: { _, _ in },
+            installDismissWatchers: false
+        )
+
+        var ghostSuperseded = 0
+        let ghostPanel = coordinator.makePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 28),
+            keyboardPolicy: .palette,
+            title: "Ghost",
+            presentationMode: .passiveFloating
+        )
+        _ = coordinator.present(
+            kind: .ghostText,
+            panel: ghostPanel,
+            onSuperseded: { ghostSuperseded += 1 }
+        )
+
+        let modalPanel = coordinator.makePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 320),
+            keyboardPolicy: .aiActionPalette,
+            title: "AI Actions"
+        )
+        let modalSession = coordinator.present(kind: .aiAction, panel: modalPanel)
+
+        XCTAssertEqual(ghostSuperseded, 1, "Opening a modal overlay must supersede active ghostText")
+        XCTAssertEqual(coordinator.activeSession?.id, modalSession.id)
+        XCTAssertEqual(coordinator.activeSession?.kind, .aiAction)
+        XCTAssertEqual(coordinator.activeSession?.presentationMode, .modalKey)
+        XCTAssertFalse(coordinator.handlePassiveOverlayEvent(.acceptTab))
+
+        coordinator.dismiss(sessionID: modalSession.id)
+    }
+
+    func testPassiveGhostTextTapEventHandlingAcceptsTabDismissesEscAndPassesThroughOtherInput() {
+        let coordinator = InteractiveOverlayCoordinator(
+            activationCoordinator: AppActivationPolicyCoordinator(
+                currentPolicy: { .accessory },
+                applyPolicy: { _ in true }
+            ),
+            sourceAppProvider: { nil },
+            activateApp: {},
+            orderExternalOverlay: { _, _ in },
+            orderPassiveOverlay: { _, _ in },
+            orderInAppOverlay: { _, _ in },
+            installDismissWatchers: false
+        )
+
+        let tabAccepted = expectation(description: "Tab accepts passive ghost text")
+        let panelA = coordinator.makePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 180, height: 28),
+            keyboardPolicy: .palette,
+            title: "Ghost A",
+            presentationMode: .passiveFloating
+        )
+        _ = coordinator.present(
+            kind: .ghostText,
+            panel: panelA,
+            onPassiveAccept: { tabAccepted.fulfill() }
+        )
+        XCTAssertTrue(coordinator.handlePassiveOverlayEvent(.acceptTab))
+        wait(for: [tabAccepted], timeout: 1.0)
+        XCTAssertNil(coordinator.activeSession)
+
+        let escDismissed = expectation(description: "Esc dismisses passive ghost text")
+        let panelB = coordinator.makePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 180, height: 28),
+            keyboardPolicy: .palette,
+            title: "Ghost B",
+            presentationMode: .passiveFloating
+        )
+        _ = coordinator.present(
+            kind: .ghostText,
+            panel: panelB,
+            onPassiveDismiss: { escDismissed.fulfill() }
+        )
+        XCTAssertTrue(coordinator.handlePassiveOverlayEvent(.dismissEscape))
+        wait(for: [escDismissed], timeout: 1.0)
+        XCTAssertNil(coordinator.activeSession)
+
+        let clickDismissed = expectation(description: "Mouse down dismisses without swallowing")
+        let panelC = coordinator.makePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 180, height: 28),
+            keyboardPolicy: .palette,
+            title: "Ghost C",
+            presentationMode: .passiveFloating
+        )
+        _ = coordinator.present(
+            kind: .ghostText,
+            panel: panelC,
+            onPassiveDismiss: { clickDismissed.fulfill() }
+        )
+        XCTAssertFalse(coordinator.handlePassiveOverlayEvent(.dismissMouseDown))
+        wait(for: [clickDismissed], timeout: 1.0)
+        XCTAssertNil(coordinator.activeSession)
+    }
+
+    // MARK: - Caret-anchored positioning
+
+    func testFloatingPanelChromePositionNearCaretConvertsAXCoordinatesClampsAndFallsBack() {
+        let converted = FloatingPanelChrome.appKitRect(
+            fromAXRect: CGRect(x: 120, y: 100, width: 2, height: 20),
+            primaryScreenHeight: 900
+        )
+        XCTAssertEqual(converted, NSRect(x: 120, y: 780, width: 2, height: 20))
+
+        let visible = NSRect(x: 0, y: 40, width: 1_440, height: 830)
+        let panelSize = NSSize(width: 420, height: 180)
+
+        // Normal placement: directly below the caret.
+        let below = FloatingPanelChrome.caretAnchoredOrigin(
+            panelSize: panelSize,
+            caretRectInAppKit: NSRect(x: 200, y: 600, width: 2, height: 18),
+            visibleFrame: visible,
+            margin: 8
+        )
+        XCTAssertEqual(below.x, 200, accuracy: 0.5)
+        XCTAssertEqual(below.y, 600 - 8 - 180, accuracy: 0.5)
+
+        // Near bottom edge: flips above the caret.
+        let flippedAbove = FloatingPanelChrome.caretAnchoredOrigin(
+            panelSize: panelSize,
+            caretRectInAppKit: NSRect(x: 200, y: 80, width: 2, height: 18),
+            visibleFrame: visible,
+            margin: 8
+        )
+        XCTAssertEqual(flippedAbove.y, 80 + 18 + 8, accuracy: 0.5)
+
+        // Near right edge: clamps horizontally inside visibleFrame.
+        let clampedRight = FloatingPanelChrome.caretAnchoredOrigin(
+            panelSize: panelSize,
+            caretRectInAppKit: NSRect(x: 1_350, y: 600, width: 2, height: 18),
+            visibleFrame: visible,
+            margin: 8
+        )
+        XCTAssertEqual(clampedRight.x, visible.maxX - panelSize.width, accuracy: 0.5)
+
+        // Invalid / nil bounds fall back to positionNearTop.
+        let fallbackPanel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 180),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        XCTAssertFalse(FloatingPanelChrome.positionNearCaret(fallbackPanel, axCaretBounds: nil))
+        XCTAssertFalse(FloatingPanelChrome.positionNearCaret(
+            fallbackPanel,
+            axCaretBounds: CGRect(x: 10, y: 10, width: 0, height: 0)
+        ))
+    }
 }

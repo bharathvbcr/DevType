@@ -177,3 +177,7 @@
 "ai.panel.customPromptLabel" = "カスタムAI指示";
 "ai.undo.restored" = "元のテキストを復元しました";
 "ai.undo.empty" = "元に戻す項目はありません";
+"ai.preview.expand" = "拡大";
+"ai.preview.compact" = "縮小";
+"ai.preview.announce.expanded" = "AIプレビューを拡大しました";
+"ai.preview.announce.compact" = "AIプレビューを縮小しました";

@@ -31,6 +31,7 @@ final class TapEscapeInterceptionTests: TapEventTestCase {
 
     override func tearDown() {
         engine.onEscapeKey = nil
+        engine.onPassiveOverlayEvent = nil
         super.tearDown()
     }
 
@@ -166,5 +167,63 @@ final class TapEscapeInterceptionTests: TapEventTestCase {
 
         _ = key("", keyCode: Int64(kVK_Escape))
         XCTAssertEqual(probe.callCount, 0, "Escape during an active expansion must not invoke onEscapeKey")
+    }
+
+    // MARK: - Passive overlay Tab/Esc/mouse-down interception
+
+    private final class PassiveEventProbe: @unchecked Sendable {
+        private let lock = UnfairLock()
+        private var _events: [EventTapEngine.PassiveOverlayKeyEvent] = []
+        private let consumeKeys: Bool
+
+        init(consumeKeys: Bool) {
+            self.consumeKeys = consumeKeys
+        }
+
+        var events: [EventTapEngine.PassiveOverlayKeyEvent] {
+            lock.withLock { _events }
+        }
+
+        func handle(_ event: EventTapEngine.PassiveOverlayKeyEvent) -> Bool {
+            lock.withLock { _events.append(event) }
+            guard consumeKeys else { return false }
+            return event == .acceptTab || event == .dismissEscape
+        }
+    }
+
+    func testPassiveOverlayInterceptsBareTabAndBareEscapeWithoutLeaking() {
+        let probe = PassiveEventProbe(consumeKeys: true)
+        engine.onPassiveOverlayEvent = { probe.handle($0) }
+
+        let tabResult = key("\t", keyCode: Int64(kVK_Tab))
+        XCTAssertNil(tabResult, "bare Tab must be swallowed when passive overlay accepts")
+
+        let escResult = key("", keyCode: Int64(kVK_Escape))
+        XCTAssertNil(escResult, "bare Escape must be swallowed when passive overlay dismisses")
+
+        XCTAssertEqual(probe.events, [.acceptTab, .dismissEscape])
+    }
+
+    func testPassiveOverlayClearsOnMouseDownAndNonAcceptingKeysWithoutSwallowing() {
+        let probe = PassiveEventProbe(consumeKeys: false)
+        engine.onPassiveOverlayEvent = { probe.handle($0) }
+
+        let letterResult = key("a", keyCode: Int64(kVK_ANSI_A))
+        XCTAssertNotNil(letterResult, "non-accepting keystrokes must pass through to the host app")
+
+        let modifiedTab = key("\t", keyCode: Int64(kVK_Tab), flags: .maskShift)
+        XCTAssertNotNil(modifiedTab, "Shift-Tab must not be swallowed by passive overlay")
+
+        if let mouseEvent = CGEvent(
+            mouseEventSource: nil,
+            mouseType: .leftMouseDown,
+            mouseCursorPosition: .zero,
+            mouseButton: .left
+        ) {
+            let mouseResult = engine.handleTapEvent(type: .leftMouseDown, event: mouseEvent)
+            XCTAssertNotNil(mouseResult, "mouse down must pass through while clearing passive overlay")
+        }
+
+        XCTAssertEqual(probe.events, [.dismissOtherKey, .dismissOtherKey, .dismissMouseDown])
     }
 }

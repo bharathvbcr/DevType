@@ -78,6 +78,7 @@ public enum SelectionReader {
     /// of both engines' accessibility bridges, and are read-only.
     private static let selectedTextMarkerRangeAttribute = "AXSelectedTextMarkerRange"
     private static let stringForTextMarkerRangeAttribute = "AXStringForTextMarkerRange"
+    private static let boundsForTextMarkerRangeAttribute = "AXBoundsForTextMarkerRange"
 
     /// `accessibilitySelectedTextRanges` — the plural, discontinuous-selection form. Spelled out
     /// rather than taken from the header so the ladder reads as one list of attribute names.
@@ -1303,5 +1304,178 @@ public enum SelectionReader {
         guard let raw else { return (nil, true) }
         // The marker API has already copied the whole string. Count it and drop it if over cap.
         return (boundSelectionBody(raw), true)
+    }
+
+    // MARK: - Caret bounds
+
+    /// Queries the on-screen AX bounding rectangle (top-left display origin, in points/pixels)
+    /// for the current caret or selection in the frontmost application.
+    ///
+    /// Runs off the main thread on `SelectionReader.readQueue` with
+    /// `AXContextChecker.messagingTimeoutSeconds` so a stalled host app never blocks AppKit.
+    /// Delivers `nil` on `DispatchQueue.main` when Accessibility is unavailable, Secure Input is
+    /// active, or the focused editor does not expose range/marker bounds.
+    public static func readCaretBounds(completion: @escaping (CGRect?) -> Void) {
+        readCaretBounds(platform: .live, completion: completion)
+    }
+
+    static func readCaretBounds(
+        platform: Platform,
+        checker: AXContextChecker = .shared,
+        elementBoundsReader: ((AXUIElement) -> CGRect?)? = nil,
+        completion: @escaping (CGRect?) -> Void
+    ) {
+        let dispatch = {
+            let frontmost = platform.frontmostApp()
+            readQueue.async {
+                let bounds = readCaretBoundsOffMain(
+                    frontmost: frontmost,
+                    platform: platform,
+                    checker: checker,
+                    elementBoundsReader: elementBoundsReader ?? { copyCaretBounds(from: $0) }
+                )
+                DispatchQueue.main.async { completion(bounds) }
+            }
+        }
+        if Thread.isMainThread {
+            dispatch()
+        } else {
+            DispatchQueue.main.async(execute: dispatch)
+        }
+    }
+
+    private static func readCaretBoundsOffMain(
+        frontmost: FrontmostApp,
+        platform: Platform,
+        checker: AXContextChecker,
+        elementBoundsReader: (AXUIElement) -> CGRect?
+    ) -> CGRect? {
+        guard platform.isAXTrusted(checker), !platform.isSecureInputActive() else { return nil }
+        let deadline = Date().addingTimeInterval(TimeInterval(AXContextChecker.messagingTimeoutSeconds) * 4)
+        let probe = checker.probeFocusedElements(
+            activateManualAccessibilityIfEmpty: false,
+            frontmostPID: frontmost.pid ?? 0,
+            deadline: deadline
+        )
+        for element in probe.candidates {
+            guard Date() < deadline else { break }
+            if platform.isElementSecure(checker, element) { return nil }
+            if let bounds = readCaretBoundsClimbingAncestors(
+                from: element,
+                deadline: deadline,
+                reader: elementBoundsReader
+            ) {
+                return bounds
+            }
+        }
+        return nil
+    }
+
+    private static func readCaretBoundsClimbingAncestors(
+        from element: AXUIElement,
+        deadline: Date,
+        reader: (AXUIElement) -> CGRect?
+    ) -> CGRect? {
+        var current: AXUIElement? = element
+        for _ in 0...maxAncestorHops {
+            guard let node = current, Date() < deadline else { break }
+            if let bounds = reader(node) {
+                return bounds
+            }
+            var parentRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parentRef) == .success,
+                  let parentRef,
+                  CFGetTypeID(parentRef) == AXUIElementGetTypeID() else {
+                break
+            }
+            current = unsafeBitCast(parentRef, to: AXUIElement.self)
+        }
+        return nil
+    }
+
+    /// Reads the AX bounding rectangle for the current caret or selection on `element` using
+    /// `kAXBoundsForRangeParameterizedAttribute` first and falling back to
+    /// `AXBoundsForTextMarkerRange` for Chromium/WebKit editors.
+    public static func copyCaretBounds(from element: AXUIElement) -> CGRect? {
+        AXUIElementSetMessagingTimeout(element, AXContextChecker.messagingTimeoutSeconds)
+
+        if let rangeBounds = copyBoundsForSelectedRange(element) {
+            return rangeBounds
+        }
+        return copyBoundsForSelectedTextMarkerRange(element)
+    }
+
+    private static func copyBoundsForSelectedRange(_ element: AXUIElement) -> CGRect? {
+        var rangeRef: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(
+            element,
+            kAXSelectedTextRangeAttribute as CFString,
+            &rangeRef
+        )
+        guard status == .success,
+              let rangeRef,
+              CFGetTypeID(rangeRef) == AXValueGetTypeID() else {
+            return nil
+        }
+        let rangeValue = unsafeBitCast(rangeRef, to: AXValue.self)
+        var range = CFRange(location: 0, length: 0)
+        guard AXValueGetValue(rangeValue, .cfRange, &range),
+              range.location >= 0,
+              range.length >= 0 else {
+            return nil
+        }
+        var boundsRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            kAXBoundsForRangeParameterizedAttribute as CFString,
+            rangeValue,
+            &boundsRef
+        ) == .success else {
+            return nil
+        }
+        return unpackValidAXRect(boundsRef)
+    }
+
+    private static func copyBoundsForSelectedTextMarkerRange(_ element: AXUIElement) -> CGRect? {
+        var markerRange: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(
+            element,
+            selectedTextMarkerRangeAttribute as CFString,
+            &markerRange
+        )
+        guard status == .success, let markerRange else {
+            return nil
+        }
+        var boundsRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            boundsForTextMarkerRangeAttribute as CFString,
+            markerRange,
+            &boundsRef
+        ) == .success else {
+            return nil
+        }
+        return unpackValidAXRect(boundsRef)
+    }
+
+    static func unpackValidAXRect(_ ref: CFTypeRef?) -> CGRect? {
+        guard let ref, CFGetTypeID(ref) == AXValueGetTypeID() else { return nil }
+        let value = unsafeBitCast(ref, to: AXValue.self)
+        var rect = CGRect.zero
+        guard AXValueGetValue(value, .cgRect, &rect) else { return nil }
+        guard isUsableCaretBounds(rect) else { return nil }
+        return rect
+    }
+
+    /// Rejects non-finite, null, or degenerate zero-height rects returned by virtualized editors.
+    public static func isUsableCaretBounds(_ rect: CGRect) -> Bool {
+        guard !rect.isNull, !rect.isInfinite else { return false }
+        guard rect.origin.x.isFinite,
+              rect.origin.y.isFinite,
+              rect.size.width.isFinite,
+              rect.size.height.isFinite else {
+            return false
+        }
+        return rect.size.width >= 0 && rect.size.height > 0
     }
 }

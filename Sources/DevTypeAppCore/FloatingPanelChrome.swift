@@ -1,4 +1,5 @@
 import AppKit
+import ExpanderEngine
 
 /// A borderless panel that can still take key focus.
 ///
@@ -22,6 +23,9 @@ final class KeyablePanel: NSPanel {
 class FormKeyablePanel: NSPanel {
     /// Set immediately after construction, before the panel is ordered front.
     var takesMainWindowStatus = true
+
+    /// Set to `false` for passive floating overlays (`.ghostText`) that must never take key focus.
+    var allowsKeyWindowStatus = true
 
     /// Declarative keyboard, IME, and Escape policy for this panel.
     var keyboardPolicy: ModalSheetKeyboardPolicy = .form
@@ -61,7 +65,7 @@ class FormKeyablePanel: NSPanel {
 
     private var inlineActionControls: [WeakModalActionControl] = []
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { allowsKeyWindowStatus }
     override var canBecomeMain: Bool { takesMainWindowStatus }
 
     /// Synchronizes both the AppKit window title and the VoiceOver accessibility title so
@@ -623,6 +627,97 @@ enum FloatingPanelChrome {
             y: frame.maxY - frame.height / 3 - size.height / 2
         ))
     }
+
+    /// Converts an Accessibility screen rectangle (top-left origin on the primary display,
+    /// Y increasing downward) into AppKit screen coordinates (bottom-left origin, Y increasing
+    /// upward).
+    static func appKitRect(fromAXRect axRect: CGRect, primaryScreenHeight: CGFloat) -> NSRect {
+        NSRect(
+            x: axRect.origin.x,
+            y: primaryScreenHeight - axRect.origin.y - axRect.size.height,
+            width: axRect.size.width,
+            height: axRect.size.height
+        )
+    }
+
+    /// Computes a screen-clamped origin anchored to `caretRectInAppKit` (preferring below the
+    /// caret and flipping above when below would clip `visibleFrame.minY`).
+    static func caretAnchoredOrigin(
+        panelSize: NSSize,
+        caretRectInAppKit: NSRect,
+        visibleFrame: NSRect,
+        margin: CGFloat = 8
+    ) -> NSPoint {
+        let belowY = caretRectInAppKit.minY - margin - panelSize.height
+        let aboveY = caretRectInAppKit.maxY + margin
+        let preferredY = belowY >= visibleFrame.minY ? belowY : aboveY
+
+        let maxOriginX = max(visibleFrame.minX, visibleFrame.maxX - panelSize.width)
+        let maxOriginY = max(visibleFrame.minY, visibleFrame.maxY - panelSize.height)
+
+        let clampedX = min(max(caretRectInAppKit.minX, visibleFrame.minX), maxOriginX)
+        let clampedY = min(max(preferredY, visibleFrame.minY), maxOriginY)
+        return NSPoint(x: clampedX, y: clampedY)
+    }
+
+    /// Positions `panel` near an AX caret rectangle (converting AX coordinates to AppKit and
+    /// clamping to the matching display's `visibleFrame`), or falls back to `positionNearTop`
+    /// when bounds are unavailable or invalid.
+    @discardableResult
+    static func positionNearCaret(
+        _ panel: NSPanel,
+        axCaretBounds: CGRect?,
+        margin: CGFloat = 8
+    ) -> Bool {
+        guard let axCaretBounds, SelectionReader.isUsableCaretBounds(axCaretBounds) else {
+            positionNearTop(panel)
+            return false
+        }
+        let screens = NSScreen.screens
+        guard let primaryScreen = screens.first(where: { $0.frame.origin == .zero })
+            ?? screens.first
+            ?? NSScreen.main else {
+            positionNearTop(panel)
+            return false
+        }
+        let appKitCaret = appKitRect(
+            fromAXRect: axCaretBounds,
+            primaryScreenHeight: primaryScreen.frame.height
+        )
+        let caretCenter = NSPoint(x: appKitCaret.midX, y: appKitCaret.midY)
+        let targetScreen = screens.first { $0.frame.intersects(appKitCaret) }
+            ?? screens.first { $0.frame.contains(caretCenter) }
+            ?? NSScreen.main
+        guard let visibleFrame = targetScreen?.visibleFrame else {
+            positionNearTop(panel)
+            return false
+        }
+        let origin = caretAnchoredOrigin(
+            panelSize: panel.frame.size,
+            caretRectInAppKit: appKitCaret,
+            visibleFrame: visibleFrame,
+            margin: margin
+        )
+        panel.setFrameOrigin(origin)
+        return true
+    }
+
+    /// Queries the live caret bounds off the main thread via `SelectionReader.readCaretBounds`
+    /// and positions `panel` near the caret on main, falling back to `positionNearTop` on failure.
+    static func positionNearCaret(
+        _ panel: NSPanel,
+        margin: CGFloat = 8,
+        completion: ((Bool) -> Void)? = nil
+    ) {
+        SelectionReader.readCaretBounds { [weak panel] bounds in
+            guard let panel else {
+                completion?(false)
+                return
+            }
+            let anchored = positionNearCaret(panel, axCaretBounds: bounds, margin: margin)
+            completion?(anchored)
+        }
+    }
 }
 
 // MARK: - Fixed-size panels
@@ -657,7 +752,7 @@ final class WindowContentSizeLock: ThemeReactive {
     private let baseSize: NSSize
     private let widthConstraint: NSLayoutConstraint
     private let heightConstraint: NSLayoutConstraint
-    private let fitting: FittingPolicy?
+    private var fitting: FittingPolicy?
     private weak var scrollContainer: ThemedSheetScrollContainer?
     private let preferredBodyHeightProvider: (() -> CGFloat)?
     /// Bounds of the last content-fitting pass (`nil` for a fixed-size lock).
@@ -693,6 +788,13 @@ final class WindowContentSizeLock: ThemeReactive {
     /// re-applies its scaled size; a content-fitting lock re-fits.
     func recalculateSize() {
         applyTheme(ThemeEngine.shared.snapshot)
+    }
+
+    /// Switches the active content-fitting policy (for example compact <-> expanded `AIPreviewPanel`)
+    /// and immediately re-fits the window without detaching constraints.
+    func updateFittingPolicy(_ policy: FittingPolicy) {
+        fitting = policy
+        recalculateSize()
     }
 
     private var visibleFrame: NSRect? {
