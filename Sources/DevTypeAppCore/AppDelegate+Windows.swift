@@ -180,6 +180,7 @@ extension AppDelegate {
             return
         }
         DevTypeLog.permission.info("[Permission] UI → open onboarding wizard")
+        openHomeAfterOnboardingClose = false
         if onboardingWindowController == nil || onboardingWindowController?.window == nil {
             let viewController = PermissionOnboardingController(
                 onDeferred: { [weak self] in
