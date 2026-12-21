@@ -99,11 +99,63 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
 
     // MARK: - HUD Announcements
 
-    /// Announces that a foreground HUD operation has started.
-    func announceHUDTaskStarted(_ message: String) {
+    /// Formats the localized VoiceOver guidance appended to cancellable HUD task-start
+    /// announcements based on the live Focus Activity HUD and Cancel Active Task shortcuts.
+    static func hudTaskStartGuidance(
+        focusShortcut: DevTypeShortcut? = HotkeyPreferences.focusActivityHUDShortcut,
+        cancelShortcut: DevTypeShortcut? = HotkeyPreferences.cancelActiveTaskShortcut,
+        shortcutsDisabled: Bool = HotkeyPreferences.shortcutsDisabled,
+        loc: LocalizationManager = .shared
+    ) -> String {
+        let activeFocus = shortcutsDisabled ? nil : focusShortcut
+        let activeCancel = shortcutsDisabled ? nil : cancelShortcut
+        switch (activeFocus, activeCancel) {
+        case (let focus?, let cancel?):
+            return loc.s(
+                "ax.activity.hud.startHint.focusAndCancel",
+                focus.displayString,
+                cancel.displayString
+            )
+        case (let focus?, nil):
+            return loc.s("ax.activity.hud.startHint.focus", focus.displayString)
+        case (nil, let cancel?):
+            return loc.s("ax.activity.hud.startHint.cancel", cancel.displayString)
+        case (nil, nil):
+            return loc.s("ax.activity.hud.startHint.menu")
+        }
+    }
+
+    /// Announces that a foreground HUD operation has started, appending localized focus or
+    /// cancel guidance for cancellable tasks.
+    func announceHUDTaskStarted(
+        _ message: String,
+        isCancellable: Bool = true,
+        focusShortcut: DevTypeShortcut? = HotkeyPreferences.focusActivityHUDShortcut,
+        cancelShortcut: DevTypeShortcut? = HotkeyPreferences.cancelActiveTaskShortcut,
+        shortcutsDisabled: Bool = HotkeyPreferences.shortcutsDisabled,
+        loc: LocalizationManager = .shared
+    ) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        speechPoster(trimmed, .medium)
+        guard isCancellable else {
+            speechPoster(trimmed, .medium)
+            return
+        }
+        let hint = Self.hudTaskStartGuidance(
+            focusShortcut: focusShortcut,
+            cancelShortcut: cancelShortcut,
+            shortcutsDisabled: shortcutsDisabled,
+            loc: loc
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let spoken: String
+        if hint.isEmpty {
+            spoken = trimmed
+        } else if trimmed.hasSuffix(".") {
+            spoken = "\(trimmed) \(hint)"
+        } else {
+            spoken = "\(trimmed). \(hint)"
+        }
+        speechPoster(spoken, .medium)
     }
 
     /// Announces that a foreground HUD operation completed unless a toast already spoke

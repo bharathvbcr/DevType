@@ -43,11 +43,14 @@ public enum MacroToken: Equatable {
     case key(String)
     case cursor
     case date(format: String)
+    case textExpanderDateToken(token: String, pattern: String)
+    case dateOffset(spec: String)
     // §3.5 — additive cases. Existing tokens keep their exact payloads.
     case uuid(spec: String)
     case random(spec: String)
     case counter(name: String, step: Int)
     case caseStart(TextCaseTransform)
+    case caseChainStart([TextCaseTransform])
     case caseEnd
     case shell(command: String)
     case script(command: String)
@@ -117,7 +120,7 @@ public struct RenderResult: Equatable {
     public var cursorOffsetFromEnd: Int
     /// Key names (e.g. "enter") to press after inserting the text.
     public var trailingKeys: [String]
-    public var failure: MacroRenderFailure? = nil
+    public var failure: MacroRenderFailure?
     /// True when any `%key:` token appeared before trailing position (preceding text or cursor).
     public var hasInlineKey: Bool = false
 }
@@ -150,6 +153,7 @@ public enum MacroParser {
         var text = ""
         var i = content.startIndex
         var allowance = scanAllowance(for: content)
+        var sawDateOffset = false
 
         func flushText() {
             if !text.isEmpty { tokens.append(.text(text)); text = "" }
@@ -188,8 +192,17 @@ public enum MacroParser {
             }
             if let (token, consumed) = parseDelimitedMacro(rest, allowance: &allowance) {
                 flushText()
+                if case .dateOffset = token {
+                    sawDateOffset = true
+                }
                 tokens.append(token)
                 i = content.index(i, offsetBy: consumed)
+                continue
+            }
+            if let matched = matchTextExpanderDateToken(in: content, at: i) {
+                flushText()
+                tokens.append(.textExpanderDateToken(token: matched.token, pattern: matched.pattern))
+                i = content.index(i, offsetBy: matched.consumed)
                 continue
             }
             // Not a recognized macro — keep the literal '%'.
@@ -197,7 +210,135 @@ public enum MacroParser {
             i = content.index(after: i)
         }
         flushText()
+
+        // Preserve standalone `%@+1D%` behavior: an offset with no following TextExpander
+        // strftime date token renders immediately as a localized medium date (`.date(format:)`).
+        if sawDateOffset {
+            var hasFollowingTEDateToken = false
+            for idx in stride(from: tokens.count - 1, through: 0, by: -1) {
+                switch tokens[idx] {
+                case .textExpanderDateToken:
+                    hasFollowingTEDateToken = true
+                case .dateOffset(let spec):
+                    if !hasFollowingTEDateToken {
+                        tokens[idx] = .date(format: spec)
+                    }
+                default:
+                    break
+                }
+            }
+        }
         return tokens
+    }
+
+    /// Matches a canonical TextExpander strftime date/time token at `start` (which must point to `%`),
+    /// applying a strict O(1) URL-encoding disambiguation guard so percent-encoded hex pairs such as
+    /// `%EC%B0%A8`, `%20%B0%d0`, or `%e2%80%99` remain literal text.
+    static func matchTextExpanderDateToken(
+        in content: String,
+        at start: String.Index
+    ) -> (token: String, pattern: String, consumed: Int)? {
+        guard start < content.endIndex, content[start] == "%" else { return nil }
+        let idx1 = content.index(after: start)
+        guard idx1 < content.endIndex else { return nil }
+        let ch1 = content[idx1]
+
+        // 3-character TextExpander tokens (`%1m`, `%1d`, `%1H`, `%1I`).
+        if ch1 == "1" {
+            let idx2 = content.index(after: idx1)
+            if idx2 < content.endIndex {
+                let idx3 = content.index(after: idx2)
+                let candidate = String(content[start..<idx3])
+                if let pattern = DateFormatLibrary.textExpanderDatePattern(for: candidate) {
+                    // `%1d` is itself a valid `%XX` hex pair; refuse it in URL/hex-escape context.
+                    if candidate == "%1d",
+                       isInHexEscapeOrURLContext(in: content, tokenStart: start, tokenEnd: idx3) {
+                        return nil
+                    }
+                    return (candidate, pattern, 3)
+                }
+            }
+        }
+
+        // 2-character strftime tokens (`%Y`, `%m`, `%d`, `%B`, `%e`, ...).
+        let idx2 = content.index(after: idx1)
+        let candidate = String(content[start..<idx2])
+        guard let pattern = DateFormatLibrary.textExpanderDatePattern(for: candidate) else {
+            return nil
+        }
+
+        // Strict URL-encoding disambiguation: if the token's letter is an ASCII hex digit
+        // (`A`, `a`, `B`, `b`, `d`, `e`) and the immediately following character is an ASCII
+        // hex digit (`0-9`, `A-F`, `a-f`), this is a percent-encoded byte (e.g. `%B0`, `%A8`,
+        // `%d0`, `%d9`, `%e2`), not a strftime date token.
+        if isASCIIHexDigit(ch1), idx2 < content.endIndex, isASCIIHexDigit(content[idx2]) {
+            return nil
+        }
+
+        return (candidate, pattern, 2)
+    }
+
+    static func isASCIIHexDigit(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first,
+              character.unicodeScalars.count == 1 else {
+            return false
+        }
+        return isASCIIHexCodeUnit(UInt16(scalar.value))
+    }
+
+    static func isASCIIHexCodeUnit(_ unit: UInt16) -> Bool {
+        (unit >= 48 && unit <= 57) // 0-9
+            || (unit >= 65 && unit <= 70) // A-F
+            || (unit >= 97 && unit <= 102) // a-f
+    }
+
+    private static func isInHexEscapeOrURLContext(
+        in content: String,
+        tokenStart: String.Index,
+        tokenEnd: String.Index
+    ) -> Bool {
+        if hasPrecedingHexEscape(in: content, before: tokenStart)
+            || hasFollowingHexEscape(in: content, at: tokenEnd) {
+            return true
+        }
+        // Bounded lookbehind (at most 64 characters without whitespace) for a URL scheme (`://`).
+        var cursor = tokenStart
+        var steps = 0
+        var slashRun = 0
+        while cursor > content.startIndex, steps < 64 {
+            cursor = content.index(before: cursor)
+            steps += 1
+            let ch = content[cursor]
+            if ch.isWhitespace {
+                return false
+            }
+            if ch == "/" {
+                slashRun += 1
+            } else if ch == ":", slashRun >= 2 {
+                return true
+            } else {
+                slashRun = 0
+            }
+        }
+        return false
+    }
+
+    private static func hasPrecedingHexEscape(in content: String, before index: String.Index) -> Bool {
+        guard index > content.startIndex else { return false }
+        let p1 = content.index(before: index)
+        guard p1 > content.startIndex, isASCIIHexDigit(content[p1]) else { return false }
+        let p2 = content.index(before: p1)
+        guard p2 > content.startIndex, isASCIIHexDigit(content[p2]) else { return false }
+        let p3 = content.index(before: p2)
+        return content[p3] == "%"
+    }
+
+    private static func hasFollowingHexEscape(in content: String, at index: String.Index) -> Bool {
+        guard index < content.endIndex, content[index] == "%" else { return false }
+        let n1 = content.index(after: index)
+        guard n1 < content.endIndex, isASCIIHexDigit(content[n1]) else { return false }
+        let n2 = content.index(after: n1)
+        return n2 < content.endIndex && isASCIIHexDigit(content[n2])
     }
 
     /// §3.6: `%clipboard` has no terminator, so the old prefix match was greedy —
@@ -261,7 +402,7 @@ public enum MacroParser {
     /// anyone writes, while the case block around the selection is the documented composition.
     private static let sectionMarkersAfterBody = [
         "fillbranch:", "fillcond:", "fillcondend%", "fillpart:", "fillpartend%",
-        "filltext:", "fillarea:", "fillpopup:", "selection", "clipboard"
+        "filltext:", "fillarea:", "fillpopup:", "selection", "clipboard", "caseend%"
     ]
 
     /// True when `text` (the characters after a `%%` pair) starts one of `sectionMarkersAfterBody`.
@@ -317,11 +458,13 @@ public enum MacroParser {
         allowance: inout Int
     ) -> (MacroToken, Int)? {
         // §3.5: TextExpander-style date math, `%@+1D%`.
+        // Offsets never contain `%`, so `honorsEscapes` must be false: otherwise `%@+1D%%Y-%m-%d`
+        // would read `%%` as an escaped percent and swallow `%Y` into the offset body.
         if rest.hasPrefix("%@") {
             let bodyStart = rest.index(rest.startIndex, offsetBy: 2)
-            if let scanned = scanBody(rest, from: bodyStart, allowance: &allowance),
+            if let scanned = scanBody(rest, from: bodyStart, allowance: &allowance, honorsEscapes: false),
                DateOffset.parse(scanned.text) != nil {
-                return (.date(format: scanned.text), scanned.consumed)
+                return (.dateOffset(spec: scanned.text), scanned.consumed)
             }
             return nil
         }
@@ -365,8 +508,11 @@ public enum MacroParser {
             let spec = MacroCounterSpec.parse(body)
             return .counter(name: spec.name, step: spec.step)
         case "case":
-            guard let transform = TextCaseTransform.named(body) else { return nil }
-            return .caseStart(transform)
+            guard let transforms = TextCaseTransform.chain(named: body) else { return nil }
+            if transforms.count == 1 {
+                return .caseStart(transforms[0])
+            }
+            return .caseChainStart(transforms)
         case "shell":
             return .shell(command: body)
         case "script":
@@ -596,11 +742,15 @@ public enum MacroParser {
         case .key(let k): return "%key:\(k)%"
         case .cursor: return "%|"
         case .date(let f): return "%date:\(f)%"
+        case .textExpanderDateToken(let token, _): return token
+        case .dateOffset(let spec): return "%@\(spec)%"
         case .uuid(let spec): return spec.isEmpty ? "%uuid%" : "%uuid:\(spec)%"
         case .random(let spec): return "%random:\(spec)%"
         case .counter(let name, let step):
             return step == 1 ? "%counter:\(name)%" : "%counter:\(name):\(step > 0 ? "+" : "")\(step)%"
         case .caseStart(let transform): return "%case:\(transform.rawValue)%"
+        case .caseChainStart(let transforms):
+            return "%case:\(transforms.map(\.rawValue).joined(separator: " | "))%"
         case .caseEnd: return "%caseend%"
         case .shell(let command): return "%shell:\(command)%"
         case .script(let command): return "%script:\(command)%"
@@ -870,10 +1020,10 @@ public enum MacroParser {
         case .text(let s):
             return !s.isEmpty
         case .fillText, .fillArea, .fillPopup, .snippet, .clipboard, .selection,
-             .cursor, .date, .uuid, .random, .counter, .shell, .script:
+             .cursor, .date, .textExpanderDateToken, .uuid, .random, .counter, .shell, .script:
             return true
-        case .key, .fillPartStart, .fillPartEnd, .fillCondStart, .fillBranch, .fillCondEnd,
-             .caseStart, .caseEnd:
+        case .key, .dateOffset, .fillPartStart, .fillPartEnd, .fillCondStart, .fillBranch, .fillCondEnd,
+             .caseStart, .caseChainStart, .caseEnd:
             return false
         }
     }
@@ -1147,8 +1297,9 @@ public enum MacroParser {
         var hasInlineKey = false
         var blockStack: [BlockFrame] = []
         var volatileOccurrence = 0
+        var effectiveDate = now
         // Keep case spans, cursor anchors, and key anchors in the same UTF-16 document through both syntaxes.
-        var caseStack: [(transform: TextCaseTransform, start: Int)] = []
+        var caseStack: [(transforms: [TextCaseTransform], start: Int)] = []
 
         func closeFrame(_ frame: BlockFrame) {
             switch frame {
@@ -1266,6 +1417,22 @@ public enum MacroParser {
                     locale: environment.locale,
                     timeZone: environment.timeZone
                 ), literal: true)
+            case .textExpanderDateToken(_, let pattern):
+                out.append(DateFormatLibrary.formatter(
+                    pattern: pattern,
+                    locale: environment.locale,
+                    timeZone: environment.timeZone
+                ).string(from: effectiveDate), literal: true)
+            case .dateOffset(let spec):
+                if let offset = DateOffset.parse(spec) {
+                    effectiveDate = offset.apply(
+                        to: effectiveDate,
+                        calendar: DateFormatLibrary.arithmeticCalendar(
+                            locale: environment.locale,
+                            timeZone: environment.timeZone
+                        )
+                    )
+                }
             case .uuid(let spec):
                 out.append(environment.uuidValue(spec: spec, syntax: "te", occurrence: volatileOccurrence), literal: true)
                 volatileOccurrence += 1
@@ -1275,10 +1442,12 @@ public enum MacroParser {
             case .counter(let name, let step):
                 out.append(environment.counterValue(name: name, step: step), literal: true)
             case .caseStart(let transform):
-                caseStack.append((transform: transform, start: out.length))
+                caseStack.append((transforms: [transform], start: out.length))
+            case .caseChainStart(let transforms):
+                caseStack.append((transforms: transforms, start: out.length))
             case .caseEnd:
                 guard let open = caseStack.popLast() else { break }
-                out.addCase(open.transform, from: open.start)
+                out.addCase(open.transforms, from: open.start)
             case .shell(let command):
                 guard let resolver = environment.scriptResolver else {
                     if environment.rendersScriptPlaceholders {
@@ -1315,7 +1484,7 @@ public enum MacroParser {
         }
 
         // Preserve the existing unbalanced-block convention: transform the remaining body.
-        while let open = caseStack.popLast() { out.addCase(open.transform, from: open.start) }
+        while let open = caseStack.popLast() { out.addCase(open.transforms, from: open.start) }
         while let openFrame = blockStack.popLast() { closeFrame(openFrame) }
         return (out, out.orderedKeyNames(), hasInlineKey)
     }

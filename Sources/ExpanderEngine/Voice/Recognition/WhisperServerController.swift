@@ -911,7 +911,7 @@ public enum WhisperModelStatus: Equatable, Sendable {
     }
 }
 
-fileprivate struct WhisperModelFileIdentity: Equatable, Sendable {
+private struct WhisperModelFileIdentity: Equatable, Sendable {
     let device: UInt64
     let inode: UInt64
     let byteCount: UInt64

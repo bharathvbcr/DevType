@@ -539,7 +539,7 @@ extension SecretBackingStore {
         let legacy = legacyAccountsPendingMigration()
         let needingAuth = accountsNeedingAuthorization()
         return VaultHealthSnapshot(
-            masterKeyACLMismatch: needingAuth.contains(ConsolidatedSecretBackingStore.masterKeyAccount),
+            vaultKeyACLMismatch: needingAuth.contains(ConsolidatedSecretBackingStore.masterKeyAccount),
             unreadableLiveArchive: false,
             quarantinedArchives: quarantinedArchives(),
             pendingLegacyAccountCount: legacy.filter { $0 != ConsolidatedSecretBackingStore.masterKeyAccount }.count,
@@ -578,7 +578,7 @@ public struct QuarantinedVaultArchive: Equatable, Hashable {
 
 /// Point-in-time, value-free health state of the secret vault.
 public struct VaultHealthSnapshot: Equatable {
-    public let masterKeyACLMismatch: Bool
+    public let vaultKeyACLMismatch: Bool
     public let unreadableLiveArchive: Bool
     public let quarantinedArchives: [QuarantinedVaultArchive]
     public let pendingLegacyAccountCount: Int
@@ -591,7 +591,7 @@ public struct VaultHealthSnapshot: Equatable {
     public static let healthy = VaultHealthSnapshot()
 
     public init(
-        masterKeyACLMismatch: Bool = false,
+        vaultKeyACLMismatch: Bool = false,
         unreadableLiveArchive: Bool = false,
         quarantinedArchives: [QuarantinedVaultArchive] = [],
         pendingLegacyAccountCount: Int = 0,
@@ -599,7 +599,7 @@ public struct VaultHealthSnapshot: Equatable {
         keychainLocked: Bool = false,
         keyEpoch: SecretVaultHealth = .healthy
     ) {
-        self.masterKeyACLMismatch = masterKeyACLMismatch
+        self.vaultKeyACLMismatch = vaultKeyACLMismatch
         self.unreadableLiveArchive = unreadableLiveArchive
         self.quarantinedArchives = quarantinedArchives
         self.pendingLegacyAccountCount = max(0, pendingLegacyAccountCount)
@@ -609,7 +609,7 @@ public struct VaultHealthSnapshot: Equatable {
     }
 
     public var hasIssues: Bool {
-        masterKeyACLMismatch
+        vaultKeyACLMismatch
             || unreadableLiveArchive
             || !quarantinedArchives.isEmpty
             || pendingLegacyAccountCount > 0
@@ -617,11 +617,11 @@ public struct VaultHealthSnapshot: Equatable {
     }
 
     public var isBlocking: Bool {
-        masterKeyACLMismatch || unreadableLiveArchive
+        vaultKeyACLMismatch || unreadableLiveArchive
     }
 
     public var needsInteractiveRepair: Bool {
-        masterKeyACLMismatch
+        vaultKeyACLMismatch
             || pendingLegacyAccountCount > 0
             || totalAccountsNeedingAuthorization > 0
     }
@@ -756,19 +756,19 @@ public enum VaultSyncMigrationResult: Equatable {
 /// Data Protection Keychain seam for `com.devtype.masterkey` synchronization.
 /// Abstracted behind a protocol so unit tests can verify opt-in migration and rollback
 /// without requiring an Apple provisioning profile.
-public protocol MasterKeySyncBacking: AnyObject {
+public protocol VaultKeySyncBacking: AnyObject {
     /// True only when the running binary carries a provisioned `keychain-access-groups`
     /// entitlement for the Data Protection Keychain. Always false on self-signed builds.
     var isAvailable: Bool { get }
-    func readSynchronizableMasterKey(account: String) -> (status: OSStatus, value: String?)
-    func writeSynchronizableMasterKey(_ value: String, account: String) -> OSStatus
-    func deleteSynchronizableMasterKey(account: String) -> OSStatus
+    func readSynchronizableVaultKey(account: String) -> (status: OSStatus, value: String?)
+    func writeSynchronizableVaultKey(_ value: String, account: String) -> OSStatus
+    func deleteSynchronizableVaultKey(account: String) -> OSStatus
 }
 
 /// Live macOS Data Protection Keychain master-key provider (`kSecUseDataProtectionKeychain`
 /// + `kSecAttrSynchronizable`). Guards every call behind a runtime entitlement check so
 /// self-signed local builds never touch the Data Protection Keychain or risk AMFI SIGKILL.
-public final class DataProtectionKeychainMasterKeyBacking: MasterKeySyncBacking {
+public final class DataProtectionKeychainVaultKeyBacking: VaultKeySyncBacking {
     private static let vaultAccessGroupSuffix = "com.devtype.app.vault"
     private let entitlementChecker: () -> Bool
 
@@ -799,7 +799,7 @@ public final class DataProtectionKeychainMasterKeyBacking: MasterKeySyncBacking 
         ]
     }
 
-    public func readSynchronizableMasterKey(account: String) -> (status: OSStatus, value: String?) {
+    public func readSynchronizableVaultKey(account: String) -> (status: OSStatus, value: String?) {
         guard isAvailable else { return (errSecMissingEntitlement, nil) }
         var query = syncQuery(account: account)
         query[kSecReturnData as String] = true
@@ -813,7 +813,7 @@ public final class DataProtectionKeychainMasterKeyBacking: MasterKeySyncBacking 
         return (status, decoded)
     }
 
-    public func writeSynchronizableMasterKey(_ value: String, account: String) -> OSStatus {
+    public func writeSynchronizableVaultKey(_ value: String, account: String) -> OSStatus {
         guard isAvailable else { return errSecMissingEntitlement }
         guard let data = value.data(using: .utf8) else { return errSecParam }
         let query = syncQuery(account: account)
@@ -834,7 +834,7 @@ public final class DataProtectionKeychainMasterKeyBacking: MasterKeySyncBacking 
         return SecItemAdd(insert as CFDictionary, nil)
     }
 
-    public func deleteSynchronizableMasterKey(account: String) -> OSStatus {
+    public func deleteSynchronizableVaultKey(account: String) -> OSStatus {
         guard isAvailable else { return errSecMissingEntitlement }
         return SecItemDelete(syncQuery(account: account) as CFDictionary)
     }
@@ -1711,7 +1711,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
     private let archiveWaitQueue = DispatchQueue(label: "com.devtype.secrets.archive-lock")
     private static let archiveWaitQueueKey = DispatchSpecificKey<UInt8>()
     private let tier: SecretBackingStore
-    private let syncBacking: MasterKeySyncBacking
+    private let syncBacking: VaultKeySyncBacking
     private let defaults: UserDefaults
     private let diagnostics: SecretAccessDiagnostics
     private let fileURL: URL
@@ -1732,7 +1732,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
     public init(
         fileURL: URL? = nil,
         tier: SecretBackingStore? = nil,
-        syncBacking: MasterKeySyncBacking? = nil,
+        syncBacking: VaultKeySyncBacking? = nil,
         defaults: UserDefaults = .standard,
         diagnostics: SecretAccessDiagnostics = .shared,
         masterKeyAccount: String = ConsolidatedSecretBackingStore.masterKeyAccount,
@@ -1743,7 +1743,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
             ?? SnippetStore.defaultLocalSupportDirectory
                 .appendingPathComponent(Self.archiveFileName)
         self.tier = tier ?? KeychainSecretBackingStore(diagnostics: diagnostics)
-        self.syncBacking = syncBacking ?? DataProtectionKeychainMasterKeyBacking()
+        self.syncBacking = syncBacking ?? DataProtectionKeychainVaultKeyBacking()
         self.defaults = defaults
         self.diagnostics = diagnostics
         self.masterAccount = masterKeyAccount
@@ -2273,7 +2273,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         let quarantined = quarantinedArchives()
 
         let unreadableLiveArchive: Bool
-        let masterKeyUnreadable: Bool
+        let vaultKeyIsUnreadable: Bool
         lock.lock()
         switch loadArchive() {
         case .unreadable, .unavailable:
@@ -2282,18 +2282,18 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
             unreadableLiveArchive = false
         }
         if cachedKey != nil {
-            masterKeyUnreadable = false
+            vaultKeyIsUnreadable = false
         } else if locked {
-            masterKeyUnreadable = false
+            vaultKeyIsUnreadable = false
         } else if let stored = tier.value(account: masterAccount) {
             if let decoded = Self.decodeMasterKey(stored) {
                 cachedKey = decoded
-                masterKeyUnreadable = false
+                vaultKeyIsUnreadable = false
             } else {
-                masterKeyUnreadable = true
+                vaultKeyIsUnreadable = true
             }
         } else {
-            masterKeyUnreadable = tier.contains(account: masterAccount)
+            vaultKeyIsUnreadable = tier.contains(account: masterAccount)
         }
         // A locked keychain hides the master key; that is `keychainLocked`, not a lost epoch.
         let keyEpoch: SecretVaultHealth = locked ? .healthy : inspectHealthLocked().health
@@ -2301,10 +2301,10 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
 
         let needingAuth = tier.accountsNeedingAuthorization()
         let legacyCount = tier.legacyAccountsPendingMigration().filter { $0 != masterAccount }.count
-        let masterNeedsAuth = masterKeyUnreadable || needingAuth.contains(masterAccount)
+        let vaultKeyNeedsAuth = vaultKeyIsUnreadable || needingAuth.contains(masterAccount)
 
         return VaultHealthSnapshot(
-            masterKeyACLMismatch: masterNeedsAuth,
+            vaultKeyACLMismatch: vaultKeyNeedsAuth,
             unreadableLiveArchive: unreadableLiveArchive,
             quarantinedArchives: quarantined,
             pendingLegacyAccountCount: legacyCount,
@@ -2353,18 +2353,18 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
 
     /// The stored master key text from the active tier: the synced item first when Vault Sync
     /// is on, then the local keychain item.
-    private func storedMasterKeyFromActiveTiers() -> String? {
+    private func storedVaultKeyFromActiveTiers() -> String? {
         if activeKeychainTier == .iCloudDataProtectionKeychain {
-            let synced = syncBacking.readSynchronizableMasterKey(account: masterAccount)
+            let synced = syncBacking.readSynchronizableVaultKey(account: masterAccount)
             if synced.status == errSecSuccess, let stored = synced.value { return stored }
         }
         return tier.value(account: masterAccount)
     }
 
     /// An item exists on an active tier, whether or not this identity can read it.
-    private func hasAnyMasterKeyItem() -> Bool {
+    private func hasAnyVaultKeyItem() -> Bool {
         if activeKeychainTier == .iCloudDataProtectionKeychain {
-            let synced = syncBacking.readSynchronizableMasterKey(account: masterAccount)
+            let synced = syncBacking.readSynchronizableVaultKey(account: masterAccount)
             if synced.status != errSecItemNotFound && synced.status != errSecMissingEntitlement {
                 return true
             }
@@ -2372,9 +2372,9 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         return tier.contains(account: masterAccount)
     }
 
-    func masterKey(createIfNeeded: Bool) -> SymmetricKey? {
+    func vaultKey(createIfNeeded: Bool) -> SymmetricKey? {
         if let cachedKey { return cachedKey }
-        if let stored = storedMasterKeyFromActiveTiers() {
+        if let stored = storedVaultKeyFromActiveTiers() {
             guard let key = Self.decodeMasterKey(stored) else {
                 diagnostics.note("master key malformed")
                 return nil
@@ -2390,7 +2390,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         // after the user answers "Always Allow" and the ACL heals. Metadata-only `contains`
         // answers this without a decrypt. Refuse: keychain fallback loses nothing, an
         // overwrite loses everything. Same conservative direction as "master key malformed".
-        if hasAnyMasterKeyItem() {
+        if hasAnyVaultKeyItem() {
             diagnostics.note("master key present but unreadable — refusing to overwrite")
             return nil
         }
@@ -2408,15 +2408,15 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         let encoded = key.withUnsafeBytes { Data($0) }.base64EncodedString()
 
         if activeKeychainTier == .iCloudDataProtectionKeychain {
-            let syncStatus = syncBacking.writeSynchronizableMasterKey(encoded, account: masterAccount)
+            let syncStatus = syncBacking.writeSynchronizableVaultKey(encoded, account: masterAccount)
             diagnostics.note("master key created (iCloud Keychain)", syncStatus)
             if syncStatus == errSecSuccess {
-                let readBack = syncBacking.readSynchronizableMasterKey(account: masterAccount)
+                let readBack = syncBacking.readSynchronizableVaultKey(account: masterAccount)
                 if readBack.status == errSecSuccess, readBack.value == encoded {
                     cachedKey = key
                     return key
                 }
-                _ = syncBacking.deleteSynchronizableMasterKey(account: masterAccount)
+                _ = syncBacking.deleteSynchronizableVaultKey(account: masterAccount)
                 diagnostics.note("iCloud master key read-back failed — falling back to local keychain")
             }
         }
@@ -2461,11 +2461,11 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
             // Seal, verify the seal opens, persist — and only then drop any keychain copy. Any
             // failure on this path falls back to a keychain item: storage may regress a tier
             // for one value, but a save never fails harder than §8.10 did.
-            guard let key = masterKey(createIfNeeded: true) else {
+            guard let key = vaultKey(createIfNeeded: true) else {
                 // When the master key is completely absent beside an existing archive, preserve
                 // `secrets.enc` untouched so orphaned entries are never modified or mixed.
                 let preserveArchive = existingArchive.map {
-                    (!$0.entries.isEmpty || $0.keyFingerprint != nil || $0.syncTombstones != nil) && !hasAnyMasterKeyItem()
+                    (!$0.entries.isEmpty || $0.keyFingerprint != nil || $0.syncTombstones != nil) && !hasAnyVaultKeyItem()
                 } ?? false
                 return tierFallbackSet(
                     value, account: account, entries: entries,
@@ -2536,7 +2536,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
     }
 
     public func value(account: String) -> String? {
-        let result: String? = withArchiveLock { self.readHoldingArchiveLock(account: account) } ?? nil
+        let result: String? = withArchiveLock { self.readHoldingArchiveLock(account: account) }.flatMap { $0 }
         diagnostics.recordRetrieval(succeeded: result != nil)
         return result
     }
@@ -2554,7 +2554,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         case .missing, .entries, .unreadable: break
         }
         if case .entries(let existing) = archive, let blob = existing.entries[account]?.blob {
-            guard let key = masterKey(createIfNeeded: false) else {
+            guard let key = vaultKey(createIfNeeded: false) else {
                 // Sealed value present but no key: locked keychain (recoverable via the unlock
                 // flow) or a deleted master key (not). The trail + report tell them apart.
                 diagnostics.note("sealed value but master key unavailable", account: account)
@@ -2672,7 +2672,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         case .unavailable:
             return false
         }
-        guard let key = masterKey(createIfNeeded: true) else { return false }
+        guard let key = vaultKey(createIfNeeded: true) else { return false }
         if let existingArchive, !keyMatchesArchive(key, existingArchive) {
             diagnostics.note("master key fingerprint mismatch — refusing to consolidate into archive", account: account)
             return false
@@ -2716,7 +2716,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         let hasUsableKey: Bool
         if candidates.isEmpty {
             hasUsableKey = true
-        } else if let key = masterKey(createIfNeeded: true) {
+        } else if let key = vaultKey(createIfNeeded: true) {
             if case .entries(let existing) = archive {
                 hasUsableKey = keyMatchesArchive(key, existing)
             } else {
@@ -2750,7 +2750,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         // (launch = login). The user's keychain auto-locks — measured mid-session — and with
         // the key cached, copies keep decrypting the archive straight through a locked
         // keychain instead of surfacing the unlock flow.
-        if hasUsableKey, let key = masterKey(createIfNeeded: false) {
+        if hasUsableKey, let key = vaultKey(createIfNeeded: false) {
             if case .entries(let existing) = archive, !keyMatchesArchive(key, existing) {
                 diagnostics.note("master key mismatch — skipping warm-up")
             } else {
@@ -2790,7 +2790,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
                     return false
                 }
             }
-            guard let freshKey = masterKey(createIfNeeded: true) else {
+            guard let freshKey = vaultKey(createIfNeeded: true) else {
                 diagnostics.note("vault reset could not create fresh master key")
                 return false
             }
@@ -2853,7 +2853,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
             lock.lock(); defer { lock.unlock() }
             let archive = loadArchive()
 
-            let existingSynced = syncBacking.readSynchronizableMasterKey(account: masterAccount)
+            let existingSynced = syncBacking.readSynchronizableVaultKey(account: masterAccount)
             if existingSynced.status == errSecSuccess, let syncedEncoded = existingSynced.value {
                 guard let syncedKey = Self.decodeMasterKey(syncedEncoded) else {
                     diagnostics.note("iCloud vault sync aborted — synced master key malformed")
@@ -2878,15 +2878,15 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
                     diagnostics.note("iCloud vault sync aborted — local key mismatches archive fingerprint")
                     return .failed(errSecDecode)
                 }
-                let writeStatus = syncBacking.writeSynchronizableMasterKey(localEncoded, account: masterAccount)
+                let writeStatus = syncBacking.writeSynchronizableVaultKey(localEncoded, account: masterAccount)
                 guard writeStatus == errSecSuccess else {
                     diagnostics.note("iCloud master key migration write failed — rolled back", writeStatus)
                     SecretPreferences.setICloudVaultSyncEnabled(false, defaults: defaults)
                     return .failed(writeStatus)
                 }
-                let verify = syncBacking.readSynchronizableMasterKey(account: masterAccount)
+                let verify = syncBacking.readSynchronizableVaultKey(account: masterAccount)
                 guard verify.status == errSecSuccess, verify.value == localEncoded else {
-                    _ = syncBacking.deleteSynchronizableMasterKey(account: masterAccount)
+                    _ = syncBacking.deleteSynchronizableVaultKey(account: masterAccount)
                     SecretPreferences.setICloudVaultSyncEnabled(false, defaults: defaults)
                     diagnostics.note("iCloud master key migration read-back failed — rolled back")
                     return .failed(verify.status == errSecSuccess ? errSecIO : verify.status)
@@ -2913,7 +2913,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         withArchiveLock {
             lock.lock(); defer { lock.unlock() }
             if syncBacking.isAvailable {
-                let synced = syncBacking.readSynchronizableMasterKey(account: masterAccount)
+                let synced = syncBacking.readSynchronizableVaultKey(account: masterAccount)
                 if synced.status == errSecSuccess, let encoded = synced.value,
                    Self.decodeMasterKey(encoded) != nil {
                     if tier.value(account: masterAccount) != encoded {
@@ -2948,7 +2948,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
                 diagnostics.note("archive conflict merge refused — local archive missing or unreadable")
                 return false
             }
-            guard let key = masterKey(createIfNeeded: false),
+            guard let key = vaultKey(createIfNeeded: false),
                   keyMatchesArchive(key, local), keyMatchesArchive(key, remote) else {
                 diagnostics.note("archive conflict merge refused — key fingerprint mismatch")
                 return false
@@ -2978,7 +2978,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
                   let blob = existing.syncTombstones else {
                 return [:]
             }
-            guard let key = masterKey(createIfNeeded: false),
+            guard let key = vaultKey(createIfNeeded: false),
                   keyMatchesArchive(key, existing) else {
                 return [:]
             }
@@ -3005,7 +3005,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
             var current: SyncTombstoneMap = [:]
             var key: SymmetricKey?
             if let existingBlob = existingArchive?.syncTombstones {
-                guard let existingKey = masterKey(createIfNeeded: false),
+                guard let existingKey = vaultKey(createIfNeeded: false),
                       let existingArchive, keyMatchesArchive(existingKey, existingArchive),
                       let opened = EncryptedSecretArchive.openSyncTombstones(existingBlob, key: existingKey) else {
                     diagnostics.note("sync tombstone write refused — existing tombstones unreadable")
@@ -3021,7 +3021,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
             if updated == current { return true }
 
             if key == nil {
-                guard let minted = masterKey(createIfNeeded: true) else {
+                guard let minted = vaultKey(createIfNeeded: true) else {
                     diagnostics.note("sync tombstone write skipped — master key unavailable")
                     return false
                 }
@@ -3069,7 +3069,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         var keyMalformed = false
         var keyPresentInTier = activeKey != nil
         if activeKey == nil {
-            if let stored = storedMasterKeyFromActiveTiers() {
+            if let stored = storedVaultKeyFromActiveTiers() {
                 keyPresentInTier = true
                 if let decoded = Self.decodeMasterKey(stored) {
                     activeKey = decoded
@@ -3077,7 +3077,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
                     keyMalformed = true
                 }
             } else {
-                keyPresentInTier = hasAnyMasterKeyItem()
+                keyPresentInTier = hasAnyVaultKeyItem()
             }
         }
 

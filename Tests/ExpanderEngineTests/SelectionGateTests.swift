@@ -452,6 +452,51 @@ final class SelectionGateTests: XCTestCase {
         )
     }
 
+    func testUnsupportedSelectionAttributesIsDistinguishableFromEmptySelection() {
+        let unsupported = SelectionReader.Candidate(
+            text: nil,
+            isOwnProcess: false,
+            bundleID: "com.jetbrains.intellij",
+            supportsSelectionAttributes: false
+        )
+        let supportedEmpty = SelectionReader.Candidate(
+            text: "",
+            isOwnProcess: false,
+            bundleID: "com.microsoft.VSCode",
+            supportsSelectionAttributes: true
+        )
+
+        let unsupportedOutcome = evaluate(
+            frontmostBundleID: "com.jetbrains.intellij",
+            focusAvailable: true,
+            candidates: [unsupported]
+        )
+        XCTAssertEqual(unsupportedOutcome.failure, .selectionAttributeUnsupported)
+        XCTAssertEqual(SelectionReader.describe(unsupportedOutcome), "selectionUnsupported")
+
+        let vsCodeOutcome = evaluate(
+            frontmostBundleID: "com.microsoft.VSCode",
+            focusAvailable: true,
+            candidates: [supportedEmpty]
+        )
+        XCTAssertEqual(vsCodeOutcome.failure, .emptySelection)
+
+        let mixedOutcome = evaluate(
+            frontmostBundleID: "com.microsoft.VSCode",
+            focusAvailable: true,
+            candidates: [unsupported, supportedEmpty]
+        )
+        XCTAssertEqual(mixedOutcome.failure, .emptySelection)
+
+        let ownFrontmostOutcome = evaluate(
+            frontmostBundleID: "com.devtype.app",
+            frontmostIsOwnProcess: true,
+            focusAvailable: true,
+            candidates: [unsupported]
+        )
+        XCTAssertEqual(ownFrontmostOutcome.failure, .noSourceSelection)
+    }
+
     func testOutcomeAccessorsAreMutuallyExclusive() {
         let success = evaluate(candidates: [candidate("x")])
         XCTAssertNotNil(success.result)
@@ -490,9 +535,10 @@ final class SelectionGateTests: XCTestCase {
             .concealedSelection,
             .appMuted("com.apple.Safari"),
             .noFocusedElement,
+            .selectionAttributeUnsupported,
             .noSourceSelection,
             .emptySelection,
-            .selectionTooLarge(999_999),
+            .selectionTooLarge(999_999)
         ]
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)

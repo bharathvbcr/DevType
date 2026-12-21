@@ -27,6 +27,8 @@ extension EventTapEngine {
         /// Non-nil when a URL-scoped candidate matched on a cold browser URL cache miss and must be
         /// verified on `processingQueue` before erasing any text.
         pendingURLContext: FrontmostContext? = nil,
+        /// Optional per-app `ExpansionPolicy` override cached in `FrontmostContext`.
+        expansionPolicyOverride: ExpansionPolicy? = nil,
         /// Monotonic timestamp stamped when the tap callback matched the trigger.
         tapMatchedAt: TimeInterval? = nil
     ) {
@@ -76,7 +78,6 @@ extension EventTapEngine {
         let mainProbe = env.focusRetry.run({ attempt in Self.runOnMainSync { () -> (
             decision: AXContextChecker.ExpandGateDecision,
             secureInput: Bool,
-            clipboard: String?,
             currentPID: pid_t?,
             refuseContext: PermissionCoordinator.InjectRefuseProvenance?
         ) in
@@ -88,8 +89,6 @@ extension EventTapEngine {
             )
             let secureInput = env.secureInputActive()
             trace.markAXGateCompleted()
-            let clipboard = env.clipboardString()
-            trace.markClipboardReadCompleted()
             let currentPID = env.frontmostPID()
             let refuseContext: PermissionCoordinator.InjectRefuseProvenance?
             if secureInput {
@@ -102,7 +101,7 @@ extension EventTapEngine {
             } else {
                 refuseContext = nil
             }
-            return (decision, secureInput, clipboard, currentPID, refuseContext)
+            return (decision, secureInput, currentPID, refuseContext)
         } }, retryIf: { AXContextChecker.shouldRetryFocusQuery($0.decision.focus) })
 
         if mainProbe.secureInput {
@@ -155,18 +154,18 @@ extension EventTapEngine {
         // then hand off to the panel off-pipeline. Never hold `_isExpanding` across the model call.
         if !snippet.aiTransform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             trace.cancel()
+            let clipboardSnapshot = readClipboardIfBoardFree(env: env)
             handleTypedAITransformExpand(
                 snippet: snippet,
                 erasePlan: erasePlan,
                 swallowed: swallowed,
                 quiescence: quiescence,
                 armedFocusPID: armedFocusPID,
-                clipboardSnapshot: mainProbe.clipboard
+                clipboardSnapshot: clipboardSnapshot
             )
             return
         }
 
-        let clipboardSnapshot = mainProbe.clipboard
         let lookup = matchSnapshot.nestedResolver.lookup
 
         let nestedBudget = MacroParser.NestedSnippetBudget()
@@ -184,11 +183,6 @@ extension EventTapEngine {
         } else {
             selectedText = ""
         }
-        let renderContext = MacroRenderContext(
-            clipboardText: clipboardSnapshot ?? "",
-            selectedText: selectedText,
-            captures: captures
-        )
         let scriptCommands: [ScriptCommandDescriptor]
         switch ScriptMacroExtractor.executionPlan(ownContent: snippet.replacementText, nestedResolved: nestedResolved) {
         case .none:
@@ -217,6 +211,48 @@ extension EventTapEngine {
                 return
             }
         }
+
+        let needsClipboard = MacroRenderer.referencesClipboard(inResolvedContent: nestedResolved, captures: captures)
+        let hasFillIn: Bool
+        if needsClipboard,
+           nestedResolved.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 {
+            hasFillIn = MacroParser.hasFillIns(MacroParser.parse(nestedResolved))
+        } else {
+            hasFillIn = false
+        }
+
+        // Defer clipboard macro rendering until after `BoardHoldOff.untilFree` completes inside
+        // `TextInjectionPipeline.injectOnMain`, so back-to-back expansions never read DevType's
+        // own in-flight paste payload.
+        if needsClipboard, !hasFillIn, scriptCommands.isEmpty {
+            finishDeferredClipboardInject(
+                snippet: snippet,
+                triggerUTF16Length: triggerUTF16Length,
+                lastEventUTF16Count: lastEventUTF16Count,
+                swallowed: swallowed,
+                terminator: terminator,
+                eraseCountOverride: eraseCountOverride,
+                erasePlan: erasePlan,
+                selectedText: selectedText,
+                quiescence: quiescence,
+                armedFocusPID: armedFocusPID,
+                textSuffix: textSuffix,
+                gateFocus: mainProbe.decision.focus.element,
+                trace: trace,
+                triggerCaseShape: caseShape,
+                captures: captures
+            )
+            return
+        }
+
+        let clipboardSnapshot: String? = needsClipboard
+            ? readClipboardIfBoardFree(env: env, trace: trace)
+            : nil
+        let renderContext = MacroRenderContext(
+            clipboardText: clipboardSnapshot ?? "",
+            selectedText: selectedText,
+            captures: captures
+        )
 
         let firstPass = MacroRenderer.expand(
             content: snippet.replacementText,
@@ -255,28 +291,54 @@ extension EventTapEngine {
                         caseShape: caseShape
                     )
                 }
+                let resolvedTargetPID = armedFocusPID ?? targetApp?.processIdentifier
                 presenter(snippet.displayTitle, fields, preview) { values in
                     guard let values else {
-                        self.processingQueue.async {
-                            self.refuseAfterSwallow(
-                                reason: "Fill-in cancelled",
-                                drop: .fillInAborted,
-                                erasePlan: erasePlan,
-                                swallowed: swallowed
-                            )
+                        Self.reactivateFillInTarget(
+                            targetPID: resolvedTargetPID,
+                            isTerminated: { targetApp?.isTerminated ?? true },
+                            activate: { targetApp?.activate() }
+                        ) { outcome in
+                            self.processingQueue.async {
+                                let reinjectKey: SwallowedKey
+                                let reason: String
+                                switch outcome {
+                                case .restored:
+                                    reinjectKey = swallowed
+                                    reason = "Fill-in cancelled"
+                                case .unavailable(let cause):
+                                    reinjectKey = .notSwallowed
+                                    reason = "Fill-in cancelled (target focus unavailable: \(cause.reason))"
+                                }
+                                self.refuseAfterSwallow(
+                                    reason: reason,
+                                    drop: .fillInAborted,
+                                    erasePlan: erasePlan,
+                                    swallowed: reinjectKey
+                                )
+                            }
                         }
                         return
                     }
                     // When the user pinned the fill-in panel and switched to another app to
                     // copy values, closing the panel returns focus to that other app instead
-                    // of the original target. Reactivate the captured target app first so
-                    // `finishDeferredInject` does not abort with `.focusMoved`.
+                    // of the original target. Reactivate the captured target app with AX focus
+                    // settlement and fail closed if focus never returns.
                     Self.reactivateFillInTarget(
-                        targetPID: armedFocusPID,
+                        targetPID: resolvedTargetPID,
                         isTerminated: { targetApp?.isTerminated ?? true },
                         activate: { targetApp?.activate() },
-                        completion: {
+                        completion: { outcome in
                             self.processingQueue.async {
+                                if case .unavailable(let cause) = outcome {
+                                    self.refuseAfterSwallow(
+                                        reason: "Fill-in target focus did not return: \(cause.reason)",
+                                        drop: .focusMoved,
+                                        erasePlan: erasePlan,
+                                        swallowed: .notSwallowed
+                                    )
+                                    return
+                                }
                                 // Double-arm quiescence on panel close (panel Return must not abort).
                                 let postPanel = self.inputClock.arm()
                                 if !scriptCommands.isEmpty {
@@ -303,7 +365,8 @@ extension EventTapEngine {
                                             erasePlan: erasePlan,
                                             quiescence: postPanel,
                                             armedFocusPID: armedFocusPID,
-                                            textSuffix: textSuffix
+                                            textSuffix: textSuffix,
+                                            expansionPolicyOverride: expansionPolicyOverride
                                         )
                                         return
                                     }
@@ -332,7 +395,8 @@ extension EventTapEngine {
                                     fillValues: values,
                                     renderContext: renderContext,
                                     caseShape: caseShape,
-                                    captures: captures
+                                    captures: captures,
+                                    expansionPolicyOverride: expansionPolicyOverride
                                 )
                             }
                         }
@@ -360,6 +424,7 @@ extension EventTapEngine {
                 quiescence: quiescence,
                 armedFocusPID: armedFocusPID,
                 textSuffix: textSuffix,
+                expansionPolicyOverride: expansionPolicyOverride,
                 trace: trace
             )
             return
@@ -384,7 +449,8 @@ extension EventTapEngine {
             trace: trace,
             renderContext: renderContext,
             caseShape: caseShape,
-            captures: captures
+            captures: captures,
+            expansionPolicyOverride: expansionPolicyOverride
         )
     }
 
@@ -486,24 +552,50 @@ extension EventTapEngine {
                         context: renderContext
                     )
                 }
+                let resolvedTargetPID = armedFocusPID ?? targetApp?.processIdentifier
                 presenter(snippet.displayTitle, fields, preview) { values in
                     guard let values else {
-                        self.processingQueue.async {
-                            self.refuseAfterSwallow(
-                                reason: "Fill-in cancelled",
-                                drop: .fillInAborted,
-                                erasePlan: erasePlan,
-                                swallowed: swallowed
-                            )
+                        Self.reactivateFillInTarget(
+                            targetPID: resolvedTargetPID,
+                            isTerminated: { targetApp?.isTerminated ?? true },
+                            activate: { targetApp?.activate() }
+                        ) { outcome in
+                            self.processingQueue.async {
+                                let reinjectKey: SwallowedKey
+                                let reason: String
+                                switch outcome {
+                                case .restored:
+                                    reinjectKey = swallowed
+                                    reason = "Fill-in cancelled"
+                                case .unavailable(let cause):
+                                    reinjectKey = .notSwallowed
+                                    reason = "Fill-in cancelled (target focus unavailable: \(cause.reason))"
+                                }
+                                self.refuseAfterSwallow(
+                                    reason: reason,
+                                    drop: .fillInAborted,
+                                    erasePlan: erasePlan,
+                                    swallowed: reinjectKey
+                                )
+                            }
                         }
                         return
                     }
                     Self.reactivateFillInTarget(
-                        targetPID: armedFocusPID,
+                        targetPID: resolvedTargetPID,
                         isTerminated: { targetApp?.isTerminated ?? true },
                         activate: { targetApp?.activate() },
-                        completion: {
+                        completion: { outcome in
                             self.processingQueue.async {
+                                if case .unavailable(let cause) = outcome {
+                                    self.refuseAfterSwallow(
+                                        reason: "Fill-in target focus did not return: \(cause.reason)",
+                                        drop: .focusMoved,
+                                        erasePlan: erasePlan,
+                                        swallowed: .notSwallowed
+                                    )
+                                    return
+                                }
                                 let postPanel = self.inputClock.arm()
                                 switch AIPromptTemplateRenderer.resolve(
                                     template: snippet.replacementText,
@@ -839,7 +931,8 @@ extension EventTapEngine {
         fillValues: [Int: String] = [:],
         renderContext: MacroRenderContext? = nil,
         caseShape: TriggerCaseShape = .asWritten,
-        captures: [String: String] = [:]
+        captures: [String: String] = [:],
+        expansionPolicyOverride: ExpansionPolicy? = nil
     ) {
         let env = expansionEnvironment
         if let failure = resolved.failure {
@@ -921,7 +1014,7 @@ extension EventTapEngine {
 
         let lookup = matchSnapshot.nestedResolver.lookup
         let keptDelimiterAction = TextInjectionPipeline.KeptDelimiterAction.plan(
-            mode: snippet.resolvedDelimiterMode,
+            mode: expansionPolicyOverride?.delimiterMode ?? snippet.resolvedDelimiterMode,
             terminator: terminator,
             swallowed: swallowed,
             cursorOffset: resolved.cursorOffset,
@@ -976,6 +1069,180 @@ extension EventTapEngine {
             targetFocus: gateFocus.map { .resolved($0) } ?? .live,
             replayKeptDelimiter: replayKeptDelimiter,
             trace: trace
+        ) { [weak self] outcome in
+            self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
+            self?.endExpansion()
+        }
+    }
+
+    /// Reads the live clipboard only when `PasteboardBroker` does not hold an active publication
+    /// lease, keeping off-pipeline branches (typed AI transforms, fill-in panels, script macros)
+    /// from reading DevType's own in-flight paste payload.
+    private func readClipboardIfBoardFree(
+        env: ExpansionEnvironment,
+        trace: ExpansionTraceRecorder? = nil
+    ) -> String? {
+        let clipboard: String? = Self.runOnMainSync {
+            guard self.pipeline.publicationGateRemaining() <= 0 else { return nil }
+            return env.clipboardString()
+        }
+        trace?.markClipboardReadCompleted()
+        return clipboard
+    }
+
+    /// Hands a clipboard-macro snippet to `TextInjectionPipeline` with a deferred render closure
+    /// that runs inside `injectOnMain` only after `BoardHoldOff.untilFree` completes.
+    private func finishDeferredClipboardInject(
+        snippet: SnippetModel,
+        triggerUTF16Length: Int,
+        lastEventUTF16Count: Int,
+        swallowed: SwallowedKey,
+        terminator: String,
+        eraseCountOverride: Int?,
+        erasePlan: ErasePlan,
+        selectedText: String,
+        quiescence: InputQuiescenceGuard,
+        armedFocusPID: pid_t?,
+        textSuffix: String = "",
+        gateFocus: AXUIElement? = nil,
+        trace: ExpansionTraceRecorder? = nil,
+        triggerCaseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:]
+    ) {
+        let env = expansionEnvironment
+        if case .abort = inputClock.decide(quiescence) {
+            refuseAfterSwallow(
+                reason: "User input after arm — expand aborted",
+                drop: .userInputAfterArm,
+                erasePlan: erasePlan,
+                swallowed: swallowed,
+                trace: trace
+            )
+            return
+        }
+
+        let mainProbe = Self.runOnMainSync { () -> (currentPID: pid_t?, shellLike: Bool) in
+            let currentPID = env.frontmostPID()
+            let shellLike = env.isFrontmostShellLikeContext(
+                gateFocus.map { .resolved($0) } ?? .live
+            )
+            return (currentPID, shellLike)
+        }
+
+        if let armedFocusPID, mainProbe.currentPID != armedFocusPID {
+            refuseAfterSwallow(
+                reason: "Focus moved — expand aborted",
+                drop: .focusMoved,
+                erasePlan: erasePlan,
+                swallowed: swallowed,
+                trace: trace
+            )
+            return
+        }
+
+        let snapshot = env.permissionSnapshot()
+        let shellLike = mainProbe.shellLike
+        let lookup = matchSnapshot.nestedResolver.lookup
+
+        let deferredRender: (_ clipboardText: String) -> TextInjectionPipeline.DeferredMacroRenderOutcome = { clipboardText in
+            let renderContext = MacroRenderContext(
+                clipboardText: clipboardText,
+                selectedText: selectedText,
+                captures: captures
+            )
+            let resolved = MacroRenderer.expand(
+                content: snippet.replacementText,
+                fillValues: [:],
+                lookup: lookup,
+                clipboardText: clipboardText,
+                context: renderContext,
+                caseShape: triggerCaseShape
+            )
+            if let failure = resolved.failure {
+                return .refuse(reason: failure.message, path: "macroPreparation")
+            }
+            if resolved.hasInlineKey, snippet.isSecret {
+                return .refuse(
+                    reason: TextInjectionPipeline.inlineKeyRefusalMessage,
+                    path: InjectRefusalKind.inlineKeyRefusalPath
+                )
+            }
+            let needsCursor = InjectionPlanner.needsCursorHID(
+                cursorOffset: resolved.cursorOffset,
+                totalUTF16Length: resolved.text.utf16.count
+            )
+            let plan = InjectionPlanner().plan(
+                snapshot: snapshot,
+                isTerminal: shellLike,
+                needsCursorHID: needsCursor,
+                isMultiLine: resolved.text.contains(where: \.isNewline),
+                hasKeySegments: resolved.hasKeySegments
+            )
+            if case .refuse(let reason) = plan {
+                return .refuse(reason: reason, path: "plannerRefused")
+            }
+            let keptDelimiterAction = TextInjectionPipeline.KeptDelimiterAction.plan(
+                mode: snippet.resolvedDelimiterMode,
+                terminator: terminator,
+                swallowed: swallowed,
+                cursorOffset: resolved.cursorOffset,
+                totalUTF16Length: resolved.text.utf16.count
+            )
+            let injectedText: String
+            let appendedTail: String
+            let replayKeptDelimiter: Bool
+            switch keptDelimiterAction {
+            case .none:
+                injectedText = resolved.text + textSuffix
+                appendedTail = textSuffix
+                replayKeptDelimiter = false
+            case .appendText(let kept):
+                injectedText = resolved.text + kept + textSuffix
+                appendedTail = kept + textSuffix
+                replayKeptDelimiter = false
+            case .replaySwallowedKey:
+                injectedText = resolved.text + textSuffix
+                appendedTail = textSuffix
+                replayKeptDelimiter = true
+            }
+            var injectedSegments = resolved.segments
+            if !appendedTail.isEmpty {
+                if case .text(let lastText, let lastRanges)? = injectedSegments.last {
+                    injectedSegments[injectedSegments.count - 1] = .text(lastText + appendedTail, literalRanges: lastRanges)
+                } else {
+                    injectedSegments.append(.text(appendedTail))
+                }
+            }
+            return .ready(
+                TextInjectionPipeline.DeferredMacroPayload(
+                    text: injectedText,
+                    cursorOffset: resolved.cursorOffset,
+                    literalRanges: resolved.literalRanges,
+                    segments: injectedSegments,
+                    trailingKeys: resolved.trailingKeys,
+                    clipboardText: clipboardText,
+                    renderContext: renderContext,
+                    plan: plan,
+                    replayKeptDelimiter: replayKeptDelimiter
+                )
+            )
+        }
+
+        pipeline.inject(
+            snippet: snippet,
+            triggerLength: triggerUTF16Length,
+            swallowed: swallowed,
+            lastEventCharacterCount: lastEventUTF16Count,
+            terminator: terminator,
+            eraseCountOverride: eraseCountOverride,
+            erasePlan: erasePlan,
+            snippetLookup: lookup,
+            caseShape: triggerCaseShape,
+            captures: captures,
+            targetFocus: gateFocus.map { .resolved($0) } ?? .live,
+            trace: trace,
+            deferredMacroRender: deferredRender,
+            deferredClipboardReader: env.clipboardString
         ) { [weak self] outcome in
             self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
             self?.endExpansion()
@@ -1077,36 +1344,84 @@ extension EventTapEngine {
         endExpansion()
     }
 
+    /// Outcome of reactivating the original target app after a fill-in overlay closes.
+    public enum FillInFocusRestoreOutcome: Equatable, Sendable {
+        case restored
+        case unavailable(SelectionReader.SourceUnavailability)
+    }
+
     /// Reactivates `targetPID` when focus moved away while a fill-in panel was open (for example,
-    /// after pinning the panel and switching to another app to copy text), polling until the
-    /// original target app is frontmost or the retry budget expires before invoking `completion`.
+    /// after pinning the panel and switching to another app to copy text), polling through
+    /// `SelectionReader.sourceFocusRetryDecision` with 2-poll Accessibility focus settlement and
+    /// a Space-aware 1000 ms retry budget. Fails closed with `.unavailable(...)` when the target
+    /// never returns, is terminated, or is replaced by another app.
     static func reactivateFillInTarget(
         targetPID: pid_t?,
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+        allowInitialThirdApp: Bool = true,
         frontmostPID: @escaping () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
         isTerminated: @escaping () -> Bool,
         activate: @escaping () -> Void,
         schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, action in
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
         },
+        axFocus: @escaping () -> SelectionReader.AXFocusObservation = {
+            SelectionReader.observeLiveAXFocus()
+        },
         maxPolls: Int = SelectionReader.sourceFocusMaxPolls,
         pollInterval: TimeInterval = SelectionReader.sourceFocusPollInterval,
-        completion: @escaping () -> Void
+        completion: @escaping (FillInFocusRestoreOutcome) -> Void
     ) {
-        guard let targetPID, frontmostPID() != targetPID, !isTerminated() else {
-            completion()
+        let resolvedPID = targetPID ?? 0
+        if let unavailable = SelectionReader.sourceEntryUnavailability(
+            sourcePID: resolvedPID,
+            ownPID: ownPID,
+            sourceTerminated: isTerminated
+        ) {
+            completion(.unavailable(unavailable))
             return
         }
-        activate()
-        func poll(remaining: Int) {
-            if frontmostPID() == targetPID || isTerminated() || remaining <= 0 {
-                completion()
+
+        let initialFrontmostPID = allowInitialThirdApp ? frontmostPID() : nil
+        let effectiveMaxPolls = min(max(0, maxPolls), SelectionReader.sourceFocusMaxPolls)
+
+        if frontmostPID() != resolvedPID {
+            activate()
+        }
+
+        func poll(remainingPolls: Int, previousFocus: SelectionReader.AXFocusObservation) {
+            let currentPID = frontmostPID()
+            let isToleratedInitialThirdApp = allowInitialThirdApp
+                && initialFrontmostPID != nil
+                && currentPID == initialFrontmostPID
+            if let currentPID, currentPID != ownPID, currentPID != resolvedPID, !isToleratedInitialThirdApp {
+                completion(.unavailable(.replacedByAnotherApp))
                 return
             }
-            schedule(pollInterval) {
-                poll(remaining: remaining - 1)
+
+            let focus = currentPID == resolvedPID
+                ? axFocus()
+                : SelectionReader.AXFocusObservation.notObserved
+            switch SelectionReader.sourceFocusRetryDecision(
+                sourcePID: resolvedPID,
+                frontmostPID: currentPID,
+                sourceTerminated: isTerminated(),
+                remainingPolls: remainingPolls,
+                axFocus: focus,
+                previousAXFocus: previousFocus
+            ) {
+            case .read:
+                completion(.restored)
+            case .wait(let next):
+                schedule(pollInterval) {
+                    poll(remainingPolls: next, previousFocus: focus)
+                }
+            case .fail:
+                completion(.unavailable(isTerminated() ? .sourceTerminated : .focusNeverReturned))
             }
         }
-        poll(remaining: max(0, maxPolls))
+
+        poll(remainingPolls: effectiveMaxPolls, previousFocus: .notObserved)
     }
 
     /// Whether a script expansion that failed after `_isExpanding` was released puts the swallowed
@@ -1209,6 +1524,7 @@ extension EventTapEngine {
         quiescence: InputQuiescenceGuard,
         armedFocusPID: pid_t?,
         textSuffix: String,
+        expansionPolicyOverride: ExpansionPolicy? = nil,
         trace: ExpansionTraceRecorder? = nil
     ) {
         // Release `_isExpanding` before spawning so typing or event tap delivery is never blocked.
@@ -1262,6 +1578,7 @@ extension EventTapEngine {
                         quiescence: quiescence,
                         armedFocusPID: armedFocusPID,
                         textSuffix: textSuffix,
+                        expansionPolicyOverride: expansionPolicyOverride,
                         trace: trace
                     )
                 }
@@ -1286,6 +1603,7 @@ extension EventTapEngine {
         quiescence: InputQuiescenceGuard,
         armedFocusPID: pid_t?,
         textSuffix: String,
+        expansionPolicyOverride: ExpansionPolicy? = nil,
         trace: ExpansionTraceRecorder? = nil
     ) {
         if case .abort = inputClock.decide(quiescence) {
@@ -1435,7 +1753,7 @@ extension EventTapEngine {
         }
 
         let keptDelimiterAction = TextInjectionPipeline.KeptDelimiterAction.plan(
-            mode: snippet.resolvedDelimiterMode,
+            mode: expansionPolicyOverride?.delimiterMode ?? snippet.resolvedDelimiterMode,
             terminator: terminator,
             swallowed: swallowed,
             cursorOffset: resolved.cursorOffset,

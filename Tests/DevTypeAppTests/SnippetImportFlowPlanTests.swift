@@ -989,8 +989,10 @@ final class SnippetOperationProgressPresentationTests: XCTestCase {
             let unsupportedMessage = loc.s("alert.import.failed.unsupported")
             XCTAssertTrue(promptMessage.contains(".devtype"), "\(language.rawValue) prompt missing .devtype")
             XCTAssertTrue(promptMessage.contains(".devtype.zip"), "\(language.rawValue) prompt missing .devtype.zip")
+            XCTAssertTrue(promptMessage.contains(".textexpander"), "\(language.rawValue) prompt missing .textexpander")
             XCTAssertTrue(unsupportedMessage.contains(".devtype"), "\(language.rawValue) unsupported missing .devtype")
             XCTAssertTrue(unsupportedMessage.contains(".devtype.zip"), "\(language.rawValue) unsupported missing .devtype.zip")
+            XCTAssertTrue(unsupportedMessage.contains(".textexpander"), "\(language.rawValue) unsupported missing .textexpander")
 
             let rendered = sidecarNotes.map { SnippetImportFlow.localizedNote($0, loc: loc) }
             XCTAssertTrue(rendered[0].contains("3"))

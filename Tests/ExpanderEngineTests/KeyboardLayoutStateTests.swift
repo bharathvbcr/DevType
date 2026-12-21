@@ -198,6 +198,33 @@ final class KeyboardLayoutStateTests: XCTestCase {
         XCTAssertNil(state.keyCode(for: "c"))
     }
 
+    func testTransientEmptyLayoutRefreshPreservesLastValidKeyCodes() {
+        let provider = RecordingLayoutProvider(RecordingLayoutProvider.dvorak)
+        let state = KeyboardLayoutState(provider: provider)
+        state.refresh()
+        XCTAssertEqual(state.keyCode(for: "c"), CGKeyCode(kVK_ANSI_J))
+        XCTAssertEqual(state.keyCode(for: "v"), CGKeyCode(kVK_ANSI_Period))
+
+        // Transient CJK IME refresh where uchr lookup yields empty keyCodes.
+        provider.set(.init(sourceID: RecordingLayoutProvider.korean.sourceID, codes: [:]))
+        state.refresh()
+        XCTAssertTrue(state.snapshot().isTwoSetKorean)
+        XCTAssertEqual(state.keyCode(for: "c"), CGKeyCode(kVK_ANSI_J))
+        XCTAssertEqual(state.keyCode(for: "v"), CGKeyCode(kVK_ANSI_Period))
+
+        // Transient nil input-source refresh during rapid input-source switch.
+        provider.set(.init(sourceID: nil, codes: [:]))
+        state.refresh()
+        XCTAssertEqual(state.keyCode(for: "c"), CGKeyCode(kVK_ANSI_J))
+        XCTAssertEqual(state.keyCode(for: "v"), CGKeyCode(kVK_ANSI_Period))
+
+        // Subsequent valid layout refresh replaces the cached keyCodes cleanly.
+        provider.set(RecordingLayoutProvider.us)
+        state.refresh()
+        XCTAssertEqual(state.keyCode(for: "c"), CGKeyCode(kVK_ANSI_C))
+        XCTAssertEqual(state.keyCode(for: "v"), CGKeyCode(kVK_ANSI_V))
+    }
+
     func testUnknownAndUnprimedCharactersResolveToNil() {
         let state = KeyboardLayoutState(provider: RecordingLayoutProvider(RecordingLayoutProvider.us))
         state.refresh()

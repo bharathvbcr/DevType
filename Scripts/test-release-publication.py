@@ -20,7 +20,7 @@ CAPS = "devtype-capabilities.json"
 CAPS_SHA = f"{CAPS}.sha256"
 BENCH_REPORT = "benchmark-report.json"
 BENCH_REPORT_SHA = f"{BENCH_REPORT}.sha256"
-BASE_ASSETS = [DMG, CHECKSUM, CLAIMS, CLAIMS_SHA, CAPS, CAPS_SHA]
+BASE_ASSETS = [DMG, CHECKSUM, CLAIMS, CLAIMS_SHA, CAPS, CAPS_SHA, BENCH_REPORT, BENCH_REPORT_SHA]
 
 GH_DOUBLE = r'''
 import json, os, pathlib, sys
@@ -206,29 +206,25 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("push:", on_block)
         self.assertIn("workflow_call:", on_block)
 
-    def test_homebrew_cask_update_is_advisory_and_starts_from_main(self):
-        """The cask write runs after the release is public. A refused write to main (branch
-        protection, a concurrent edit) falls back to a chore/cask-<tag> PR without using git push,
-        must not turn a published release red, and must start from main's cask: the tag checkout's
-        copy would revert anything main changed since."""
+    def test_release_promotion_is_blocking_atomic_job(self):
+        """Post-release Homebrew Cask and publishedVersion promotion runs in a dedicated
+        blocking job (no continue-on-error: true) after publish-release.sh succeeds, using
+        RELEASE_PROMOTION_TOKEN so the opened PR automatically triggers CI."""
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
-        release_job = workflow.split("\n  release:\n", 1)[1]
-        perms = release_job.split("\n    permissions:\n", 1)[1].split("\n    if:", 1)[0]
-        self.assertIn("pull-requests: write", perms)
-        step = release_job.split("- name: Update Homebrew Cask", 1)[1].split("\n      - name:", 1)[0]
-        self.assertIn("continue-on-error: true", step)
-        self.assertIn("contents/Casks/devtype.rb?ref=main", step)
-        self.assertNotIn("dist Casks/devtype.rb", step)
-        self.assertNotIn("git push", step)
-        fetch = step.index("contents/Casks/devtype.rb?ref=main")
-        self.assertLess(fetch, step.index("./Scripts/update-homebrew-cask.sh"))
-        self.assertIn('PR_BRANCH="chore/cask-${GITHUB_REF_NAME}"', step)
-        self.assertIn('gh api --method POST "repos/${GH_REPO}/git/refs"', step)
-        self.assertIn('contents/Casks/devtype.rb?ref=${PR_BRANCH}', step)
-        self.assertIn('gh pr list --repo "${GH_REPO}"', step)
-        self.assertIn("gh pr create", step)
-        self.assertLess(release_job.index("- name: Verify draft and publish release"),
-                        release_job.index("- name: Update Homebrew Cask"))
+        release_job = workflow.split("\n  release:\n", 1)[1].split("\n  promote-release:\n", 1)[0]
+        self.assertNotIn("- name: Update Homebrew Cask", release_job)
+        self.assertNotIn("continue-on-error: true", release_job)
+        self.assertIn("dmg_sha256: ${{ steps.publish-release.outputs.dmg_sha256 }}", release_job)
+
+        promote_job = workflow.split("\n  promote-release:\n", 1)[1].split("\n  sync-portfolio-contracts:\n", 1)[0]
+        self.assertIn("needs: [release]", promote_job)
+        self.assertIn("environment: release", promote_job)
+        self.assertIn("contents: read", promote_job)
+        self.assertNotIn("continue-on-error: true", promote_job)
+        self.assertNotIn("git push", promote_job)
+        self.assertIn("RELEASE_PROMOTION_TOKEN", promote_job)
+        self.assertIn("Scripts/promote-release.py", promote_job)
+        self.assertIn("needs.release.outputs.dmg_sha256", promote_job)
 
     def test_provenance_covers_every_published_asset(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
@@ -239,11 +235,46 @@ class ReleaseWorkflowTests(unittest.TestCase):
                      "dist/devtype-capabilities.json", "dist/devtype-capabilities.json.sha256",
                      "dist/benchmark-report.json", "dist/benchmark-report.json.sha256",
                      "dist/macos-text-replacement-baseline.json"):
-            self.assertIn(path, subjects)
+            self.assertIn(f'echo "{path}"', subjects)
+        self.assertNotIn("docs/benchmarks/devtype-claims.json", subjects)
+        self.assertNotIn("if [[ -f dist/benchmark-report.json ]]", subjects)
         self.assertIn("subject-path: ${{ steps.provenance-subjects.outputs.paths }}", release_job)
         attest = release_job.index("- name: Attest build provenance")
         self.assertLess(release_job.index("- name: Collect provenance subjects"), attest)
         self.assertLess(attest, release_job.index("- name: Verify draft and publish release"))
+
+    def test_release_workflow_runs_mandatory_benchmarks_and_emits_claims_before_signing(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        release_job = workflow.split("\n  release:\n", 1)[1].split("\n  sync-portfolio-contracts:\n", 1)[0]
+        bench_step = release_job.split("- name: Run mandatory full-tier release benchmarks", 1)[1].split(
+            "\n      - name:", 1
+        )[0]
+        self.assertIn("Scripts/run-benchmark-gate.py", bench_step)
+        self.assertIn("--tier full", bench_step)
+        self.assertIn("--output .build/benchmark-report.json", bench_step)
+        self.assertNotRegex(bench_step, r"(?m)^\s*continue-on-error\s*:")
+
+        emit_step = release_job.split("- name: Emit and verify release claims contract", 1)[1].split(
+            "\n      - name:", 1
+        )[0]
+        self.assertIn("Scripts/emit-devtype-claims.py", emit_step)
+        self.assertIn("--require-report", emit_step)
+        self.assertIn("--report .build/benchmark-report.json", emit_step)
+        self.assertIn("--output dist/devtype-claims.json", emit_step)
+        self.assertIn("Scripts/verify-doc-claims.py", emit_step)
+        self.assertIn("--claims-path dist/devtype-claims.json", emit_step)
+        self.assertIn("--report-path dist/benchmark-report.json", emit_step)
+        self.assertIn('--expected-commit "${GITHUB_SHA}"', emit_step)
+
+        self.assertNotIn("cp docs/benchmarks/devtype-claims.json dist/devtype-claims.json", release_job)
+        self.assertLess(
+            release_job.index("- name: Run mandatory full-tier release benchmarks"),
+            release_job.index("- name: Configure signing keychain and notary profile"),
+        )
+        self.assertLess(
+            release_job.index("- name: Emit and verify release claims contract"),
+            release_job.index("- name: Configure signing keychain and notary profile"),
+        )
 
     def test_tag_push_does_not_start_a_second_ci_suite(self):
         """Release already calls CI. A parallel `on.push.tags` suite contended
@@ -298,6 +329,28 @@ class ReleaseWorkflowTests(unittest.TestCase):
         )
         self.assertIn("dist/DevType-*.dmg", release_job)
         self.assertIn("dist/DevType-*.dmg.sha256", release_job)
+        # The published report is the release job's own full-tier run (#436), never the committed
+        # docs/benchmarks copy, and it is always staged (no optional-report branch).
+        self.assertIn("cp .build/benchmark-report.json dist/benchmark-report.json", release_job)
+        self.assertNotIn("cp docs/benchmarks/benchmark-report.json dist/benchmark-report.json", release_job)
+        self.assertNotIn("if [[ -f dist/benchmark-report.json ]]", release_job)
+
+    def test_prepare_release_workflow_opens_reviewable_pr_without_auto_merge(self):
+        wf = (ROOT / ".github/workflows/prepare-release.yml").read_text()
+        self.assertIn("workflow_dispatch:", wf)
+        self.assertIn("runs-on: macos-26", wf)
+        self.assertIn("Scripts/run-benchmark-gate.py", wf)
+        self.assertIn("--tier full", wf)
+        self.assertIn("Scripts/emit-devtype-claims.py", wf)
+        self.assertIn("--require-report", wf)
+        self.assertIn("Scripts/verify-doc-claims.py --release-tag", wf)
+        self.assertIn("docs/benchmarks/benchmark-report.json", wf)
+        self.assertIn("docs/benchmarks/devtype-claims.json", wf)
+        self.assertIn("chore/prepare-release-${RELEASE_TAG}", wf)
+        self.assertIn("gh pr create", wf)
+        self.assertNotIn("git push", wf)
+        self.assertNotIn("gh pr merge", wf)
+        self.assertNotIn("auto-merge", wf.replace("never auto-merge", "").replace("never auto-merged", ""))
 
 
 class PublicationTests(unittest.TestCase):
@@ -330,17 +383,70 @@ class PublicationTests(unittest.TestCase):
             "}\n"
         )
         (self.repo / "docs/capabilities.json").write_text(
-            json.dumps({"version": TAG[1:]}, indent=2) + "\n"
+            json.dumps({"publishedVersion": TAG[1:], "nextVersion": None}, indent=2) + "\n"
         )
         claims_dir = self.repo / "docs/benchmarks"
         claims_dir.mkdir(parents=True)
+        (self.repo / ".gitignore").write_text("dist/\n.build/\n")
+        self.git("init", "-q")
+        self.git("config", "user.name", "Release Test")
+        self.git("config", "user.email", "release@example.invalid")
+        self.git("add", "Scripts", "Sources", ".gitignore")
+        self.git("commit", "-qm", "initial code fixture")
+        measured_sha = self.git("rev-parse", "HEAD")
+
+        suites = [
+            "AuditBenchmarkTests",
+            "ExpansionHotPathBenchmarkTests",
+            "FollowThroughBenchmarkTests",
+            "LibraryDirectoryBenchmarkTests",
+            "LocalAITransformBenchmarkTests",
+            "MarkdownCompilerBenchmarkTests",
+            "MultiSegmentExpansionBenchmarkTests",
+            "PaletteSearchBenchmarkTests",
+            "PasteboardSnapshotBenchmarkTests",
+            "PostPasteActionCoordinatorTests",
+            "RTFDCompilerBenchmarkTests",
+            "SelectionMonitorBenchmarkTests",
+            "SnippetStoreAsyncMutationTests",
+            "TriggerAliasScalingBenchmarkTests",
+            "TriggerConflictTests",
+            "VoiceDictationFinishBenchmarkTests",
+            "VoiceStreamingBenchmarkTests",
+        ]
+        report_payload = (
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "generated_at": "2026-10-14T00:00:00Z",
+                    "git_sha": measured_sha,
+                    "configuration": "release",
+                    "executed_tests": len(suites),
+                    "suites": suites,
+                    "metrics": {
+                        f"fixture.{suite}": {
+                            "suite": suite,
+                            "label": f"Fixture metric for {suite}",
+                            "measured_ms": 1.69,
+                            "ceiling_ms": 40,
+                        }
+                        for suite in suites
+                    },
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        (claims_dir / BENCH_REPORT).write_text(report_payload)
+        report_sha256 = hashlib.sha256(report_payload.encode("utf-8")).hexdigest()
         (claims_dir / CLAIMS).write_text(
             json.dumps(
                 {
                     "schemaVersion": 2,
-                    "version": TAG[1:],
+                    "publishedVersion": TAG[1:],
+                    "nextVersion": None,
                     "tag": TAG,
-                    "commit": "0" * 40,
+                    "commit": measured_sha,
                     "generatedAt": "2026-10-14T00:00:00Z",
                     "minMacOS": "14.0",
                     "aiModelMinMacOS": "26.0",
@@ -393,22 +499,10 @@ class PublicationTests(unittest.TestCase):
                         "recordedDate": "2026-10-14",
                         "source": "Scripts/run-benchmarks.sh",
                         "provenance": {
-                            "gitSha": "0" * 40,
-                            "executedTests": 11,
-                            "suites": [
-                                "AuditBenchmarkTests",
-                                "ExpansionHotPathBenchmarkTests",
-                                "FollowThroughBenchmarkTests",
-                                "LocalAITransformBenchmarkTests",
-                                "MarkdownCompilerBenchmarkTests",
-                                "PaletteSearchBenchmarkTests",
-                                "PostPasteActionCoordinatorTests",
-                                "SelectionMonitorBenchmarkTests",
-                                "SnippetStoreAsyncMutationTests",
-                                "TriggerConflictTests",
-                                "VoiceStreamingBenchmarkTests",
-                            ],
-                            "reportSha256": "1" * 64,
+                            "gitSha": measured_sha,
+                            "executedTests": len(suites),
+                            "suites": suites,
+                            "reportSha256": report_sha256,
                             "recordedAt": "2026-10-14T00:00:00Z",
                         },
                         "metrics": {
@@ -420,19 +514,7 @@ class PublicationTests(unittest.TestCase):
                                 "unit": "ms",
                                 "method": "min-of-5",
                             }
-                            for suite in (
-                                "AuditBenchmarkTests",
-                                "ExpansionHotPathBenchmarkTests",
-                                "FollowThroughBenchmarkTests",
-                                "LocalAITransformBenchmarkTests",
-                                "MarkdownCompilerBenchmarkTests",
-                                "PaletteSearchBenchmarkTests",
-                                "PostPasteActionCoordinatorTests",
-                                "SelectionMonitorBenchmarkTests",
-                                "SnippetStoreAsyncMutationTests",
-                                "TriggerConflictTests",
-                                "VoiceStreamingBenchmarkTests",
-                            )
+                            for suite in suites
                         },
                     },
                 },
@@ -440,11 +522,7 @@ class PublicationTests(unittest.TestCase):
             )
             + "\n"
         )
-        (self.repo / ".gitignore").write_text("dist/\n.build/\n")
-        self.git("init", "-q")
-        self.git("config", "user.name", "Release Test")
-        self.git("config", "user.email", "release@example.invalid")
-        self.git("add", ".")
+        self.git("add", "docs")
         self.git("commit", "-qm", "release fixture")
         self.git("tag", "-a", TAG, "-m", TAG)
         self.remote = self.base / "remote.git"
@@ -480,6 +558,51 @@ class PublicationTests(unittest.TestCase):
         (dist / DMG).write_bytes(dmg_bytes)
         digest = hashlib.sha256(dmg_bytes).hexdigest()
         (dist / CHECKSUM).write_text(f"{digest}  {DMG}\n")
+        head_commit = self.git("rev-parse", "HEAD")
+        suites = [
+            "AuditBenchmarkTests",
+            "ExpansionHotPathBenchmarkTests",
+            "FollowThroughBenchmarkTests",
+            "LocalAITransformBenchmarkTests",
+            "MarkdownCompilerBenchmarkTests",
+            "PaletteSearchBenchmarkTests",
+            "PasteboardSnapshotBenchmarkTests",
+            "PostPasteActionCoordinatorTests",
+            "SelectionMonitorBenchmarkTests",
+            "SnippetStoreAsyncMutationTests",
+            "TriggerConflictTests",
+            "VoiceStreamingBenchmarkTests",
+        ]
+        report_payload = {
+            "schema_version": 1,
+            "generated_at": "2026-10-14T00:00:00Z",
+            "git_sha": head_commit,
+            "configuration": "release",
+            "executed_tests": len(suites),
+            "suites": suites,
+            "metrics": {
+                f"fixture.{suite}": {
+                    "suite": suite,
+                    "label": f"Fixture metric for {suite}",
+                    "measured_ms": 1.69,
+                    "ceiling_ms": 40.0,
+                }
+                for suite in suites
+            },
+        }
+        report_bytes = (json.dumps(report_payload, indent=2) + "\n").encode("utf-8")
+        (dist / BENCH_REPORT).write_bytes(report_bytes)
+        report_sha = hashlib.sha256(report_bytes).hexdigest()
+        (dist / BENCH_REPORT_SHA).write_text(f"{report_sha}  {BENCH_REPORT}\n")
+
+        claims_doc = json.loads((self.repo / "docs/benchmarks" / CLAIMS).read_text(encoding="utf-8"))
+        claims_doc["commit"] = head_commit
+        claims_doc["benchmarks"]["provenance"]["gitSha"] = head_commit
+        claims_doc["benchmarks"]["provenance"]["reportSha256"] = report_sha
+        claims_bytes = (json.dumps(claims_doc, indent=2) + "\n").encode("utf-8")
+        (dist / CLAIMS).write_bytes(claims_bytes)
+        claims_sha = hashlib.sha256(claims_bytes).hexdigest()
+        (dist / CLAIMS_SHA).write_text(f"{claims_sha}  {CLAIMS}\n")
 
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.repo, check=True,
@@ -589,7 +712,7 @@ class PublicationTests(unittest.TestCase):
         new_dmg = b"hot-patched fixture DMG"
         self.write_dist_artifacts(new_dmg)
         new_checksum = (self.repo / "dist" / CHECKSUM).read_bytes()
-        new_claims = (self.repo / "docs/benchmarks" / CLAIMS).read_bytes()
+        new_claims = (self.repo / "dist" / CLAIMS).read_bytes()
         output = self.publish(extra_env={"DEVTYPE_ALLOW_REPUBLISH": "1"})
         calls = self.state["calls"]
         self.assertTrue(any(c[:2] == ["release", "edit"] for c in calls), "notes must be replaced")
@@ -722,13 +845,54 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("macos-text-replacement-baseline.json", self.state["uploaded_files"])
 
     def test_publishes_verified_benchmark_report_json_with_checksum(self):
-        (self.repo / "dist" / BENCH_REPORT).write_text('{"schema_version":1,"configuration":"release"}\n')
         self.publish()
         self.assertFalse(self.state["draft"])
         self.assertIn(BENCH_REPORT, self.state["assets"])
         self.assertIn(BENCH_REPORT_SHA, self.state["assets"])
         self.assertIn(BENCH_REPORT, self.state["uploaded_files"])
         self.assertIn(BENCH_REPORT_SHA, self.state["uploaded_files"])
+        # Release-generated dist/devtype-claims.json intentionally differs from committed docs/benchmarks/devtype-claims.json.
+        self.assertNotEqual(
+            (self.repo / "dist" / CLAIMS).read_bytes(),
+            (self.repo / "docs/benchmarks" / CLAIMS).read_bytes(),
+        )
+
+    def test_missing_benchmark_report_fails_before_touching_github(self):
+        (self.repo / "dist" / BENCH_REPORT).unlink()
+        output = self.publish(success=False)
+        self.assertIn("required benchmark report", output)
+        self.assertEqual(self.state["calls"], [])
+
+    def test_mismatched_report_sha256_fails_before_touching_github(self):
+        claims_path = self.repo / "dist" / CLAIMS
+        claims = json.loads(claims_path.read_text(encoding="utf-8"))
+        claims["benchmarks"]["provenance"]["reportSha256"] = "2" * 64
+        claims_bytes = (json.dumps(claims, indent=2) + "\n").encode("utf-8")
+        claims_path.write_bytes(claims_bytes)
+        (self.repo / "dist" / CLAIMS_SHA).write_text(f"{hashlib.sha256(claims_bytes).hexdigest()}  {CLAIMS}\n")
+        output = self.publish(success=False)
+        self.assertIn("reportSha256", output)
+        self.assertEqual(self.state["calls"], [])
+
+    def test_stale_claims_commit_fails_before_touching_github(self):
+        claims_path = self.repo / "dist" / CLAIMS
+        claims = json.loads(claims_path.read_text(encoding="utf-8"))
+        claims["commit"] = "0" * 40
+        claims_bytes = (json.dumps(claims, indent=2) + "\n").encode("utf-8")
+        claims_path.write_bytes(claims_bytes)
+        (self.repo / "dist" / CLAIMS_SHA).write_text(f"{hashlib.sha256(claims_bytes).hexdigest()}  {CLAIMS}\n")
+        output = self.publish(success=False)
+        self.assertIn("expected commit", output)
+        self.assertEqual(self.state["calls"], [])
+
+    def test_mismatched_staged_benchmark_report_is_rejected(self):
+        (self.repo / "dist" / BENCH_REPORT).write_text('{"configuration":"release","tampered":true}\n')
+        output = self.publish(success=False)
+        # The staged report is verified against the release-generated claims (#436) rather than
+        # byte-compared with a committed copy, so tampering surfaces as a reportSha256 mismatch.
+        self.assertIn("benchmarks.provenance.reportSha256", output)
+        self.assertIn("failed release verification", output)
+        self.assertEqual(self.state["calls"], [])
 
 
 if __name__ == "__main__":

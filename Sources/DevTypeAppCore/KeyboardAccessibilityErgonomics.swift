@@ -46,6 +46,17 @@ enum KeyboardNavigation {
         matchesKey(event, modifiers: .command, character: character, keyCode: keyCode)
     }
 
+    /// Returns `true` when `event` matches exact chord-forming `modifiers` and `keyCode`
+    /// (ignoring Caps Lock, `.numericPad`, and `.function`, which arrow keys carry).
+    static func matchesKeyCode(
+        _ event: NSEvent,
+        modifiers: NSEvent.ModifierFlags,
+        keyCode: Int
+    ) -> Bool {
+        guard chordModifiers(of: event) == modifiers else { return false }
+        return Int(event.keyCode) == keyCode
+    }
+
     /// Returns `true` when `event` has no chord modifiers and matches one of `keyCodes`.
     static func matchesUnmodifiedKey(_ event: NSEvent, keyCodes: [Int]) -> Bool {
         guard hasNoChordModifiers(event) else { return false }
@@ -93,6 +104,16 @@ enum KeyboardNavigation {
     /// Returns `true` when `event` matches `Control-Command-M` (Move to Group).
     static func isMoveToGroupShortcut(_ event: NSEvent) -> Bool {
         matchesKey(event, modifiers: [.control, .command], character: "m", keyCode: kVK_ANSI_M)
+    }
+
+    /// Returns `true` when `event` matches `Option-Command-Up Arrow` (Move Up).
+    static func isMoveUpShortcut(_ event: NSEvent) -> Bool {
+        matchesKeyCode(event, modifiers: [.option, .command], keyCode: kVK_UpArrow)
+    }
+
+    /// Returns `true` when `event` matches `Option-Command-Down Arrow` (Move Down).
+    static func isMoveDownShortcut(_ event: NSEvent) -> Bool {
+        matchesKeyCode(event, modifiers: [.option, .command], keyCode: kVK_DownArrow)
     }
 
     /// Returns `true` when `event` matches `Command-C`.

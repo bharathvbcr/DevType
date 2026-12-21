@@ -233,17 +233,28 @@ final class ToggleChip: NSButton, ThemeReactive {
 final class ActionChip: NSButton, ThemeReactive {
     private(set) var isActive: Bool
     private let symbolName: String
+    private let showsActiveCheckmark: Bool
     private var hovering = false { didSet { needsDisplay = true } }
     private let focusRing = DevTypeFocusRing()
     private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
 
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
-    var isShowingNonColorIndicator: Bool { lastSnapshot.differentiateWithoutColor && isActive }
+    var isShowingNonColorIndicator: Bool { lastSnapshot.differentiateWithoutColor && isActive && showsActiveCheckmark }
     var activeBorderWidth: CGFloat { isActive ? lastSnapshot.strongBorderWidth : lastSnapshot.borderWidth }
 
-    init(title: String, symbol: String, isActive: Bool, help: String, target: AnyObject?, action: Selector?) {
+    init(
+        title: String,
+        symbol: String,
+        isActive: Bool,
+        help: String,
+        accessibilityLabel: String? = nil,
+        showsActiveCheckmark: Bool = true,
+        target: AnyObject?,
+        action: Selector?
+    ) {
         self.symbolName = symbol
         self.isActive = isActive
+        self.showsActiveCheckmark = showsActiveCheckmark
         super.init(frame: .zero)
         self.title = title
         self.target = target
@@ -259,7 +270,7 @@ final class ActionChip: NSButton, ThemeReactive {
 
         toolTip = help
         setAccessibilityRole(NSAccessibility.Role.button)
-        setAccessibilityLabel(title)
+        setAccessibilityLabel(accessibilityLabel ?? title)
         setAccessibilityHelp(help)
         setAccessibilityValue(nil)
         ThemeEngine.shared.register(self)

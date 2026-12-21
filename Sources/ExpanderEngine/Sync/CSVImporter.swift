@@ -39,7 +39,7 @@ public enum CSVImporter {
         try importFile(url, budget: SnippetImporter.ResourceBudget(limits: limits))
     }
 
-    internal static func importFile(
+    static func importFile(
         _ url: URL,
         budget: SnippetImporter.ResourceBudget
     ) throws -> ImportResult {
@@ -116,8 +116,14 @@ public enum CSVImporter {
                 let label = unescapeDevTypeField(cell(row, at: 3))
                 let replacement = unescapeDevTypeField(cell(row, at: 4))
                 let diagnosticTitle = !label.isEmpty ? label : title
-                let hasBody = !replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                guard !trimmedTrigger.isEmpty || hasBody else {
+                let caseSensitive = parseBool(unescapeDevTypeField(cell(row, at: 5)), defaultValue: false)
+                let wordBoundary = parseBool(unescapeDevTypeField(cell(row, at: 6)), defaultValue: true)
+                let plainText = parseBool(unescapeDevTypeField(cell(row, at: 7)), defaultValue: true)
+                let enabled = parseBool(unescapeDevTypeField(cell(row, at: 8)), defaultValue: true)
+                let imagePath = unescapeDevTypeField(cell(row, at: 9))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let isSearchOnly = trimmedTrigger.isEmpty
+                if isSearchOnly && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && imagePath.isEmpty {
                     skippedEmptyTrigger += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
                         trigger: "",
@@ -128,31 +134,18 @@ public enum CSVImporter {
                     ))
                     continue
                 }
-                let resolvedTrigger = trimmedTrigger.isEmpty ? "" : trigger
-                let resolvedTitle = !title.isEmpty
-                    ? title
-                    : (!label.isEmpty
-                        ? label
-                        : (!resolvedTrigger.isEmpty
-                            ? resolvedTrigger
-                            : SnippetImporter.fallbackTitle(from: replacement)))
-                let caseSensitive = parseBool(unescapeDevTypeField(cell(row, at: 5)), defaultValue: false)
-                let wordBoundary = parseBool(unescapeDevTypeField(cell(row, at: 6)), defaultValue: true)
-                let plainText = parseBool(unescapeDevTypeField(cell(row, at: 7)), defaultValue: true)
-                let enabled = parseBool(unescapeDevTypeField(cell(row, at: 8)), defaultValue: true)
-                let imagePath = unescapeDevTypeField(cell(row, at: 9))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let effectiveTrigger = isSearchOnly ? "" : trigger
                 let tags = parseSemicolonList(unescapeDevTypeField(cell(row, at: 10)))
                 let includeApps = parseSemicolonList(unescapeDevTypeField(cell(row, at: 11)))
                 let excludeApps = parseSemicolonList(unescapeDevTypeField(cell(row, at: 12)))
                 let createdAt = isoFormatter.date(from: unescapeDevTypeField(cell(row, at: 13))) ?? Date()
                 let updatedAt = isoFormatter.date(from: unescapeDevTypeField(cell(row, at: 14))) ?? createdAt
 
-                if SnippetImporter.SnippetImportLimits.isOversized(trigger: trigger, replacement: replacement) {
+                if SnippetImporter.SnippetImportLimits.isOversized(trigger: effectiveTrigger, replacement: replacement) {
                     skippedOversized += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
-                        trigger: trigger,
-                        title: diagnosticTitle.isEmpty ? trigger : diagnosticTitle,
+                        trigger: effectiveTrigger,
+                        title: diagnosticTitle.isEmpty ? effectiveTrigger : diagnosticTitle,
                         groupName: groupName,
                         severity: .skipped,
                         reason: .oversizedItem
@@ -163,8 +156,8 @@ public enum CSVImporter {
                     clearedImagePaths += 1
                     let isImageOnly = replacement.isEmpty
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
-                        trigger: trigger,
-                        title: diagnosticTitle.isEmpty ? trigger : diagnosticTitle,
+                        trigger: effectiveTrigger,
+                        title: diagnosticTitle.isEmpty ? effectiveTrigger : diagnosticTitle,
                         groupName: groupName,
                         severity: isImageOnly ? .skipped : .downgraded,
                         reason: .externalImageCleared
@@ -176,9 +169,9 @@ public enum CSVImporter {
 
                 try budget.consumeSnippets(1)
                 let snippet = SnippetModel(
-                    title: resolvedTitle,
+                    title: title.isEmpty && isSearchOnly ? RaycastJSONImporter.derivedTitle(from: replacement) : title,
                     label: label,
-                    triggerKeyword: resolvedTrigger,
+                    triggerKeyword: effectiveTrigger,
                     replacementText: replacement,
                     isCaseSensitive: caseSensitive,
                     requireWordBoundary: wordBoundary,
@@ -189,7 +182,8 @@ public enum CSVImporter {
                     updatedAt: updatedAt,
                     tags: tags,
                     includeApps: includeApps,
-                    excludeApps: excludeApps
+                    excludeApps: excludeApps,
+                    invocationMode: isSearchOnly ? .searchOnly : .typedAndSearch
                 )
                 if snippetsByGroup[groupName] == nil {
                     groupOrder.append(groupName)
@@ -205,8 +199,8 @@ public enum CSVImporter {
                 let groupName = rawGroup.isEmpty ? fallbackGroupName : rawGroup
                 let diagnosticTitle = title.isEmpty ? label : title
                 let replacement = cell(row, at: replacementIdx)
-                let hasBody = !replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                guard !trigger.isEmpty || hasBody else {
+                let isSearchOnly = trigger.isEmpty
+                if isSearchOnly && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     skippedEmptyTrigger += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
                         trigger: "",
@@ -217,13 +211,9 @@ public enum CSVImporter {
                     ))
                     continue
                 }
-                let resolvedTitle = !title.isEmpty
-                    ? title
-                    : (!label.isEmpty
-                        ? label
-                        : (!trigger.isEmpty
-                            ? trigger
-                            : SnippetImporter.fallbackTitle(from: replacement)))
+                let resolvedTitle = title.isEmpty
+                    ? (label.isEmpty ? (trigger.isEmpty ? RaycastJSONImporter.derivedTitle(from: replacement) : trigger) : label)
+                    : title
                 if SnippetImporter.SnippetImportLimits.isOversized(trigger: trigger, replacement: replacement) {
                     skippedOversized += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
@@ -241,7 +231,8 @@ public enum CSVImporter {
                     title: resolvedTitle,
                     label: label,
                     triggerKeyword: trigger,
-                    replacementText: replacement
+                    replacementText: replacement,
+                    invocationMode: isSearchOnly ? .searchOnly : .typedAndSearch
                 )
                 if snippetsByGroup[groupName] == nil {
                     groupOrder.append(groupName)
@@ -251,10 +242,10 @@ public enum CSVImporter {
 
             case .headerlessTextExpander(let hasLabel):
                 let trigger = cell(row, at: 0).trimmingCharacters(in: .whitespacesAndNewlines)
-                let label = hasLabel ? cell(row, at: 2).trimmingCharacters(in: .whitespacesAndNewlines) : ""
                 let replacement = cell(row, at: 1)
-                let hasBody = !replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                guard !trigger.isEmpty || hasBody else {
+                let label = hasLabel ? cell(row, at: 2).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                let isSearchOnly = trigger.isEmpty
+                if isSearchOnly && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     skippedEmptyTrigger += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
                         trigger: "",
@@ -265,11 +256,9 @@ public enum CSVImporter {
                     ))
                     continue
                 }
-                let resolvedTitle = !label.isEmpty
-                    ? label
-                    : (!trigger.isEmpty
-                        ? trigger
-                        : SnippetImporter.fallbackTitle(from: replacement))
+                let resolvedTitle = label.isEmpty
+                    ? (trigger.isEmpty ? RaycastJSONImporter.derivedTitle(from: replacement) : trigger)
+                    : label
                 if SnippetImporter.SnippetImportLimits.isOversized(trigger: trigger, replacement: replacement) {
                     skippedOversized += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
@@ -287,7 +276,8 @@ public enum CSVImporter {
                     title: resolvedTitle,
                     label: label,
                     triggerKeyword: trigger,
-                    replacementText: replacement
+                    replacementText: replacement,
+                    invocationMode: isSearchOnly ? .searchOnly : .typedAndSearch
                 )
                 if snippetsByGroup[fallbackGroupName] == nil {
                     groupOrder.append(fallbackGroupName)
@@ -351,7 +341,7 @@ public enum CSVImporter {
     }
 
     /// Reverses `SnippetExporter.csvField`'s formula-injection leading apostrophe.
-    internal static func unescapeDevTypeField(_ value: String) -> String {
+    static func unescapeDevTypeField(_ value: String) -> String {
         guard value.first == "'", let second = value.dropFirst().first,
               formulaLeadingCharacters.contains(second) else {
             return value
@@ -389,7 +379,7 @@ public enum CSVImporter {
 
     /// Parses RFC 4180 CSV text supporting quoted fields, doubled quotes (`""`),
     /// multiline quoted values, and CRLF / LF / CR line endings.
-    internal static func parseRFC4180(_ input: String) throws -> [[String]] {
+    static func parseRFC4180(_ input: String) throws -> [[String]] {
         var rows: [[String]] = []
         var currentRow: [String] = []
         var currentField = ""

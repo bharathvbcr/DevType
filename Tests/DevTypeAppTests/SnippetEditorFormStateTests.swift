@@ -421,7 +421,7 @@ final class SnippetEditorFormStateTests: XCTestCase {
     // MARK: - Controller Integration Tests
 
     @MainActor
-    func testErrorsRenderInDedicatedNonDuplicatedSlotsAndAnnounceViaInjectedClosure() throws {
+    func testErrorsRenderInDedicatedNonDuplicatedSlotsAndAnnounceViaInjectedClosure() {
         _ = NSApplication.shared
         let loc = self.loc
         var announcements: [String] = []
@@ -831,5 +831,110 @@ final class SnippetEditorFormStateTests: XCTestCase {
         let parameterized = try XCTUnwrap(saved.first { $0.triggerKeyword == ":pr{num:digits}" })
         XCTAssertTrue(parameterized.isParameterizedTrigger)
         XCTAssertFalse(parameterized.isRegexTrigger)
+    }
+
+    func testSearchOnlyModeAllowsEmptyAndRetainedTriggersWhileTypedModeStillRequiresTrigger() {
+        let loc = self.loc
+        let colliding = SnippetModel(title: "Existing", triggerKeyword: ";sig", replacementText: "Existing body")
+        let group = SnippetGroup(name: "General", snippets: [colliding])
+
+        let emptySearchOnly = SnippetTriggerAuthoringEvaluator.evaluate(
+            rawTrigger: "",
+            isCaseSensitive: false,
+            requireWordBoundary: true,
+            isRegexTrigger: false,
+            excludingID: nil,
+            groupID: group.id,
+            ignoreGroupAffixes: false,
+            groups: [group],
+            detectionEnabled: true,
+            invocationMode: .searchOnly
+        )
+        XCTAssertEqual(emptySearchOnly.validation, .valid)
+        XCTAssertEqual(emptySearchOnly.effectiveTrigger, "")
+
+        let retainedColliding = SnippetTriggerAuthoringEvaluator.evaluate(
+            rawTrigger: ";sig",
+            isCaseSensitive: false,
+            requireWordBoundary: true,
+            isRegexTrigger: false,
+            excludingID: nil,
+            groupID: group.id,
+            ignoreGroupAffixes: false,
+            groups: [group],
+            detectionEnabled: true,
+            invocationMode: .searchOnly
+        )
+        XCTAssertEqual(retainedColliding.validation, .valid)
+        XCTAssertEqual(retainedColliding.effectiveTrigger, "")
+
+        var searchOnlyState = SnippetEditorFormState()
+        searchOnlyState.reduce(
+            .submitAttempted(
+                triggerValidation: .empty,
+                hasImage: false,
+                replacement: "Search only body",
+                aiTransformKind: nil,
+                invocationMode: .searchOnly
+            ),
+            loc: loc
+        )
+        XCTAssertEqual(searchOnlyState.triggerValidation, .valid)
+        XCTAssertEqual(searchOnlyState.savePhase, .saving)
+
+        var typedState = SnippetEditorFormState()
+        typedState.reduce(
+            .submitAttempted(
+                triggerValidation: .empty,
+                hasImage: false,
+                replacement: "Typed body",
+                aiTransformKind: nil,
+                invocationMode: .typedAndSearch
+            ),
+            loc: loc
+        )
+        XCTAssertEqual(typedState.triggerValidation, .empty)
+        XCTAssertEqual(typedState.savePhase, .saving)
+    }
+
+    @MainActor
+    func testEditorSheetSearchOnlyToggleAndOneClickSwitchSaveTriggerlessSnippet() {
+        _ = NSApplication.shared
+        var savedSnippet: SnippetModel?
+        let persisted = expectation(description: "searchOnly snippet persisted")
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General", snippets: [])],
+            currentGroupID: nil,
+            loc: loc,
+            announcement: { _ in },
+            persist: { snippet, _ in
+                DispatchQueue.main.async {
+                    savedSnippet = snippet
+                    persisted.fulfill()
+                }
+                return SnippetEditorPersistenceReceipt(outcome: .saved, rollback: { .saved }, finalize: {})
+            },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        controller.titleField.stringValue = "Runbook"
+        controller.triggerField.stringValue = ""
+        controller.replacementView.string = "Step 1: Check status"
+        controller.triggerDidChange()
+
+        // Switching to Search Only sets invocationMode and keeps the triggerless snippet valid.
+        controller.switchToSearchOnlyTapped()
+        XCTAssertTrue(controller.searchOnlyChip.isOn)
+        XCTAssertEqual(controller.switchToSearchOnlyButton?.isHidden, true)
+        XCTAssertEqual(controller.evaluateTriggerValidation(), .valid)
+
+        controller.saveTapped()
+        wait(for: [persisted], timeout: 5)
+        XCTAssertEqual(savedSnippet?.invocationMode, .searchOnly)
+        XCTAssertEqual(savedSnippet?.triggerKeyword, "")
+        XCTAssertEqual(savedSnippet?.replacementText, "Step 1: Check status")
     }
 }

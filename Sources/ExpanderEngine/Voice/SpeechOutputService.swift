@@ -342,6 +342,7 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
     private let lock = UnfairLock()
     private var activeHandle: SpeechUtteranceHandle?
     private var handleObserverToken: UUID?
+    private var activeStartupTask: Task<Void, Never>?
     private var stateHandler: ((Bool) -> Void)?
     private var lifecycleStateHandler: ((SpeechUtteranceLifecycleState) -> Void)?
 
@@ -356,15 +357,19 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
     }
 
     deinit {
-        let (handle, token) = lock.withLock { () -> (SpeechUtteranceHandle?, UUID?) in
+        let (handle, token, startupTask) = lock.withLock {
+            () -> (SpeechUtteranceHandle?, UUID?, Task<Void, Never>?) in
             let existingHandle = activeHandle
             let existingToken = handleObserverToken
+            let existingTask = activeStartupTask
             activeHandle = nil
             handleObserverToken = nil
+            activeStartupTask = nil
             stateHandler = nil
             lifecycleStateHandler = nil
-            return (existingHandle, existingToken)
+            return (existingHandle, existingToken, existingTask)
         }
+        startupTask?.cancel()
         if let handle {
             if let token {
                 handle.removeStateObserver(token)
@@ -397,21 +402,28 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
         guard !trimmed.isEmpty else { return false }
 
         let handle = SpeechUtteranceHandle(coordinator: coordinator)
-        let (previousHandle, previousToken, handler, lifecycleHandler) = lock.withLock {
+        let (previousHandle, previousToken, previousTask, handler, lifecycleHandler) = lock.withLock {
             () -> (
                 SpeechUtteranceHandle?,
                 UUID?,
+                Task<Void, Never>?,
                 ((Bool) -> Void)?,
                 ((SpeechUtteranceLifecycleState) -> Void)?
             ) in
             let oldHandle = activeHandle
             let oldToken = handleObserverToken
+            let oldTask = activeStartupTask
             activeHandle = handle
             handleObserverToken = nil
-            return (oldHandle, oldToken, stateHandler, lifecycleStateHandler)
+            activeStartupTask = nil
+            return (oldHandle, oldToken, oldTask, stateHandler, lifecycleStateHandler)
         }
-        if let previousHandle, let previousToken {
-            previousHandle.removeStateObserver(previousToken)
+        previousTask?.cancel()
+        if let previousHandle {
+            if let previousToken {
+                previousHandle.removeStateObserver(previousToken)
+            }
+            previousHandle.stop()
         }
 
         notifyStateChanged(true, handler: handler)
@@ -425,6 +437,7 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
                 if state.isTerminal {
                     self.activeHandle = nil
                     self.handleObserverToken = nil
+                    self.activeStartupTask = nil
                 }
                 return (true, self.stateHandler, self.lifecycleStateHandler)
             }
@@ -451,12 +464,16 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
         let volume = VoicePreferences.clampSpeechVolume(configuration.volume)
         let voiceIdentifier = configuration.voiceIdentifier
 
-        Task {
-            guard !handle.isStopRequested else { return }
+        let startupTask = Task { [weak self] in
+            let isStillCurrent = { () -> Bool in
+                guard let self else { return false }
+                return self.lock.withLock { self.activeHandle === handle }
+            }
+            guard !Task.isCancelled, !handle.isStopRequested, isStillCurrent() else { return }
             await coordinator.registerUtteranceObserver(for: handle.id) { [weak handle] playbackState in
                 handle?.transition(to: playbackState)
             }
-            if handle.isStopRequested {
+            if Task.isCancelled || handle.isStopRequested || !isStillCurrent() {
                 await coordinator.removeUtteranceObserver(for: handle.id)
                 return
             }
@@ -470,7 +487,8 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
                     privacyRoute: .onDeviceOnly,
                     utteranceID: handle.id
                 )
-                if handle.isStopRequested {
+                if Task.isCancelled || handle.isStopRequested || !isStillCurrent() {
+                    await coordinator.removeUtteranceObserver(for: handle.id)
                     _ = await coordinator.stop(utteranceID: handle.id)
                 }
             } catch is CancellationError {
@@ -481,24 +499,38 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
                 handle.transition(to: .failed(.synthesizerUnavailable))
             }
         }
+        let shouldCancelStartupTask = lock.withLock { () -> Bool in
+            if activeHandle === handle {
+                activeStartupTask = startupTask
+                return false
+            }
+            return true
+        }
+        if shouldCancelStartupTask {
+            startupTask.cancel()
+        }
         return true
     }
 
     /// Stops only this service's active utterance handle. Never stops unrelated playback.
     public func stop() {
-        let (handle, token, handler, lifecycleHandler) = lock.withLock {
+        let (handle, token, startupTask, handler, lifecycleHandler) = lock.withLock {
             () -> (
                 SpeechUtteranceHandle?,
                 UUID?,
+                Task<Void, Never>?,
                 ((Bool) -> Void)?,
                 ((SpeechUtteranceLifecycleState) -> Void)?
             ) in
             let existingHandle = activeHandle
             let existingToken = handleObserverToken
+            let existingTask = activeStartupTask
             activeHandle = nil
             handleObserverToken = nil
-            return (existingHandle, existingToken, stateHandler, lifecycleStateHandler)
+            activeStartupTask = nil
+            return (existingHandle, existingToken, existingTask, stateHandler, lifecycleStateHandler)
         }
+        startupTask?.cancel()
         guard let handle else { return }
         if let token {
             handle.removeStateObserver(token)

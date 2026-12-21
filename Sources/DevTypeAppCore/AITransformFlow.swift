@@ -262,7 +262,7 @@ enum AITransformFlow {
         replacing: SelectionReplacement?,
         modelAvailable: Bool? = nil,
         nestedSnippetLookup: @escaping (String) -> String?,
-        clipboardText: @autoclosure () -> String? = NSPasteboard.general.string(forType: .string),
+        clipboardText: @autoclosure () -> String? = GuardedClipboardReader.readString(),
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
         onSnippetUsed: ((UUID) -> Void)? = nil,
@@ -543,11 +543,12 @@ enum AITransformFlow {
                 switch outcome {
                 case .selection(let resolved):
                     execute(resolved, sourceApp)
-                case .failure(.noFocusedElement):
+                case .failure(.noFocusedElement), .failure(.selectionAttributeUnsupported):
                     guard let sourceApp else {
+                        let failure = outcome.failure ?? .noFocusedElement
                         softAlert(
-                            title: SelectionReader.Failure.noFocusedElement.title(loc: loc),
-                            message: SelectionReader.Failure.noFocusedElement.message(loc: loc),
+                            title: failure.title(loc: loc),
+                            message: failure.message(loc: loc),
                             loc: loc
                         )
                         return
@@ -860,7 +861,7 @@ enum AITransformFlow {
                     sourceApp?.activate()
                     return
                 }
-                AIUndoStore.stash(input, sourcePID: sourceApp?.processIdentifier)
+                AIUndoStore.stash(input, transformedText: text, sourcePID: sourceApp?.processIdentifier)
                 onInject(text, sourceApp)
             case .failure(let error):
                 if case .discarded = error { return }
@@ -984,7 +985,7 @@ enum AITransformFlow {
                     sourceApp?.activate()
                     return
                 }
-                AIUndoStore.stash(input, sourcePID: sourceApp?.processIdentifier)
+                AIUndoStore.stash(input, transformedText: text, sourcePID: sourceApp?.processIdentifier)
                 onInject(text, sourceApp)
             case .failure(let error):
                 if case .discarded = error { return }

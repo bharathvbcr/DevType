@@ -52,37 +52,37 @@ final class UnifiedImportersTests: XCTestCase {
             let localHeaderOffset = UInt32(archive.count)
 
             // Local File Header
-            appendUInt32(0x0403_4b50, to: &archive)
+            appendUInt32(0x04034B50, to: &archive)
             appendUInt16(20, to: &archive) // version needed
-            appendUInt16(0, to: &archive)  // flags
+            appendUInt16(0, to: &archive) // flags
             appendUInt16(method, to: &archive)
-            appendUInt16(0, to: &archive)  // mod time
-            appendUInt16(0, to: &archive)  // mod date
+            appendUInt16(0, to: &archive) // mod time
+            appendUInt16(0, to: &archive) // mod date
             appendUInt32(crc, to: &archive)
             appendUInt32(UInt32(payload.count), to: &archive)
             appendUInt32(UInt32(entry.data.count), to: &archive)
             appendUInt16(UInt16(nameData.count), to: &archive)
-            appendUInt16(0, to: &archive)  // extra length
+            appendUInt16(0, to: &archive) // extra length
             archive.append(nameData)
             archive.append(payload)
 
             // Central Directory Header
-            appendUInt32(0x0201_4b50, to: &centralDirectory)
+            appendUInt32(0x02014B50, to: &centralDirectory)
             appendUInt16(20, to: &centralDirectory) // version made by
             appendUInt16(20, to: &centralDirectory) // version needed
-            appendUInt16(0, to: &centralDirectory)  // flags
+            appendUInt16(0, to: &centralDirectory) // flags
             appendUInt16(method, to: &centralDirectory)
-            appendUInt16(0, to: &centralDirectory)  // mod time
-            appendUInt16(0, to: &centralDirectory)  // mod date
+            appendUInt16(0, to: &centralDirectory) // mod time
+            appendUInt16(0, to: &centralDirectory) // mod date
             appendUInt32(crc, to: &centralDirectory)
             appendUInt32(UInt32(payload.count), to: &centralDirectory)
             appendUInt32(UInt32(entry.data.count), to: &centralDirectory)
             appendUInt16(UInt16(nameData.count), to: &centralDirectory)
-            appendUInt16(0, to: &centralDirectory)  // extra length
-            appendUInt16(0, to: &centralDirectory)  // comment length
-            appendUInt16(0, to: &centralDirectory)  // disk start
-            appendUInt16(0, to: &centralDirectory)  // internal attrs
-            appendUInt32(0, to: &centralDirectory)  // external attrs
+            appendUInt16(0, to: &centralDirectory) // extra length
+            appendUInt16(0, to: &centralDirectory) // comment length
+            appendUInt16(0, to: &centralDirectory) // disk start
+            appendUInt16(0, to: &centralDirectory) // internal attrs
+            appendUInt32(0, to: &centralDirectory) // external attrs
             appendUInt32(localHeaderOffset, to: &centralDirectory)
             centralDirectory.append(nameData)
         }
@@ -92,7 +92,7 @@ final class UnifiedImportersTests: XCTestCase {
         archive.append(centralDirectory)
 
         // End of Central Directory Record
-        appendUInt32(0x0605_4b50, to: &archive)
+        appendUInt32(0x06054B50, to: &archive)
         appendUInt16(0, to: &archive) // disk number
         appendUInt16(0, to: &archive) // cd start disk
         appendUInt16(UInt16(entries.count), to: &archive)
@@ -352,7 +352,7 @@ final class UnifiedImportersTests: XCTestCase {
           },
           {
             "name": "No Keyword",
-            "text": "Search-only template",
+            "text": "Imported as search only",
             "keyword": ""
           },
           {
@@ -410,13 +410,17 @@ final class UnifiedImportersTests: XCTestCase {
         let snippets = plan.groups.flatMap(\.snippets)
         let searchOnly = try XCTUnwrap(snippets.first { $0.title == "No Keyword" })
         XCTAssertEqual(searchOnly.triggerKeyword, "")
-        XCTAssertEqual(searchOnly.replacementText, "Search-only template")
+        XCTAssertEqual(searchOnly.replacementText, "Imported as search only")
         let standup = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":standup" })
         XCTAssertEqual(standup.replacementText, "Clipboard: {{clipboard}}\nNotes: {{cursor}}")
         let due = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":due" })
         XCTAssertEqual(due.replacementText, "Due {{date:+1d}} — %filltext:name=owner%")
         let code = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":code" })
         XCTAssertEqual(code.replacementText, "func run() { return 1 }")
+        let noKeyword = try XCTUnwrap(snippets.first { $0.title == "No Keyword" })
+        XCTAssertTrue(noKeyword.triggerKeyword.isEmpty)
+        XCTAssertEqual(noKeyword.invocationMode, .searchOnly)
+        XCTAssertEqual(noKeyword.replacementText, "Imported as search only")
     }
 
     // MARK: - CSV
@@ -627,7 +631,7 @@ final class UnifiedImportersTests: XCTestCase {
         defer { removeTempDir(dir) }
 
         // Zip bomb: 128 KB of zeroes deflates to < 300 bytes, exceeding a 16 KB byte budget.
-        let bombPayload = Data(repeating: 0x41, count: 128 * 1024)
+        let bombPayload = Data(repeating: 0x41, count: 128 * 1_024)
         let bombZip = try buildZipArchive(entries: [
             (name: "bomb.json", data: bombPayload, compress: true)
         ])
@@ -636,7 +640,7 @@ final class UnifiedImportersTests: XCTestCase {
 
         let tightByteLimits = SnippetImporter.ResourceLimits(
             maxFileCount: 100,
-            maxAggregateBytes: 16 * 1024,
+            maxAggregateBytes: 16 * 1_024,
             maxSnippetCount: 100
         )
         XCTAssertThrowsError(try SnippetImporter.prepareImport(from: bombURL, limits: tightByteLimits)) { error in
@@ -653,11 +657,363 @@ final class UnifiedImportersTests: XCTestCase {
 
         let tightFileLimits = SnippetImporter.ResourceLimits(
             maxFileCount: 3,
-            maxAggregateBytes: 1024 * 1024,
+            maxAggregateBytes: 1_024 * 1_024,
             maxSnippetCount: 100
         )
         XCTAssertThrowsError(try SnippetImporter.prepareImport(from: manyURL, limits: tightFileLimits)) { error in
             XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.fileCount))
+        }
+    }
+
+    func testAlfredDetectSnippetsFolderAndDetectedSources() throws {
+        let fakeHome = try makeTempDir("alfred-home")
+        defer { removeTempDir(fakeHome) }
+
+        XCTAssertNil(AlfredImporter.detectSnippetsFolder(homeDirectory: fakeHome))
+        XCTAssertFalse(
+            SnippetImporter.detectedSources(homeDirectory: fakeHome).contains { $0.kind == .alfred }
+        )
+
+        let snippetsURL = fakeHome.appendingPathComponent(
+            "Library/Application Support/Alfred/Alfred.alfredpreferences/snippets",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: snippetsURL, withIntermediateDirectories: true)
+
+        XCTAssertEqual(
+            AlfredImporter.detectSnippetsFolder(homeDirectory: fakeHome)?.standardizedFileURL,
+            snippetsURL.standardizedFileURL
+        )
+        let detected = SnippetImporter.detectedSources(homeDirectory: fakeHome)
+        let alfredSource = try XCTUnwrap(detected.first { $0.kind == .alfred })
+        XCTAssertEqual(alfredSource.url.standardizedFileURL, snippetsURL.standardizedFileURL)
+    }
+
+    func testAlfredDetectKindForFoldersBundlesAndUnrelatedJSONDirectories() throws {
+        let root = try makeTempDir("alfred-detect-kind")
+        defer { removeTempDir(root) }
+
+        let sampleSnippet = Data("""
+        {
+          "alfredsnippet": {
+            "snippet": "Hello world",
+            "uid": "u1",
+            "name": "Hello",
+            "keyword": "hi"
+          }
+        }
+        """.utf8)
+
+        // .alfredpreferences without snippets/ is rejected; with snippets/ is detected.
+        let emptyBundle = root.appendingPathComponent("Empty.alfredpreferences", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyBundle, withIntermediateDirectories: true)
+        XCTAssertNil(SnippetImporter.detectKind(at: emptyBundle))
+
+        let bundle = root.appendingPathComponent("Alfred.alfredpreferences", isDirectory: true)
+        let snippetsDir = bundle.appendingPathComponent("snippets", isDirectory: true)
+        let collectionDir = snippetsDir.appendingPathComponent("Work", isDirectory: true)
+        try FileManager.default.createDirectory(at: collectionDir, withIntermediateDirectories: true)
+        try sampleSnippet.write(to: collectionDir.appendingPathComponent("Hello [u1].json"))
+
+        XCTAssertEqual(SnippetImporter.detectKind(at: bundle), .alfred)
+        XCTAssertEqual(SnippetImporter.detectKind(at: snippetsDir), .alfred)
+        XCTAssertEqual(SnippetImporter.detectKind(at: collectionDir), .alfred)
+
+        // Unrelated JSON folders must return nil.
+        let unrelatedDir = root.appendingPathComponent("unrelated-json", isDirectory: true)
+        let unrelatedSub = unrelatedDir.appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: unrelatedSub, withIntermediateDirectories: true)
+        try Data("{\"name\":\"demo\",\"version\":\"1.0.0\"}".utf8)
+            .write(to: unrelatedDir.appendingPathComponent("package.json"))
+        try Data("{\"alfredsnippet\":\"not-a-dictionary\"}".utf8)
+            .write(to: unrelatedSub.appendingPathComponent("config.json"))
+        XCTAssertNil(SnippetImporter.detectKind(at: unrelatedDir))
+
+        // Symlinked Alfred JSON inside an otherwise empty folder must not be followed.
+        let symlinkOnlyDir = root.appendingPathComponent("symlink-only", isDirectory: true)
+        try FileManager.default.createDirectory(at: symlinkOnlyDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: symlinkOnlyDir.appendingPathComponent("linked.json"),
+            withDestinationURL: collectionDir.appendingPathComponent("Hello [u1].json")
+        )
+        XCTAssertNil(SnippetImporter.detectKind(at: symlinkOnlyDir))
+    }
+
+    func testAlfredDirectoryImportsMultiCollectionSnippetsFolderBundleAndSingleCollection() throws {
+        let root = try makeTempDir("alfred-dir-import")
+        defer { removeTempDir(root) }
+
+        let bundle = root.appendingPathComponent("Alfred.alfredpreferences", isDirectory: true)
+        let snippetsDir = bundle.appendingPathComponent("snippets", isDirectory: true)
+        let workDir = snippetsDir.appendingPathComponent("Work", isDirectory: true)
+        let personalDir = snippetsDir.appendingPathComponent("Personal", isDirectory: true)
+        let emptyDir = snippetsDir.appendingPathComponent("Empty", isDirectory: true)
+        let plistOnlyDir = snippetsDir.appendingPathComponent("PlistOnly", isDirectory: true)
+
+        for dir in [workDir, personalDir, emptyDir, plistOnlyDir] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        let workPlist = try PropertyListSerialization.data(
+            fromPropertyList: ["snippetkeywordprefix": "!", "snippetkeywordsuffix": ";"],
+            format: .xml,
+            options: 0
+        )
+        try workPlist.write(to: workDir.appendingPathComponent("info.plist"))
+        try workPlist.write(to: plistOnlyDir.appendingPathComponent("info.plist"))
+
+        let personalPlist = try PropertyListSerialization.data(
+            fromPropertyList: ["snippetkeywordprefix": ":", "snippetkeywordsuffix": ""],
+            format: .xml,
+            options: 0
+        )
+        try personalPlist.write(to: personalDir.appendingPathComponent("info.plist"))
+
+        try Data("""
+        {
+          "alfredsnippet": {
+            "snippet": "Hello {clipboard}, {cursor}",
+            "dontautoexpand": false,
+            "uid": "1",
+            "name": "Greeting",
+            "keyword": "hi"
+          }
+        }
+        """.utf8).write(to: workDir.appendingPathComponent("Greeting [1].json"))
+
+        try Data("""
+        {
+          "alfredsnippet": {
+            "snippet": "Today is {date:short} ({applescript})",
+            "dontautoexpand": true,
+            "uid": "2",
+            "name": "Date Note",
+            "keyword": "today"
+          }
+        }
+        """.utf8).write(to: workDir.appendingPathComponent("Date [2].json"))
+
+        try Data("""
+        {
+          "alfredsnippet": {
+            "snippet": "Best regards",
+            "dontautoexpand": false,
+            "uid": "3",
+            "name": "Signature",
+            "keyword": "sig"
+          }
+        }
+        """.utf8).write(to: personalDir.appendingPathComponent("Signature [3].json"))
+
+        for sourceURL in [snippetsDir, bundle] {
+            let plan = try SnippetImporter.prepareImport(from: sourceURL)
+            XCTAssertEqual(plan.kind, .alfred)
+            XCTAssertEqual(plan.snippetCount, 3)
+            XCTAssertEqual(plan.groups.map(\.name), ["Personal", "Work"])
+
+            let personalGroup = try XCTUnwrap(plan.groups.first { $0.name == "Personal" })
+            XCTAssertEqual(personalGroup.triggerPrefix, ":")
+            XCTAssertEqual(personalGroup.triggerSuffix, "")
+
+            let workGroup = try XCTUnwrap(plan.groups.first { $0.name == "Work" })
+            XCTAssertEqual(workGroup.triggerPrefix, "!")
+            XCTAssertEqual(workGroup.triggerSuffix, ";")
+
+            let expandable = SnippetStore.expandableSnippets(in: plan.groups)
+            XCTAssertEqual(Set(expandable.map(\.triggerKeyword)), [":sig", "!hi;", "!today;"])
+            XCTAssertEqual(
+                SnippetImporter.warningNoteItemCount(in: plan.notes),
+                SnippetImporter.warningNoteDiagnosticCount(in: plan.diagnostics)
+            )
+        }
+
+        // Single collection folder import
+        let singlePlan = try SnippetImporter.prepareImport(from: workDir)
+        XCTAssertEqual(singlePlan.kind, .alfred)
+        XCTAssertEqual(singlePlan.snippetCount, 2)
+        XCTAssertEqual(singlePlan.groups.map(\.name), ["Work"])
+        XCTAssertEqual(singlePlan.groups.first?.triggerPrefix, "!")
+        XCTAssertEqual(singlePlan.groups.first?.triggerSuffix, ";")
+    }
+
+    func testAlfredDirectorySkipsSymlinksAndResourceForksAndPreservesDiagnosticParity() throws {
+        let root = try makeTempDir("alfred-dir-safety")
+        defer { removeTempDir(root) }
+
+        let externalDir = root.appendingPathComponent("external", isDirectory: true)
+        let externalCollection = root.appendingPathComponent("external-collection", isDirectory: true)
+        let snippetsDir = root.appendingPathComponent("snippets", isDirectory: true)
+        let validCollection = snippetsDir.appendingPathComponent("Team", isDirectory: true)
+        let macosxDir = validCollection.appendingPathComponent("__MACOSX", isDirectory: true)
+
+        for dir in [externalDir, externalCollection, validCollection, macosxDir] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        let externalSnippetURL = externalDir.appendingPathComponent("secret.json")
+        try Data("""
+        {
+          "alfredsnippet": {
+            "snippet": "Should never be read via symlink",
+            "uid": "ext1",
+            "name": "External",
+            "keyword": "ext"
+          }
+        }
+        """.utf8).write(to: externalSnippetURL)
+
+        try Data("""
+        {
+          "alfredsnippet": {
+            "snippet": "External collection snippet",
+            "uid": "ext2",
+            "name": "External Col",
+            "keyword": "extcol"
+          }
+        }
+        """.utf8).write(to: externalCollection.appendingPathComponent("extcol.json"))
+
+        // Symlinked collection inside snippets/ and symlinked JSON inside Team/
+        try FileManager.default.createSymbolicLink(
+            at: snippetsDir.appendingPathComponent("LinkedCollection"),
+            withDestinationURL: externalCollection
+        )
+        try FileManager.default.createSymbolicLink(
+            at: validCollection.appendingPathComponent("Linked.json"),
+            withDestinationURL: externalSnippetURL
+        )
+
+        // Resource fork file and __MACOSX directory
+        try Data("""
+        {
+          "alfredsnippet": {
+            "snippet": "Resource fork ghost",
+            "uid": "rf1",
+            "name": "Ghost",
+            "keyword": "ghost"
+          }
+        }
+        """.utf8).write(to: validCollection.appendingPathComponent("._Ghost.json"))
+        try Data("""
+        {
+          "alfredsnippet": {
+            "snippet": "MacOSX ghost",
+            "uid": "rf2",
+            "name": "MacGhost",
+            "keyword": "macghost"
+          }
+        }
+        """.utf8).write(to: macosxDir.appendingPathComponent("MacGhost.json"))
+
+        // Valid snippet, malformed JSON, empty keyword, and oversized body
+        try Data("""
+        {
+          "alfredsnippet": {
+            "snippet": "Keep {clipboard}",
+            "uid": "ok1",
+            "name": "Valid",
+            "keyword": "ok"
+          }
+        }
+        """.utf8).write(to: validCollection.appendingPathComponent("Valid.json"))
+
+        try Data("{ invalid json".utf8)
+            .write(to: validCollection.appendingPathComponent("Broken.json"))
+
+        try Data("""
+        {
+          "alfredsnippet": {
+            "snippet": "",
+            "uid": "nk1",
+            "name": "Missing Keyword",
+            "keyword": "   "
+          }
+        }
+        """.utf8).write(to: validCollection.appendingPathComponent("MissingKeyword.json"))
+
+        let oversizedBody = String(
+            repeating: "x",
+            count: SnippetImporter.SnippetImportLimits.maxReplacementCharacters + 16
+        )
+        try Data("""
+        {
+          "alfredsnippet": {
+            "snippet": "\(oversizedBody)",
+            "uid": "big1",
+            "name": "TooBig",
+            "keyword": "big"
+          }
+        }
+        """.utf8).write(to: validCollection.appendingPathComponent("TooBig.json"))
+
+        let plan = try SnippetImporter.prepareImport(from: snippetsDir)
+        XCTAssertEqual(plan.kind, .alfred)
+        XCTAssertEqual(plan.groups.map(\.name), ["Team"])
+        XCTAssertEqual(plan.snippetCount, 1)
+        XCTAssertEqual(plan.groups.first?.snippets.map(\.triggerKeyword), ["ok"])
+
+        XCTAssertTrue(plan.diagnostics.contains {
+            $0.severity == .skipped && $0.reason == .malformedImportFile && $0.title == "Broken.json"
+        })
+        XCTAssertTrue(plan.diagnostics.contains {
+            $0.severity == .skipped && $0.reason == .missingTrigger && $0.title == "Missing Keyword"
+        })
+        XCTAssertTrue(plan.diagnostics.contains {
+            $0.severity == .skipped && $0.reason == .oversizedItem && $0.title == "TooBig"
+        })
+        XCTAssertEqual(
+            SnippetImporter.warningNoteItemCount(in: plan.notes),
+            SnippetImporter.warningNoteDiagnosticCount(in: plan.diagnostics)
+        )
+    }
+
+    func testAlfredDirectoryEnforcesResourceLimits() throws {
+        let root = try makeTempDir("alfred-dir-limits")
+        defer { removeTempDir(root) }
+
+        let collection = root.appendingPathComponent("Limited", isDirectory: true)
+        try FileManager.default.createDirectory(at: collection, withIntermediateDirectories: true)
+
+        for idx in 0..<5 {
+            let body = String(repeating: "a", count: 512)
+            let json = Data("""
+            {
+              "alfredsnippet": {
+                "snippet": "\(body)",
+                "uid": "\(idx)",
+                "name": "Item \(idx)",
+                "keyword": "k\(idx)"
+              }
+            }
+            """.utf8)
+            try json.write(to: collection.appendingPathComponent("item_\(idx).json"))
+        }
+
+        let tightFileLimits = SnippetImporter.ResourceLimits(
+            maxFileCount: 3,
+            maxAggregateBytes: 1_024 * 1_024,
+            maxSnippetCount: 100
+        )
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: collection, limits: tightFileLimits)) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.fileCount))
+        }
+
+        let tightByteLimits = SnippetImporter.ResourceLimits(
+            maxFileCount: 100,
+            maxAggregateBytes: 1_024,
+            maxSnippetCount: 100
+        )
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: collection, limits: tightByteLimits)) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.aggregateBytes))
+        }
+
+        let tightSnippetLimits = SnippetImporter.ResourceLimits(
+            maxFileCount: 100,
+            maxAggregateBytes: 1_024 * 1_024,
+            maxSnippetCount: 2
+        )
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: collection, limits: tightSnippetLimits)) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.snippetCount))
         }
     }
 
@@ -673,8 +1029,8 @@ final class UnifiedImportersTests: XCTestCase {
         let devTypeCSV = [
             SnippetExporter.csvColumns.joined(separator: ","),
             "Ops,;ok,Valid,,Hello,false,true,true,true,,,,",
-            "Ops,,SearchOnly,,Search-only body,false,true,true,true,,,,",
-            "Ops,,NoTrigger,,,false,true,true,true,,,,",
+            "Ops,,NoTrigger,,Missing trigger body,false,true,true,true,,,,",
+            "Ops,,EmptyBoth,,,false,true,true,true,,,,",
             "Ops,;big,TooBig,,\(oversizedBody),false,true,true,true,,,,",
             "Ops,;mixed,MixedImage,,Keep text,false,true,true,true,/private/var/secret.png,,,",
             "Ops,;img,ImageOnly,,,false,true,true,true,/private/var/only.png,,,"
@@ -689,8 +1045,13 @@ final class UnifiedImportersTests: XCTestCase {
         XCTAssertTrue(devTypePlan.notes.contains(.oversizedItemSkipped(1)))
         XCTAssertTrue(devTypePlan.notes.contains(.externalImageCleared(2)))
         XCTAssertTrue(devTypePlan.diagnostics.contains {
-            $0.severity == .skipped && $0.reason == .missingTrigger && $0.title == "NoTrigger"
+            $0.severity == .skipped && $0.reason == .missingTrigger && $0.title == "EmptyBoth"
         })
+        let devTypeSearchOnly = try XCTUnwrap(
+            devTypePlan.groups.flatMap(\.snippets).first { $0.title == "NoTrigger" }
+        )
+        XCTAssertTrue(devTypeSearchOnly.triggerKeyword.isEmpty)
+        XCTAssertEqual(devTypeSearchOnly.invocationMode, .searchOnly)
         XCTAssertTrue(devTypePlan.diagnostics.contains {
             $0.severity == .skipped && $0.reason == .oversizedItem && $0.trigger == ";big"
         })
@@ -709,17 +1070,22 @@ final class UnifiedImportersTests: XCTestCase {
         XCTAssertFalse(report.contains("/private/var/secret.png"))
         XCTAssertFalse(report.contains("/private/var/only.png"))
 
-        // Generic CSV with search-only row and empty row
+        // Generic CSV with missing keyword (non-empty body imports as searchOnly; empty body skips)
         let genericCSV = """
         keyword,snippet,name,group
         :ok,Hello,Greeting,Daily
-        ,Search-only body,SearchRow,Daily
+        ,No keyword body,SearchOnlyRow,Daily
         ,,EmptyRow,Daily
         """
         let genericURL = dir.appendingPathComponent("generic.csv")
         try genericCSV.write(to: genericURL, atomically: true, encoding: .utf8)
         let genericPlan = try SnippetImporter.prepareImport(from: genericURL)
         XCTAssertEqual(genericPlan.snippetCount, 2)
+        let genericSearchOnly = try XCTUnwrap(
+            genericPlan.groups.flatMap(\.snippets).first { $0.title == "SearchOnlyRow" }
+        )
+        XCTAssertTrue(genericSearchOnly.triggerKeyword.isEmpty)
+        XCTAssertEqual(genericSearchOnly.invocationMode, .searchOnly)
         XCTAssertTrue(genericPlan.diagnostics.contains {
             $0.severity == .skipped && $0.reason == .missingTrigger && $0.title == "EmptyRow"
         })
@@ -728,12 +1094,17 @@ final class UnifiedImportersTests: XCTestCase {
             SnippetImporter.warningNoteDiagnosticCount(in: genericPlan.diagnostics)
         )
 
-        // Headerless TextExpander CSV with search-only row and empty row
-        let headerlessCSV = ";ok,Hello,Valid\n,Search-only body,SearchOnly\n,,Missing\n"
+        // Headerless TextExpander CSV with missing trigger
+        let headerlessCSV = ";ok,Hello,Valid\n,No trigger,SearchOnly\n,,Missing\n"
         let headerlessURL = dir.appendingPathComponent("TextExpander.csv")
         try headerlessCSV.write(to: headerlessURL, atomically: true, encoding: .utf8)
         let headerlessPlan = try SnippetImporter.prepareImport(from: headerlessURL)
         XCTAssertEqual(headerlessPlan.snippetCount, 2)
+        let headerlessSearchOnly = try XCTUnwrap(
+            headerlessPlan.groups.flatMap(\.snippets).first { $0.title == "SearchOnly" }
+        )
+        XCTAssertTrue(headerlessSearchOnly.triggerKeyword.isEmpty)
+        XCTAssertEqual(headerlessSearchOnly.invocationMode, .searchOnly)
         XCTAssertTrue(headerlessPlan.diagnostics.contains {
             $0.severity == .skipped && $0.reason == .missingTrigger && $0.title == "Missing"
         })

@@ -47,7 +47,12 @@ final class AppInjectionPolicyStoreTests: XCTestCase {
         )
         XCTAssertEqual(
             reloaded.resolvedPolicy(for: "com.utmapp.UTM"),
-            ResolvedInjectionPolicy(backend: .unicode, pasteShortcut: ctrlShiftV)
+            ResolvedInjectionPolicy(
+                backend: .unicode,
+                pasteShortcut: ctrlShiftV,
+                keystrokeDelayMs: 6,
+                backspaceDelayMs: 10
+            )
         )
         XCTAssertEqual(
             reloaded.resolvedPolicy(for: "com.googlecode.iterm2"),
@@ -579,5 +584,103 @@ final class AppInjectionPolicyStoreTests: XCTestCase {
         )
         XCTAssertFalse(store.resolvedPolicy(for: "com.utmapp.UTM").forcePlainText)
         XCTAssertTrue(store.resolvedPolicy(for: "com.googlecode.iterm2").forcePlainText)
+    }
+
+    func testBuiltInRemotePacingPresetsAndPerAppOverrides() throws {
+        let (dir, url) = try makeTempStoreURL()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = AppInjectionPolicyStore(fileURL: url)
+
+        // Known remote desktop and VM bundle IDs resolve non-zero preset delays with no manual rule.
+        let rdp = store.resolvedPolicy(for: "com.microsoft.rdc.macos")
+        XCTAssertEqual(rdp.keystrokeDelayMs, 8)
+        XCTAssertEqual(rdp.backspaceDelayMs, 12)
+
+        let citrix = store.resolvedPolicy(for: "com.citrix.receiver.icaviewer.mac")
+        XCTAssertEqual(citrix.keystrokeDelayMs, 12)
+        XCTAssertEqual(citrix.backspaceDelayMs, 16)
+
+        let parallels = store.resolvedPolicy(for: "com.parallels.desktop.console")
+        XCTAssertEqual(parallels.keystrokeDelayMs, 6)
+        XCTAssertEqual(parallels.backspaceDelayMs, 10)
+
+        let vmware = store.resolvedPolicy(for: "com.vmware.fusion")
+        XCTAssertEqual(vmware.keystrokeDelayMs, 6)
+        XCTAssertEqual(vmware.backspaceDelayMs, 10)
+
+        // Native local apps stay at zero delay.
+        let local = store.resolvedPolicy(for: "com.apple.TextEdit")
+        XCTAssertEqual(local.keystrokeDelayMs, 0)
+        XCTAssertEqual(local.backspaceDelayMs, 0)
+        XCTAssertNil(AppInjectionPolicyStore.builtInPacingPreset(for: "com.apple.TextEdit"))
+
+        // Explicit 0 ms per-app overrides a built-in remote preset for unpaced input.
+        store.setPolicy(
+            AppInjectionPolicy(backend: .auto, keystrokeDelayMs: 0, backspaceDelayMs: 0),
+            for: "com.microsoft.rdc.macos"
+        )
+        let unpacedRDP = store.resolvedPolicy(for: "com.microsoft.rdc.macos")
+        XCTAssertEqual(unpacedRDP.keystrokeDelayMs, 0)
+        XCTAssertEqual(unpacedRDP.backspaceDelayMs, 0)
+
+        // Explicit non-zero per-app delays override presets and persist across reloads.
+        store.setPolicy(
+            AppInjectionPolicy(backend: .unicode, keystrokeDelayMs: 18, backspaceDelayMs: 24),
+            for: "com.citrix.workspace"
+        )
+        let reloaded = AppInjectionPolicyStore(fileURL: url)
+        let reloadedCitrix = reloaded.resolvedPolicy(for: "com.citrix.workspace")
+        XCTAssertEqual(reloadedCitrix.keystrokeDelayMs, 18)
+        XCTAssertEqual(reloadedCitrix.backspaceDelayMs, 24)
+        XCTAssertEqual(reloaded.resolvedPolicy(for: "com.microsoft.rdc.macos").keystrokeDelayMs, 0)
+        XCTAssertEqual(reloaded.resolvedPolicy(for: "com.microsoft.rdc.macos").backspaceDelayMs, 0)
+    }
+
+    func testPacingDelayClampingAndV1SchemaCompatibility() throws {
+        let (dir, url) = try makeTempStoreURL()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        XCTAssertEqual(AppInjectionPolicyStore.persistenceSchemaVersion, 1)
+        XCTAssertFalse(AppInjectionPolicy(keystrokeDelayMs: 0).isDefault)
+        XCTAssertFalse(AppInjectionPolicy(backspaceDelayMs: 10).isDefault)
+
+        // Hand-edited JSON with out-of-range delays clamps to [0, 50] on decode.
+        let rawJSON = """
+        {
+          "version": 1,
+          "globalPolicy": {
+            "backend": "auto"
+          },
+          "appPolicies": {
+            "com.example.SlowSSH": {
+              "backend": "unicode",
+              "keystrokeDelayMs": 250,
+              "backspaceDelayMs": -15
+            }
+          }
+        }
+        """
+        try Data(rawJSON.utf8).write(to: url, options: .atomic)
+
+        let store = AppInjectionPolicyStore(fileURL: url)
+        let loaded = store.policy(for: "com.example.SlowSSH")
+        XCTAssertEqual(loaded?.keystrokeDelayMs, 50)
+        XCTAssertEqual(loaded?.backspaceDelayMs, 0)
+
+        let resolved = store.resolvedPolicy(for: "com.example.SlowSSH")
+        XCTAssertEqual(resolved.keystrokeDelayMs, 50)
+        XCTAssertEqual(resolved.backspaceDelayMs, 0)
+
+        // Persisting keeps schema version at 1.
+        store.setPolicy(
+            AppInjectionPolicy(backend: .unicode, keystrokeDelayMs: 99, backspaceDelayMs: -4),
+            for: "com.example.SlowSSH"
+        )
+        let written = try Data(contentsOf: url)
+        let jsonObject = try JSONSerialization.jsonObject(with: written) as? [String: Any]
+        XCTAssertEqual(jsonObject?["version"] as? Int, 1)
+        XCTAssertEqual(store.policy(for: "com.example.SlowSSH")?.keystrokeDelayMs, 50)
+        XCTAssertEqual(store.policy(for: "com.example.SlowSSH")?.backspaceDelayMs, 0)
     }
 }

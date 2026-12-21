@@ -10,7 +10,7 @@ final class LastExternalAppTrackerTests: XCTestCase {
         let center = NotificationCenter()
         let tracker = LastExternalAppTracker(
             notificationCenter: center,
-            ownProcessIdentifier: { 4242 },
+            ownProcessIdentifier: { 4_242 },
             ownBundleIdentifier: { "com.devtype.DevType" }
         )
         tracker.start()
@@ -22,7 +22,7 @@ final class LastExternalAppTrackerTests: XCTestCase {
     func testRecordsExternalAppAndUpdatesOnSubsequentSwitch() {
         let tracker = LastExternalAppTracker(
             notificationCenter: NotificationCenter(),
-            ownProcessIdentifier: { 4242 },
+            ownProcessIdentifier: { 4_242 },
             ownBundleIdentifier: { "com.devtype.DevType" }
         )
         var observerCount = 0
@@ -33,7 +33,7 @@ final class LastExternalAppTrackerTests: XCTestCase {
             tracker.recordActivation(
                 bundleIdentifier: "com.microsoft.VSCode",
                 localizedName: "Visual Studio Code",
-                processIdentifier: 1001
+                processIdentifier: 1_001
             )
         )
         XCTAssertEqual(
@@ -49,7 +49,7 @@ final class LastExternalAppTrackerTests: XCTestCase {
             tracker.recordActivation(
                 bundleIdentifier: "com.apple.Safari",
                 localizedName: "Safari",
-                processIdentifier: 1002
+                processIdentifier: 1_002
             )
         )
         XCTAssertEqual(
@@ -65,7 +65,7 @@ final class LastExternalAppTrackerTests: XCTestCase {
     func testIgnoresOwnProcessOwnBundleEmptyBundleAndBackgroundOnlyApps() {
         let tracker = LastExternalAppTracker(
             notificationCenter: NotificationCenter(),
-            ownProcessIdentifier: { 4242 },
+            ownProcessIdentifier: { 4_242 },
             ownBundleIdentifier: { "com.devtype.DevType" }
         )
 
@@ -73,7 +73,7 @@ final class LastExternalAppTrackerTests: XCTestCase {
             tracker.recordActivation(
                 bundleIdentifier: "com.microsoft.VSCode",
                 localizedName: "Visual Studio Code",
-                processIdentifier: 1001
+                processIdentifier: 1_001
             )
         )
 
@@ -82,7 +82,7 @@ final class LastExternalAppTrackerTests: XCTestCase {
             tracker.recordActivation(
                 bundleIdentifier: "com.other.App",
                 localizedName: "Other",
-                processIdentifier: 4242
+                processIdentifier: 4_242
             )
         )
         // Own bundle ID (case-insensitive)
@@ -90,7 +90,7 @@ final class LastExternalAppTrackerTests: XCTestCase {
             tracker.recordActivation(
                 bundleIdentifier: "COM.DEVTYPE.DEVTYPE",
                 localizedName: "DevType",
-                processIdentifier: 9999
+                processIdentifier: 9_999
             )
         )
         // Missing / empty bundle ID
@@ -98,14 +98,14 @@ final class LastExternalAppTrackerTests: XCTestCase {
             tracker.recordActivation(
                 bundleIdentifier: nil,
                 localizedName: "Agent",
-                processIdentifier: 1003
+                processIdentifier: 1_003
             )
         )
         XCTAssertFalse(
             tracker.recordActivation(
                 bundleIdentifier: "   ",
                 localizedName: "Blank",
-                processIdentifier: 1004
+                processIdentifier: 1_004
             )
         )
         // Background-only (.prohibited) process
@@ -113,7 +113,7 @@ final class LastExternalAppTrackerTests: XCTestCase {
             tracker.recordActivation(
                 bundleIdentifier: "com.apple.background.daemon",
                 localizedName: "Daemon",
-                processIdentifier: 1005,
+                processIdentifier: 1_005,
                 activationPolicy: .prohibited
             )
         )
@@ -131,7 +131,7 @@ final class LastExternalAppTrackerTests: XCTestCase {
     func testFallsBackToBundleIdentifierWhenLocalizedNameMissing() {
         let tracker = LastExternalAppTracker(
             notificationCenter: NotificationCenter(),
-            ownProcessIdentifier: { 4242 },
+            ownProcessIdentifier: { 4_242 },
             ownBundleIdentifier: { "com.devtype.DevType" }
         )
 
@@ -139,7 +139,7 @@ final class LastExternalAppTrackerTests: XCTestCase {
             tracker.recordActivation(
                 bundleIdentifier: "com.example.Tool",
                 localizedName: "   ",
-                processIdentifier: 2001
+                processIdentifier: 2_001
             )
         )
         XCTAssertEqual(
@@ -154,7 +154,7 @@ final class LastExternalAppTrackerTests: XCTestCase {
     func testConcurrentReadsAndWritesAreThreadSafe() {
         let tracker = LastExternalAppTracker(
             notificationCenter: NotificationCenter(),
-            ownProcessIdentifier: { 4242 },
+            ownProcessIdentifier: { 4_242 },
             ownBundleIdentifier: { "com.devtype.DevType" }
         )
 
@@ -163,7 +163,7 @@ final class LastExternalAppTrackerTests: XCTestCase {
                 _ = tracker.recordActivation(
                     bundleIdentifier: "com.example.App\(index)",
                     localizedName: "App \(index)",
-                    processIdentifier: pid_t(1000 + index)
+                    processIdentifier: pid_t(1_000 + index)
                 )
             } else {
                 _ = tracker.lastExternalApp

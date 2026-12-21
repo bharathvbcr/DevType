@@ -49,9 +49,7 @@ enum AIPreviewPanel {
 
     private static var panel: FormKeyablePanel?
     private static var controller: AIPreviewController?
-    /// This panel's claim on matching being suspended — see `EventTapEngine.MatchingSuspension`.
-    private static var suspension: EventTapEngine.MatchingSuspension?
-    private static let dismissWatchers = PanelDismissWatchers()
+    private static var activeSessionID: UUID?
     /// Bumped on close so late partials / completions ignore a dismissed panel.
     private static var generationToken = UUID()
     /// The generation the previous preview abandoned when it closed. The next preview waits
@@ -113,6 +111,7 @@ enum AIPreviewPanel {
 
     static var activeSpeechControlBar: InlineSpeechControlBar? { controller?.speechControlBar }
     static var activeSpeechSession: InlineSpeechSessionController? { controller?.speechSession }
+    static var activeFocusManagerForTesting: WindowFocusManager? { controller?.focusManagerForTesting }
 
     /// Closing always stops generation. There used to be a `discard: false` path for the
     /// Replace button, on the theory that an accepted result had nothing left to cancel —
@@ -120,20 +119,25 @@ enum AIPreviewPanel {
     /// next transform the user asked for was refused `.busy`. Once the user has taken an
     /// answer, the rest of that generation is dead work in every case.
     static func close(resumeMatching: Bool = true) {
+        let sessionID = activeSessionID
+        teardownLocalState()
+        InteractiveOverlayCoordinator.shared.dismiss(
+            sessionID: sessionID,
+            kind: .aiPreview,
+            resumeMatching: resumeMatching
+        )
+    }
+
+    private static func teardownLocalState() {
         pendingOnCancel = nil
         let token = UUID()
         generationToken = token
         if let abandoned = controller?.teardown() {
             supersededHandle = abandoned
         }
-        removeDismissWatchers()
-        panel?.close()
+        activeSessionID = nil
         panel = nil
         controller = nil
-        if resumeMatching {
-            suspension?.release()
-            suspension = nil
-        }
     }
 
     private static func open(
@@ -154,30 +158,20 @@ enum AIPreviewPanel {
         speechController: VoiceSpeechController
     ) {
         let sourceApp = deliveryContext.externalSourceApp
-        suspension = EventTapEngine.shared.suspendMatching(reason: "AIPreviewPanel")
         let token = UUID()
         generationToken = token
         pendingRestoreOnCancel = restoreOnCancel
         pendingRestoreSourceApp = sourceApp
         pendingOnCancel = onCancel
 
-        let panel = FormKeyablePanel(
-            contentRect: NSRect(origin: .zero, size: panelSize),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.keyboardPolicy = .aiPreview
-        DevTypeTheme.styleFloatingPanel(panel)
         let panelTitle = loc.s(kind.localizationKey)
-        panel.title = panelTitle
-        panel.setAccessibilityTitle(panelTitle)
-        panel.setAccessibilityLabel(panelTitle)
-        panel.becomesKeyOnlyIfNeeded = false
-        if let aboveWindow {
-            panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
-            panel.worksWhenModal = true
-        }
+        let panel = InteractiveOverlayCoordinator.shared.makePanel(
+            contentRect: NSRect(origin: .zero, size: panelSize),
+            keyboardPolicy: .aiPreview,
+            title: panelTitle,
+            accessibilityLabel: panelTitle,
+            aboveWindow: aboveWindow
+        )
 
         // Consumed once: the request the previous panel abandoned, so this one queues
         // behind its unwind instead of colliding with it.
@@ -201,7 +195,7 @@ enum AIPreviewPanel {
                 pendingOnCancel = nil
                 switch deliveryContext {
                 case .externalApp(let contextApp):
-                    AIUndoStore.stash(input, sourcePID: (app ?? contextApp)?.processIdentifier)
+                    AIUndoStore.stash(input, transformedText: text, sourcePID: (app ?? contextApp)?.processIdentifier)
                     ToastPanel.show(loc.s("ai.preview.undoToast"), symbol: "arrow.uturn.backward.circle")
                 case .inAppEditor(let undoAction):
                     AIUndoStore.stashInAppEditor(input, undoAction: undoAction)
@@ -237,49 +231,62 @@ enum AIPreviewPanel {
 
         // Publish the session before starting work. Local transforms complete synchronously;
         // `isCurrent` must already recognize this panel when their completion is delivered.
-        self.panel = panel
-        self.controller = controller
-        installDismissWatchers(for: panel)
-
-        NSApp.activate(ignoringOtherApps: true)
-        WindowOrdering.makeKeyAndOrderFront(panel, context: "AIPreview")
-        FloatingPanelChrome.animateIn(panel)
-        controller.startGeneration()
-        controller.applyInitialFocus(in: panel)
+        let session = InteractiveOverlayCoordinator.shared.present(
+            kind: .aiPreview,
+            panel: panel,
+            aboveWindow: aboveWindow,
+            sourceApp: sourceApp,
+            beforeOrder: {
+                self.panel = panel
+                self.controller = controller
+            },
+            afterOrder: {
+                FloatingPanelChrome.animateIn(panel)
+                controller.startGeneration()
+                controller.applyInitialFocus(in: panel)
+            },
+            onOutsideDismiss: {
+                dismissFromOutsideInteraction()
+            },
+            onSuperseded: {
+                teardownLocalState()
+            },
+            onWindowClosed: {
+                teardownLocalState()
+            }
+        )
+        if self.panel === panel {
+            activeSessionID = session.id
+        }
     }
 
-    /// Cancel / outside-dismiss: reinject the erased typed trigger via `erasePlan: .empty`.
+    /// Cancel / outside-dismiss: restore focus via `InteractiveOverlayCoordinator` and, when
+    /// focus returns, reinject any erased typed trigger via `erasePlan: .empty`.
     private static func restoreErasedTriggerAndClose() {
         let trigger = pendingRestoreOnCancel
         let app = pendingRestoreSourceApp
         let cancelCallback = pendingOnCancel
+        let sessionID = activeSessionID
         pendingRestoreOnCancel = nil
         pendingRestoreSourceApp = nil
         pendingOnCancel = nil
-        close(resumeMatching: true)
-        if let trigger, !trigger.isEmpty {
-            EventTapEngine.shared.injectAITransformResult(
-                text: trigger,
-                sourceApp: app,
-                origin: .authoredText,
-                completion: nil
-            )
-        } else {
-            app?.activate()
+        teardownLocalState()
+        InteractiveOverlayCoordinator.shared.dismissAndRestoreFocus(
+            sessionID: sessionID,
+            kind: .aiPreview,
+            mode: .cancel,
+            sourceApp: app
+        ) { result in
+            if result == .restored, let trigger, !trigger.isEmpty {
+                EventTapEngine.shared.injectAITransformResult(
+                    text: trigger,
+                    sourceApp: app,
+                    origin: .authoredText,
+                    completion: nil
+                )
+            }
         }
         cancelCallback?()
-    }
-
-    private static func installDismissWatchers(for panel: NSPanel) {
-        dismissWatchers.install(
-            for: panel,
-            isStillCurrent: { self.panel === panel },
-            dismiss: dismissFromOutsideInteraction
-        )
-    }
-
-    private static func removeDismissWatchers() {
-        dismissWatchers.removeAll()
     }
 
     private static func dismissFromOutsideInteraction() {
@@ -878,6 +885,9 @@ private final class AIPreviewController: NSViewController {
             return false
         }
     }
+    /// The panel's single `WindowFocusManager`, owned by `accessibilityCoordinator`.
+    var focusManager: WindowFocusManager { accessibilityCoordinator.focusManager }
+
     private lazy var accessibilityCoordinator = FloatingPanelAccessibilityCoordinator(
         keyViewLoopCoordinator: KeyViewLoopCoordinator(),
         announcementCoordinator: VoiceOverAnnouncementCoordinator(
@@ -891,6 +901,10 @@ private final class AIPreviewController: NSViewController {
             }
         )
     )
+
+    var focusManagerForTesting: WindowFocusManager {
+        accessibilityCoordinator.focusManager
+    }
 
     private let spinner = NSProgressIndicator()
     private let streamingSpinner = NSProgressIndicator()
@@ -1004,6 +1018,7 @@ private final class AIPreviewController: NSViewController {
         supersededHandle = nil
         abandoned?.discard()
         accessibilityCoordinator.resetAnnouncements(clearHistory: true)
+        accessibilityCoordinator.detach()
         ThemeEngine.shared.unregister(self)
         return abandoned
     }
@@ -1418,27 +1433,43 @@ private final class AIPreviewController: NSViewController {
         rebuildKeyViewLoop()
     }
 
-    @discardableResult
-    func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
+    private func keyViewLoopSections() -> [[NSView]] {
         guard tonePopup != nil, kindPopup != nil, diffModeControl != nil,
               diffButton != nil, retryButton != nil, copyButton != nil,
               cancelButton != nil, replaceAndCopyButton != nil, replaceButton != nil else {
             return []
         }
+        return [
+            [tonePopup, kindPopup],
+            [diffModeControl],
+            [textView, diffListView.tableView, splitDiffView.tableView],
+            speechControlBar.keyLoopControls,
+            [diffButton, retryButton, copyButton],
+            [cancelButton, replaceAndCopyButton, replaceButton]
+        ]
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
+        let sections = keyViewLoopSections()
+        guard !sections.isEmpty else {
+            return []
+        }
         let targetPanel = panel ?? (isViewLoaded ? view.window as? FormKeyablePanel : nil)
         accessibilityCoordinator.updateTitle(loc.s(kind.localizationKey), on: targetPanel)
         return accessibilityCoordinator.updateKeyViewLoop(
-            sections: [
-                [tonePopup, kindPopup],
-                [diffModeControl],
-                [textView, diffListView.tableView, splitDiffView.tableView],
-                speechControlBar.keyLoopControls,
-                [diffButton, retryButton, copyButton],
-                [cancelButton, replaceAndCopyButton, replaceButton]
-            ],
             in: targetPanel,
-            preferredInitialFirstResponder: preferredResultFocusView,
-            allowAsyncFocusHandoff: !showingDiff
+            rootView: targetPanel?.contentView ?? (isViewLoaded ? view : nil),
+            preferredInitialFirstResponder: { [weak self] in
+                self?.preferredResultFocusView
+            },
+            allowAsyncFocusHandoff: { [weak self] in
+                guard let self else { return false }
+                return !self.showingDiff
+            },
+            sectionsProvider: { [weak self] in
+                self?.keyViewLoopSections() ?? []
+            }
         )
     }
 

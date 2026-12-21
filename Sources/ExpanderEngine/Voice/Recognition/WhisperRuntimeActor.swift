@@ -302,7 +302,7 @@ public actor WhisperRuntimeActor {
         self.artifactProvider = { WhisperModelDownloadPolicy.artifact(for: $0) }
         self.minimumRAMProvider = { modelID in
             WhisperModelCatalog.descriptor(for: modelID)?.minimumAvailableRAMBytes
-                ?? (768 * 1024 * 1024)
+                ?? (768 * 1_024 * 1_024)
         }
         self.availableMemoryProvider = { Self.currentAvailableMemoryBytes() }
         self.idleTimeoutSeconds = Self.defaultIdleTimeoutSeconds

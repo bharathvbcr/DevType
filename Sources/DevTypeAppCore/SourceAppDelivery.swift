@@ -24,12 +24,27 @@ enum SourceAppDelivery {
 
     struct Environment {
         var frontmostPID: @Sendable () -> pid_t?
+        var frontmostBundleID: @Sendable () -> String? = { nil }
         var sourceTerminated: @Sendable () -> Bool
         var activate: () -> Void
         var schedule: (TimeInterval, @escaping () -> Void) -> Void
         /// Owner of the system-wide AX focused element. Defaults to `.notObserved` so a caller
         /// that builds an `Environment` without it keeps the pre-focus-wait behaviour.
         var axFocus: @Sendable () -> SelectionReader.AXFocusObservation = { .notObserved }
+    }
+
+    /// Known macOS authentication UI agents that may remain briefly frontmost while dismissing
+    /// after Touch ID or password authorization.
+    static let authenticationAgentBundleIDs: Set<String> = [
+        "com.apple.localauthentication.uiagent",
+        "com.apple.coreauthui",
+        "com.apple.coreauthenticationui",
+        "com.apple.securityagent"
+    ]
+
+    static func isAuthenticationAgent(bundleID: String?) -> Bool {
+        guard let bundleID, !bundleID.isEmpty else { return false }
+        return authenticationAgentBundleIDs.contains(bundleID.lowercased())
     }
 
     /// Whether a delivery aimed at `sourceApp` would be refused before it ever activates
@@ -48,6 +63,8 @@ enum SourceAppDelivery {
     static func perform(
         sourceApp: NSRunningApplication?,
         allowInitialThirdApp: Bool = false,
+        allowInitialAuthAgent: Bool = false,
+        maxPolls: Int = SelectionReader.sourceFocusMaxPolls,
         onUnavailable: @escaping (SelectionReader.SourceUnavailability) -> Void,
         operation: @escaping (@escaping @Sendable () -> Bool) -> Void
     ) {
@@ -56,8 +73,11 @@ enum SourceAppDelivery {
             sourcePID: sourceApp?.processIdentifier ?? 0,
             ownPID: ownPID,
             allowInitialThirdApp: allowInitialThirdApp,
+            allowInitialAuthAgent: allowInitialAuthAgent,
+            maxPolls: maxPolls,
             environment: Environment(
                 frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+                frontmostBundleID: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier },
                 sourceTerminated: { sourceApp?.isTerminated ?? true },
                 activate: { sourceApp?.activate() },
                 schedule: { delay, action in
@@ -70,15 +90,7 @@ enum SourceAppDelivery {
                 // The element identity is what lets the poll tell those two apart; see
                 // `sourceFocusRetryDecision`.
                 axFocus: {
-                    guard let element = AXContextChecker.shared.focusedElement() else {
-                        return classifyFocus(elementOwner: nil, elementIdentity: nil, ownPID: ownPID)
-                    }
-                    return classifyFocus(
-                        elementOwner: SelectionMonitor.pid(owning: element),
-                        elementIdentity: UInt64(CFHash(element)),
-                        ownPID: ownPID,
-                        elementRole: AXContextChecker.shared.focusedElementRole(element: element)
-                    )
+                    SelectionReader.observeLiveAXFocus(ownPID: ownPID)
                 }
             ),
             onUnavailable: onUnavailable,
@@ -100,25 +112,20 @@ enum SourceAppDelivery {
         ownPID: pid_t,
         elementRole: String? = nil
     ) -> SelectionReader.AXFocusObservation {
-        // No element at all: focus has not been published yet, by anyone.
-        guard let elementIdentity else { return .unfocused }
-        // An unreadable pid resolves to "not ours", the same way
-        // `SelectionReader.makeCandidate` resolves it. Stalling a delivery that is perfectly
-        // safe costs the user an already-generated payload, and the inject's own entry gate
-        // still verifies the target before anything is written.
-        guard elementOwner != ownPID else { return .ownProcess }
-        // A window-level container is focus that has not arrived: Safari answers with its stable
-        // AXWindow while WebKit restores the page, and a wait keyed on identity alone settles on
-        // it after two polls and captures it as the paste target. Not stalled on forever — the
-        // budget still ends in a read — and an unreadable role is not a container.
-        if AXContextChecker.isWindowLevelContainer(role: elementRole) { return .unfocused }
-        return .external(element: elementIdentity)
+        SelectionReader.classifyAXFocus(
+            elementOwner: elementOwner,
+            elementIdentity: elementIdentity,
+            ownPID: ownPID,
+            elementRole: elementRole
+        )
     }
 
     static func perform(
         sourcePID: pid_t,
         ownPID: pid_t,
         allowInitialThirdApp: Bool = false,
+        allowInitialAuthAgent: Bool = false,
+        maxPolls: Int = SelectionReader.sourceFocusMaxPolls,
         environment: Environment,
         onUnavailable: @escaping (SelectionReader.SourceUnavailability) -> Void,
         operation: @escaping (@escaping @Sendable () -> Bool) -> Void
@@ -132,11 +139,21 @@ enum SourceAppDelivery {
             return
         }
         let frontmostPID = environment.frontmostPID
+        let frontmostBundleID = environment.frontmostBundleID
         let sourceTerminated = environment.sourceTerminated
         let shouldContinue: @Sendable () -> Bool = {
             !sourceTerminated() && frontmostPID() == sourcePID
         }
-        let initialFrontmostPID = allowInitialThirdApp ? frontmostPID() : nil
+        let initialPID = (allowInitialThirdApp || allowInitialAuthAgent) ? frontmostPID() : nil
+        let initialFrontmostPID = allowInitialThirdApp ? initialPID : nil
+        let initialAuthAgentPID: pid_t? = (
+            allowInitialAuthAgent
+                && initialPID != nil
+                && initialPID != ownPID
+                && initialPID != sourcePID
+                && Self.isAuthenticationAgent(bundleID: frontmostBundleID())
+        ) ? initialPID : nil
+        let effectiveMaxPolls = min(max(0, maxPolls), SelectionReader.sourceFocusMaxPolls)
 
         func poll(remainingPolls: Int, previousFocus: SelectionReader.AXFocusObservation) {
             let currentPID = frontmostPID()
@@ -147,10 +164,18 @@ enum SourceAppDelivery {
             // the user was copying from may still be frontmost until `activate()`
             // lands — tolerate that initial PID while still aborting if the user
             // switches to a different app mid-activation.
+            // When returning from Touch ID / biometric secret authorization, tolerate
+            // only a known macOS authentication UI agent while it finishes dismissing,
+            // and abort immediately for any other third-party app.
             let isToleratedInitialThirdApp = allowInitialThirdApp
                 && initialFrontmostPID != nil
                 && currentPID == initialFrontmostPID
-            if let currentPID, currentPID != ownPID, currentPID != sourcePID, !isToleratedInitialThirdApp {
+            let isToleratedAuthAgent = allowInitialAuthAgent
+                && initialAuthAgentPID != nil
+                && currentPID == initialAuthAgentPID
+                && Self.isAuthenticationAgent(bundleID: frontmostBundleID())
+            if let currentPID, currentPID != ownPID, currentPID != sourcePID,
+               !isToleratedInitialThirdApp, !isToleratedAuthAgent {
                 onUnavailable(.replacedByAnotherApp)
                 return
             }
@@ -172,7 +197,7 @@ enum SourceAppDelivery {
                 // how long the source app took to publish a field after `activate()`, and whether
                 // the wait settled on one or ran out and read anyway.
                 let elapsed = Int(Date().timeIntervalSince(activatedAt) * 1000)
-                let polls = SelectionReader.sourceFocusMaxPolls - remainingPolls
+                let polls = effectiveMaxPolls - remainingPolls
                 DevTypeLog.inject.info(
                     "[SourceFocus] read after \(elapsed, privacy: .public) ms, \(polls, privacy: .public) polls — \(label(focus, previous: previousFocus), privacy: .public)"
                 )
@@ -193,6 +218,6 @@ enum SourceAppDelivery {
 
         let activatedAt = Date()
         environment.activate()
-        poll(remainingPolls: SelectionReader.sourceFocusMaxPolls, previousFocus: .notObserved)
+        poll(remainingPolls: effectiveMaxPolls, previousFocus: .notObserved)
     }
 }

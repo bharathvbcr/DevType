@@ -33,8 +33,19 @@ struct LiveKeyboardLayoutProvider: KeyboardLayoutProviding {
     static let chordModifiers: UInt32 = UInt32((cmdKey >> 8) & 0xFF)
 
     func keyCode(for targetChar: Character) -> CGKeyCode? {
-        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return nil }
-        return Self.keyCode(for: targetChar, in: source, modifiers: Self.chordModifiers)
+        if let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+           let code = Self.keyCode(for: targetChar, in: source, modifiers: Self.chordModifiers) {
+            return code
+        }
+        if let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+           let code = Self.keyCode(for: targetChar, in: source, modifiers: Self.chordModifiers) {
+            return code
+        }
+        if let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+           let code = Self.keyCode(for: targetChar, in: source, modifiers: Self.chordModifiers) {
+            return code
+        }
+        return nil
     }
 
     /// The scan itself, over any installed layout (reading a non-selected source does not
@@ -147,7 +158,8 @@ final class KeyboardLayoutState {
             }
         }
         lock.lock()
-        current = Snapshot(sourceID: sourceID, keyCodes: codes)
+        let resolvedCodes = codes.isEmpty ? current.keyCodes : codes
+        current = Snapshot(sourceID: sourceID, keyCodes: resolvedCodes)
         primeRequested = true
         let callbacks = Array(listeners.values)
         lock.unlock()

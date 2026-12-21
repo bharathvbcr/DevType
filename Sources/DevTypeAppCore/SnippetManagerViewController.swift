@@ -72,10 +72,15 @@ final class SnippetManagerViewController:
     /// duplication is rejected, refused or fails. Without it, compensation would look for the
     /// staged name in the process-global attachment directory the override deliberately avoids.
     var deleteStagedImageOverride: ((String) -> Bool)?
+    /// Test seam for injecting deterministic `SnippetEditResourceAccess` into inline inspector
+    /// RTFD transactions without touching process-global storage. Production leaves this nil.
+    var inlineEditResourcesOverride: SnippetEditResourceAccess?
     /// Test seam for intercepting `Add Subgroup` (`⇧⌘N`) without presenting a modal sheet.
     var presentAddSubgroupOverrideForTesting: ((UUID) -> Void)?
     /// Test seam for intercepting `Move to Group` (`⌃⌘M`) menu pop-up without blocking the run loop.
     var presentMoveToGroupMenuOverrideForTesting: ((NSMenu, NSPoint, NSView) -> Void)?
+    /// Test seam for intercepting `Move to Parent` (`⌃⌘M` in sidebar) menu pop-up without blocking the run loop.
+    var presentMoveGroupToParentMenuOverrideForTesting: ((NSMenu, NSPoint, NSView) -> Void)?
 
     var groupOutline = KeyCommandOutlineView()
     var groupScroll = NSScrollView()
@@ -172,6 +177,10 @@ final class SnippetManagerViewController:
     // Inline Inspector (third column or adaptive popover below 940pt)
     let inspectorCard = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.05))
     let inspectorPopover = NSPopover()
+    /// The popover's focus manager is owned by the inspector, so the popover and the inspector's
+    /// own hooks rebuild one key-view loop instead of two managers rewiring the same window.
+    var inspectorPopoverFocusManager: WindowFocusManager { inspectorController.popoverFocusManager }
+    weak var inspectorPopoverReturnResponder: NSResponder?
     lazy var inspectorController = SnippetInspectorPaneController(
         loc: loc,
         accessibilityCoordinator: accessibilityCoordinator
@@ -265,12 +274,14 @@ final class SnippetManagerViewController:
 
     lazy var groupContextMenu: NSMenu = {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         menu.delegate = self
         return menu
     }()
 
     lazy var snippetContextMenu: NSMenu = {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         menu.delegate = self
         return menu
     }()
@@ -290,7 +301,26 @@ final class SnippetManagerViewController:
                 return self.performAddSubgroupCommand()
             }
             if KeyboardNavigation.isMoveToGroupShortcut(event) {
+                if self.isOutlineViewFocused {
+                    return self.presentMoveGroupToParentMenuForSelection()
+                }
                 return self.presentMoveToGroupMenuForSelection()
+            }
+            if KeyboardNavigation.isMoveUpShortcut(event) {
+                if self.isOutlineViewFocused {
+                    return self.moveSelectedGroup(direction: .up)
+                }
+                if self.isSnippetTableFocused {
+                    return self.moveSelectedSnippets(direction: .up)
+                }
+            }
+            if KeyboardNavigation.isMoveDownShortcut(event) {
+                if self.isOutlineViewFocused {
+                    return self.moveSelectedGroup(direction: .down)
+                }
+                if self.isSnippetTableFocused {
+                    return self.moveSelectedSnippets(direction: .down)
+                }
             }
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if flags == [.option, .command],
@@ -606,8 +636,12 @@ final class SnippetManagerViewController:
         mainView.addSubview(inspectorCard)
 
         inspectorController.groupsProvider = { [weak self] in self?.groups ?? [] }
-        inspectorController.onRequestSave = { [weak self] original, updated, done in
-            self?.commitInlineInspectorEdit(original: original, updated: updated) { _ in
+        inspectorController.onRequestSave = { [weak self] commit, done in
+            self?.commitInlineInspectorEdit(
+                original: commit.original,
+                updated: commit.updated,
+                pendingRTFDDocument: commit.pendingRTFDDocument
+            ) { _ in
                 done?()
             }
         }
@@ -624,11 +658,10 @@ final class SnippetManagerViewController:
         inspectorController.onDraftStateChanged = { [weak self] in
             guard let self else { return }
             self.updateInspectorToggleAppearance()
-            if self.isInspectorPopoverShown {
-                self.inspectorController.configurePopoverKeyViewLoop()
-            } else {
-                self.rebuildKeyViewLoop()
-            }
+            self.refreshInspectorKeyViewLoop()
+        }
+        inspectorController.onKeyLoopNeedsUpdate = { [weak self] in
+            self?.refreshInspectorKeyViewLoop()
         }
 
         inspectorDockedConstraints = [
@@ -701,6 +734,7 @@ final class SnippetManagerViewController:
             title: loc.s("manager.moreActions"),
             symbol: "ellipsis.circle",
             actions: [
+                (loc.s("manager.bulk.findReplace"), #selector(bulkFindAndReplaceFromUtility)),
                 (loc.s("manager.import"), #selector(importSnippets)),
                 (loc.s("import.source.macOSTextReplacements"), #selector(importMacOSTextReplacements)),
                 (loc.s("manager.export"), #selector(exportSnippets)),
@@ -749,6 +783,7 @@ final class SnippetManagerViewController:
                 (loc.s("manager.bulk.moveToGroup"), #selector(bulkMoveFromOverflow(_:))),
                 (loc.s("manager.bulk.duplicate"), #selector(bulkDuplicateSelected)),
                 (loc.s("manager.bulk.prefixSuffix"), #selector(bulkPrefixSuffixSelected)),
+                (loc.s("manager.bulk.findReplace"), #selector(bulkFindAndReplaceSelected)),
                 (loc.s("manager.bulk.export"), #selector(bulkExportSelected))
             ]
         )
@@ -1031,6 +1066,8 @@ final class SnippetManagerViewController:
     }
 
     deinit {
+        // The inspector-owned WindowFocusManager detaches itself in its own deinit; reaching it here
+        // would build the lazy inspector during teardown.
         inspectorPopover.delegate = nil
         if inspectorPopover.isShown {
             inspectorPopover.close()

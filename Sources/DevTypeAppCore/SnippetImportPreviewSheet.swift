@@ -180,6 +180,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     internal private(set) var restoreMutedAppsCheckbox: NSButton?
     internal private(set) var restorePreferencesCheckbox: NSButton?
     internal private(set) var restoreInjectionPoliciesCheckbox: NSButton?
+    internal private(set) var restoreAppRulesCheckbox: NSButton?
     private var countLabel: NSTextField?
     private var confirmButton: CapsuleButton?
     private let tabControl: NSSegmentedControl = DevTypeTheme.makeSegmentedControl()
@@ -204,6 +205,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private(set) var restorePreferences: Bool
     /// Per-app delivery rules replace the local ones wholesale, so they are never pre-selected.
     private(set) var restoreInjectionPolicies = false
+    /// Unified app rules replace the local ones wholesale, so they are never pre-selected.
+    private(set) var restoreAppRules = false
     private var hasCustomizedMutedApps = false
     private var hasCustomizedPreferences = false
     private(set) var appRuleRemediations: [UUID: SnippetImporter.AppRuleRemediation] = [:]
@@ -231,7 +234,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             appRuleRemediations: appRuleRemediations,
             restoreMutedApps: restoreMutedApps,
             restorePreferences: restorePreferences,
-            restoreInjectionPolicies: restoreInjectionPolicies
+            restoreInjectionPolicies: restoreInjectionPolicies,
+            restoreAppRules: restoreAppRules
         )
     }
 
@@ -686,10 +690,16 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         syncSidecarCheckboxes()
     }
 
+    func setRestoreAppRules(_ enabled: Bool) {
+        restoreAppRules = enabled && basePreviewSet.plan.hasAppRulesSidecar
+        syncSidecarCheckboxes()
+    }
+
     private func syncSidecarCheckboxes() {
         restoreMutedAppsCheckbox?.state = restoreMutedApps ? .on : .off
         restorePreferencesCheckbox?.state = restorePreferences ? .on : .off
         restoreInjectionPoliciesCheckbox?.state = restoreInjectionPolicies ? .on : .off
+        restoreAppRulesCheckbox?.state = restoreAppRules ? .on : .off
     }
 
     private func makeSidecarRestoreStrip(for plan: SnippetImporter.ImportPlan) -> NSView {
@@ -727,13 +737,29 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             return checkbox
         }
 
-        if plan.hasMutedAppsSidecar {
-            let mutedCount = plan.restorableMutedAppCount
-            restoreMutedAppsCheckbox = makeSidecarCheckbox(
-                title: loc.p("import.preview.sidecars.mutedApps", count: mutedCount, mutedCount),
-                isOn: restoreMutedApps,
-                action: #selector(mutedAppsCheckboxChanged(_:))
+        if plan.hasAppRulesSidecar {
+            restoreAppRulesCheckbox = makeSidecarCheckbox(
+                title: loc.s("import.preview.sidecars.appRules"),
+                isOn: restoreAppRules,
+                action: #selector(appRulesCheckboxChanged(_:))
             )
+        } else {
+            if plan.hasMutedAppsSidecar {
+                let mutedCount = plan.restorableMutedAppCount
+                restoreMutedAppsCheckbox = makeSidecarCheckbox(
+                    title: loc.p("import.preview.sidecars.mutedApps", count: mutedCount, mutedCount),
+                    isOn: restoreMutedApps,
+                    action: #selector(mutedAppsCheckboxChanged(_:))
+                )
+            }
+
+            if plan.hasInjectionPoliciesSidecar {
+                restoreInjectionPoliciesCheckbox = makeSidecarCheckbox(
+                    title: loc.s("import.preview.sidecars.injectionPolicies"),
+                    isOn: restoreInjectionPolicies,
+                    action: #selector(injectionPoliciesCheckboxChanged(_:))
+                )
+            }
         }
 
         if plan.hasPreferencesSidecar {
@@ -741,14 +767,6 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
                 title: loc.s("import.preview.sidecars.preferences"),
                 isOn: restorePreferences,
                 action: #selector(preferencesCheckboxChanged(_:))
-            )
-        }
-
-        if plan.hasInjectionPoliciesSidecar {
-            restoreInjectionPoliciesCheckbox = makeSidecarCheckbox(
-                title: loc.s("import.preview.sidecars.injectionPolicies"),
-                isOn: restoreInjectionPolicies,
-                action: #selector(injectionPoliciesCheckboxChanged(_:))
             )
         }
 
@@ -779,6 +797,10 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     @objc private func injectionPoliciesCheckboxChanged(_ sender: NSButton) {
         setRestoreInjectionPolicies(sender.state == .on)
+    }
+
+    @objc private func appRulesCheckboxChanged(_ sender: NSButton) {
+        setRestoreAppRules(sender.state == .on)
     }
 
     private func navigateMode(by delta: Int) {
@@ -1026,6 +1048,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     @discardableResult
     func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
         let sidecarSection: [NSView] = [
+            restoreAppRulesCheckbox,
             restoreMutedAppsCheckbox,
             restorePreferencesCheckbox,
             restoreInjectionPoliciesCheckbox
@@ -1827,7 +1850,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 }
 
 /// Selectable radio-button card representing one precomputed import mode in the comparison strip.
-private final class ImportModeCardView: NSView {
+private final class ImportModeCardView: ThemedSurfaceView {
     let mode: SnippetStore.ImportMode
     var onSelect: ((SnippetStore.ImportMode) -> Void)?
     var onArrowNavigate: ((Int) -> Void)?
@@ -1936,12 +1959,21 @@ private final class ImportModeCardView: NSView {
         return true
     }
 
+    /// Fill for the current selection / hover state; `ThemedSurfaceView` resolves it per appearance.
+    private var surfaceFill: NSColor {
+        if isSelected { return DevTypeTheme.accent.withAlphaComponent(0.14) }
+        return isHovered ? DevTypeTheme.subtleControlFillHover : DevTypeTheme.subtleControlFill
+    }
+
+    private var surfaceBorder: NSColor {
+        if isSelected { return DevTypeTheme.accent.withAlphaComponent(0.75) }
+        return isHovered ? DevTypeTheme.subtleControlBorderHover : DevTypeTheme.subtleControlBorder
+    }
+
     func refreshAppearance() {
+        applyThemeColors()
         dtPerformWithEffectiveAppearance {
             if isSelected {
-                layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.14).cgColor
-                layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.75).cgColor
-                layer?.borderWidth = 1.5
                 summaryLabel.textColor = DevTypeTheme.accentBright
                 checkmarkView.isHidden = false
                 checkmarkView.image = DevTypeTheme.tintedSymbol(
@@ -1951,11 +1983,6 @@ private final class ImportModeCardView: NSView {
                     color: DevTypeTheme.accent
                 )
             } else {
-                let fill = isHovered ? DevTypeTheme.subtleControlFillHover : DevTypeTheme.subtleControlFill
-                let border = isHovered ? DevTypeTheme.subtleControlBorderHover : DevTypeTheme.subtleControlBorder
-                layer?.backgroundColor = fill.cgColor
-                layer?.borderColor = border.cgColor
-                layer?.borderWidth = 1
                 summaryLabel.textColor = DevTypeTheme.textSecondary
                 checkmarkView.isHidden = true
             }
@@ -1963,10 +1990,12 @@ private final class ImportModeCardView: NSView {
     }
 
     private func setup() {
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         focusRingType = .exterior
         layer?.cornerRadius = DevTypeTheme.Radius.control
+        backgroundColorProvider = { [weak self] in self?.surfaceFill }
+        borderColorProvider = { [weak self] in self?.surfaceBorder }
+        borderWidthProvider = { [weak self] in self?.isSelected == true ? 1.5 : 1 }
 
         titleLabel.dtBindFont(style: .footnote, weight: .semibold)
         titleLabel.textColor = DevTypeTheme.textPrimary

@@ -25,11 +25,11 @@ private enum SoakHostProbe {
     }
 
     static func buildConfigurationName() -> String {
-#if DEBUG
+        #if DEBUG
         return "debug"
-#else
+        #else
         return "release"
-#endif
+        #endif
     }
 }
 

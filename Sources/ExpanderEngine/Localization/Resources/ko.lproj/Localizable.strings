@@ -71,7 +71,7 @@
 "alert.import.body" = "%3$@에서 %1$d개의 스니펫을 %2$d개 그룹으로 가져왔습니다.";
 "alert.import.failed.title" = "가져오기 실패";
 "alert.import.prompt" = "가져오기";
-"alert.import.message" = "DevType 패키지(.devtype 또는 .devtype.zip), DevType 아카이브(.devtypelib), TextExpander 설정 폴더, Espanso 폴더나 .yml 파일, Typinator Sets 폴더나 .tyset/.typinator 파일, DevType 또는 Raycast .json 파일, .csv 파일, Alfred .alfredsnippets 아카이브, 또는 macOS 텍스트 대치 .plist 파일을 선택하세요";
+"alert.import.message" = "DevType 패키지(.devtype 또는 .devtype.zip), DevType 아카이브(.devtypelib), TextExpander 설정 폴더나 .textexpander 그룹 파일, Espanso 폴더나 .yml 파일, Typinator Sets 폴더나 .tyset/.typinator 파일, DevType 또는 Raycast .json 파일, .csv 파일, Alfred 스니펫 폴더나 .alfredsnippets 아카이브, 또는 macOS 텍스트 대치 .plist 파일을 선택하세요";
 "import.source.file" = "파일에서 가져오기…";
 "import.source.macOSTextReplacements" = "macOS 텍스트 대치 가져오기";
 "alert.import.summary" = "추가 %d · 갱신 %d · 변경 없음 %d";
@@ -83,7 +83,7 @@
 "alert.import.progress.committing.title" = "가져오기 저장 중";
 "alert.import.progress.committing.message" = "준비된 가져오기를 현재 스니펫 라이브러리에 적용하는 중입니다…";
 "alert.import.failed.unavailable" = "선택한 항목을 더 이상 사용할 수 없습니다. 다시 선택한 후 재시도하세요.";
-"alert.import.failed.unsupported" = "지원되는 스니펫 라이브러리로 인식되지 않았습니다. DevType 패키지(.devtype 또는 .devtype.zip), DevType 아카이브(.devtypelib), TextExpander 설정 폴더, Espanso 폴더나 YAML 파일, Typinator Sets 폴더나 .tyset/.typinator 파일, DevType 또는 Raycast JSON 파일, CSV 파일, Alfred .alfredsnippets 아카이브, 또는 macOS 텍스트 대치 .plist 파일을 선택하세요.";
+"alert.import.failed.unsupported" = "지원되는 스니펫 라이브러리로 인식되지 않았습니다. DevType 패키지(.devtype 또는 .devtype.zip), DevType 아카이브(.devtypelib), TextExpander 설정 폴더나 .textexpander 그룹 파일, Espanso 폴더나 YAML 파일, Typinator Sets 폴더나 .tyset/.typinator 파일, DevType 또는 Raycast JSON 파일, CSV 파일, Alfred 스니펫 폴더나 .alfredsnippets 아카이브, 또는 macOS 텍스트 대치 .plist 파일을 선택하세요.";
 "alert.import.failed.empty" = "가져올 수 있는 스니펫이 없습니다. 선택한 소스에 지원되는 형식의 유효한 스니펫이 있는지 확인하세요.";
 "alert.import.failed.liveMacOSEmpty" = "이 Mac의 환경설정에서 macOS 텍스트 대치를 찾지 못했습니다. 최신 macOS는 DevType이 직접 읽을 수 없는 위치에 저장합니다. 가져오려면 시스템 설정 > 키보드 > 텍스트 대치에서 항목을 선택해 데스크탑으로 드래그하여 .plist 파일로 저장한 다음 그 파일을 가져오세요.";
 "alert.import.failed.schema" = "이 스니펫 파일은 더 새로운 DevType 버전에서 생성되었습니다. 가져오기 전에 DevType을 업데이트하세요.";
@@ -114,6 +114,8 @@
 "alert.import.note.encryptedSyncVaultNotRestored" = "암호화된 비밀 보관함(secrets.syncvault)은 복원되지 않았습니다. 비밀 스니펫을 복원하려면 패키지를 연결하거나 보관함 잠금을 별도로 해제하세요.";
 "alert.import.note.injectionPoliciesRestored" = "앱별 입력 방식 규칙을 패키지의 규칙으로 바꿨습니다.";
 "alert.import.note.injectionPoliciesUnreadable" = "패키지의 앱별 입력 방식 규칙(injection-policies.json)을 읽을 수 없어 가져오지 않았습니다.";
+"alert.import.note.appRulesRestored" = "앱 규칙을 패키지의 규칙으로 바꿨습니다.";
+"alert.import.note.appRulesUnreadable" = "패키지의 앱 규칙(app-rules.json)을 읽을 수 없어 가져오지 않았습니다.";
 "alert.import.saveFailed.title" = "가져오기가 저장되지 않음";
 "alert.import.saveFailed.remote" = "가져오기를 저장하기 전에 스니펫 라이브러리가 다른 곳에서 변경되었습니다. 라이브러리를 다시 불러와 변경 사항을 검토한 후 다시 가져오세요.";
 "alert.import.saveFailed.schema" = "이 스니펫 라이브러리는 더 새로운 DevType 버전에서 생성되었습니다. 가져오기 전에 DevType을 업데이트하세요.";
@@ -125,7 +127,8 @@
 "alert.openAtLogin.title" = "로그인 시 열기";
 "alert.openAtLogin.message" = "로그인 항목을 업데이트할 수 없습니다: %@\n\n로그인 시 열기는 패키징된 DevType.app 번들이 필요합니다.";
 "alert.secureInput.title" = "보안 입력 진단";
-"alert.secureInput.enabled" = "현재 macOS에서 보안 입력이 활성화되어 있습니다. 잠금이 해제될 때까지 확장이 중지됩니다.\n\nmacOS 27 이상에서는 보안 입력 PID를 조회하는 비공개 API가 제거되어 어떤 프로세스가 잠갔는지 확인할 수 없습니다.\n\n최상위 앱 (참고용 — 잠금 소유자가 아님):\n• 이름: %@\n• PID: %@\n• 경로: %@\n\n암호 또는 보안 입력 필드에서 벗어나면 잠금이 해제됩니다.";
+"alert.secureInput.enabledWithHolder" = "현재 macOS에서 보안 입력이 활성화되어 있습니다. 잠금이 해제될 때까지 확장이 중지됩니다.\n\n보안 입력을 유지 중인 프로세스:\n• 이름: %@\n• PID: %@\n• 경로: %@\n\n이 프로세스의 암호 또는 보안 입력 필드에서 벗어나거나, 보안 입력이 멈춰 있다면 해당 프로세스를 종료한 후 다시 실행하세요.";
+"alert.secureInput.enabled" = "현재 macOS에서 보안 입력이 활성화되어 있습니다. 잠금이 해제될 때까지 확장이 중지됩니다.\n\nmacOS에서 보안 입력을 유지 중인 프로세스를 보고하지 않았습니다.\n\n최상위 앱 (참고용 — 잠금 소유자가 아닐 수 있음):\n• 이름: %@\n• PID: %@\n• 경로: %@\n\n암호 또는 보안 입력 필드에서 벗어나면 잠금이 해제됩니다.";
 "alert.secureInput.disabled" = "보안 입력이 비활성화되어 있습니다. 확장이 정상 작동합니다.";
 "alert.secureInput.unknown" = "알 수 없음";
 "alert.muteFrontmost.failed.title" = "최상위 앱 음소거";

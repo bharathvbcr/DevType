@@ -1,5 +1,32 @@
 import Foundation
 
+/// Declares which optional snippet flags and attachment types an import source
+/// can authoritatively represent during `.merge` imports.
+public struct MergeFieldCapabilities: OptionSet, Equatable, Hashable, Sendable {
+    public let rawValue: UInt
+
+    public init(rawValue: UInt) {
+        self.rawValue = rawValue
+    }
+
+    public static let pinned = MergeFieldCapabilities(rawValue: 1 << 0)
+    public static let regexTrigger = MergeFieldCapabilities(rawValue: 1 << 1)
+    public static let parameterizedTrigger = MergeFieldCapabilities(rawValue: 1 << 2)
+    public static let ignoreGroupAffixes = MergeFieldCapabilities(rawValue: 1 << 3)
+    public static let imageAttachments = MergeFieldCapabilities(rawValue: 1 << 4)
+    public static let rtfdAttachments = MergeFieldCapabilities(rawValue: 1 << 5)
+
+    /// Full native DevType fidelity (all optional flags and attachment types).
+    public static let allNative: MergeFieldCapabilities = [
+        .pinned,
+        .regexTrigger,
+        .parameterizedTrigger,
+        .ignoreGroupAffixes,
+        .imageAttachments,
+        .rtfdAttachments
+    ]
+}
+
 /// Unified snippet import: one entry point that auto-detects the source format
 /// (TextExpander settings bundle vs Espanso YAML/config) and delegates to the
 /// matching engine importer. The UI offers a single "Import Snippets…" action
@@ -69,17 +96,6 @@ public enum SnippetImporter {
         }
     }
 
-    /// Derives a display title from the first non-blank line of `replacement` when an imported
-    /// triggerless snippet carries neither a title nor a label.
-    static func fallbackTitle(from replacement: String, fallback: String = "") -> String {
-        let firstLine = replacement
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first { !$0.isEmpty } ?? ""
-        guard !firstLine.isEmpty else { return fallback }
-        return firstLine.count > 40 ? String(firstLine.prefix(40)) + "…" : firstLine
-    }
-
     public enum SourceKind: String, Equatable {
         case textExpander = "TextExpander"
         case espanso = "Espanso"
@@ -92,6 +108,25 @@ public enum SnippetImporter {
         case alfred = "Alfred"
         case macOSTextReplacement = "macOS Text Replacements"
         case batch = "Multiple Sources"
+
+        /// Declares which optional flags and attachment types this source format can
+        /// authoritatively represent during `.merge` imports.
+        public var mergeFieldCapabilities: MergeFieldCapabilities {
+            switch self {
+            case .devTypePackage:
+                return .allNative
+            case .devTypeArchive:
+                return [.pinned, .regexTrigger, .parameterizedTrigger, .ignoreGroupAffixes, .imageAttachments]
+            case .devTypeJSON:
+                return [.regexTrigger, .parameterizedTrigger]
+            case .espanso:
+                return [.regexTrigger, .parameterizedTrigger, .imageAttachments]
+            case .textExpander:
+                return [.imageAttachments, .rtfdAttachments]
+            case .typinator, .raycastJSON, .csv, .alfred, .macOSTextReplacement, .batch:
+                return []
+            }
+        }
     }
 
     /// Structured, content-free import detail. Formatting belongs to the UI so
@@ -119,6 +154,8 @@ public enum SnippetImporter {
         case encryptedSyncVaultNotRestored
         case injectionPoliciesRestored
         case injectionPoliciesUnreadable
+        case appRulesRestored
+        case appRulesUnreadable
 
         public func localizedDescription(using loc: LocalizationManager = .shared) -> String {
             switch self {
@@ -164,6 +201,10 @@ public enum SnippetImporter {
                 return loc.s("alert.import.note.injectionPoliciesRestored")
             case .injectionPoliciesUnreadable:
                 return loc.s("alert.import.note.injectionPoliciesUnreadable")
+            case .appRulesRestored:
+                return loc.s("alert.import.note.appRulesRestored")
+            case .appRulesUnreadable:
+                return loc.s("alert.import.note.appRulesUnreadable")
             case .encryptedSyncVaultNotRestored:
                 return loc.s("alert.import.note.encryptedSyncVaultNotRestored")
             }
@@ -351,6 +392,9 @@ public enum SnippetImporter {
         /// Decoded `injection-policies.json` (per-app delivery rules) sidecar from a `.devtype`
         /// or `.devtype.zip` package. Never applied unless the user opts in at preview.
         public let injectionPolicies: AppInjectionPolicySnapshot?
+        /// Decoded `app-rules.json` (unified app rules) sidecar from a `.devtype`
+        /// or `.devtype.zip` package. Never applied unless the user opts in at preview.
+        public let appRules: AppRuleSnapshot?
         /// True when the imported package also contained `secrets.syncvault` (never auto-restored).
         public let hasEncryptedSyncVault: Bool
         /// Structured app-specific configuration rules parsed from Espanso `config/*.yml`.
@@ -388,6 +432,7 @@ public enum SnippetImporter {
             mutedApps: [String]? = nil,
             preferences: SyncedPreferencesSnapshot? = nil,
             injectionPolicies: AppInjectionPolicySnapshot? = nil,
+            appRules: AppRuleSnapshot? = nil,
             hasEncryptedSyncVault: Bool = false,
             appRuleProposals: [AppRuleProposal] = []
         ) {
@@ -402,6 +447,7 @@ public enum SnippetImporter {
             self.mutedApps = mutedApps
             self.preferences = preferences
             self.injectionPolicies = injectionPolicies
+            self.appRules = appRules
             self.hasEncryptedSyncVault = hasEncryptedSyncVault
             self.appRuleProposals = appRuleProposals
         }
@@ -421,6 +467,7 @@ public enum SnippetImporter {
                 mutedApps: mutedApps,
                 preferences: preferences,
                 injectionPolicies: injectionPolicies,
+                appRules: appRules,
                 hasEncryptedSyncVault: hasEncryptedSyncVault,
                 appRuleProposals: appRuleProposals
             )
@@ -440,8 +487,14 @@ public enum SnippetImporter {
         /// Explicit opt-in flag indicating whether bundled per-app delivery rules
         /// (`injection-policies.json`) replace the local ones on commit. Never on by default.
         public let restoreInjectionPolicies: Bool
+        /// Explicit opt-in flag indicating whether bundled unified app rules
+        /// (`app-rules.json`) replace the local ones on commit. Never on by default.
+        public let restoreAppRules: Bool
         /// True when this plan was assembled from multiple selected import sources.
         public let isBatchImport: Bool
+        /// Per-group field capability masks aligned with `result.groups` so batch
+        /// imports preserve each group's exact source format provenance.
+        public let groupCapabilities: [MergeFieldCapabilities]
         private let stagedAttachments: [StagedAttachment]
         private let stagedRichTextDocuments: [StagedRichTextDocument]
         private let imageStore: ImageAttachmentStore
@@ -459,6 +512,7 @@ public enum SnippetImporter {
         public var mutedApps: [String]? { result.mutedApps }
         public var preferences: SyncedPreferencesSnapshot? { result.preferences }
         public var injectionPolicies: AppInjectionPolicySnapshot? { result.injectionPolicies }
+        public var appRules: AppRuleSnapshot? { result.appRules }
         public var hasEncryptedSyncVault: Bool { result.hasEncryptedSyncVault }
 
         /// Number of non-empty muted app bundle IDs bundled in the package sidecar.
@@ -472,14 +526,24 @@ public enum SnippetImporter {
         public var hasMutedAppsSidecar: Bool { restorableMutedAppCount > 0 }
         public var hasPreferencesSidecar: Bool { result.preferences != nil }
         public var hasInjectionPoliciesSidecar: Bool { result.injectionPolicies != nil }
+        public var hasAppRulesSidecar: Bool { result.appRules != nil }
         public var hasRestorableSidecars: Bool {
-            hasMutedAppsSidecar || hasPreferencesSidecar || hasInjectionPoliciesSidecar
+            hasAppRulesSidecar || hasMutedAppsSidecar || hasPreferencesSidecar || hasInjectionPoliciesSidecar
         }
         public var appRuleProposals: [AppRuleProposal] { result.appRuleProposals }
         public var approvedGlobalMuteBundleIDs: [String] { result.approvedGlobalMuteBundleIDs }
 
+        /// Returns the merge field capabilities for the imported group at `index`.
+        public func mergeCapabilities(forGroupAt index: Int) -> MergeFieldCapabilities {
+            guard groupCapabilities.indices.contains(index) else {
+                return result.kind.mergeFieldCapabilities
+            }
+            return groupCapabilities[index]
+        }
+
         fileprivate init(
             result: ImportResult,
+            groupCapabilities: [MergeFieldCapabilities]? = nil,
             stagedAttachments: [StagedAttachment] = [],
             stagedRichTextDocuments: [StagedRichTextDocument] = [],
             imageStore: ImageAttachmentStore = .shared,
@@ -487,6 +551,7 @@ public enum SnippetImporter {
             restoreMutedApps: Bool = false,
             restorePreferences: Bool = false,
             restoreInjectionPolicies: Bool = false,
+            restoreAppRules: Bool = false,
             isBatchImport: Bool = false
         ) {
             // Groups are the payload commit actually consumes, so their count is
@@ -504,12 +569,26 @@ public enum SnippetImporter {
                 mutedApps: result.mutedApps,
                 preferences: result.preferences,
                 injectionPolicies: result.injectionPolicies,
+                appRules: result.appRules,
                 hasEncryptedSyncVault: result.hasEncryptedSyncVault,
                 appRuleProposals: result.appRuleProposals
             )
+            let defaultCapability = result.kind.mergeFieldCapabilities
+            if let groupCapabilities, groupCapabilities.count == result.groups.count {
+                self.groupCapabilities = groupCapabilities
+            } else if let groupCapabilities {
+                var aligned = Array(groupCapabilities.prefix(result.groups.count))
+                if aligned.count < result.groups.count {
+                    aligned.append(contentsOf: Array(repeating: defaultCapability, count: result.groups.count - aligned.count))
+                }
+                self.groupCapabilities = aligned
+            } else {
+                self.groupCapabilities = Array(repeating: defaultCapability, count: result.groups.count)
+            }
             self.restoreMutedApps = restoreMutedApps
             self.restorePreferences = restorePreferences
             self.restoreInjectionPolicies = restoreInjectionPolicies
+            self.restoreAppRules = restoreAppRules
             self.isBatchImport = isBatchImport
             self.stagedAttachments = stagedAttachments
             self.stagedRichTextDocuments = stagedRichTextDocuments
@@ -519,9 +598,11 @@ public enum SnippetImporter {
 
         public static func == (lhs: ImportPlan, rhs: ImportPlan) -> Bool {
             lhs.result == rhs.result
+                && lhs.groupCapabilities == rhs.groupCapabilities
                 && lhs.restoreMutedApps == rhs.restoreMutedApps
                 && lhs.restorePreferences == rhs.restorePreferences
                 && lhs.restoreInjectionPolicies == rhs.restoreInjectionPolicies
+                && lhs.restoreAppRules == rhs.restoreAppRules
                 && lhs.isBatchImport == rhs.isBatchImport
                 && lhs.stagedAttachments == rhs.stagedAttachments
                 && lhs.stagedRichTextDocuments == rhs.stagedRichTextDocuments
@@ -531,10 +612,12 @@ public enum SnippetImporter {
         public func withSidecarRestoration(
             mutedApps: Bool,
             preferences: Bool,
-            injectionPolicies: Bool = false
+            injectionPolicies: Bool = false,
+            appRules: Bool = false
         ) -> ImportPlan {
             ImportPlan(
                 result: result,
+                groupCapabilities: groupCapabilities,
                 stagedAttachments: stagedAttachments,
                 stagedRichTextDocuments: stagedRichTextDocuments,
                 imageStore: imageStore,
@@ -542,6 +625,7 @@ public enum SnippetImporter {
                 restoreMutedApps: mutedApps && hasMutedAppsSidecar,
                 restorePreferences: preferences && hasPreferencesSidecar,
                 restoreInjectionPolicies: injectionPolicies && hasInjectionPoliciesSidecar,
+                restoreAppRules: appRules && hasAppRulesSidecar,
                 isBatchImport: isBatchImport
             )
         }
@@ -593,21 +677,26 @@ public enum SnippetImporter {
             appRuleRemediations: [UUID: AppRuleRemediation] = [:],
             restoreMutedApps: Bool? = nil,
             restorePreferences: Bool? = nil,
-            restoreInjectionPolicies: Bool? = nil
+            restoreInjectionPolicies: Bool? = nil,
+            restoreAppRules: Bool? = nil
         ) -> ImportPlan {
             let nextRestoreMutedApps = (restoreMutedApps ?? self.restoreMutedApps) && hasMutedAppsSidecar
             let nextRestorePreferences = (restorePreferences ?? self.restorePreferences) && hasPreferencesSidecar
             let nextRestoreInjectionPolicies = (restoreInjectionPolicies ?? self.restoreInjectionPolicies)
                 && hasInjectionPoliciesSidecar
+            let nextRestoreAppRules = (restoreAppRules ?? self.restoreAppRules)
+                && hasAppRulesSidecar
 
             guard !excludedSnippetIDs.isEmpty || !tokenRemediations.isEmpty || !appRuleRemediations.isEmpty else {
                 if nextRestoreMutedApps == self.restoreMutedApps
                     && nextRestorePreferences == self.restorePreferences
-                    && nextRestoreInjectionPolicies == self.restoreInjectionPolicies {
+                    && nextRestoreInjectionPolicies == self.restoreInjectionPolicies
+                    && nextRestoreAppRules == self.restoreAppRules {
                     return self
                 }
                 return ImportPlan(
                     result: result,
+                    groupCapabilities: groupCapabilities,
                     stagedAttachments: stagedAttachments,
                     stagedRichTextDocuments: stagedRichTextDocuments,
                     imageStore: imageStore,
@@ -615,13 +704,15 @@ public enum SnippetImporter {
                     restoreMutedApps: nextRestoreMutedApps,
                     restorePreferences: nextRestorePreferences,
                     restoreInjectionPolicies: nextRestoreInjectionPolicies,
+                    restoreAppRules: nextRestoreAppRules,
                     isBatchImport: isBatchImport
                 )
             }
 
             var updatedBodyByID: [UUID: String] = [:]
             var updatedGroups: [SnippetGroup] = []
-            for group in result.groups {
+            var updatedGroupCapabilities: [MergeFieldCapabilities] = []
+            for (groupIndex, group) in result.groups.enumerated() {
                 var keptSnippets: [SnippetModel] = []
                 for var snippet in group.snippets {
                     if excludedSnippetIDs.contains(snippet.id) {
@@ -638,6 +729,7 @@ public enum SnippetImporter {
                     var copy = group
                     copy.snippets = keptSnippets
                     updatedGroups.append(copy)
+                    updatedGroupCapabilities.append(mergeCapabilities(forGroupAt: groupIndex))
                 }
             }
 
@@ -794,11 +886,13 @@ public enum SnippetImporter {
                 mutedApps: result.mutedApps,
                 preferences: result.preferences,
                 injectionPolicies: result.injectionPolicies,
+                appRules: result.appRules,
                 hasEncryptedSyncVault: result.hasEncryptedSyncVault,
                 appRuleProposals: updatedProposals
             )
             return ImportPlan(
                 result: updatedResult,
+                groupCapabilities: updatedGroupCapabilities,
                 stagedAttachments: keptAttachments,
                 stagedRichTextDocuments: keptRichTextDocuments,
                 imageStore: imageStore,
@@ -806,6 +900,7 @@ public enum SnippetImporter {
                 restoreMutedApps: nextRestoreMutedApps,
                 restorePreferences: nextRestorePreferences,
                 restoreInjectionPolicies: nextRestoreInjectionPolicies,
+                restoreAppRules: nextRestoreAppRules,
                 isBatchImport: isBatchImport
             )
         }
@@ -855,6 +950,7 @@ public enum SnippetImporter {
                 mutedApps: result.mutedApps,
                 preferences: result.preferences,
                 injectionPolicies: result.injectionPolicies,
+                appRules: result.appRules,
                 hasEncryptedSyncVault: result.hasEncryptedSyncVault,
                 appRuleProposals: result.appRuleProposals
             )
@@ -883,7 +979,7 @@ public enum SnippetImporter {
             switch self {
             case .pathNotFound(let p): return "Path not found: \(p)"
             case .unrecognizedSource(let p):
-                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType package (.devtype or .devtype.zip), a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings), an Espanso folder or .yml file, a Typinator Sets folder or .tyset/.typinator file, a DevType or Raycast .json file, a .csv file, an Alfred .alfredsnippets archive, or a macOS Text Replacement .plist file."
+                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType package (.devtype or .devtype.zip), a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings) or .textexpander group file, an Espanso folder or .yml file, a Typinator Sets folder or .tyset/.typinator file, a DevType or Raycast .json file, a .csv file, an Alfred snippets folder or .alfredsnippets archive, or a macOS Text Replacement .plist file."
             case .noImportableSnippets(let p):
                 return "No importable snippets were found at: \(p)"
             case .resourceLimitExceeded(.fileCount):
@@ -1161,6 +1257,9 @@ public enum SnippetImporter {
         if let typinatorSetsURL = TypinatorImporter.detectSetsFolder(homeDirectory: homeDirectory) {
             sources.append(DetectedSource(kind: .typinator, url: typinatorSetsURL))
         }
+        if let alfredSnippetsURL = AlfredImporter.detectSnippetsFolder(homeDirectory: homeDirectory) {
+            sources.append(DetectedSource(kind: .alfred, url: alfredSnippetsURL))
+        }
         if let macOSPrefsURL = MacOSTextReplacementImporter.detectGlobalPreferencesURL(homeDirectory: homeDirectory) {
             sources.append(DetectedSource(kind: .macOSTextReplacement, url: macOSPrefsURL))
         }
@@ -1185,6 +1284,8 @@ public enum SnippetImporter {
             }
             let ext = url.pathExtension.lowercased()
             switch ext {
+            case "textexpander":
+                return .textExpander
             case "yml", "yaml":
                 return .espanso
             case "tyset", "typinator":
@@ -1215,6 +1316,14 @@ public enum SnippetImporter {
         if ext == "tyset" || ext == "typinator" {
             return .typinator
         }
+        if ext == "alfredpreferences" {
+            let snippetsURL = url.appendingPathComponent("snippets", isDirectory: true)
+            if let values = try? snippetsURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+               values.isDirectory == true,
+               values.isSymbolicLink != true {
+                return .alfred
+            }
+        }
 
         // Espanso root (match/), package dir, or any folder containing YAML files.
         let hasMatchDir = fm.fileExists(atPath: url.appendingPathComponent("match").path)
@@ -1223,29 +1332,90 @@ public enum SnippetImporter {
         // Stream the directory rather than materializing an unbounded array.
         guard let enumerator = fm.enumerator(
             at: url,
-            includingPropertiesForKeys: [.isRegularFileKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
         ) else { return nil }
         var foundTextExpander = false
         var foundTypinator = false
         var foundEspanso = false
+        var directJSONFiles: [URL] = []
+        var subdirectories: [URL] = []
         for case let child as URL in enumerator {
             try budget.registerFile(child)
-            if child.lastPathComponent.contains("group_")
-                && child.pathExtension.lowercased() == "xml" {
+            let childExtension = child.pathExtension.lowercased()
+            if (child.lastPathComponent.contains("group_") && childExtension == "xml")
+                || childExtension == "textexpander" {
                 foundTextExpander = true
             }
-            let childExtension = child.pathExtension.lowercased()
             if childExtension == "tyset" || childExtension == "typinator" {
                 foundTypinator = true
             }
             if childExtension == "yml" || childExtension == "yaml" {
                 foundEspanso = true
             }
+
+            let values = try? child.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+            if values?.isSymbolicLink == true { continue }
+            if AlfredImporter.isIgnoredResourceFork(child.lastPathComponent) { continue }
+            if values?.isRegularFile == true && childExtension == "json" {
+                directJSONFiles.append(child)
+            } else if values?.isDirectory == true {
+                subdirectories.append(child)
+            }
         }
         if foundTextExpander { return .textExpander }
         if foundTypinator { return .typinator }
-        return foundEspanso ? .espanso : nil
+        if foundEspanso { return .espanso }
+
+        directJSONFiles.sort {
+            $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+        }
+        if try directJSONFiles.contains(where: { try isAlfredSnippetJSON(at: $0, budget: budget) }) {
+            return .alfred
+        }
+
+        subdirectories.sort {
+            $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+        }
+        for subdir in subdirectories {
+            guard let subEnumerator = fm.enumerator(
+                at: subdir,
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+            ) else { continue }
+            var subJSONFiles: [URL] = []
+            for case let child as URL in subEnumerator {
+                try budget.registerFile(child)
+                let values = try? child.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                if values?.isSymbolicLink == true { continue }
+                if AlfredImporter.isIgnoredResourceFork(child.lastPathComponent) { continue }
+                if values?.isRegularFile == true && child.pathExtension.lowercased() == "json" {
+                    subJSONFiles.append(child)
+                }
+            }
+            subJSONFiles.sort {
+                $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+            }
+            if try subJSONFiles.contains(where: { try isAlfredSnippetJSON(at: $0, budget: budget) }) {
+                return .alfred
+            }
+        }
+
+        return nil
+    }
+
+    /// Bounded content sniffing for unpacked Alfred snippet JSON files to confirm
+    /// the top-level `"alfredsnippet"` dictionary envelope while rejecting unrelated JSON folders.
+    private static func isAlfredSnippetJSON(at url: URL, budget: ResourceBudget) throws -> Bool {
+        guard let data = try SnippetImportLimits.boundedSourceData(at: url) else {
+            return false
+        }
+        try budget.consumeBytes(data.count, from: url)
+        guard let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let payload = dict["alfredsnippet"] as? [String: Any] else {
+            return false
+        }
+        return payload["snippet"] is String
     }
 
     /// Bounded content sniffing for `.json` files to distinguish DevType libraries
@@ -1411,6 +1581,7 @@ public enum SnippetImporter {
 
         let budget = ResourceBudget(limits: limits)
         var combinedGroups: [SnippetGroup] = []
+        var combinedGroupCapabilities: [MergeFieldCapabilities] = []
         var combinedNotes: [ImportNote] = []
         var combinedDiagnostics: [ImportDiagnostic] = []
         var combinedAttachments: [StagedAttachment] = []
@@ -1422,6 +1593,7 @@ public enum SnippetImporter {
         var sawMutedApps = false
         var combinedPreferences: SyncedPreferencesSnapshot?
         var combinedInjectionPolicies: AppInjectionPolicySnapshot?
+        var combinedAppRules: AppRuleSnapshot?
         var combinedHasEncryptedSyncVault = false
         var detectedKinds: [SourceKind] = []
         var firstValidSourcePath = ""
@@ -1440,6 +1612,12 @@ public enum SnippetImporter {
                 }
                 detectedKinds.append(parsed.result.kind)
                 combinedGroups.append(contentsOf: parsed.result.groups)
+                combinedGroupCapabilities.append(
+                    contentsOf: Array(
+                        repeating: parsed.result.kind.mergeFieldCapabilities,
+                        count: parsed.result.groups.count
+                    )
+                )
                 combinedNotes.append(contentsOf: parsed.result.notes)
                 combinedDiagnostics.append(contentsOf: parsed.result.diagnostics)
                 combinedAttachments.append(contentsOf: parsed.stagedAttachments)
@@ -1462,6 +1640,9 @@ public enum SnippetImporter {
                 }
                 if let injectionPolicies = parsed.result.injectionPolicies {
                     combinedInjectionPolicies = injectionPolicies
+                }
+                if let appRules = parsed.result.appRules {
+                    combinedAppRules = appRules
                 }
                 if parsed.result.hasEncryptedSyncVault {
                     combinedHasEncryptedSyncVault = true
@@ -1495,6 +1676,7 @@ public enum SnippetImporter {
             mutedApps: sawMutedApps ? combinedMutedApps : nil,
             preferences: combinedPreferences,
             injectionPolicies: combinedInjectionPolicies,
+            appRules: combinedAppRules,
             hasEncryptedSyncVault: combinedHasEncryptedSyncVault,
             appRuleProposals: combinedAppRuleProposals
         )
@@ -1504,6 +1686,7 @@ public enum SnippetImporter {
         )
         let plan = ImportPlan(
             result: validated,
+            groupCapabilities: combinedGroupCapabilities,
             stagedAttachments: combinedAttachments,
             stagedRichTextDocuments: combinedRichTextDocuments,
             imageStore: imageStore,
@@ -1572,6 +1755,7 @@ public enum SnippetImporter {
             mutedApps: result.mutedApps,
             preferences: result.preferences,
             injectionPolicies: result.injectionPolicies,
+            appRules: result.appRules,
             hasEncryptedSyncVault: result.hasEncryptedSyncVault,
             appRuleProposals: result.appRuleProposals
         )
@@ -1671,6 +1855,8 @@ public enum SnippetImporter {
         var encryptedSyncVaultNotRestored = false
         var injectionPoliciesRestored = false
         var injectionPoliciesUnreadable = false
+        var appRulesRestored = false
+        var appRulesUnreadable = false
 
         for note in notes {
             switch note {
@@ -1696,6 +1882,8 @@ public enum SnippetImporter {
             case .encryptedSyncVaultNotRestored: encryptedSyncVaultNotRestored = true
             case .injectionPoliciesRestored: injectionPoliciesRestored = true
             case .injectionPoliciesUnreadable: injectionPoliciesUnreadable = true
+            case .appRulesRestored: appRulesRestored = true
+            case .appRulesUnreadable: appRulesUnreadable = true
             }
         }
 
@@ -1722,6 +1910,8 @@ public enum SnippetImporter {
         if encryptedSyncVaultNotRestored { aggregated.append(.encryptedSyncVaultNotRestored) }
         if injectionPoliciesRestored { aggregated.append(.injectionPoliciesRestored) }
         if injectionPoliciesUnreadable { aggregated.append(.injectionPoliciesUnreadable) }
+        if appRulesRestored { aggregated.append(.appRulesRestored) }
+        if appRulesUnreadable { aggregated.append(.appRulesUnreadable) }
         return aggregated
     }
 
@@ -1828,6 +2018,7 @@ public enum SnippetImporter {
             mutedApps: result.mutedApps,
             preferences: result.preferences,
             injectionPolicies: result.injectionPolicies,
+            appRules: result.appRules,
             hasEncryptedSyncVault: result.hasEncryptedSyncVault,
             appRuleProposals: result.appRuleProposals
         )
@@ -1948,7 +2139,9 @@ public enum SnippetImporter {
                  .sidecarsSkipped,
                  .encryptedSyncVaultNotRestored,
                  .injectionPoliciesRestored,
-                 .injectionPoliciesUnreadable:
+                 .injectionPoliciesUnreadable,
+                 .appRulesRestored,
+                 .appRulesUnreadable:
                 return total
             }
         }
@@ -2029,7 +2222,7 @@ public enum SnippetImporter {
 
         switch kind {
         case .textExpander:
-            let result = try TEImporter.importFolder(
+            let result = try TEImporter.importFrom(
                 url,
                 imageStore: imageStore,
                 richTextStore: richTextStore,
@@ -2161,6 +2354,9 @@ public enum SnippetImporter {
             if result.injectionPoliciesUnreadable {
                 notes.append(.injectionPoliciesUnreadable)
             }
+            if result.appRulesUnreadable {
+                notes.append(.appRulesUnreadable)
+            }
             return (ImportResult(
                 kind: .devTypePackage,
                 groups: result.groups,
@@ -2173,6 +2369,7 @@ public enum SnippetImporter {
                 mutedApps: result.mutedApps,
                 preferences: result.preferences,
                 injectionPolicies: result.injectionPolicies,
+                appRules: result.appRules,
                 hasEncryptedSyncVault: hasEncryptedSyncVault
             ), result.stagedAttachments, result.stagedRichTextDocuments)
 
@@ -2180,6 +2377,7 @@ public enum SnippetImporter {
             let result = try DevTypeArchiveImporter.importArchive(
                 url,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 budget: budget,
                 stageAttachments: stageAttachments
             )
@@ -2197,7 +2395,7 @@ public enum SnippetImporter {
                 notes: notes,
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
-            ), result.stagedAttachments, [])
+            ), result.stagedAttachments, result.stagedRichTextDocuments)
 
         case .devTypeJSON:
             let result = try DevTypeJSONImporter.importFile(url, budget: budget)
@@ -2242,7 +2440,7 @@ public enum SnippetImporter {
             ), [], [])
 
         case .alfred:
-            let result = try AlfredImporter.importArchive(url, budget: budget)
+            let result = try AlfredImporter.importSource(url, budget: budget)
             let notes = warningNotes(from: result.diagnostics)
             return (ImportResult(
                 kind: .alfred,

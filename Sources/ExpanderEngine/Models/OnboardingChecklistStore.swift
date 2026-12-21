@@ -84,6 +84,26 @@ public final class OnboardingChecklistStore {
         return count
     }
 
+    public enum PresentationState: Equatable, Sendable {
+        case hidden
+        case inProgress
+        case completedSummary
+    }
+
+    public var isComplete: Bool {
+        completedCount >= Self.totalMilestoneCount
+    }
+
+    public var presentationState: PresentationState {
+        if isDismissed {
+            return .hidden
+        }
+        if completedCount >= Self.totalMilestoneCount {
+            return .completedSummary
+        }
+        return .inProgress
+    }
+
     public var shouldShowChecklist: Bool {
         !isDismissed
     }

@@ -44,7 +44,7 @@ public enum RaycastJSONImporter {
         try importFile(url, budget: SnippetImporter.ResourceBudget(limits: limits))
     }
 
-    internal static func importFile(
+    static func importFile(
         _ url: URL,
         budget: SnippetImporter.ResourceBudget
     ) throws -> ImportResult {
@@ -75,8 +75,8 @@ public enum RaycastJSONImporter {
             let rawTitle = (entry.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let trigger = (entry.keyword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let adapted = DynamicPlaceholderAdapter.adapt(entry.text, dialect: .raycast)
-            let hasBody = !adapted.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            guard !trigger.isEmpty || hasBody else {
+            let isSearchOnly = trigger.isEmpty
+            if isSearchOnly && adapted.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 skippedEmptyKeyword += 1
                 diagnostics.append(SnippetImporter.ImportDiagnostic(
                     trigger: "",
@@ -88,14 +88,9 @@ public enum RaycastJSONImporter {
                 continue
             }
 
-            let resolvedTitle: String
-            if !rawTitle.isEmpty {
-                resolvedTitle = rawTitle
-            } else if !trigger.isEmpty {
-                resolvedTitle = trigger
-            } else {
-                resolvedTitle = SnippetImporter.fallbackTitle(from: adapted.text)
-            }
+            let resolvedTitle = rawTitle.isEmpty
+                ? (trigger.isEmpty ? derivedTitle(from: adapted.text) : trigger)
+                : rawTitle
             if SnippetImporter.SnippetImportLimits.isOversized(
                 trigger: trigger,
                 replacement: adapted.text
@@ -123,7 +118,8 @@ public enum RaycastJSONImporter {
                 isCaseSensitive: false,
                 requireWordBoundary: true,
                 isPlainText: true,
-                enabled: true
+                enabled: true,
+                invocationMode: isSearchOnly ? .searchOnly : .typedAndSearch
             )
             snippets.append(snippet)
 
@@ -181,5 +177,16 @@ public enum RaycastJSONImporter {
             skippedOversized: skippedOversized,
             diagnostics: diagnostics
         )
+    }
+
+    /// Derives a concise display title from the first non-blank line of a replacement body
+    /// when an imported triggerless snippet carries neither a title nor a label.
+    static func derivedTitle(from replacement: String) -> String {
+        let firstLine = replacement
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        guard !firstLine.isEmpty else { return "" }
+        return firstLine.count > 40 ? String(firstLine.prefix(40)) + "…" : firstLine
     }
 }

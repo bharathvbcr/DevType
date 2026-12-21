@@ -169,7 +169,8 @@ enum SnippetEditorFormAction: Equatable {
         triggerValidation: SnippetEditorTriggerValidation,
         hasImage: Bool,
         replacement: String,
-        aiTransformKind: AITransformKind?
+        aiTransformKind: AITransformKind?,
+        invocationMode: SnippetModel.InvocationMode = .typedAndSearch
     )
     case saveCompleted
     case saveFailed(String)
@@ -263,14 +264,21 @@ struct SnippetEditorFormState: Equatable {
             let evaluatedTrigger,
             let hasImage,
             let replacement,
-            let aiTransformKind
+            let aiTransformKind,
+            let invocationMode
         ):
             guard !savePhase.isSaving else { return }
             clearFailedSavePhaseIfNeeded()
 
-            triggerValidation = evaluatedTrigger
+            let resolvedTrigger: SnippetEditorTriggerValidation
+            if evaluatedTrigger == .empty, invocationMode == .searchOnly {
+                resolvedTrigger = .valid
+            } else {
+                resolvedTrigger = evaluatedTrigger
+            }
+            triggerValidation = resolvedTrigger
 
-            if let triggerError = evaluatedTrigger.errorMessage(loc: loc) {
+            if let triggerError = resolvedTrigger.errorMessage(loc: loc) {
                 focusTarget = .triggerField
                 shakeTarget = .triggerField
                 enqueueAnnouncement(triggerError)

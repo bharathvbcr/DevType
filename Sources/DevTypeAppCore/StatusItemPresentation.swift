@@ -21,12 +21,15 @@ struct EngineDisplayPresentation: Equatable {
         urgentInject: Bool,
         injectIssueIsSafeRefusal: Bool = false,
         isFrontmostAppMuted: Bool = false,
+        onboardingPosture: OnboardingPosture = .completedFull,
         loc: LocalizationManager = .shared
     ) {
+        let isSetupDeferred = onboardingPosture == .deferred
         statusName = Self.statusName(
             for: display,
             urgentInject: urgentInject,
             isFrontmostAppMuted: isFrontmostAppMuted,
+            onboardingPosture: onboardingPosture,
             loc: loc
         )
         let permissionCopy = PermissionCopy.localized(using: loc)
@@ -34,7 +37,20 @@ struct EngineDisplayPresentation: Equatable {
         switch display {
         case .needsPermissions:
             let missing = permissionCopy.missingCapabilityNames(snapshot)
-            if missing.isEmpty {
+            if isSetupDeferred {
+                if missing.isEmpty {
+                    toolTip = loc.s("status.tooltip.setupIncomplete.generic")
+                } else {
+                    var text = loc.s(
+                        "status.tooltip.setupIncomplete",
+                        permissionCopy.missingCapabilitiesSummary(snapshot)
+                    )
+                    if !snapshot.canListenTap || !snapshot.canUseAX {
+                        text += " " + loc.s("status.tooltip.eventTapRequirements")
+                    }
+                    toolTip = text
+                }
+            } else if missing.isEmpty {
                 toolTip = loc.s("status.tooltip.needsPermissions.generic")
             } else {
                 var text = loc.s(
@@ -59,6 +75,8 @@ struct EngineDisplayPresentation: Equatable {
                         ? "status.tooltip.injectRefused"
                         : "status.tooltip.injectIssue"
                 )
+            } else if isSetupDeferred {
+                toolTip = loc.s("status.tooltip.setupIncomplete.generic")
             } else if snapshot.isDegradedInject {
                 toolTip = loc.s(
                     "status.tooltip.degraded",
@@ -76,14 +94,19 @@ struct EngineDisplayPresentation: Equatable {
         for display: EngineDisplayStatus,
         urgentInject: Bool,
         isFrontmostAppMuted: Bool = false,
+        onboardingPosture: OnboardingPosture = .completedFull,
         loc: LocalizationManager = .shared
     ) -> String {
         if urgentInject, display == .active { return loc.s("status.injectIssue") }
+        let isSetupDeferred = onboardingPosture == .deferred
         switch display {
-        case .active: return loc.s(isFrontmostAppMuted ? "status.muted" : "status.active")
+        case .active:
+            if isSetupDeferred { return loc.s("status.setupIncomplete") }
+            return loc.s(isFrontmostAppMuted ? "status.muted" : "status.active")
         case .secure: return loc.s("status.secure")
         case .paused: return loc.s("status.paused")
-        case .needsPermissions: return loc.s("status.needsPermissions")
+        case .needsPermissions:
+            return loc.s(isSetupDeferred ? "status.setupIncomplete" : "status.needsPermissions")
         case .tapFailed: return loc.s("status.tapFailed")
         }
     }
@@ -119,20 +142,28 @@ struct StatusItemPresentation {
         differentiateWithoutColor: Bool,
         highlighted: Bool,
         injectIssueIsSafeRefusal: Bool = false,
+        onboardingPosture: OnboardingPosture = .completedFull,
         loc: LocalizationManager = .shared
     ) {
+        let isSetupDeferred = onboardingPosture == .deferred
         let urgent = urgentInject || snapshot.isDegradedInject
-        let isMutedActive = display == .active && !urgent && isFrontmostAppMuted
+        let isMutedActive = display == .active && !urgent && !isSetupDeferred && isFrontmostAppMuted
         let enginePresentation = EngineDisplayPresentation(
             display: display,
             snapshot: snapshot,
             urgentInject: urgentInject,
             injectIssueIsSafeRefusal: injectIssueIsSafeRefusal,
             isFrontmostAppMuted: isMutedActive,
+            onboardingPosture: onboardingPosture,
             loc: loc
         )
         statusName = enginePresentation.statusName
-        statusColor = Self.statusColor(for: display, urgent: urgent, isFrontmostAppMuted: isMutedActive)
+        statusColor = Self.statusColor(
+            for: display,
+            urgent: urgent,
+            isFrontmostAppMuted: isMutedActive,
+            isSetupDeferred: isSetupDeferred
+        )
         switch speechState {
         case .idle:
             headerStatusName = statusName
@@ -144,7 +175,7 @@ struct StatusItemPresentation {
             headerStatusName = loc.s("status.paused")
             headerStatusColor = DevTypeTheme.statusGray
         }
-        needsAttention = display.requiresAction || urgent
+        needsAttention = display.requiresAction || urgent || isSetupDeferred
         offersCopySecret = isSecureInputActive
         offersStopSpeaking = !isSecureInputActive && speechState.isActive
         accessibilityLabel = loc.s("ax.status.item")
@@ -186,11 +217,11 @@ struct StatusItemPresentation {
                 : help
         } else {
             let kind = Self.statusKind(for: display, isFrontmostAppMuted: isMutedActive)
-            let quiet = display == .active && !urgent && !vaultUnhealthy && !isMutedActive
+            let quiet = display == .active && !urgent && !vaultUnhealthy && !isMutedActive && !isSetupDeferred
             let badge: (EngineDisplayStatusKind, NSColor)?
             if quiet {
                 badge = nil
-            } else if display == .active && !urgent && vaultUnhealthy {
+            } else if display == .active && !urgent && (vaultUnhealthy || isSetupDeferred) {
                 badge = (.needsPermissions, DevTypeTheme.statusOrange)
             } else {
                 badge = (kind, statusColor)
@@ -228,17 +259,20 @@ struct StatusItemPresentation {
     private static func statusColor(
         for display: EngineDisplayStatus,
         urgent: Bool,
-        isFrontmostAppMuted: Bool = false
+        isFrontmostAppMuted: Bool = false,
+        isSetupDeferred: Bool = false
     ) -> NSColor {
         switch display {
         case .active:
-            if urgent { return DevTypeTheme.statusOrange }
+            if urgent || isSetupDeferred { return DevTypeTheme.statusOrange }
             return isFrontmostAppMuted ? DevTypeTheme.statusGray : DevTypeTheme.statusGreen
         case .secure:
             return DevTypeTheme.statusBlue
         case .paused:
             return DevTypeTheme.statusGray
-        case .needsPermissions, .tapFailed:
+        case .needsPermissions:
+            return isSetupDeferred ? DevTypeTheme.statusOrange : DevTypeTheme.accent
+        case .tapFailed:
             return DevTypeTheme.accent
         }
     }

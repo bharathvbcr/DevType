@@ -141,8 +141,8 @@ final class MainMenuAndActivationPolicyTests: XCTestCase {
             let mainMenu = try XCTUnwrap(NSApp.mainMenu)
             let titles = mainMenu.items.compactMap { $0.submenu?.title }
                 + allMenuItems(in: mainMenu)
-                    .filter { !$0.isSeparatorItem && $0.submenu == nil }
-                    .map(\.title)
+                .filter { !$0.isSeparatorItem && $0.submenu == nil }
+                .map(\.title)
             XCTAssertFalse(titles.isEmpty)
             for title in titles {
                 XCTAssertFalse(title.isEmpty, "Empty main-menu title for \(language.rawValue)")
