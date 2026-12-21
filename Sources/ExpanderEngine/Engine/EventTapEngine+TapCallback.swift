@@ -89,10 +89,12 @@ extension EventTapEngine {
             let wasHolding = _typeAhead.isHolding
             let stranded = _typeAhead.flushForCaretChange()
             let onPassiveOverlayEvent = _onPassiveOverlayEvent
+            let onPassiveOverlayMouseDown = _onPassiveOverlayMouseDown
             lock.unlock()
             if !isSynthetic, let onPassiveOverlayEvent {
                 _ = onPassiveOverlayEvent(.dismissMouseDown)
             }
+            onPassiveOverlayMouseDown?()
             // The click abandons an inject that has not begun writing. Its terminator is settled,
             // not typed: whether a post from here lands before or after the click is unverified,
             // and after it the caret is wherever the user clicked (see the surrender's doc).
@@ -143,6 +145,7 @@ extension EventTapEngine {
         let onEscapeKey = _onEscapeKey
         let onProactiveCompletionKey = _onProactiveCompletionKey
         let onPassiveOverlayEvent = _onPassiveOverlayEvent
+        let onPassiveOverlayKey = _onPassiveOverlayKey
         lock.unlock()
 
         // Pass through while inject+restore owns the critical section.
@@ -246,6 +249,21 @@ extension EventTapEngine {
                 cancelProactiveCompletionSchedule(reason: .dismissed)
             }
             return nil
+        }
+
+        // Allow passive non-activating caret overlays (e.g. GhostTextHUDPanel) to consume bare
+        // Tab (keyCode 48) to accept or bare Esc (keyCode 53) to dismiss without stealing focus,
+        // and to dismiss cleanly on any other real keystroke without blocking typing or matching.
+        if let onPassiveOverlayKey {
+            let passiveKeyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            let passiveAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            let decision = onPassiveOverlayKey(passiveKeyCode, event.flags, passiveAutorepeat)
+            if decision == .consume {
+                noteBypassedRealKey()
+                resetBuffer()
+                pipeline.clearLastExpansion()
+                return nil
+            }
         }
 
         // The polled flag is refreshed from the main queue after a 350 ms poll, so it can say

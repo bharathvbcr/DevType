@@ -857,23 +857,47 @@ enum AITransformFlow {
 
         switch mode {
         case .preview:
-            AIPreviewPanel.present(
+            if InlineRewriteBarPanel.shouldUseCompactBar(
                 input: input,
                 kind: kind,
-                sourceApp: sourceApp,
-                customInstructions: customInstructions,
-                writingContext: writingContext,
-                restoreOnCancel: restoreOnCancel,
-                modelAvailable: modelAvailable,
-                loc: loc,
-                aboveWindow: aboveWindow,
-                deliveryContext: deliveryContext ?? .externalApp(sourceApp),
-                onReplace: { text, app in
-                    checklistStore.markAITransformCompleted()
-                    onInject(text, app, replacing)
-                },
-                onCancel: onCancel
-            )
+                aboveWindow: aboveWindow
+            ) {
+                InlineRewriteBarPanel.present(
+                    input: input,
+                    kind: kind,
+                    sourceApp: sourceApp,
+                    customInstructions: customInstructions,
+                    writingContext: writingContext,
+                    restoreOnCancel: restoreOnCancel,
+                    modelAvailable: modelAvailable,
+                    preferredElement: replacing?.capturedElement,
+                    loc: loc,
+                    deliveryContext: deliveryContext ?? .externalApp(sourceApp),
+                    onReplace: { text, app in
+                        checklistStore.markAITransformCompleted()
+                        onInject(text, app, replacing)
+                    },
+                    onCancel: onCancel
+                )
+            } else {
+                AIPreviewPanel.present(
+                    input: input,
+                    kind: kind,
+                    sourceApp: sourceApp,
+                    customInstructions: customInstructions,
+                    writingContext: writingContext,
+                    restoreOnCancel: restoreOnCancel,
+                    modelAvailable: modelAvailable,
+                    loc: loc,
+                    aboveWindow: aboveWindow,
+                    deliveryContext: deliveryContext ?? .externalApp(sourceApp),
+                    onReplace: { text, app in
+                        checklistStore.markAITransformCompleted()
+                        onInject(text, app, replacing)
+                    },
+                    onCancel: onCancel
+                )
+            }
         case .direct:
             runDirect(
                 input: input,

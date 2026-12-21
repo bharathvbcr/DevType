@@ -192,3 +192,5 @@
 "ai.preview.compact" = "縮小";
 "ai.preview.announce.expanded" = "AIプレビューを拡大しました";
 "ai.preview.announce.compact" = "AIプレビューを縮小しました";
+"ai.ghost.tabHint" = "Tab";
+"ai.inlineBar.expand" = "拡大";

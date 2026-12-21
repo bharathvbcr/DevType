@@ -167,6 +167,7 @@ extension AppDelegate {
         EventTapEngine.shared.onPassiveOverlayEvent = { event in
             InteractiveOverlayCoordinator.shared.handlePassiveOverlayEvent(event)
         }
+        PassiveCaretOverlayCoordinator.shared.installTapHooks(on: EventTapEngine.shared)
     }
 
     func registerHotkeys() {

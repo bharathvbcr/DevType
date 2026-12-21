@@ -192,3 +192,5 @@
 "ai.preview.compact" = "Compact";
 "ai.preview.announce.expanded" = "Expanded AI preview";
 "ai.preview.announce.compact" = "Compact AI preview";
+"ai.ghost.tabHint" = "Tab";
+"ai.inlineBar.expand" = "Expand";

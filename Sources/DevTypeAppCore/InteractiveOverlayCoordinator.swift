@@ -267,6 +267,8 @@ final class InteractiveOverlayCoordinator {
             teardownManagedSession(previous, closePanel: true)
             previous.onSuperseded?()
         }
+        PassiveCaretOverlayCoordinator.shared.dismiss(reason: .modalOverlayOpened)
+        InlineRewriteBarPanel.close()
 
         let resolvedMode = presentationMode ?? kind.defaultPresentationMode
 

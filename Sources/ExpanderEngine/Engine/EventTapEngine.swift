@@ -46,6 +46,18 @@ public enum TemporaryPauseMode: Equatable, Sendable {
     case skipNextExpansion
 }
 
+/// Decision returned by a passive caret overlay hook on the event-tap thread.
+///
+/// Must be computed synchronously without AppKit or AX IPC.
+public enum PassiveOverlayKeyDecision: Equatable, Sendable {
+    /// No passive overlay is active; process the keystroke normally.
+    case ignore
+    /// The passive overlay consumed bare `Tab` (accept) or bare `Esc` (dismiss); swallow the key.
+    case consume
+    /// The passive overlay dismissed on a non-accepting keystroke; pass the keystroke through.
+    case passThrough
+}
+
 public final class EventTapEngine {
     public static let shared = EventTapEngine()
 
@@ -217,6 +229,8 @@ public final class EventTapEngine {
         AIPreferences.isProactiveCompletionAllowed(bundleID: $0)
     }
     var _onPassiveOverlayEvent: (@Sendable (PassiveOverlayKeyEvent) -> Bool)?
+    var _onPassiveOverlayKey: (@Sendable (_ keyCode: Int64, _ flags: CGEventFlags, _ isAutorepeat: Bool) -> PassiveOverlayKeyDecision)?
+    var _onPassiveOverlayMouseDown: (@Sendable () -> Void)?
     var _onExpansionRefused: ((ExpansionRefusalReason) -> Void)?
     var _onMutedContextChanged: ((Bool) -> Void)?
     var _onPauseStateChanged: ((TemporaryPauseMode?) -> Void)?
@@ -543,6 +557,26 @@ public final class EventTapEngine {
     public var onPassiveOverlayEvent: (@Sendable (PassiveOverlayKeyEvent) -> Bool)? {
         get { lock.withLock { _onPassiveOverlayEvent } }
         set { lock.withLock { _onPassiveOverlayEvent = newValue } }
+    }
+
+    /// Synchronous lock-guarded hook invoked on the tap thread for passive caret overlays
+    /// (such as `GhostTextHUDPanel`). Returning `.consume` swallows bare `Tab` or bare `Esc`
+    /// without leaking the key to the host app; `.passThrough` dismisses stale pills while
+    /// keeping normal typing and snippet matching uninterrupted.
+    /// Must be fast and non-blocking (no AppKit or synchronous AX IPC on the tap thread).
+    public var onPassiveOverlayKey: (
+        @Sendable (_ keyCode: Int64, _ flags: CGEventFlags, _ isAutorepeat: Bool) -> PassiveOverlayKeyDecision
+    )? {
+        get { lock.withLock { _onPassiveOverlayKey } }
+        set { lock.withLock { _onPassiveOverlayKey = newValue } }
+    }
+
+    /// Synchronous lock-guarded hook invoked on the tap thread whenever a mouse-down event
+    /// moves the caret, allowing passive caret overlays to dismiss immediately.
+    /// Must be fast and non-blocking (no AppKit or synchronous AX IPC on the tap thread).
+    public var onPassiveOverlayMouseDown: (@Sendable () -> Void)? {
+        get { lock.withLock { _onPassiveOverlayMouseDown } }
+        set { lock.withLock { _onPassiveOverlayMouseDown = newValue } }
     }
 
     // MARK: - Voice modifier push-to-talk & Escape swallow
