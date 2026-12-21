@@ -10,7 +10,7 @@ public enum AppFilterMode: String, Codable, CaseIterable, Equatable, Sendable {
 }
 
 /// Consolidated per-application rule combining enablement, optional trigger/delimiter override,
-/// and optional text-injection delivery override.
+/// optional text-injection delivery override, and optional AI intent/action-ranking overrides.
 public struct AppRule: Codable, Equatable, Sendable {
     /// Whether expansion is enabled in this application.
     /// In `.allExcept` mode, `false` mutes/blocks the app.
@@ -21,23 +21,67 @@ public struct AppRule: Codable, Equatable, Sendable {
     public var expansionPolicy: ExpansionPolicy?
     /// Optional per-app delivery override. `nil` inherits the global `AppInjectionPolicy`.
     public var injectionPolicy: AppInjectionPolicy?
+    /// Optional per-app writing-surface intent override shared across Voice and AI transforms.
+    public var aiIntentProfile: AppIntentProfile?
+    /// Optional per-app built-in AI action ranking override for `AIActionPanel`.
+    public var aiActionOrderOverride: [AITransformKind]?
 
     public init(
         enabled: Bool = true,
         expansionPolicy: ExpansionPolicy? = nil,
-        injectionPolicy: AppInjectionPolicy? = nil
+        injectionPolicy: AppInjectionPolicy? = nil,
+        aiIntentProfile: AppIntentProfile? = nil,
+        aiActionOrderOverride: [AITransformKind]? = nil
     ) {
         self.enabled = enabled
         self.expansionPolicy = expansionPolicy
         self.injectionPolicy = injectionPolicy?.sanitized()
+        self.aiIntentProfile = aiIntentProfile
+        self.aiActionOrderOverride = Self.sanitizeActionOrder(aiActionOrderOverride)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled
+        case expansionPolicy
+        case injectionPolicy
+        case aiIntentProfile
+        case aiActionOrderOverride
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        expansionPolicy = try container.decodeIfPresent(ExpansionPolicy.self, forKey: .expansionPolicy)
+        injectionPolicy = try container.decodeIfPresent(AppInjectionPolicy.self, forKey: .injectionPolicy)?.sanitized()
+        aiIntentProfile = try container.decodeIfPresent(AppIntentProfile.self, forKey: .aiIntentProfile)
+        let rawOrder = try container.decodeIfPresent([AITransformKind].self, forKey: .aiActionOrderOverride)
+        aiActionOrderOverride = Self.sanitizeActionOrder(rawOrder)
+    }
+
+    var hasOverrides: Bool {
+        expansionPolicy != nil
+            || injectionPolicy != nil
+            || aiIntentProfile != nil
+            || aiActionOrderOverride != nil
     }
 
     func sanitized() -> AppRule {
         AppRule(
             enabled: enabled,
             expansionPolicy: expansionPolicy,
-            injectionPolicy: injectionPolicy?.sanitized()
+            injectionPolicy: injectionPolicy?.sanitized(),
+            aiIntentProfile: aiIntentProfile,
+            aiActionOrderOverride: Self.sanitizeActionOrder(aiActionOrderOverride)
         )
+    }
+
+    private static func sanitizeActionOrder(_ order: [AITransformKind]?) -> [AITransformKind]? {
+        guard let order else { return nil }
+        var seen = Set<AITransformKind>()
+        let cleaned = order.filter { kind in
+            kind != .custom && seen.insert(kind).inserted
+        }
+        return cleaned.isEmpty ? nil : cleaned
     }
 }
 
@@ -401,6 +445,32 @@ public final class AppRuleStore {
         rule(for: bundleID)?.injectionPolicy
     }
 
+    /// Returns the per-app `AppIntentProfile` override for `bundleID`, if set.
+    public func aiIntentProfile(for bundleID: String?) -> AppIntentProfile? {
+        guard let bundleID,
+              !bundleID.isEmpty,
+              !isSelfBundleIdentifier(bundleID),
+              let canonical = Self.normalizeBundleID(bundleID) else {
+            return nil
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return lockedRule(forCanonical: canonical)?.aiIntentProfile
+    }
+
+    /// Returns the per-app built-in AI action ranking override for `bundleID`, if set.
+    public func aiActionOrderOverride(for bundleID: String?) -> [AITransformKind]? {
+        guard let bundleID,
+              !bundleID.isEmpty,
+              !isSelfBundleIdentifier(bundleID),
+              let canonical = Self.normalizeBundleID(bundleID) else {
+            return nil
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return lockedRule(forCanonical: canonical)?.aiActionOrderOverride
+    }
+
     /// Returns all per-app rules that define a delivery policy override.
     public func allInjectionPolicies() -> [(bundleID: String, policy: AppInjectionPolicy)] {
         lock.lock()
@@ -537,18 +607,16 @@ public final class AppRuleStore {
             let updated = AppRule(
                 enabled: enabled,
                 expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: existing?.injectionPolicy
+                injectionPolicy: existing?.injectionPolicy,
+                aiIntentProfile: existing?.aiIntentProfile,
+                aiActionOrderOverride: existing?.aiActionOrderOverride
             )
             let isRedundantDefault: Bool
             switch doc.filterMode {
             case .allExcept:
-                isRedundantDefault = updated.enabled
-                    && updated.expansionPolicy == nil
-                    && updated.injectionPolicy == nil
+                isRedundantDefault = updated.enabled && !updated.hasOverrides
             case .onlyListed:
-                isRedundantDefault = !updated.enabled
-                    && updated.expansionPolicy == nil
-                    && updated.injectionPolicy == nil
+                isRedundantDefault = !updated.enabled && !updated.hasOverrides
             }
             if !isRedundantDefault {
                 doc.rules[canonical] = updated
@@ -575,7 +643,9 @@ public final class AppRuleStore {
             doc.rules[canonical] = AppRule(
                 enabled: existing?.enabled ?? true,
                 expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: clean
+                injectionPolicy: clean,
+                aiIntentProfile: existing?.aiIntentProfile,
+                aiActionOrderOverride: existing?.aiActionOrderOverride
             )
         }
     }
@@ -587,9 +657,57 @@ public final class AppRuleStore {
             existing.injectionPolicy = nil
             let isRedundantDefault = doc.filterMode == .allExcept
                 && existing.enabled
-                && existing.expansionPolicy == nil
+                && !existing.hasOverrides
             if !isRedundantDefault {
                 doc.rules[canonical] = existing
+            }
+        }
+    }
+
+    /// Sets or clears the per-app `AppIntentProfile` override while preserving other rule fields.
+    public func setAIIntentProfile(_ profile: AppIntentProfile?, for bundleID: String) {
+        guard let canonical = Self.normalizeBundleID(bundleID),
+              !isSelfBundleIdentifier(canonical) else {
+            return
+        }
+        persistSynchronized { doc in
+            let existing = Self.popMatching(canonical, in: &doc.rules)
+            let updated = AppRule(
+                enabled: existing?.enabled ?? true,
+                expansionPolicy: existing?.expansionPolicy,
+                injectionPolicy: existing?.injectionPolicy,
+                aiIntentProfile: profile,
+                aiActionOrderOverride: existing?.aiActionOrderOverride
+            )
+            let isRedundantDefault = doc.filterMode == .allExcept
+                && updated.enabled
+                && !updated.hasOverrides
+            if !isRedundantDefault {
+                doc.rules[canonical] = updated
+            }
+        }
+    }
+
+    /// Sets or clears the per-app built-in AI action ranking override while preserving other rule fields.
+    public func setAIActionOrderOverride(_ order: [AITransformKind]?, for bundleID: String) {
+        guard let canonical = Self.normalizeBundleID(bundleID),
+              !isSelfBundleIdentifier(canonical) else {
+            return
+        }
+        persistSynchronized { doc in
+            let existing = Self.popMatching(canonical, in: &doc.rules)
+            let updated = AppRule(
+                enabled: existing?.enabled ?? true,
+                expansionPolicy: existing?.expansionPolicy,
+                injectionPolicy: existing?.injectionPolicy,
+                aiIntentProfile: existing?.aiIntentProfile,
+                aiActionOrderOverride: order
+            )
+            let isRedundantDefault = doc.filterMode == .allExcept
+                && updated.enabled
+                && !updated.hasOverrides
+            if !isRedundantDefault {
+                doc.rules[canonical] = updated
             }
         }
     }
@@ -611,9 +729,7 @@ public final class AppRuleStore {
                 let stillMuted = sanitizedIDs.contains { $0.caseInsensitiveCompare(key) == .orderedSame }
                 if !stillMuted, !rule.enabled {
                     rule.enabled = true
-                    if doc.filterMode == .allExcept,
-                       rule.expansionPolicy == nil,
-                       rule.injectionPolicy == nil {
+                    if doc.filterMode == .allExcept, !rule.hasOverrides {
                         doc.rules.removeValue(forKey: key)
                     } else {
                         doc.rules[key] = rule
@@ -625,7 +741,9 @@ public final class AppRuleStore {
                 doc.rules[canonical] = AppRule(
                     enabled: false,
                     expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: existing?.injectionPolicy
+                    injectionPolicy: existing?.injectionPolicy,
+                    aiIntentProfile: existing?.aiIntentProfile,
+                    aiActionOrderOverride: existing?.aiActionOrderOverride
                 )
             }
         }
@@ -652,7 +770,9 @@ public final class AppRuleStore {
                 doc.rules[canonical] = AppRule(
                     enabled: false,
                     expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: existing?.injectionPolicy
+                    injectionPolicy: existing?.injectionPolicy,
+                    aiIntentProfile: existing?.aiIntentProfile,
+                    aiActionOrderOverride: existing?.aiActionOrderOverride
                 )
             }
         }
@@ -662,13 +782,11 @@ public final class AppRuleStore {
     public func replaceInjectionPolicies(_ snapshot: AppInjectionPolicySnapshot) {
         persistSynchronized { doc in
             doc.globalInjectionPolicy = snapshot.globalPolicy.sanitized()
-            // Clear existing delivery overrides while preserving enablement and trigger overrides.
+            // Clear existing delivery overrides while preserving enablement and other overrides.
             for key in Array(doc.rules.keys) {
                 guard var rule = doc.rules[key] else { continue }
                 rule.injectionPolicy = nil
-                if doc.filterMode == .allExcept,
-                   rule.enabled,
-                   rule.expansionPolicy == nil {
+                if doc.filterMode == .allExcept, rule.enabled, !rule.hasOverrides {
                     doc.rules.removeValue(forKey: key)
                 } else {
                     doc.rules[key] = rule
@@ -684,7 +802,9 @@ public final class AppRuleStore {
                 doc.rules[canonical] = AppRule(
                     enabled: existing?.enabled ?? true,
                     expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: rawPolicy.sanitized()
+                    injectionPolicy: rawPolicy.sanitized(),
+                    aiIntentProfile: existing?.aiIntentProfile,
+                    aiActionOrderOverride: existing?.aiActionOrderOverride
                 )
             }
         }

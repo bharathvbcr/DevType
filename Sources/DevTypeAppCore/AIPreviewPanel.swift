@@ -74,6 +74,7 @@ enum AIPreviewPanel {
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
         customInstructions: String? = nil,
+        intentContext: AppIntentContext? = nil,
         restoreOnCancel: String? = nil,
         modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
@@ -95,6 +96,7 @@ enum AIPreviewPanel {
             kind: kind,
             deliveryContext: deliveryContext ?? .externalApp(sourceApp),
             customInstructions: customInstructions,
+            intentContext: intentContext,
             restoreOnCancel: restoreOnCancel,
             modelAvailable: modelAvailable,
             loc: loc,
@@ -145,6 +147,7 @@ enum AIPreviewPanel {
         kind: AITransformKind,
         deliveryContext: AIDeliveryContext,
         customInstructions: String?,
+        intentContext: AppIntentContext?,
         restoreOnCancel: String?,
         modelAvailable: Bool?,
         loc: LocalizationManager,
@@ -183,6 +186,7 @@ enum AIPreviewPanel {
             kind: kind,
             sourceApp: sourceApp,
             customInstructions: customInstructions,
+            intentContext: intentContext,
             superseding: inherited,
             modelAvailable: modelAvailable,
             loc: loc,
@@ -829,6 +833,7 @@ private final class AIPreviewController: NSViewController {
     private var refusalGeneration: UInt64?
     private var kind: AITransformKind
     private let sourceApp: NSRunningApplication?
+    private let intentContext: AppIntentContext?
     /// The user's own instruction, fixed for the life of the panel.
     private let authoredInstructions: String?
     private var modelAvailable: Bool
@@ -961,6 +966,7 @@ private final class AIPreviewController: NSViewController {
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
         customInstructions: String?,
+        intentContext: AppIntentContext? = nil,
         superseding: AITransformDiscardHandle?,
         modelAvailable: Bool? = nil,
         loc: LocalizationManager,
@@ -977,6 +983,7 @@ private final class AIPreviewController: NSViewController {
         self.kind = kind
         self.sourceApp = sourceApp
         self.authoredInstructions = customInstructions
+        self.intentContext = intentContext
         let resolvedModelAvailable = modelAvailable
             ?? (generationRunner != nil || AITextTransformSupport.availability == .available)
         self.modelAvailable = resolvedModelAvailable
@@ -1510,7 +1517,10 @@ private final class AIPreviewController: NSViewController {
     private func rebuildKindPopup() {
         guard kindPopup != nil else { return }
         kindPopup.removeAllItems()
-        var availableKinds = AITransformKind.palette(modelAvailable: modelAvailable)
+        var availableKinds = AITransformKind.palette(
+            modelAvailable: modelAvailable,
+            intentProfile: intentContext?.profile ?? .neutral
+        )
         if authoredInstructions != nil, !availableKinds.contains(.custom) {
             availableKinds.insert(.custom, at: 0)
         }
@@ -1616,6 +1626,7 @@ private final class AIPreviewController: NSViewController {
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            intentContext: intentContext,
             after: superseded,
             onPartial: publishPartial,
             completionQueue: .main,

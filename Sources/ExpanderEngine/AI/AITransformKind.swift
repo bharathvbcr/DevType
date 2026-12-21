@@ -18,7 +18,7 @@ public enum AIOutputMode: String, Sendable, Equatable, CaseIterable {
 /// Chunk safety: proofreading (and similar local edits) can run per paragraph without
 /// changing meaning. Condense / expand refuse oversized input instead of silently
 /// mangling global structure — callers consult `isChunkSafe` before splitting.
-public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
+public enum AITransformKind: String, Codable, Sendable, Equatable, CaseIterable {
     case proofread
     case rewrite
     case paraphrase
@@ -123,8 +123,43 @@ public enum AITransformKind: String, Sendable, Equatable, CaseIterable {
     ///
     /// An empty result is possible in principle (if every kind required a model) and the
     /// caller must handle it; that is the case where refusing to open is right.
-    public static func palette(modelAvailable: Bool) -> [AITransformKind] {
-        modelAvailable ? builtInPalette : builtInPalette.filter { !$0.requiresModel }
+    public static func palette(
+        modelAvailable: Bool,
+        intentProfile: AppIntentProfile = .neutral,
+        orderOverride: [AITransformKind]? = nil
+    ) -> [AITransformKind] {
+        let base = modelAvailable ? builtInPalette : builtInPalette.filter { !$0.requiresModel }
+        let preferred = (orderOverride ?? []) + intentProfile.prioritizedActions
+        guard !preferred.isEmpty else { return base }
+
+        let allowed = Set(base)
+        var seen = Set<AITransformKind>()
+        var ordered: [AITransformKind] = []
+        ordered.reserveCapacity(base.count)
+
+        for kind in preferred where allowed.contains(kind) && seen.insert(kind).inserted {
+            ordered.append(kind)
+        }
+        for kind in base where seen.insert(kind).inserted {
+            ordered.append(kind)
+        }
+        return ordered
+    }
+
+    /// Whether `AITransformPipeline.resolvedInstructions` appends the active `AppIntentProfile`
+    /// steering clause for this kind. Rigid code/format transforms, explicit tone transforms
+    /// (`formal`, `friendly`), and translations keep their exact instructions untouched.
+    public var acceptsIntentSteering: Bool {
+        switch self {
+        case .proofread, .rewrite, .paraphrase, .expand, .condense, .mergeRewrite,
+             .bulletize, .promptEnhance, .custom:
+            return true
+        case .formal, .friendly, .explainCode, .generateDocstring, .fixCode, .toJson,
+             .generateUnitTests, .gitCommitMessage, .explainRegex, .sqlQuery,
+             .removeMarkdown, .toMarkdown, .toTable, .translate, .translateTelugu,
+             .translateHindi:
+            return false
+        }
     }
 
     /// Localization key for the human title (`ai.kind.proofread`, …).

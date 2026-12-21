@@ -1111,7 +1111,8 @@ public actor AITextTransformer {
     /// session (no transcript bleed) — only the warm path needs to match.
     public func prewarm(
         kind: AITransformKind = .proofread,
-        customInstructions: String? = nil
+        customInstructions: String? = nil,
+        intentContext: AppIntentContext? = nil
     ) {
         // Callers fire prewarm and the transform back to back; the actor is reentrant,
         // so without this the warm session can be built *while* a transform is running
@@ -1119,7 +1120,8 @@ public actor AITextTransformer {
         guard !inFlight else { return }
         let instructions = Self.resolvedInstructions(
             kind: kind,
-            customInstructions: customInstructions
+            customInstructions: customInstructions,
+            intentContext: intentContext
         )
         let session = LanguageModelSession(model: model, instructions: instructions)
         warmSession = session
@@ -1144,6 +1146,7 @@ public actor AITextTransformer {
         kind: AITransformKind,
         input: String,
         customInstructions: String? = nil,
+        intentContext: AppIntentContext? = nil,
         after previous: AITransformDiscardHandle? = nil,
         completionQueue: DispatchQueue = .main,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
@@ -1152,6 +1155,7 @@ public actor AITextTransformer {
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            intentContext: intentContext,
             after: previous,
             onPartial: nil,
             completionQueue: completionQueue,
@@ -1171,6 +1175,7 @@ public actor AITextTransformer {
         kind: AITransformKind,
         input: String,
         customInstructions: String? = nil,
+        intentContext: AppIntentContext? = nil,
         after previous: AITransformDiscardHandle? = nil,
         onPartial: (@Sendable (String?) -> Void)?,
         completionQueue: DispatchQueue = .main,
@@ -1189,6 +1194,7 @@ public actor AITextTransformer {
                 kind: kind,
                 input: input,
                 customInstructions: customInstructions,
+                intentContext: intentContext,
                 streamPartials: onPartial != nil,
                 onPartial: { text in
                     guard let onPartial else { return }
@@ -1205,7 +1211,8 @@ public actor AITextTransformer {
     public func transform(
         kind: AITransformKind,
         input: String,
-        customInstructions: String? = nil
+        customInstructions: String? = nil,
+        intentContext: AppIntentContext? = nil
     ) async -> Result<String, AITransformError> {
         await withCheckedContinuation { continuation in
             let once = AITransformOnceCompletion(queue: .global(qos: .userInitiated)) { result in
@@ -1216,6 +1223,7 @@ public actor AITextTransformer {
                     kind: kind,
                     input: input,
                     customInstructions: customInstructions,
+                    intentContext: intentContext,
                     streamPartials: false,
                     onPartial: { _ in },
                     once: once
@@ -1321,6 +1329,7 @@ public actor AITextTransformer {
         kind: AITransformKind,
         input: String,
         customInstructions: String?,
+        intentContext: AppIntentContext?,
         streamPartials: Bool,
         onPartial: @escaping @Sendable (String?) -> Void,
         once: AITransformOnceCompletion
@@ -1388,7 +1397,8 @@ public actor AITextTransformer {
 
         let instructions = Self.resolvedInstructions(
             kind: kind,
-            customInstructions: customInstructions
+            customInstructions: customInstructions,
+            intentContext: intentContext
         )
         // Resolved once per transform, not per generation: the answer to "may this kind's
         // Markdown be taken off" must not change between the single-shot attempt, its
@@ -1910,12 +1920,14 @@ public actor AITextTransformer {
 
     private static func resolvedInstructions(
         kind: AITransformKind,
-        customInstructions: String?
+        customInstructions: String?,
+        intentContext: AppIntentContext? = nil
     ) -> String {
-        guard let extra = AIActionSelection.normalized(customInstructions ?? "") else {
-            return kind.instructions
-        }
-        return kind.instructions + "\n\nAdditional instructions:\n" + extra
+        AITransformPipeline.resolvedInstructions(
+            kind: kind,
+            customInstructions: customInstructions,
+            intentContext: intentContext
+        )
     }
 
     private func evaluateBudget(
@@ -2134,7 +2146,19 @@ public final class AppleFoundationModelsBackend: AITransformBackend, @unchecked 
         kind: AITransformKind = .proofread,
         customInstructions: String? = nil
     ) async {
-        await transformer.prewarm(kind: kind, customInstructions: customInstructions)
+        await prewarm(kind: kind, customInstructions: customInstructions, intentContext: nil)
+    }
+
+    public func prewarm(
+        kind: AITransformKind,
+        customInstructions: String?,
+        intentContext: AppIntentContext?
+    ) async {
+        await transformer.prewarm(
+            kind: kind,
+            customInstructions: customInstructions,
+            intentContext: intentContext
+        )
     }
 
     public func transform(
@@ -2145,10 +2169,31 @@ public final class AppleFoundationModelsBackend: AITransformBackend, @unchecked 
         completionQueue: DispatchQueue = .main,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
+        transform(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            intentContext: nil,
+            after: previous,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        intentContext: AppIntentContext?,
+        after previous: AITransformDiscardHandle?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
         transformer.transform(
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            intentContext: intentContext,
             after: previous,
             completionQueue: completionQueue,
             completion: completion
@@ -2164,10 +2209,33 @@ public final class AppleFoundationModelsBackend: AITransformBackend, @unchecked 
         completionQueue: DispatchQueue = .main,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            intentContext: nil,
+            after: previous,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        intentContext: AppIntentContext?,
+        after previous: AITransformDiscardHandle?,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
         transformer.transformStreaming(
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            intentContext: intentContext,
             after: previous,
             onPartial: onPartial,
             completionQueue: completionQueue,
@@ -2180,10 +2248,25 @@ public final class AppleFoundationModelsBackend: AITransformBackend, @unchecked 
         input: String,
         customInstructions: String? = nil
     ) async -> Result<String, AITransformError> {
+        await transform(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            intentContext: nil
+        )
+    }
+
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        intentContext: AppIntentContext?
+    ) async -> Result<String, AITransformError> {
         await transformer.transform(
             kind: kind,
             input: input,
-            customInstructions: customInstructions
+            customInstructions: customInstructions,
+            intentContext: intentContext
         )
     }
 }

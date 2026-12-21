@@ -14,6 +14,7 @@ public enum AITransformPipeline {
         public let maxResponseTokens: Int
         public let attempt: Int
         public let streamPartials: Bool
+        public let intentContext: AppIntentContext?
 
         public init(
             kind: AITransformKind,
@@ -22,7 +23,8 @@ public enum AITransformPipeline {
             temperature: Double,
             maxResponseTokens: Int,
             attempt: Int,
-            streamPartials: Bool
+            streamPartials: Bool,
+            intentContext: AppIntentContext? = nil
         ) {
             self.kind = kind
             self.systemInstructions = systemInstructions
@@ -31,18 +33,28 @@ public enum AITransformPipeline {
             self.maxResponseTokens = maxResponseTokens
             self.attempt = attempt
             self.streamPartials = streamPartials
+            self.intentContext = intentContext
         }
     }
 
-    /// Resolves the canonical system instructions for a transform kind and optional custom prompt.
+    /// Resolves the canonical system instructions for a transform kind, optional app-intent
+    /// context, and optional user custom prompt. User `customInstructions` always stay last
+    /// so they take highest priority over default intent steering.
     public static func resolvedInstructions(
         kind: AITransformKind,
-        customInstructions: String?
+        customInstructions: String?,
+        intentContext: AppIntentContext? = nil
     ) -> String {
-        guard let extra = AIActionSelection.normalized(customInstructions ?? "") else {
-            return kind.instructions
+        var result = kind.instructions
+        if kind.acceptsIntentSteering,
+           let steering = intentContext?.profile.aiSteeringPrompt,
+           !steering.isEmpty {
+            result += "\n\n" + steering
         }
-        return kind.instructions + "\n\nAdditional instructions:\n" + extra
+        if let extra = AIActionSelection.normalized(customInstructions ?? "") {
+            result += "\n\nAdditional instructions:\n" + extra
+        }
+        return result
     }
 
     /// Formats a chat-style prompt for raw completion engines (such as `llama.cpp`) using
@@ -63,6 +75,7 @@ public enum AITransformPipeline {
         kind: AITransformKind,
         input: String,
         customInstructions: String?,
+        intentContext: AppIntentContext? = nil,
         contextSize: Int,
         attempt: Int,
         streamPartials: Bool,
@@ -84,7 +97,11 @@ public enum AITransformPipeline {
             return .failure(.missingInstructions)
         }
 
-        let instructions = resolvedInstructions(kind: kind, customInstructions: customInstructions)
+        let instructions = resolvedInstructions(
+            kind: kind,
+            customInstructions: customInstructions,
+            intentContext: intentContext
+        )
         let markdownPolicy = AIMarkdownStripper.policy(
             for: kind,
             customInstructions: customInstructions,
@@ -108,6 +125,7 @@ public enum AITransformPipeline {
                 kind: kind,
                 instructions: instructions,
                 input: trimmed,
+                intentContext: intentContext,
                 markdownPolicy: markdownPolicy,
                 maxResponseTokens: maxResponseTokens,
                 attempt: attempt,
@@ -136,7 +154,7 @@ public enum AITransformPipeline {
         } catch is CancellationError {
             return .failure(.discarded)
         } catch {
-            return .failure(mapError(error, kind: kind, input: trimmed))
+            return .failure(mapError(error, kind: kind, input: trimmed, intentContext: intentContext))
         }
 
         // Chunked execution for chunk-safe transforms that exceed single-shot budget or lost line breaks.
@@ -166,6 +184,7 @@ public enum AITransformPipeline {
                     kind: kind,
                     instructions: instructions,
                     input: plan.segment.body,
+                    intentContext: intentContext,
                     markdownPolicy: markdownPolicy,
                     maxResponseTokens: plan.maxResponseTokens,
                     attempt: attempt,
@@ -202,7 +221,7 @@ public enum AITransformPipeline {
         } catch is CancellationError {
             return .failure(.discarded)
         } catch {
-            return .failure(mapError(error, kind: kind, input: trimmed))
+            return .failure(mapError(error, kind: kind, input: trimmed, intentContext: intentContext))
         }
     }
 
@@ -230,6 +249,7 @@ public enum AITransformPipeline {
         kind: AITransformKind,
         instructions: String,
         input: String,
+        intentContext: AppIntentContext?,
         markdownPolicy: AIMarkdownPolicy,
         maxResponseTokens: Int,
         attempt: Int,
@@ -259,7 +279,8 @@ public enum AITransformPipeline {
                 temperature: temperature,
                 maxResponseTokens: maxResponseTokens,
                 attempt: currentAttempt,
-                streamPartials: streamPartials
+                streamPartials: streamPartials,
+                intentContext: intentContext
             )
 
             let raw = try await generateRaw(request) { cumulative in
@@ -360,7 +381,8 @@ public enum AITransformPipeline {
     private static func mapError(
         _ error: Error,
         kind: AITransformKind,
-        input: String
+        input: String,
+        intentContext: AppIntentContext?
     ) -> AITransformError {
         if error is CancellationError {
             return .discarded
@@ -368,9 +390,13 @@ public enum AITransformPipeline {
         if let aiError = error as? AITransformError {
             return aiError
         }
+        var sources = [input, kind.framing, kind.instructions]
+        if let steering = intentContext?.profile.aiSteeringPrompt {
+            sources.append(steering)
+        }
         let redacted = AIPromptLeakGuard.redact(
             error.localizedDescription,
-            sources: [input, kind.framing, kind.instructions]
+            sources: sources
         )
         DevTypeLog.store.error(
             "[AI] local transform failed kind=\(kind.rawValue, privacy: .public) \(DevTypeLog.errorMetadata(error), privacy: .public)"

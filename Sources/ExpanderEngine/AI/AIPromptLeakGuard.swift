@@ -24,21 +24,34 @@ import Foundation
 /// user's field untouched and records why; it never silently rewrites content.
 public enum AIPromptLeakGuard {
 
+    private static let intentSteeringPhrases: Set<String> = {
+        var found = Set<String>()
+        for profile in AppIntentProfile.allCases {
+            if let steering = profile.aiSteeringPrompt {
+                found.formUnion(AIPromptEcho.phrases(framing: steering))
+            }
+        }
+        return found
+    }()
+
     /// Normalized clauses from every static prompt surface, longest first.
     ///
-    /// Built once from all transform kinds — framings and instruction blocks alike —
-    /// so an echoed sentence like "Return only the corrected text — no commentary,
-    /// labels, or quotes." is caught exactly like the framing echo it accompanies.
+    /// Built once from all transform kinds — framings, instruction blocks, and
+    /// `AppIntentProfile` steering clauses alike — so an echoed sentence like "Return only
+    /// the corrected text — no commentary, labels, or quotes." or an echoed app-intent
+    /// steering clause is caught exactly like the framing echo it accompanies.
     public static let phrases: [String] = {
         var found = Set<String>()
         for kind in AITransformKind.allCases {
             found.formUnion(AIPromptEcho.phrases(framing: kind.framing))
             found.formUnion(AIPromptEcho.phrases(framing: kind.instructions))
         }
+        found.formUnion(intentSteeringPhrases)
         return found.sorted { $0.count > $1.count }
     }()
 
-    /// Per-kind corpus: that kind's framing clauses plus its instruction clauses.
+    /// Per-kind corpus: that kind's framing clauses, its instruction clauses, and (for
+    /// intent-steered prose/prompt kinds) every static `AppIntentProfile` steering clause.
     /// Used inside generation where the kind is known and stripping should not be
     /// confused by other kinds' wording.
     public static func phrases(for kind: AITransformKind) -> [String] {
@@ -51,6 +64,9 @@ public enum AIPromptLeakGuard {
             var found = Set<String>()
             found.formUnion(AIPromptEcho.phrases(framing: kind.framing))
             found.formUnion(AIPromptEcho.phrases(framing: kind.instructions))
+            if kind.acceptsIntentSteering {
+                found.formUnion(intentSteeringPhrases)
+            }
             map[kind] = found.sorted { $0.count > $1.count }
         }
         return map

@@ -128,6 +128,7 @@ enum AIActionPanel {
     private static var pendingOnCancel: (() -> Void)?
 
     static var isOpen: Bool { panel?.isVisible == true }
+    static var activePaletteItemsForTesting: [AIActionPaletteItem] { controller?.allItemsForTesting ?? [] }
 
     /// - Parameter modelUnavailable: why the on-device model cannot be used, when it
     ///   cannot. The panel then lists only the actions that do not need it and says so,
@@ -138,6 +139,8 @@ enum AIActionPanel {
         loc: LocalizationManager = .shared,
         modelUnavailable: AIModelAvailability.Reason? = nil,
         savedCommands: [SnippetModel]? = nil,
+        intentContext: AppIntentContext = .neutral,
+        actionOrderOverride: [AITransformKind]? = nil,
         onSaveCustomPrompt: ((String) -> Void)? = nil,
         aboveWindow: NSWindow? = nil,
         onPick: @escaping (AIActionSelection, NSRunningApplication?) -> Void,
@@ -164,6 +167,8 @@ enum AIActionPanel {
             loc: loc,
             modelUnavailable: modelUnavailable,
             savedCommands: resolvedSavedCommands,
+            intentContext: intentContext,
+            actionOrderOverride: actionOrderOverride,
             onSaveCustomPrompt: onSaveCustomPrompt,
             aboveWindow: aboveWindow,
             onPick: onPick,
@@ -195,6 +200,8 @@ enum AIActionPanel {
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
         savedCommands: [SnippetModel],
+        intentContext: AppIntentContext,
+        actionOrderOverride: [AITransformKind]?,
         onSaveCustomPrompt: ((String) -> Void)?,
         aboveWindow: NSWindow?,
         onPick: @escaping (AIActionSelection, NSRunningApplication?) -> Void,
@@ -205,8 +212,17 @@ enum AIActionPanel {
 
         // No point warming a session for a panel that is about to offer only local work.
         if modelUnavailable == nil {
-            Task { await AITransformRouter.shared.prewarm(kind: .proofread) }
+            Task {
+                await AITransformRouter.shared.prewarm(
+                    kind: .proofread,
+                    customInstructions: nil,
+                    intentContext: intentContext
+                )
+            }
         }
+
+        let resolvedOrderOverride = actionOrderOverride
+            ?? intentContext.bundleID.flatMap { AppRuleStore.shared.aiActionOrderOverride(for: $0) }
 
         let panelTitle = loc.s("ai.palette.title")
         let panel = InteractiveOverlayCoordinator.shared.makePanel(
@@ -225,6 +241,8 @@ enum AIActionPanel {
             loc: loc,
             modelUnavailable: modelUnavailable,
             savedCommands: savedCommands,
+            intentContext: intentContext,
+            actionOrderOverride: resolvedOrderOverride,
             onSaveCustomPrompt: onSaveCustomPrompt,
             onPick: { selection in
                 let sourceApp = capturedSourceApp
@@ -311,6 +329,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     private let onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     private let modelUnavailable: AIModelAvailability.Reason?
     private let allItems: [AIActionPaletteItem]
+    var allItemsForTesting: [AIActionPaletteItem] { allItems }
     private var filteredItems: [AIActionPaletteItem] = []
     private var selection = 0
     private var hasLoadedInitialProjection = false
@@ -342,6 +361,8 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
         savedCommands: [SnippetModel],
+        intentContext: AppIntentContext = .neutral,
+        actionOrderOverride: [AITransformKind]? = nil,
         onSaveCustomPrompt: ((String) -> Void)?,
         onPick: @escaping (AIActionSelection) -> Void,
         onCancel: @escaping () -> Void,
@@ -349,8 +370,12 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     ) {
         self.modelUnavailable = modelUnavailable
         let savedItems = savedCommands.map(AIActionPaletteItem.savedSnippet)
-        let builtInItems = AITransformKind.palette(modelAvailable: modelUnavailable == nil)
-            .map(AIActionPaletteItem.builtIn)
+        let builtInItems = AITransformKind.palette(
+            modelAvailable: modelUnavailable == nil,
+            intentProfile: intentContext.profile,
+            orderOverride: actionOrderOverride
+        )
+        .map(AIActionPaletteItem.builtIn)
         self.allItems = savedItems + builtInItems
         self.rawInput = input
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -281,6 +281,22 @@ public final class BrowserURLBridge {
         }
     }
 
+    /// Fast bounded memory cache lookup for the most recent non-expired URL cached
+    /// for `processID`, regardless of window title.
+    public func cachedURL(forProcessID processID: pid_t) -> String? {
+        guard processID > 0 else { return nil }
+        let currentNow = now()
+        return lock.withLock {
+            for key in cacheOrder.reversed() where key.processID == processID {
+                guard let entry = cache[key] else { continue }
+                if currentNow.timeIntervalSince(entry.storedAt) <= cacheTTL {
+                    return entry.url
+                }
+            }
+            return nil
+        }
+    }
+
     public func storeURL(_ url: String?, for key: BrowserURLCacheKey) {
         let currentNow = now()
         lock.withLock {

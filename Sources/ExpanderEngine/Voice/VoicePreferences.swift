@@ -368,9 +368,17 @@ public enum VoicePreferences {
         perAppToneOverrides = overrides
     }
 
-    /// Resolves the effective tone category for a given app, checking per-app overrides first,
-    /// then any non-natural global Output Tone selection, and finally the app's default category.
-    public static func effectiveToneCategory(forBundleID bundleID: String?) -> ToneCategory {
+    /// Resolves the effective tone category for a given app, checking `AppRuleStore` per-app
+    /// intent overrides first, then legacy per-app tone overrides, then any non-natural global
+    /// Output Tone selection, and finally the app's default category.
+    public static func effectiveToneCategory(
+        forBundleID bundleID: String?,
+        appRuleStore: AppRuleStore = .shared
+    ) -> ToneCategory {
+        if let bundleID,
+           let ruleProfile = appRuleStore.aiIntentProfile(for: bundleID) {
+            return ruleProfile.voiceToneCategory
+        }
         if let bundleID,
            let overrideRaw = perAppToneOverrides[bundleID],
            let override = ToneCategory(rawValue: overrideRaw) {

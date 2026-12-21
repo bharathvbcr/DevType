@@ -11,6 +11,103 @@ enum AITransformFlow {
     /// trigger's own keystrokes already replaced).
     typealias Inject = (_ text: String, _ sourceApp: NSRunningApplication?, _ replacing: SelectionReplacement?) -> Void
 
+    /// Resolves `AppIntentContext` synchronously when no browser URL IPC lookup is needed
+    /// (nil app, explicit `AppRuleStore` or legacy voice override, non-browser app, or warm
+    /// `BrowserURLBridge` cache hit). Returns `nil` only when a supported browser has a cold
+    /// URL cache and needs a bounded off-main lookup.
+    static func resolveIntentContextSyncIfPossible(
+        for sourceApp: NSRunningApplication?,
+        browserURLBridge: BrowserURLBridge = .shared,
+        appRuleStore: AppRuleStore = .shared,
+        legacyToneOverrides: [String: ToneCategory] = VoicePreferences.perAppToneOverrides
+    ) -> AppIntentContext? {
+        guard let sourceApp else { return .neutral }
+        let normalizedBundleID = sourceApp.bundleIdentifier?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !normalizedBundleID.isEmpty else { return .neutral }
+
+        if appRuleStore.aiIntentProfile(for: normalizedBundleID) != nil
+            || legacyToneOverrides[normalizedBundleID] != nil
+            || !browserURLBridge.canResolveURL(for: normalizedBundleID) {
+            return AppIntentClassifier.classify(
+                bundleID: normalizedBundleID,
+                browserURL: nil,
+                appRuleStore: appRuleStore,
+                legacyToneOverrides: legacyToneOverrides
+            )
+        }
+
+        if let cachedURL = browserURLBridge.cachedURL(forProcessID: sourceApp.processIdentifier) {
+            return AppIntentClassifier.classify(
+                bundleID: normalizedBundleID,
+                browserURL: cachedURL,
+                appRuleStore: appRuleStore,
+                legacyToneOverrides: legacyToneOverrides
+            )
+        }
+        return nil
+    }
+
+    /// Resolves `AppIntentContext` for `sourceApp`, running a bounded off-main
+    /// `BrowserURLBridge` lookup only when a supported browser has a cold URL cache.
+    static func resolveIntentContext(
+        for sourceApp: NSRunningApplication?,
+        browserURLBridge: BrowserURLBridge = .shared,
+        appRuleStore: AppRuleStore = .shared,
+        legacyToneOverrides: [String: ToneCategory] = VoicePreferences.perAppToneOverrides
+    ) async -> AppIntentContext {
+        if let sync = resolveIntentContextSyncIfPossible(
+            for: sourceApp,
+            browserURLBridge: browserURLBridge,
+            appRuleStore: appRuleStore,
+            legacyToneOverrides: legacyToneOverrides
+        ) {
+            return sync
+        }
+        guard let sourceApp, let bundleID = sourceApp.bundleIdentifier else {
+            return .neutral
+        }
+        let cacheKey = BrowserURLCacheKey(
+            processID: sourceApp.processIdentifier,
+            windowTitle: ""
+        )
+        let resolvedURL: String? = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let url = browserURLBridge.resolveBlocking(
+                    key: cacheKey,
+                    bundleID: bundleID,
+                    timeout: BrowserURLBridge.defaultQueryTimeout
+                )
+                continuation.resume(returning: url)
+            }
+        }
+        return AppIntentClassifier.classify(
+            bundleID: bundleID,
+            browserURL: resolvedURL,
+            appRuleStore: appRuleStore,
+            legacyToneOverrides: legacyToneOverrides
+        )
+    }
+
+    private static func withIntentContext(
+        for sourceApp: NSRunningApplication?,
+        provided: AppIntentContext?,
+        then body: @escaping (AppIntentContext) -> Void
+    ) {
+        if let provided {
+            body(provided)
+            return
+        }
+        if let sync = resolveIntentContextSyncIfPossible(for: sourceApp) {
+            body(sync)
+            return
+        }
+        Task { @MainActor in
+            let resolved = await resolveIntentContext(for: sourceApp)
+            body(resolved)
+        }
+    }
+
     /// Hotkey path: gate on prefs / OS / selection, then show the action picker.
     static func presentFromHotkey(
         loc: LocalizationManager = .shared,
@@ -33,7 +130,8 @@ enum AITransformFlow {
         // all would be offered.
         hotkeyReadGeneration &+= 1
         let generation = hotkeyReadGeneration
-        if SourceAppDelivery.entryUnavailability(sourceApp: NSWorkspace.shared.frontmostApplication)
+        let frontmostApp = NSWorkspace.shared.frontmostApplication
+        if SourceAppDelivery.entryUnavailability(sourceApp: frontmostApp)
             == .ownProcess {
             softAlert(
                 title: SelectionReader.Failure.noSourceSelection.title(loc: loc),
@@ -68,7 +166,7 @@ enum AITransformFlow {
                 return
             }
 
-            let presentPicker: @MainActor (AIModelAvailability) -> Void = { availability in
+            let presentPicker: @MainActor (AIModelAvailability, AppIntentContext) -> Void = { availability, intentContext in
                 guard generation == hotkeyReadGeneration else { return }
                 let modelUnavailable: AIModelAvailability.Reason?
                 switch availability {
@@ -90,7 +188,8 @@ enum AITransformFlow {
                     input: selection.text,
                     source: selection.source,
                     loc: loc,
-                    modelUnavailable: modelUnavailable
+                    modelUnavailable: modelUnavailable,
+                    intentContext: intentContext
                 ) { picked, sourceApp in
                     // `picked.customInstructions` is the whole contract of a `.custom` pick — the
                     // kind's own prompt is a wrapper with no direction in it. Dropping it here (this
@@ -102,6 +201,7 @@ enum AITransformFlow {
                         forcePreview: picked.requiresPreview,
                         replacing: selection.replacement,
                         modelAvailable: modelUnavailable == nil,
+                        intentContext: intentContext,
                         nestedSnippetLookup: nestedSnippetLookup(),
                         loc: loc,
                         checklistStore: checklistStore,
@@ -112,17 +212,29 @@ enum AITransformFlow {
             }
 
             let syncAvailability = AITextTransformSupport.availability
-            if case .available = syncAvailability {
+            let syncIntent = resolveIntentContextSyncIfPossible(for: frontmostApp)
+            if case .available = syncAvailability, let syncIntent {
                 MainActor.assumeIsolated {
-                    presentPicker(.available)
+                    presentPicker(.available, syncIntent)
                 }
                 return
             }
             Task { @MainActor in
-                let liveAvailability = await AITransformRouter.shared.refreshedAvailability(
-                    interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
-                )
-                presentPicker(liveAvailability)
+                let liveAvailability: AIModelAvailability
+                if case .available = syncAvailability {
+                    liveAvailability = .available
+                } else {
+                    liveAvailability = await AITransformRouter.shared.refreshedAvailability(
+                        interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
+                    )
+                }
+                let intentContext: AppIntentContext
+                if let syncIntent {
+                    intentContext = syncIntent
+                } else {
+                    intentContext = await resolveIntentContext(for: frontmostApp)
+                }
+                presentPicker(liveAvailability, intentContext)
             }
         }
     }
@@ -209,20 +321,24 @@ enum AITransformFlow {
                     return
                 }
 
-                resolvePromptAndRun(
-                    input: selection.text,
-                    picked: picked,
-                    sourceApp: frontmostApp,
-                    forcePreview: picked.requiresPreview,
-                    replacing: selection.replacement,
-                    modelAvailable: modelAvailable ?? (availability == .available),
-                    nestedSnippetLookup: nestedSnippetLookup(),
-                    loc: loc,
-                    checklistStore: checklistStore,
-                    onSnippetUsed: onSnippetUsed,
-                    runStep: runStep,
-                    onInject: onInject
-                )
+                withIntentContext(for: frontmostApp, provided: nil) { intentContext in
+                    guard generation == hotkeyReadGeneration else { return }
+                    resolvePromptAndRun(
+                        input: selection.text,
+                        picked: picked,
+                        sourceApp: frontmostApp,
+                        forcePreview: picked.requiresPreview,
+                        replacing: selection.replacement,
+                        modelAvailable: modelAvailable ?? (availability == .available),
+                        intentContext: intentContext,
+                        nestedSnippetLookup: nestedSnippetLookup(),
+                        loc: loc,
+                        checklistStore: checklistStore,
+                        onSnippetUsed: onSnippetUsed,
+                        runStep: runStep,
+                        onInject: onInject
+                    )
+                }
             }
         }
 
@@ -261,6 +377,7 @@ enum AITransformFlow {
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
         modelAvailable: Bool? = nil,
+        intentContext: AppIntentContext? = nil,
         nestedSnippetLookup: @escaping (String) -> String?,
         clipboardText: @autoclosure () -> String? = GuardedClipboardReader.readString(),
         loc: LocalizationManager = .shared,
@@ -289,6 +406,7 @@ enum AITransformFlow {
                 kind: picked.kind,
                 sourceApp: sourceApp,
                 customInstructions: instructions,
+                intentContext: intentContext,
                 forcePreview: shouldForcePreview,
                 restoreOnCancel: restoreOnCancel,
                 replacing: replacing,
@@ -523,19 +641,23 @@ enum AITransformFlow {
             }
 
             let execute: (SelectionReader.Result, NSRunningApplication?) -> Void = { resolved, targetApp in
-                resolvePromptAndRun(
-                    input: resolved.text,
-                    picked: picked,
-                    sourceApp: targetApp,
-                    forcePreview: picked.requiresPreview,
-                    replacing: resolved.replacement,
-                    modelAvailable: availability == .available,
-                    nestedSnippetLookup: nestedSnippetLookup(),
-                    loc: loc,
-                    checklistStore: checklistStore,
-                    runStep: runStep,
-                    onInject: onInject
-                )
+                withIntentContext(for: targetApp, provided: nil) { intentContext in
+                    guard snippetReadGeneration == generation else { return }
+                    resolvePromptAndRun(
+                        input: resolved.text,
+                        picked: picked,
+                        sourceApp: targetApp,
+                        forcePreview: picked.requiresPreview,
+                        replacing: resolved.replacement,
+                        modelAvailable: availability == .available,
+                        intentContext: intentContext,
+                        nestedSnippetLookup: nestedSnippetLookup(),
+                        loc: loc,
+                        checklistStore: checklistStore,
+                        runStep: runStep,
+                        onInject: onInject
+                    )
+                }
             }
 
             switch selectionSource {
@@ -662,6 +784,7 @@ enum AITransformFlow {
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
         customInstructions: String? = nil,
+        intentContext: AppIntentContext? = nil,
         restoreOnCancel: String? = nil,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
@@ -670,18 +793,21 @@ enum AITransformFlow {
         // `replacing: nil` on purpose: typing the trigger already replaced the selection, and the
         // erase removed the trigger, so the result is an insert at the caret — there is no
         // selection left for it to overwrite.
-        run(
-            input: input,
-            kind: kind,
-            sourceApp: sourceApp,
-            customInstructions: customInstructions,
-            forcePreview: true,
-            restoreOnCancel: restoreOnCancel,
-            replacing: nil,
-            loc: loc,
-            checklistStore: checklistStore,
-            onInject: onInject
-        )
+        withIntentContext(for: sourceApp, provided: intentContext) { resolvedContext in
+            run(
+                input: input,
+                kind: kind,
+                sourceApp: sourceApp,
+                customInstructions: customInstructions,
+                intentContext: resolvedContext,
+                forcePreview: true,
+                restoreOnCancel: restoreOnCancel,
+                replacing: nil,
+                loc: loc,
+                checklistStore: checklistStore,
+                onInject: onInject
+            )
+        }
     }
 
     /// Home AI sandbox path: opens `AIActionPanel` directly on `input` without the
@@ -735,6 +861,7 @@ enum AITransformFlow {
                 source: .live,
                 loc: loc,
                 modelUnavailable: modelUnavailable,
+                intentContext: .neutral,
                 aboveWindow: aboveWindow,
                 onPick: { picked, _ in
                     resolvePromptAndRun(
@@ -744,6 +871,7 @@ enum AITransformFlow {
                         forcePreview: true,
                         replacing: nil,
                         modelAvailable: modelUnavailable == nil,
+                        intentContext: .neutral,
                         nestedSnippetLookup: defaultNestedSnippetLookup(),
                         loc: loc,
                         checklistStore: checklistStore,
@@ -784,6 +912,7 @@ enum AITransformFlow {
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
         customInstructions: String?,
+        intentContext: AppIntentContext? = nil,
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
@@ -799,36 +928,40 @@ enum AITransformFlow {
             ? .preview
             : AIPreferences.outputMode(for: kind)
 
-        switch mode {
-        case .preview:
-            AIPreviewPanel.present(
-                input: input,
-                kind: kind,
-                sourceApp: sourceApp,
-                customInstructions: customInstructions,
-                restoreOnCancel: restoreOnCancel,
-                modelAvailable: modelAvailable,
-                loc: loc,
-                aboveWindow: aboveWindow,
-                deliveryContext: deliveryContext ?? .externalApp(sourceApp),
-                onReplace: { text, app in
-                    checklistStore.markAITransformCompleted()
-                    onInject(text, app, replacing)
-                },
-                onCancel: onCancel
-            )
-        case .direct:
-            runDirect(
-                input: input,
-                kind: kind,
-                sourceApp: sourceApp,
-                customInstructions: customInstructions,
-                loc: loc,
-                onInject: { text, app in
-                    checklistStore.markAITransformCompleted()
-                    onInject(text, app, replacing)
-                }
-            )
+        withIntentContext(for: sourceApp, provided: intentContext) { resolvedContext in
+            switch mode {
+            case .preview:
+                AIPreviewPanel.present(
+                    input: input,
+                    kind: kind,
+                    sourceApp: sourceApp,
+                    customInstructions: customInstructions,
+                    intentContext: resolvedContext,
+                    restoreOnCancel: restoreOnCancel,
+                    modelAvailable: modelAvailable,
+                    loc: loc,
+                    aboveWindow: aboveWindow,
+                    deliveryContext: deliveryContext ?? .externalApp(sourceApp),
+                    onReplace: { text, app in
+                        checklistStore.markAITransformCompleted()
+                        onInject(text, app, replacing)
+                    },
+                    onCancel: onCancel
+                )
+            case .direct:
+                runDirect(
+                    input: input,
+                    kind: kind,
+                    sourceApp: sourceApp,
+                    customInstructions: customInstructions,
+                    intentContext: resolvedContext,
+                    loc: loc,
+                    onInject: { text, app in
+                        checklistStore.markAITransformCompleted()
+                        onInject(text, app, replacing)
+                    }
+                )
+            }
         }
     }
 
@@ -837,6 +970,7 @@ enum AITransformFlow {
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
         customInstructions: String?,
+        intentContext: AppIntentContext? = nil,
         loc: LocalizationManager,
         onInject: @escaping (String, NSRunningApplication?) -> Void
     ) {
@@ -887,6 +1021,8 @@ enum AITransformFlow {
                     kind: kind,
                     input: input,
                     customInstructions: customInstructions,
+                    intentContext: intentContext,
+                    after: nil,
                     completionQueue: .main,
                     completion: completion
                 )
