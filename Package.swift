@@ -122,9 +122,16 @@ let package = Package(
         ),
         // Standalone macOS XPC service executable bundled under
         // DevType.app/Contents/XPCServices/com.devtype.llm-worker.xpc.
+        // The worker is its own process, so it needs its own route to the app's
+        // Contents/Frameworks (llama.framework): four levels up from
+        // Contents/XPCServices/<service>.xpc/Contents/MacOS. Set at link time because the
+        // linked binary has no room for install_name_tool to add it.
         .executableTarget(
             name: "DevTypeLLMWorker",
-            dependencies: ["LocalLLMWorkerXPC"]
+            dependencies: ["LocalLLMWorkerXPC"],
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../../../../Frameworks"])
+            ]
         ),
 
         // Note: The pinned `llama` xcframework binaryTarget is declared in

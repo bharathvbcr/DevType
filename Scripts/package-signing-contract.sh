@@ -263,6 +263,26 @@ devtype_xpc_service_path() {
   printf '%s\n' "$1/Contents/XPCServices/com.devtype.llm-worker.xpc"
 }
 
+# The worker is its own process, so dyld resolves its @rpath frameworks from the worker's own
+# load commands, not the app's. Package.swift links this rpath into DevTypeLLMWorker.
+devtype_xpc_frameworks_rpath() {
+  printf '%s\n' '@executable_path/../../../../Frameworks'
+}
+
+# 0 when the worker links no embedded framework, or carries the rpath that finds them.
+devtype_xpc_worker_resolves_frameworks() {
+  local worker="$1"
+  local rpaths
+  if ! devtype_binary_links_llama_framework "${worker}" \
+    && ! devtype_binary_links_whisper_framework "${worker}"; then
+    return 0
+  fi
+  rpaths="$(otool -l "${worker}" 2>/dev/null | awk '
+    $1 == "cmd" { rpath = ($2 == "LC_RPATH") }
+    rpath && $1 == "path" { print $2 }')"
+  grep -Fxq -- "$(devtype_xpc_frameworks_rpath)" <<<"${rpaths}"
+}
+
 # Content fingerprint of the XPC worker inputs (binary + staged Info.plist + entitlements).
 devtype_xpc_service_inputs_hash() {
   local worker_bin="$1"
@@ -327,6 +347,11 @@ devtype_verify_xpc_service() {
   fi
   if [[ "${xpc_pkg}" != "XPC!" ]]; then
     echo "error: ${xpc_plist} CFBundlePackageType must be XPC! (got '${xpc_pkg}')" >&2
+    return 1
+  fi
+
+  if ! devtype_xpc_worker_resolves_frameworks "${xpc_exec}"; then
+    echo "error: ${xpc_exec} links an embedded framework it cannot load (missing rpath $(devtype_xpc_frameworks_rpath))" >&2
     return 1
   fi
 
