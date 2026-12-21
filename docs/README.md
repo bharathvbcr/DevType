@@ -53,11 +53,7 @@ flowchart TD
 ## Version history and engineering records
 
 - [Release notes](releases/) — version-specific changes; the [published releases](https://github.com/bharathvbcr/DevType/releases) determine availability. [CHANGELOG.md](../CHANGELOG.md) mirrors the curated notes.
-- [1.7.0 notes](releases/v1.7.0.md) — bundled local model and opt-in cloud AI, caret HUD and inline rewrite, native rich-text snippets, trigger aliases and conflict picker, `.devtype` packages and three-way merge, new importers, Dictation History, in-app updater, and an accessibility pass.
-- [1.6.1 notes](releases/v1.6.1.md) — backlog consolidation: on-device speech output with Speak Selection, dictation push-to-talk and recovery, auto-detecting importers and migration workbench, live-preview fill-in panel, Markdown rich text, group expansion policy, plain-language onboarding and Home checklist, Waylode terminal delivery, and CI/site accessibility improvements.
-- [1.5.0 notes](releases/v1.5.0.md) — Safari delivery hardening, WebKit control identity, event-timestamp unit calibration, eager clipboard publication with marker precedence, voice dictation recovery on macOS 27, and the live Safari test harness.
-- [1.3.0 notes](releases/v1.3.0.md) — image-snippet bytes, Espanso image round-trip, library restore, `devtype://`, and table formatting in the preview. Also includes the unpublished 1.2.1 changes: case-matching expansions, off-main selection reads, local Lappi routing, and string tables.
-- [1.2.1 notes](releases/v1.2.1.md) — case-matching expansions, off-main selection reads, local Lappi routing, and string tables.
+- [1.5.0 notes](releases/v1.5.0.md) — local and opt-in cloud AI, rich-text snippets, trigger aliases, context and shell macros, `.devtype` packages and three-way merge, new importers, dictation and spoken output, delivery rules, an in-app updater, and an accessibility pass. Everything since 1.2.0.
 - [1.2.0 notes](releases/v1.2.0.md) — structured refusals, honest recovery, voice remedies, a preview that answers, Recent Activity, Electron paste fallback, and on-device AI deferral handling.
 - [1.1.0 notes](releases/v1.1.0.md) — independent Secrets, Backspace undo, delivery, and diagnostics changes.
 - [Audits](audits/) — dated observations and remaining verification gates, not ongoing guarantees.
