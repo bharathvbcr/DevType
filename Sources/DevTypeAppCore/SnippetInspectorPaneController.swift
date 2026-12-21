@@ -136,12 +136,17 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     let saveButton = CapsuleButton(title: "", symbol: "checkmark", style: .primary, target: nil, action: nil)
     let revertButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
     let advancedEditorButton = CapsuleButton(title: "", symbol: "slider.horizontal.3", style: .secondary, target: nil, action: nil)
+    private(set) lazy var actionRow = AdaptiveFlowRow(
+        views: [saveButton, revertButton, advancedEditorButton],
+        horizontalSpacing: 6,
+        rowSpacing: 6
+    )
 
     // External change banner
     let externalConflictBanner: InspectorConflictBannerView
 
     // Read-only notice banner
-    private let readOnlyBanner = ThemedSurfaceView(
+    let readOnlyBanner = ThemedSurfaceView(
         background: { DevTypeTheme.accent.withAlphaComponent(0.08) },
         border: { DevTypeTheme.accent.withAlphaComponent(0.24) },
         borderWidth: 1,
@@ -488,12 +493,6 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         headerRow.spacing = 6
         headerRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let actionRow = NSStackView(views: [saveButton, revertButton, advancedEditorButton])
-        actionRow.orientation = .horizontal
-        actionRow.alignment = .centerY
-        actionRow.spacing = 6
-        actionRow.translatesAutoresizingMaskIntoConstraints = false
-
         // External conflict banner
         externalConflictBanner.reloadButton.target = self
         externalConflictBanner.reloadButton.action = #selector(reloadExternalTapped)
@@ -751,6 +750,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             formStack.trailingAnchor.constraint(equalTo: contentDoc.trailingAnchor, constant: -12),
             formStack.bottomAnchor.constraint(equalTo: contentDoc.bottomAnchor, constant: -12),
 
+            actionRow.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             externalConflictBanner.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             readOnlyBanner.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             titleField.widthAnchor.constraint(equalTo: formStack.widthAnchor),
@@ -968,13 +968,12 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         }
 
         // Read-only notice & Advanced Editor button
+        let advancedWasHidden = advancedEditorButton.isHidden
         advancedEditorButton.isHidden = snippet.isSecret
-        if let reason = editability.readOnlyReason {
-            readOnlyBannerLabel.stringValue = loc.s(reason.localizationKey)
-            readOnlyBanner.isHidden = false
-        } else {
-            readOnlyBanner.isHidden = true
+        if advancedWasHidden != advancedEditorButton.isHidden {
+            actionRow.invalidateLayout()
         }
+        updateReadOnlyBannerForEditability()
 
         // Fields
         titleField.stringValue = snippet.title
@@ -1167,11 +1166,25 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         }
     }
 
+    private func updateReadOnlyBannerForEditability() {
+        if let reason = editability.readOnlyReason {
+            readOnlyBannerLabel.stringValue = loc.s(reason.localizationKey)
+            readOnlyBanner.isHidden = false
+        } else {
+            readOnlyBannerLabel.stringValue = ""
+            readOnlyBanner.isHidden = true
+        }
+    }
+
     private func updateDirtyAndValidationUI() {
         let dirty = hasUnsavedChanges
+        let actionVisibilityChanged = saveButton.isHidden != !dirty || revertButton.isHidden != !dirty
         dirtyBadge.isHidden = !dirty
         saveButton.isHidden = !dirty
         revertButton.isHidden = !dirty
+        if actionVisibilityChanged {
+            actionRow.invalidateLayout()
+        }
 
         guard editability.isEditable, dirty, let validation = validateCurrentDraft() else {
             triggerValidationFeedback.clear()
@@ -1181,17 +1194,19 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             return
         }
 
-        if let triggerError = validation.triggerErrorMessage(loc: loc) {
+        let triggerError = validation.triggerErrorMessage(loc: loc)
+        if let triggerError {
             triggerValidationFeedback.showError(
                 triggerError,
                 textColor: DevTypeTheme.accentBright,
                 announce: false
             )
-        } else {
+        } else if !triggerErrorLabel.isHidden || !triggerErrorLabel.stringValue.isEmpty {
             triggerValidationFeedback.clear()
         }
 
-        if let bodyError = validation.bodyErrorMessage(loc: loc) {
+        let bodyError = validation.bodyErrorMessage(loc: loc)
+        if let bodyError {
             bodyValidationFeedback.showError(
                 bodyError,
                 textColor: DevTypeTheme.accentBright,
@@ -1199,8 +1214,20 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             )
             bodyContainer.borderColorProvider = { DevTypeTheme.accentBright.withAlphaComponent(0.70) }
         } else {
-            bodyValidationFeedback.clear()
+            if !bodyErrorLabel.isHidden || !bodyErrorLabel.stringValue.isEmpty {
+                bodyValidationFeedback.clear()
+            }
             bodyContainer.borderColorProvider = { DevTypeTheme.hairline }
+        }
+
+        if let firstError = triggerError ?? bodyError {
+            accessibilityCoordinator.announcementCoordinator.announceCoalesced(
+                firstError,
+                priority: .high,
+                deduplicate: true
+            )
+        } else {
+            accessibilityCoordinator.announcementCoordinator.reset(clearHistory: true)
         }
 
         saveButton.isEnabled = validation.isValid
@@ -1361,6 +1388,14 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             bodyTextView.typingAttributes = defaultRichTextTypingAttributes()
             bodyTextView.string = snippet.replacementText
             bodyTextView.isEditable = false
+            let message = loc.s("inspector.readonly.rtfdLoadFailed")
+            readOnlyBannerLabel.stringValue = message
+            readOnlyBanner.isHidden = false
+            accessibilityCoordinator.announcementCoordinator.announceImmediate(
+                message,
+                priority: .high,
+                deduplicate: false
+            )
             updateMacroPreview(for: snippet.replacementText)
         }
     }
@@ -1398,6 +1433,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         bodyTextView.isEditable = editability.isEditable
         bodyTextView.usesFontPanel = editability.isEditable
         wireValidatedRichTextPaste(enabled: editability.isEditable)
+        updateReadOnlyBannerForEditability()
         bodyUndoManager.removeAllActions()
         isApplyingModel = false
 

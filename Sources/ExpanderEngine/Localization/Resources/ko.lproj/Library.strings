@@ -971,6 +971,7 @@
 "inspector.readonly.parameterizedTrigger" = "매개변수 트리거는 여기에서 읽기 전용입니다. 고급 편집기에서 자리 표시자를 편집하세요.";
 "inspector.readonly.executableScript" = "실행 가능한 스크립트 스니펫은 고급 편집기에서 신뢰 검토가 필요합니다.";
 "inspector.readonly.aiTransform" = "AI 변환 스니펫은 여기에서 읽기 전용입니다. 고급 편집기에서 AI 설정을 변경하세요.";
+"inspector.readonly.rtfdLoadFailed" = "리치 텍스트를 불러올 수 없습니다. 서식을 보호하기 위해 본문은 읽기 전용입니다.";
 "inspector.error.scriptRequiresAdvanced" = "셸 및 스크립트 매크로는 고급 편집기에서 작성하고 승인해야 합니다.";
 "inspector.error.fillInRequiresAdvanced" = "입력 필드 매크로는 고급 편집기에서 작성해야 합니다.";
 "inspector.error.parameterizedRequiresAdvanced" = "매개변수 트리거 자리 표시자는 고급 편집기에서 구성해야 합니다.";

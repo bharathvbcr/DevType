@@ -1012,6 +1012,7 @@
 "inspector.readonly.parameterizedTrigger" = "Parameterized triggers are read-only here. Open Advanced Editor to edit placeholders.";
 "inspector.readonly.executableScript" = "Executable script snippets require trust review in Advanced Editor.";
 "inspector.readonly.aiTransform" = "AI transform snippets are read-only here. Open Advanced Editor to change AI settings.";
+"inspector.readonly.rtfdLoadFailed" = "Rich text couldn't be loaded. Body is read-only to protect your formatting.";
 "inspector.error.scriptRequiresAdvanced" = "Shell and script macros must be authored and approved in Advanced Editor.";
 "inspector.error.fillInRequiresAdvanced" = "Fill-in macros must be authored in Advanced Editor.";
 "inspector.error.parameterizedRequiresAdvanced" = "Parameterized trigger placeholders must be configured in Advanced Editor.";
