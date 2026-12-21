@@ -316,6 +316,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     private var auditionHandleObserverToken: UUID?
     var isAuditioningSpeech: Bool { auditionHandle?.isActive ?? false }
     private var speechEnabledObserver: NSObjectProtocol?
+    private var undoObservers: [NSObjectProtocol] = []
     private var imageMaterializationObserver: NSObjectProtocol?
     private var rtfdMaterializationObserver: NSObjectProtocol?
     /// RTFD bytes of the document as loaded from `existing.rtfdPath`; an unchanged body reuses
@@ -472,6 +473,15 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         // remembered across launches.
         self.guideVisible = (existing == nil) && !SnippetEditorGuideView.isDismissed
         super.init()
+        // Undo and redo of a programmatic body edit restore the text without posting
+        // `textDidChange`, which would leave the counter and fill-in token bar stale.
+        self.undoObservers = [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
+                guard let self, self.isViewLoaded,
+                      (note.object as? UndoManager) === self.replacementView.undoManager else { return }
+                self.syncEditorMetadata()
+            }
+        }
         self.speechEnabledObserver = NotificationCenter.default.addObserver(
             forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
             object: nil,
@@ -500,6 +510,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             }
             handle.stop()
         }
+        undoObservers.forEach(NotificationCenter.default.removeObserver)
         if let speechEnabledObserver {
             NotificationCenter.default.removeObserver(speechEnabledObserver)
         }

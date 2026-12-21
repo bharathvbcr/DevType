@@ -201,7 +201,15 @@ final class FillInPillInspectorAndTokenBarTests: XCTestCase {
         )
         XCTAssertTrue(handledTab)
         XCTAssertEqual(inspector.multilineTextView.string, "Safe content")
-        XCTAssertTrue(panel.firstResponder === inspector.cancelButton)
+        XCTAssertTrue(inspector.multilineTextView.nextKeyView === inspector.cancelButton)
+        // Buttons take key focus only when macOS "Keyboard navigation" is on; otherwise AppKit
+        // skips both footer buttons and wraps to the name field.
+        if NSApp.isFullKeyboardAccessEnabled {
+            XCTAssertTrue(panel.firstResponder === inspector.cancelButton)
+        } else {
+            XCTAssertNotNil(inspector.nameField.currentEditor())
+            XCTAssertTrue(panel.firstResponder === inspector.nameField.currentEditor())
+        }
 
         // Invalid %fillpart content disables Apply and posts a VoiceOver announcement.
         inspector.multilineTextView.string = "Broken %fillpartend% token"
