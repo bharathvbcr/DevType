@@ -49,9 +49,7 @@ enum AIPreviewPanel {
 
     private static var panel: FormKeyablePanel?
     private static var controller: AIPreviewController?
-    /// This panel's claim on matching being suspended — see `EventTapEngine.MatchingSuspension`.
-    private static var suspension: EventTapEngine.MatchingSuspension?
-    private static let dismissWatchers = PanelDismissWatchers()
+    private static var activeSessionID: UUID?
     /// Bumped on close so late partials / completions ignore a dismissed panel.
     private static var generationToken = UUID()
     /// The generation the previous preview abandoned when it closed. The next preview waits
@@ -121,20 +119,25 @@ enum AIPreviewPanel {
     /// next transform the user asked for was refused `.busy`. Once the user has taken an
     /// answer, the rest of that generation is dead work in every case.
     static func close(resumeMatching: Bool = true) {
+        let sessionID = activeSessionID
+        teardownLocalState()
+        InteractiveOverlayCoordinator.shared.dismiss(
+            sessionID: sessionID,
+            kind: .aiPreview,
+            resumeMatching: resumeMatching
+        )
+    }
+
+    private static func teardownLocalState() {
         pendingOnCancel = nil
         let token = UUID()
         generationToken = token
         if let abandoned = controller?.teardown() {
             supersededHandle = abandoned
         }
-        removeDismissWatchers()
-        panel?.close()
+        activeSessionID = nil
         panel = nil
         controller = nil
-        if resumeMatching {
-            suspension?.release()
-            suspension = nil
-        }
     }
 
     private static func open(
@@ -155,30 +158,20 @@ enum AIPreviewPanel {
         speechController: VoiceSpeechController
     ) {
         let sourceApp = deliveryContext.externalSourceApp
-        suspension = EventTapEngine.shared.suspendMatching(reason: "AIPreviewPanel")
         let token = UUID()
         generationToken = token
         pendingRestoreOnCancel = restoreOnCancel
         pendingRestoreSourceApp = sourceApp
         pendingOnCancel = onCancel
 
-        let panel = FormKeyablePanel(
-            contentRect: NSRect(origin: .zero, size: panelSize),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.keyboardPolicy = .aiPreview
-        DevTypeTheme.styleFloatingPanel(panel)
         let panelTitle = loc.s(kind.localizationKey)
-        panel.title = panelTitle
-        panel.setAccessibilityTitle(panelTitle)
-        panel.setAccessibilityLabel(panelTitle)
-        panel.becomesKeyOnlyIfNeeded = false
-        if let aboveWindow {
-            panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
-            panel.worksWhenModal = true
-        }
+        let panel = InteractiveOverlayCoordinator.shared.makePanel(
+            contentRect: NSRect(origin: .zero, size: panelSize),
+            keyboardPolicy: .aiPreview,
+            title: panelTitle,
+            accessibilityLabel: panelTitle,
+            aboveWindow: aboveWindow
+        )
 
         // Consumed once: the request the previous panel abandoned, so this one queues
         // behind its unwind instead of colliding with it.
@@ -238,49 +231,62 @@ enum AIPreviewPanel {
 
         // Publish the session before starting work. Local transforms complete synchronously;
         // `isCurrent` must already recognize this panel when their completion is delivered.
-        self.panel = panel
-        self.controller = controller
-        installDismissWatchers(for: panel)
-
-        NSApp.activate(ignoringOtherApps: true)
-        WindowOrdering.makeKeyAndOrderFront(panel, context: "AIPreview")
-        FloatingPanelChrome.animateIn(panel)
-        controller.startGeneration()
-        controller.applyInitialFocus(in: panel)
+        let session = InteractiveOverlayCoordinator.shared.present(
+            kind: .aiPreview,
+            panel: panel,
+            aboveWindow: aboveWindow,
+            sourceApp: sourceApp,
+            beforeOrder: {
+                self.panel = panel
+                self.controller = controller
+            },
+            afterOrder: {
+                FloatingPanelChrome.animateIn(panel)
+                controller.startGeneration()
+                controller.applyInitialFocus(in: panel)
+            },
+            onOutsideDismiss: {
+                dismissFromOutsideInteraction()
+            },
+            onSuperseded: {
+                teardownLocalState()
+            },
+            onWindowClosed: {
+                teardownLocalState()
+            }
+        )
+        if self.panel === panel {
+            activeSessionID = session.id
+        }
     }
 
-    /// Cancel / outside-dismiss: reinject the erased typed trigger via `erasePlan: .empty`.
+    /// Cancel / outside-dismiss: restore focus via `InteractiveOverlayCoordinator` and, when
+    /// focus returns, reinject any erased typed trigger via `erasePlan: .empty`.
     private static func restoreErasedTriggerAndClose() {
         let trigger = pendingRestoreOnCancel
         let app = pendingRestoreSourceApp
         let cancelCallback = pendingOnCancel
+        let sessionID = activeSessionID
         pendingRestoreOnCancel = nil
         pendingRestoreSourceApp = nil
         pendingOnCancel = nil
-        close(resumeMatching: true)
-        if let trigger, !trigger.isEmpty {
-            EventTapEngine.shared.injectAITransformResult(
-                text: trigger,
-                sourceApp: app,
-                origin: .authoredText,
-                completion: nil
-            )
-        } else {
-            app?.activate()
+        teardownLocalState()
+        InteractiveOverlayCoordinator.shared.dismissAndRestoreFocus(
+            sessionID: sessionID,
+            kind: .aiPreview,
+            mode: .cancel,
+            sourceApp: app
+        ) { result in
+            if result == .restored, let trigger, !trigger.isEmpty {
+                EventTapEngine.shared.injectAITransformResult(
+                    text: trigger,
+                    sourceApp: app,
+                    origin: .authoredText,
+                    completion: nil
+                )
+            }
         }
         cancelCallback?()
-    }
-
-    private static func installDismissWatchers(for panel: NSPanel) {
-        dismissWatchers.install(
-            for: panel,
-            isStillCurrent: { self.panel === panel },
-            dismiss: dismissFromOutsideInteraction
-        )
-    }
-
-    private static func removeDismissWatchers() {
-        dismissWatchers.removeAll()
     }
 
     private static func dismissFromOutsideInteraction() {

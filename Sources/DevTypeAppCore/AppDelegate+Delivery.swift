@@ -354,9 +354,17 @@ extension AppDelegate {
             FillInPanel.present(
                 title: snippet.displayTitle,
                 fields: resolved.fillFields,
+                sourceApp: sourceApp,
                 preview: preview
             ) { values in
-                guard let values else { return }
+                guard let values else {
+                    InteractiveOverlayCoordinator.shared.restoreFocus(
+                        to: sourceApp,
+                        mode: .cancel,
+                        allowInitialThirdApp: true
+                    )
+                    return
+                }
                 let filled = MacroRenderer.expand(
                     content: snippet.replacementText,
                     fillValues: values,

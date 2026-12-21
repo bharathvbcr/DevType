@@ -1823,11 +1823,11 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         for path in floatingPanelFiles {
             let source = try SourceTree.text(path)
             XCTAssertTrue(
-                source.contains("FormKeyablePanel("),
-                "\(path) must instantiate FormKeyablePanel"
+                source.contains("InteractiveOverlayCoordinator.shared.makePanel("),
+                "\(path) must construct its FormKeyablePanel through InteractiveOverlayCoordinator"
             )
             XCTAssertTrue(
-                source.contains(".keyboardPolicy ="),
+                source.contains("keyboardPolicy:"),
                 "\(path) must declare its keyboard policy via ModalSheetKeyboardPolicy"
             )
             // A panel either owns a KeyViewLoopCoordinator directly, owns a WindowFocusManager
@@ -1849,6 +1849,13 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             )
         }
 
+        let coordinator = try SourceTree.text("Sources/DevTypeAppCore/InteractiveOverlayCoordinator.swift")
+        XCTAssertTrue(coordinator.contains("FormKeyablePanel("))
+        XCTAssertTrue(coordinator.contains("WindowOrdering.orderNonActivatingKey("))
+        let ordering = try SourceTree.text("Sources/DevTypeAppCore/WindowOrdering.swift")
+        XCTAssertTrue(ordering.contains("DTOrderFrontRegardlessCatchingException(window)"))
+        XCTAssertTrue(ordering.contains("DTMakeKeyCatchingException(window)"))
+
         let inlineSearch = try SourceTree.text("Sources/DevTypeAppCore/InlineSearchPanel.swift")
         if !inlineSearch.contains("KeyViewLoopCoordinator()") {
             let panelBase = try SourceTree.text("Sources/DevTypeAppCore/AccessiblePanelController.swift")
@@ -1857,7 +1864,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             XCTAssertTrue(focusManager.contains("let coordinator = KeyViewLoopCoordinator()"))
             XCTAssertTrue(inlineSearch.contains("override var keyViewLoopSections: [[NSView]]"))
         }
-        XCTAssertTrue(inlineSearch.contains("DTMakeKeyAndOrderFrontCatchingException(panel)"))
+        XCTAssertTrue(inlineSearch.contains("InteractiveOverlayCoordinator.shared.present("))
         XCTAssertTrue(inlineSearch.contains("setAccessibilityExpanded("))
         XCTAssertTrue(inlineSearch.contains("setAccessibilityRole(.menu)"))
         XCTAssertTrue(inlineSearch.contains("setAccessibilitySelected("))
