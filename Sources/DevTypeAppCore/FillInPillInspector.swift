@@ -1,35 +1,59 @@
 import AppKit
 import ExpanderEngine
 
-/// Popover inspector attached to a visual fill-in pill in `SnippetEditorSheet`.
+final class FillInPillInspectorKeyablePanel: FormKeyablePanel {
+    override var canBecomeMain: Bool { false }
+}
+
+/// Modal sub-sheet inspector for editing a `%fill...%` macro inside `SnippetEditorSheet`.
 /// Uses `FillInBuilder` to regenerate the underlying `%fill...%` macro and validates
-/// `%fillpart` content live via `FillInBuilder.contentIsRepresentable(_:)`.
-final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate {
+/// `%fillpart` content live via `FillInBuilder.contentIsRepresentable(_:)`, announcing
+/// validation errors through `InlineValidationFeedback` and `VoiceOverAnnouncementCoordinator`.
+final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate, ThemeReactive {
+    static let baseWidth: CGFloat = 340
+    static let maxWidth: CGFloat = 460
+
     private let initialToken: FillInTokenKind
     private let loc: LocalizationManager
     private let onApply: (FillInTokenAttachment) -> Void
     private let onCancel: () -> Void
 
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
+    private(set) var validationFeedback: InlineValidationFeedback?
+
     let nameField = GlassTextField()
     let defaultField = GlassTextField()
-    let multilineTextView = NSTextView()
+    let multilineTextView = FormMultilineTextView()
     let includeByDefaultSwitch = NSSwitch()
     let validationLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(10.5, .medium),
+        style: .micro,
+        weight: .medium,
         color: DevTypeTheme.accentBright,
         wrapping: true
     )
-    private var applyButton: CapsuleButton?
+
+    private(set) var cancelButton: CapsuleButton?
+    private(set) var applyButton: CapsuleButton?
+    private var contentWidthConstraint: NSLayoutConstraint?
+    private var multilineHeightConstraint: NSLayoutConstraint?
+    private var baseMultilineHeight: CGFloat = 76
+
+    var sheetTitle: String {
+        headerTitle(for: initialToken)
+    }
 
     init(
         token: FillInTokenKind,
         loc: LocalizationManager = .shared,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onApply: @escaping (FillInTokenAttachment) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.initialToken = token
         self.loc = loc
+        self.announcementCoordinator = announcementCoordinator
         self.onApply = onApply
         self.onCancel = onCancel
         super.init(nibName: nil, bundle: nil)
@@ -45,10 +69,48 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
         return true
     }
 
+    var keyViewLoopSections: [[NSView]] {
+        var sections: [[NSView]] = [[nameField]]
+        switch initialToken {
+        case .fillText:
+            sections.append([defaultField])
+        case .fillArea:
+            sections.append([multilineTextView])
+        case .fillPopup:
+            sections.append([multilineTextView, defaultField])
+        case .fillPart:
+            sections.append([includeByDefaultSwitch, multilineTextView])
+        }
+        sections.append([cancelButton, applyButton].compactMap { $0 })
+        return sections
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: keyViewLoopSections,
+            in: targetWindow,
+            preferredInitialFirstResponder: nameField
+        )
+    }
+
+    func focusNameField() {
+        guard isViewLoaded, let window = view.window else { return }
+        window.makeFirstResponder(nameField)
+    }
+
     override func loadView() {
-        let width: CGFloat = 300
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 220))
-        root.translatesAutoresizingMaskIntoConstraints = false
+        let initialSnapshot = ThemeEngine.shared.snapshot
+        let targetWidth = Self.resolvedWidth(for: initialSnapshot)
+
+        let glass = GlassContainerView(
+            cornerRadius: DevTypeTheme.Radius.panel,
+            tint: DevTypeTheme.accent.withAlphaComponent(0.09),
+            material: .popover
+        )
+        glass.frame = NSRect(x: 0, y: 0, width: targetWidth, height: 240)
+        let root = glass.contentView
 
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -64,7 +126,8 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
         let badge = IconBadgeView(symbol: initialToken.symbolName, tint: DevTypeTheme.accent, size: 26, pointSize: 12)
         let titleLabel = DevTypeTheme.makeLabel(
             headerTitle(for: initialToken),
-            font: DevTypeTheme.font(13, .bold),
+            style: .body,
+            weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         headerRow.addArrangedSubview(badge)
@@ -78,7 +141,7 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
         nameField.setAccessibilityLabel(loc.s("fillin.inspector.name"))
         stack.addArrangedSubview(nameCaption)
         stack.addArrangedSubview(nameField)
-        nameField.widthAnchor.constraint(equalToConstant: width - 32).isActive = true
+        nameField.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         // Type-specific fields
         switch initialToken {
@@ -89,21 +152,27 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
             defaultField.setAccessibilityLabel(loc.s("fillin.inspector.default"))
             stack.addArrangedSubview(defCaption)
             stack.addArrangedSubview(defaultField)
-            defaultField.widthAnchor.constraint(equalToConstant: width - 32).isActive = true
+            defaultField.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         case .fillArea(_, let defaultValue):
             let defCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.inspector.default"))
-            let box = makeMultilineBox(initialText: defaultValue, width: width - 32, height: 72)
+            let box = makeMultilineBox(initialText: defaultValue, baseHeight: 72, snapshot: initialSnapshot)
             multilineTextView.setAccessibilityLabel(loc.s("fillin.inspector.default"))
             stack.addArrangedSubview(defCaption)
             stack.addArrangedSubview(box)
+            box.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         case .fillPopup(_, let options, let defaultValue):
             let optsCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.inspector.options"))
-            let box = makeMultilineBox(initialText: options.joined(separator: "\n"), width: width - 32, height: 72)
+            let box = makeMultilineBox(
+                initialText: options.joined(separator: "\n"),
+                baseHeight: 72,
+                snapshot: initialSnapshot
+            )
             multilineTextView.setAccessibilityLabel(loc.s("fillin.inspector.options"))
             stack.addArrangedSubview(optsCaption)
             stack.addArrangedSubview(box)
+            box.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
             let defCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.inspector.default"))
             defaultField.stringValue = defaultValue
@@ -111,7 +180,7 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
             defaultField.setAccessibilityLabel(loc.s("fillin.inspector.default"))
             stack.addArrangedSubview(defCaption)
             stack.addArrangedSubview(defaultField)
-            defaultField.widthAnchor.constraint(equalToConstant: width - 32).isActive = true
+            defaultField.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         case .fillPart(_, let defaultOn, let content):
             let toggleRow = NSStackView()
@@ -123,25 +192,34 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
             includeByDefaultSwitch.setAccessibilityLabel(loc.s("fillin.inspector.includeByDefault"))
             let toggleLabel = DevTypeTheme.makeLabel(
                 loc.s("fillin.inspector.includeByDefault"),
-                font: DevTypeTheme.font(11.5, .medium),
+                style: .caption,
+                weight: .medium,
                 color: DevTypeTheme.textPrimary
             )
-            toggleLabel.setAccessibilityElement(false)
+            toggleLabel.dtSetAccessibilityElement(false)
             toggleRow.addArrangedSubview(includeByDefaultSwitch)
             toggleRow.addArrangedSubview(toggleLabel)
             stack.addArrangedSubview(toggleRow)
 
             let contentCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.inspector.content"))
-            let box = makeMultilineBox(initialText: content, width: width - 32, height: 76)
+            let box = makeMultilineBox(initialText: content, baseHeight: 76, snapshot: initialSnapshot)
             multilineTextView.setAccessibilityLabel(loc.s("fillin.inspector.content"))
             stack.addArrangedSubview(contentCaption)
             stack.addArrangedSubview(box)
+            box.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
             validationLabel.translatesAutoresizingMaskIntoConstraints = false
-            validationLabel.preferredMaxLayoutWidth = width - 32
+            validationLabel.preferredMaxLayoutWidth = targetWidth - 32
             validationLabel.isHidden = true
             stack.addArrangedSubview(validationLabel)
+            validationLabel.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
+
+        validationFeedback = InlineValidationFeedback(
+            label: validationLabel,
+            coordinator: announcementCoordinator,
+            hidesWhenCleared: true
+        )
 
         // Actions
         let buttonRow = NSStackView()
@@ -161,6 +239,7 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
             action: #selector(cancelTapped)
         )
         cancel.keyEquivalent = "\u{1b}"
+        self.cancelButton = cancel
 
         let apply = CapsuleButton(
             title: loc.s("fillin.inspector.apply"),
@@ -176,39 +255,103 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
         buttonRow.addArrangedSubview(cancel)
         buttonRow.addArrangedSubview(apply)
         stack.addArrangedSubview(buttonRow)
-        buttonRow.widthAnchor.constraint(equalToConstant: width - 32).isActive = true
+        buttonRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         root.addSubview(stack)
+        let widthConstraint = root.widthAnchor.constraint(equalToConstant: targetWidth)
+        contentWidthConstraint = widthConstraint
         NSLayoutConstraint.activate([
-            root.widthAnchor.constraint(equalToConstant: width),
-            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+            widthConstraint,
+            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
+            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
         ])
 
-        view = root
-        validateLive()
+        view = glass
+        ThemeEngine.shared.register(self, applyImmediately: false)
+        validateLive(announce: false)
+        rebuildKeyViewLoop()
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        rebuildKeyViewLoop()
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        let targetWidth = Self.resolvedWidth(for: snapshot)
+        contentWidthConstraint?.constant = targetWidth
+        multilineHeightConstraint?.constant = max(baseMultilineHeight, snapshot.scaled(baseMultilineHeight))
+        validationLabel.preferredMaxLayoutWidth = targetWidth - 32
+        multilineTextView.font = snapshot.font(for: .footnote)
+        multilineTextView.textContainer?.containerSize = NSSize(
+            width: max(120, targetWidth - 42),
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        resizeSheetWindowIfNeeded()
     }
 
     func textDidChange(_ notification: Notification) {
-        validateLive()
+        validateLive(announce: true)
     }
 
     func controlTextDidChange(_ notification: Notification) {
-        validateLive()
+        validateLive(announce: true)
     }
 
-    private func validateLive() {
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            cancelTapped()
+            return true
+        }
+        return ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(commandSelector, in: textView)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        cancelTapped()
+    }
+
+    private func validateLive(announce: Bool = true, forceAnnounce: Bool = false) {
         let valid = isContentValid
+        let previousEnabled = applyButton?.isEnabled
+        let previousHidden = validationLabel.isHidden
         applyButton?.isEnabled = valid
+
         if case .fillPart = initialToken {
-            validationLabel.isHidden = valid
-            validationLabel.stringValue = valid ? "" : loc.s("fillin.inspector.invalidPartContent")
+            if valid {
+                validationFeedback?.clear()
+            } else {
+                validationFeedback?.showError(
+                    loc.s("fillin.inspector.invalidPartContent"),
+                    textColor: DevTypeTheme.accentBright,
+                    priority: .high,
+                    deduplicate: !forceAnnounce,
+                    announce: announce
+                )
+            }
+        }
+
+        if previousEnabled != valid {
+            rebuildKeyViewLoop()
+        }
+        if previousHidden != validationLabel.isHidden {
+            resizeSheetWindowIfNeeded()
         }
     }
 
-    @objc private func cancelTapped() {
+    private func resizeSheetWindowIfNeeded() {
+        guard isViewLoaded else { return }
+        view.layoutSubtreeIfNeeded()
+        if let window = view.window {
+            let fitting = view.fittingSize
+            if fitting.width > 0, fitting.height > 0 {
+                window.setContentSize(fitting)
+            }
+        }
+    }
+
+    @objc func cancelTapped() {
         onCancel()
     }
 
@@ -219,7 +362,7 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
     @discardableResult
     func applyChanges() -> Bool {
         guard isContentValid else {
-            validateLive()
+            validateLive(announce: true, forceAnnounce: true)
             return false
         }
 
@@ -239,7 +382,7 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
         case .fillPart:
             let content = multilineTextView.string
             guard FillInBuilder.contentIsRepresentable(content) else {
-                validateLive()
+                validateLive(announce: true, forceAnnounce: true)
                 return false
             }
             updated = .fillPart(
@@ -250,80 +393,65 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
         }
 
         guard let rawMacro = try? updated.buildMacro() else {
-            validateLive()
+            validateLive(announce: true, forceAnnounce: true)
             return false
         }
         onApply(FillInTokenAttachment(token: updated, rawMacro: rawMacro))
         return true
     }
 
-    private func makeMultilineBox(initialText: String, width: CGFloat, height: CGFloat) -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
+    private func makeMultilineBox(
+        initialText: String,
+        baseHeight: CGFloat,
+        snapshot: ThemeSnapshot
+    ) -> NSView {
+        baseMultilineHeight = baseHeight
+        let targetWidth = Self.resolvedWidth(for: snapshot)
+
+        let container = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackground },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: 8,
+            observesDisplayOptions: true
+        )
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.layer?.cornerRadius = 8
-        container.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-        container.layer?.borderWidth = 1
-        container.layer?.borderColor = DevTypeTheme.hairline.cgColor
 
-        let scroll = NSScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        scroll.drawsBackground = false
-
-        multilineTextView.string = initialText
-        multilineTextView.isRichText = false
-        multilineTextView.font = DevTypeTheme.font(12)
-        multilineTextView.textColor = DevTypeTheme.textPrimary
-        multilineTextView.backgroundColor = .clear
-        multilineTextView.insertionPointColor = DevTypeTheme.accentBright
-        multilineTextView.delegate = self
-        multilineTextView.textContainerInset = NSSize(width: 5, height: 4)
-        multilineTextView.minSize = NSSize(width: 0, height: 0)
-        multilineTextView.maxSize = NSSize(
-            width: CGFloat.greatestFiniteMagnitude,
-            height: CGFloat.greatestFiniteMagnitude
+        let (scroll, _) = FormMultilineTextView.makeScrollableEditor(
+            textView: multilineTextView,
+            accessibilityLabel: "",
+            initialText: initialText,
+            fontStyle: .footnote,
+            fontFamily: .system,
+            textContainerInset: NSSize(width: 5, height: 4),
+            initialContainerWidth: max(120, targetWidth - 42),
+            delegate: self
         )
-        multilineTextView.isVerticallyResizable = true
-        multilineTextView.isHorizontallyResizable = false
-        multilineTextView.autoresizingMask = [.width]
-        multilineTextView.textContainer?.containerSize = NSSize(
-            width: max(120, width - 10),
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        multilineTextView.textContainer?.widthTracksTextView = true
-        scroll.documentView = multilineTextView
 
         container.addSubview(scroll)
+        let heightConstraint = container.heightAnchor.constraint(
+            equalToConstant: max(baseHeight, snapshot.scaled(baseHeight))
+        )
+        multilineHeightConstraint = heightConstraint
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: container.topAnchor, constant: 3),
             scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 3),
             scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -3),
             scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -3),
-            container.widthAnchor.constraint(equalToConstant: width),
-            container.heightAnchor.constraint(equalToConstant: height)
+            heightConstraint
         ])
         return container
     }
 
+    private static func resolvedWidth(for snapshot: ThemeSnapshot) -> CGFloat {
+        min(max(baseWidth, snapshot.scaled(baseWidth)), maxWidth)
+    }
+
     private func headerTitle(for token: FillInTokenKind) -> String {
-        switch token {
-        case .fillText: return loc.s("fillin.inspector.text")
-        case .fillArea: return loc.s("fillin.inspector.area")
-        case .fillPopup: return loc.s("fillin.inspector.popup")
-        case .fillPart: return loc.s("fillin.inspector.part")
-        }
+        token.localizedTypeName(using: loc)
     }
 
     private func initialName(for token: FillInTokenKind) -> String {
-        switch token {
-        case .fillText(let name, _),
-             .fillArea(let name, _),
-             .fillPopup(let name, _, _),
-             .fillPart(let name, _, _):
-            return name
-        }
+        token.rawName
     }
 }

@@ -332,3 +332,6 @@
 "fillin.inspector.includeByDefault" = "デフォルトで含める";
 "fillin.inspector.invalidPartContent" = "内容に %fillpartend%、%fillpart:、%case:、%caseend% は含められません。";
 "fillin.inspector.apply" = "適用";
+"fillin.tokenBar.label" = "フィルインマクロ";
+"fillin.tokenBar.itemLabel" = "%@、%@";
+"fillin.tokenBar.itemHint" = "%@（%@）のフィルインマクロを編集";

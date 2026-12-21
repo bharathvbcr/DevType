@@ -2740,9 +2740,11 @@ final class IconBadgeView: NSView, ThemeReactive {
         super.init(frame: .zero)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
+        dtSetAccessibilityElement(false)
         layer?.cornerRadius = size * 0.28
         imageView.translatesAutoresizingMaskIntoConstraints = false
         imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.dtSetAccessibilityElement(false)
         setSymbol(symbol, tint: tint)
         addSubview(imageView)
         NSLayoutConstraint.activate([

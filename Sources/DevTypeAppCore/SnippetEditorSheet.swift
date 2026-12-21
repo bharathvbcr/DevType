@@ -136,6 +136,7 @@ enum SnippetEditorSheet {
                 // §2: a macro palette or fill-in builder left open would outlive its host sheet.
                 MacroPalettePanel.dismiss()
                 FillInBuilderSheet.dismiss()
+                controller?.dismissPillInspector()
                 controller?.stopAuditionSpeechIfNeeded()
                 controller?.tearDownMarkdownPreview()
                 controller?.clearRichTextSessionSnapshot()
@@ -205,7 +206,13 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     let delimiterInheritedBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     let scriptStatusBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange, showsDot: true)
     let replacementView = FormMultilineTextView()
-    var activePillPopover: NSPopover?
+    let pillInspectorPresenter = ModalSheetPresenter(context: "FillInPillInspector")
+    var fillInTokenBarContainer: NSView!
+    var fillInTokenBarTopConstraint: NSLayoutConstraint?
+    var fillInTokenBarCollapsedHeightConstraint: NSLayoutConstraint?
+    var fillInTokenBarRow: AdaptiveFlowRow?
+    var fillInTokenMatches: [FillInTokenCodec.TokenMatch] = []
+    var fillInTokenButtons: [CapsuleButton] = []
     let stage = ExpansionStageView()
     var enabledChip: ToggleChip!
     var caseChip: ToggleChip!
@@ -482,7 +489,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     required init?(coder: NSCoder) { nil }
 
     deinit {
-        activePillPopover?.close()
+        pillInspectorPresenter.dismiss()
         if let handle = auditionHandle {
             if let token = auditionHandleObserverToken {
                 handle.removeStateObserver(token)
@@ -678,6 +685,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         self.replacementCaption = replacementCaption
         let editorContainer = makeEditorContainer()
         self.editorContainer = editorContainer
+        let fillInTokenBar = makeFillInTokenBarContainer()
+        self.fillInTokenBarContainer = fillInTokenBar
         let bodyErrorStrip = makeBodyErrorStrip()
         self.bodyErrorStrip = bodyErrorStrip
         let scriptTrustCard = makeScriptTrustCard()
@@ -688,6 +697,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         self.aiTransformBanner = aiBanner
         root.addSubview(replacementCaption)
         root.addSubview(editorContainer)
+        root.addSubview(fillInTokenBar)
         root.addSubview(bodyErrorStrip)
         root.addSubview(scriptTrustCard)
         root.addSubview(imageBar)
@@ -950,10 +960,16 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         )
         guideHeightConstraint = guideHeight
 
+        // Fill-in token bar collapses to zero height and zero top gap when no fill-in macros exist.
+        let fillInTokenBarTop = fillInTokenBar.topAnchor.constraint(equalTo: editorContainer.bottomAnchor, constant: 0)
+        fillInTokenBarTopConstraint = fillInTokenBarTop
+        let fillInTokenBarCollapsedHeight = fillInTokenBar.heightAnchor.constraint(equalToConstant: 0)
+        fillInTokenBarCollapsedHeightConstraint = fillInTokenBarCollapsedHeight
+
         // Body validation strip collapses to zero height and zero top gap until needed.
         let bodyErrorHeight = bodyErrorStrip.heightAnchor.constraint(equalToConstant: 0)
         bodyErrorHeightConstraint = bodyErrorHeight
-        let bodyErrorTop = bodyErrorStrip.topAnchor.constraint(equalTo: editorContainer.bottomAnchor, constant: 0)
+        let bodyErrorTop = bodyErrorStrip.topAnchor.constraint(equalTo: fillInTokenBar.bottomAnchor, constant: 0)
         bodyErrorTopConstraint = bodyErrorTop
 
         // Inline Trust Review card collapses to zero height for non-executable snippets.
@@ -1022,6 +1038,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         NSLayoutConstraint.activate(extraConstraints)
         NSLayoutConstraint.activate([
             editorMinHeight,
+            fillInTokenBarTop,
+            fillInTokenBarCollapsedHeight,
             bodyErrorHeight,
             bodyErrorTop,
             scriptTrustHeight,
@@ -1100,6 +1118,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             aiBanner.trailingAnchor.constraint(equalTo: editorContainer.trailingAnchor),
             aiBanner.heightAnchor.constraint(equalTo: editorContainer.heightAnchor),
 
+            fillInTokenBar.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            fillInTokenBar.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
+
             bodyErrorStrip.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             bodyErrorStrip.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
 
@@ -1151,6 +1172,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         updateRichTextModeUI()
         loadInitialRTFDIfNeeded()
         updateMarkdownBarVisibility()
+        syncFillInTokenBar()
         refreshScriptTrustState()
         rebuildKeyViewLoop()
         view = glass
@@ -1226,6 +1248,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         if let imageButton { composerSection.append(imageButton) }
         if let listenButton { composerSection.append(listenButton) }
         if let removeImageButton { composerSection.append(removeImageButton) }
+        composerSection.append(contentsOf: fillInTokenButtons)
         if let scriptTrustActionButton { composerSection.append(scriptTrustActionButton) }
 
         let delimiterSection: [NSView] = [delimiterModePopup]
@@ -1594,7 +1617,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     @objc func cancelTapped() {
-        activePillPopover?.close()
+        dismissPillInspector()
         guard !isSaving else { return }
         if let onRequestCancel {
             onRequestCancel()
