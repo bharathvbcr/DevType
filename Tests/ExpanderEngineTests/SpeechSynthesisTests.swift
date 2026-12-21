@@ -5239,6 +5239,235 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(observerCountAfterStop, 0)
     }
 
+    func testRouteRecoveryDuringResumingWithQueuedPauseDefersToPausedWithoutSpeaking() async throws {
+        let lifecycleStates = LockedSynthesisArray<SpeechUtteranceLifecycleState>()
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3,
+            transitionTimeoutNanoseconds: 5_000_000_000
+        )
+
+        let utteranceID = UUID()
+        await coordinator.registerUtteranceObserver(for: utteranceID) { state in
+            lifecycleStates.append(state)
+        }
+
+        let text = "Hello world from DevType speech"
+        let gen1 = try await coordinator.speak(text, utteranceID: utteranceID)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 5), generation: gen1)
+
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen1)
+        XCTAssertEqual(lifecycleStates.values, [.speaking, .paused])
+
+        let resumed = await coordinator.resume()
+        XCTAssertTrue(resumed)
+        let stateAfterResume = await coordinator.currentState
+        guard case .resuming(let resumingGen, _) = stateAfterResume else {
+            return XCTFail("Expected .resuming, got \(stateAfterResume)")
+        }
+        XCTAssertEqual(resumingGen, gen1)
+
+        // Queue `.pause` intent while `.resuming` before the output route changes.
+        let queuedPause = await coordinator.pause()
+        XCTAssertTrue(queuedPause)
+        XCTAssertEqual(backend.pauseCount, 1)
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
+        let resetDeadline = Date().addingTimeInterval(2)
+        while backend.routeResetCount < 1 && Date() < resetDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertEqual(backend.routeResetCount, 1)
+        XCTAssertEqual(
+            backend.spokenCalls.count,
+            1,
+            "Route recovery during .resuming with a queued .pause intent must not call backend.speak"
+        )
+        let stateAfterRecovery = await coordinator.currentState
+        guard case .paused(let deferredGen, let deferredProgress) = stateAfterRecovery else {
+            return XCTFail("Expected deferred .paused state, got \(stateAfterRecovery)")
+        }
+        XCTAssertNotEqual(deferredGen, gen1)
+        XCTAssertEqual(
+            deferredProgress,
+            SpeechSynthesisProgress(utf16Location: 6, utf16Length: 5, totalUTF16Length: text.utf16.count)
+        )
+        XCTAssertEqual(
+            lifecycleStates.values,
+            [.speaking, .paused],
+            "Deferring .resuming back to .paused must not emit a duplicate .paused or spurious .speaking"
+        )
+
+        // A later resume must execute the deferred route recovery and notify `.speaking`.
+        let resumedAfterDeferral = await coordinator.resume()
+        XCTAssertTrue(resumedAfterDeferral)
+        XCTAssertEqual(backend.spokenCalls.count, 2)
+        XCTAssertEqual(backend.spokenCalls[1].text, "world from DevType speech")
+        XCTAssertEqual(lifecycleStates.values, [.speaking, .paused, .speaking])
+
+        await coordinator.stop()
+        XCTAssertEqual(lifecycleStates.values, [.speaking, .paused, .speaking, .finished])
+    }
+
+    func testRouteRecoveryDuringResumingNotifiesUtteranceObserverSpeaking() async throws {
+        let lifecycleStates = LockedSynthesisArray<SpeechUtteranceLifecycleState>()
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3,
+            transitionTimeoutNanoseconds: 5_000_000_000
+        )
+
+        let utteranceID = UUID()
+        await coordinator.registerUtteranceObserver(for: utteranceID) { state in
+            lifecycleStates.append(state)
+        }
+
+        let text = "Hello world from DevType speech"
+        let gen1 = try await coordinator.speak(text, utteranceID: utteranceID)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 5), generation: gen1)
+
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen1)
+        XCTAssertEqual(lifecycleStates.values, [.speaking, .paused])
+
+        let resumed = await coordinator.resume()
+        XCTAssertTrue(resumed)
+        let stateAfterResume = await coordinator.currentState
+        guard case .resuming = stateAfterResume else {
+            return XCTFail("Expected .resuming, got \(stateAfterResume)")
+        }
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
+        let recoveryDeadline = Date().addingTimeInterval(2)
+        while backend.spokenCalls.count < 2 && Date() < recoveryDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertEqual(backend.routeResetCount, 1)
+        XCTAssertEqual(backend.spokenCalls.count, 2)
+        XCTAssertEqual(backend.spokenCalls[1].text, "world from DevType speech")
+        let stateAfterRecovery = await coordinator.currentState
+        guard case .speaking(let recoveredGen, _) = stateAfterRecovery else {
+            return XCTFail("Expected .speaking after route recovery from .resuming, got \(stateAfterRecovery)")
+        }
+        XCTAssertNotEqual(recoveredGen, gen1)
+        XCTAssertEqual(
+            lifecycleStates.values,
+            [.speaking, .paused, .speaking],
+            "Recovering from .resuming into active playback must notify per-utterance observers of .speaking"
+        )
+
+        // A subsequent route recovery while already `.speaking` must not emit a duplicate `.speaking`.
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 30, transportType: kAudioDeviceTransportTypeBuiltIn))
+        let secondRecoveryDeadline = Date().addingTimeInterval(2)
+        while backend.spokenCalls.count < 3 && Date() < secondRecoveryDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(backend.spokenCalls.count, 3)
+        let stateAfterSecondRecovery = await coordinator.currentState
+        guard case .speaking = stateAfterSecondRecovery else {
+            return XCTFail("Expected .speaking after second route recovery, got \(stateAfterSecondRecovery)")
+        }
+        XCTAssertEqual(lifecycleStates.values, [.speaking, .paused, .speaking])
+
+        await coordinator.stop()
+        XCTAssertEqual(lifecycleStates.values, [.speaking, .paused, .speaking, .finished])
+    }
+
+    func testWillSpeakDuringResumingForwardsProgressToObservers() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            transitionTimeoutNanoseconds: 5_000_000_000
+        )
+
+        let lock = UnfairLock()
+        var globalEvents: [(UUID, SpeechSynthesisProgress)] = []
+        var perUtteranceEvents: [SpeechSynthesisProgress] = []
+
+        let globalToken = await coordinator.addUtteranceProgressObserver { id, progress in
+            lock.withLock { globalEvents.append((id, progress)) }
+        }
+        defer {
+            Task { await coordinator.removeUtteranceProgressObserver(globalToken) }
+        }
+
+        let utteranceID = UUID()
+        await coordinator.registerUtteranceProgressObserver(for: utteranceID) { progress in
+            lock.withLock { perUtteranceEvents.append(progress) }
+        }
+
+        let text = "Hello DevType world"
+        let gen = try await coordinator.speak(text, utteranceID: utteranceID)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 0, utf16Length: 5), generation: gen)
+
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen)
+
+        let resumed = await coordinator.resume()
+        XCTAssertTrue(resumed)
+
+        // Forward `.willSpeak` during `.resuming` must notify progress observers.
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 7), generation: gen)
+        // Non-monotonic backward `.willSpeak` during `.resuming` must still be rejected.
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 2, utf16Length: 3), generation: gen)
+
+        let expectedResumingProgress = SpeechSynthesisProgress(
+            utf16Location: 6,
+            utf16Length: 7,
+            totalUTF16Length: text.utf16.count
+        )
+        let stateWhileResuming = await coordinator.currentState
+        XCTAssertEqual(stateWhileResuming, .resuming(generation: gen, progress: expectedResumingProgress))
+
+        let recordedPerUtterance = lock.withLock { perUtteranceEvents }
+        let recordedGlobal = lock.withLock { globalEvents }
+        let expectedEvents = [
+            SpeechSynthesisProgress(utf16Location: 0, utf16Length: 0, totalUTF16Length: text.utf16.count),
+            SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: text.utf16.count),
+            expectedResumingProgress
+        ]
+        XCTAssertEqual(recordedPerUtterance, expectedEvents)
+        XCTAssertEqual(recordedGlobal.count, expectedEvents.count)
+        XCTAssertTrue(recordedGlobal.allSatisfy { $0.0 == utteranceID })
+        XCTAssertEqual(recordedGlobal.map(\.1), expectedEvents)
+
+        await coordinator.stop()
+    }
+
     func testLateDidPauseIgnoredWhileSpeakingAndMonotonicWillSpeakEnforced() async throws {
         let backend = FakeSpeechSynthesizerBackend()
         let coordinator = SpeechSynthesisCoordinator(
