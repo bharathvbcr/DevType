@@ -1,7 +1,8 @@
 import Foundation
 
 /// Unified macOS 14+ AI transform router that selects between Apple Foundation Models
-/// (macOS 26+) and `LocalHTTPTransformBackend` (Ollama / OpenAI-compatible loopback servers)
+/// (macOS 26+), `EmbeddedLocalLLMBackend` (in-process GGUF runtime), and
+/// `LocalHTTPTransformBackend` (Ollama / OpenAI-compatible loopback servers)
 /// based on `AIPreferences.providerMode`.
 public actor AITransformRouter: AITransformBackend {
     public static let shared = AITransformRouter()
@@ -9,10 +10,12 @@ public actor AITransformRouter: AITransformBackend {
     public nonisolated let backendID = "devtype.ai.router"
 
     private let appleBackend: (any AITransformBackend)?
+    private let embeddedBackend: (any AITransformBackend)?
     private let localBackend: any AITransformBackend
     private let isEnabledProvider: @Sendable () -> Bool
     private let providerModeProvider: @Sendable () -> AIProviderMode
     private let endpointProvider: @Sendable () -> URL
+    private let embeddedStorage: LocalModelStorageManager
 
     /// Thread-safe cache of the most recent local endpoint availability probe so synchronous
     /// callers (`AITextTransformSupport.availability`) can observe live local readiness without
@@ -51,10 +54,12 @@ public actor AITransformRouter: AITransformBackend {
         #else
         self.appleBackend = nil
         #endif
+        self.embeddedBackend = EmbeddedLocalLLMBackend()
         self.localBackend = LocalHTTPTransformBackend.shared
         self.isEnabledProvider = { AIPreferences.isEnabled }
         self.providerModeProvider = { AIPreferences.providerMode }
         self.endpointProvider = { VoicePreferences.localLLMEndpoint }
+        self.embeddedStorage = .shared
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: Self.defaultUnavailableCacheTTL,
             now: Date.init
@@ -64,22 +69,33 @@ public actor AITransformRouter: AITransformBackend {
     /// Injectable initializer for deterministic unit tests (routing, fallback, cancellation, warm-up, TTL).
     public init(
         appleBackend: (any AITransformBackend)?,
-        localBackend: any AITransformBackend,
+        embeddedBackend: (any AITransformBackend)? = nil,
+        localBackend: any AITransformBackend = LocalHTTPTransformBackend.shared,
         providerModeProvider: @escaping @Sendable () -> AIProviderMode,
         endpointProvider: @escaping @Sendable () -> URL = { VoicePreferences.localLLMEndpoint },
         isEnabledProvider: @escaping @Sendable () -> Bool = { AIPreferences.isEnabled },
         unavailableCacheTTL: TimeInterval = AITransformRouter.defaultUnavailableCacheTTL,
-        nowProvider: @escaping @Sendable () -> Date = Date.init
+        nowProvider: @escaping @Sendable () -> Date = Date.init,
+        embeddedStorage: LocalModelStorageManager = .shared
     ) {
         self.appleBackend = appleBackend
+        self.embeddedBackend = embeddedBackend
         self.localBackend = localBackend
         self.isEnabledProvider = isEnabledProvider
         self.providerModeProvider = providerModeProvider
         self.endpointProvider = endpointProvider
+        self.embeddedStorage = embeddedStorage
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: unavailableCacheTTL,
             now: nowProvider
         )
+    }
+
+    /// Unloads resident embedded model weights immediately (e.g. after deleting a model).
+    public func unloadEmbeddedWeights() async {
+        if let embedded = embeddedBackend as? EmbeddedLocalLLMBackend {
+            await embedded.unloadWeights()
+        }
     }
 
     /// Synchronous availability snapshot for non-async callers.
@@ -87,6 +103,10 @@ public actor AITransformRouter: AITransformBackend {
         switch providerModeProvider() {
         case .appleIntelligence:
             return AITextTransformSupport.appleAvailability
+        case .embeddedLocalLLM:
+            return embeddedStorage.resolvedInstalledModel() != nil
+                ? .available
+                : .unavailable(.modelNotReady)
         case .localLLM:
             let endpoint = endpointProvider()
             guard (try? LocalLLMEndpointRoute.resolve(endpoint)) != nil else {
@@ -96,6 +116,9 @@ public actor AITransformRouter: AITransformBackend {
         case .automatic:
             let apple = AITextTransformSupport.appleAvailability
             if case .available = apple {
+                return .available
+            }
+            if embeddedBackend != nil, embeddedStorage.resolvedInstalledModel() != nil {
                 return .available
             }
             let endpoint = endpointProvider()
@@ -124,7 +147,8 @@ public actor AITransformRouter: AITransformBackend {
     /// Safe to call from `applicationDidFinishLaunching` or Preferences change handlers:
     /// runs off the main thread at `.utility` priority and never surfaces alerts if offline.
     public nonisolated func warmUpLocalAvailabilityInBackground() {
-        guard isEnabledProvider(), providerModeProvider() != .appleIntelligence else {
+        let mode = providerModeProvider()
+        guard isEnabledProvider(), mode != .appleIntelligence, mode != .embeddedLocalLLM else {
             return
         }
         Task.detached(priority: .utility) {
@@ -134,16 +158,20 @@ public actor AITransformRouter: AITransformBackend {
 
     /// Probes `localBackend.availability()` to warm `LocalAvailabilityCache` when AI is enabled
     /// and the active provider mode is `.localLLM` or `.automatic` (with Apple Foundation Models
-    /// unavailable). Skips probing when AI is disabled or `.appleIntelligence` is selected.
+    /// and embedded local LLM unavailable). Skips probing when AI is disabled or
+    /// `.appleIntelligence` / `.embeddedLocalLLM` is selected.
     public func warmUpLocalAvailability() async {
         guard isEnabledProvider() else { return }
         switch providerModeProvider() {
-        case .appleIntelligence:
+        case .appleIntelligence, .embeddedLocalLLM:
             return
         case .localLLM:
             _ = await probeLocalAvailability(retryWhenSuperseded: false)
         case .automatic:
             if let appleBackend, case .available = await appleBackend.availability() {
+                return
+            }
+            if let embeddedBackend, case .available = await embeddedBackend.availability() {
                 return
             }
             _ = await probeLocalAvailability(retryWhenSuperseded: false)
@@ -193,6 +221,11 @@ public actor AITransformRouter: AITransformBackend {
                 return await appleBackend.availability()
             }
             return AITextTransformSupport.appleAvailability
+        case .embeddedLocalLLM:
+            if let embeddedBackend {
+                return await embeddedBackend.availability()
+            }
+            return .unavailable(.modelNotReady)
         case .localLLM:
             return await probeLocalAvailability(
                 honorUnavailableCache: honorUnavailableCache,
@@ -202,6 +235,12 @@ public actor AITransformRouter: AITransformBackend {
             if let appleBackend {
                 let apple = await appleBackend.availability()
                 if case .available = apple {
+                    return .available
+                }
+            }
+            if let embeddedBackend {
+                let embedded = await embeddedBackend.availability()
+                if case .available = embedded {
                     return .available
                 }
             }
@@ -438,13 +477,25 @@ public actor AITransformRouter: AITransformBackend {
         kind: AITransformKind = .proofread,
         customInstructions: String? = nil
     ) async {
-        let mode = providerModeProvider()
-        guard mode == .automatic || mode == .appleIntelligence,
-              let appleBackend else {
+        switch providerModeProvider() {
+        case .appleIntelligence:
+            if let appleBackend, case .available = await appleBackend.availability() {
+                await appleBackend.prewarm(kind: kind, customInstructions: customInstructions)
+            }
+        case .embeddedLocalLLM:
+            if let embeddedBackend, case .available = await embeddedBackend.availability() {
+                await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions)
+            }
+        case .localLLM:
             return
-        }
-        if case .available = await appleBackend.availability() {
-            await appleBackend.prewarm(kind: kind, customInstructions: customInstructions)
+        case .automatic:
+            if let appleBackend, case .available = await appleBackend.availability() {
+                await appleBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                return
+            }
+            if let embeddedBackend, case .available = await embeddedBackend.availability() {
+                await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions)
+            }
         }
     }
 
@@ -606,11 +657,19 @@ public actor AITransformRouter: AITransformBackend {
                 return .unavailable(reason)
             }
             return .backend(appleBackend)
+        case .embeddedLocalLLM:
+            guard let embeddedBackend else {
+                return .unavailable(.modelNotReady)
+            }
+            return .backend(embeddedBackend)
         case .localLLM:
             return .backend(localBackend)
         case .automatic:
             if let appleBackend, case .available = await appleBackend.availability() {
                 return .backend(appleBackend)
+            }
+            if let embeddedBackend, case .available = await embeddedBackend.availability() {
+                return .backend(embeddedBackend)
             }
             return .backend(localBackend)
         }

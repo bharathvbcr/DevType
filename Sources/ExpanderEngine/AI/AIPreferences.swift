@@ -2,11 +2,13 @@ import Foundation
 
 /// Which backend `AITransformRouter` selects for AI text transforms.
 public enum AIProviderMode: String, Sendable, Equatable, CaseIterable {
-    /// Use Apple Foundation Models when available on macOS 26+, otherwise fall back to the
-    /// configured loopback local LLM server.
+    /// Use Apple Foundation Models when available on macOS 26+, otherwise fall back to an
+    /// installed embedded local model or the configured loopback local LLM server.
     case automatic
     /// Always use Apple Foundation Models (macOS 26+).
     case appleIntelligence
+    /// Always use the embedded in-process local LLM runtime (macOS 14+).
+    case embeddedLocalLLM
     /// Always use the configured loopback local LLM server (Ollama or OpenAI-compatible).
     case localLLM
 
@@ -14,6 +16,7 @@ public enum AIProviderMode: String, Sendable, Equatable, CaseIterable {
         switch self {
         case .automatic: return "prefs.ai.provider.automatic"
         case .appleIntelligence: return "prefs.ai.provider.appleIntelligence"
+        case .embeddedLocalLLM: return "prefs.ai.backend.embedded"
         case .localLLM: return "prefs.ai.provider.localLLM"
         }
     }
@@ -260,6 +263,57 @@ public enum AIPreferences {
     public static var isSemanticRoutingEnabled: Bool {
         get { UserDefaults.standard.bool(forKey: semanticRoutingEnabledKey) }
         set { UserDefaults.standard.set(newValue, forKey: semanticRoutingEnabledKey) }
+    }
+
+    // MARK: - Embedded Local LLM Runtime
+
+    public static let selectedLocalModelIDKey = "devtype.ai.selectedLocalModelID"
+    public static let embeddedIdleUnloadSecondsKey = "devtype.ai.embeddedIdleUnloadSeconds"
+
+    /// Default idle timeout before the embedded runtime unloads model weights (5 minutes).
+    public static let defaultEmbeddedIdleUnloadSeconds: TimeInterval = 300
+
+    /// Identifier of the curated GGUF model selected for `EmbeddedLocalLLMBackend`.
+    public static var selectedLocalModelID: String? {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: selectedLocalModelIDKey) else {
+                return nil
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        set {
+            if let newValue {
+                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    UserDefaults.standard.removeObject(forKey: selectedLocalModelIDKey)
+                } else {
+                    UserDefaults.standard.set(trimmed, forKey: selectedLocalModelIDKey)
+                }
+            } else {
+                UserDefaults.standard.removeObject(forKey: selectedLocalModelIDKey)
+            }
+        }
+    }
+
+    /// Idle interval in seconds before `EmbeddedLocalLLMBackend` automatically releases
+    /// resident model weights. `0` disables automatic idle unloading (memory pressure
+    /// unloading always remains active).
+    public static var embeddedIdleUnloadSeconds: TimeInterval {
+        get {
+            guard UserDefaults.standard.object(forKey: embeddedIdleUnloadSecondsKey) != nil else {
+                return defaultEmbeddedIdleUnloadSeconds
+            }
+            let value = UserDefaults.standard.double(forKey: embeddedIdleUnloadSecondsKey)
+            guard value.isFinite, value >= 0 else {
+                return defaultEmbeddedIdleUnloadSeconds
+            }
+            return value
+        }
+        set {
+            let clamped = newValue.isFinite && newValue >= 0 ? newValue : defaultEmbeddedIdleUnloadSeconds
+            UserDefaults.standard.set(clamped, forKey: embeddedIdleUnloadSecondsKey)
+        }
     }
 }
 

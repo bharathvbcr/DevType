@@ -12,6 +12,7 @@ let nonBenchmarkTestTargets: [Target] = benchmarkOnly ? [] : [
         name: "ExpanderEngineTests",
         dependencies: [
             "ExpanderEngine",
+            .product(name: "LocalLLMRuntime", package: "LocalLLMRuntime"),
             "BenchmarkTestSupport",
             "InjectionTestSupport",
             "SourceTreeTestSupport",
@@ -85,7 +86,8 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0"),
-        .package(url: "https://github.com/apple/swift-markdown.git", "0.6.0"..<"0.7.0")
+        .package(url: "https://github.com/apple/swift-markdown.git", "0.6.0"..<"0.7.0"),
+        .package(path: "Packages/LocalLLMRuntime")
     ],
     targets: [
         .binaryTarget(
@@ -98,6 +100,7 @@ let package = Package(
             dependencies: [
                 .product(name: "Yams", package: "Yams"),
                 .product(name: "Markdown", package: "swift-markdown"),
+                .product(name: "LocalLLMRuntime", package: "LocalLLMRuntime"),
                 // Only for the legacy-keychain trampolines: Swift cannot suppress a
                 // per-call deprecation warning and ObjC can. See DevTypeSafety.h.
                 "DevTypeSafety",

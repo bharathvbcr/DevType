@@ -369,6 +369,314 @@ public enum MacroRenderer {
         )
     }
 
+
+    /// Returns `true` when `rawDefault` contains at least one supported dynamic macro token
+    /// eligible for pre-panel fill-in default evaluation (excluding scripts, nested snippets,
+    /// keys, cursor anchors, and nested fill-in tokens).
+    public static func containsDynamicDefault(
+        _ rawDefault: String,
+        captures: [String: String] = [:]
+    ) -> Bool {
+        guard !rawDefault.isEmpty, rawDefault.contains("%") || rawDefault.contains("{{") else {
+            return false
+        }
+        if rawDefault.contains("%") {
+            let tokens = MacroParser.parse(rawDefault)
+            for token in tokens {
+                switch token {
+                case .clipboard, .selection, .date, .uuid, .random, .counter, .caseStart:
+                    return true
+                default:
+                    continue
+                }
+            }
+        }
+        guard rawDefault.contains("{{") else { return false }
+        let captureNames = Set(captures.keys)
+        var doc = MacroDocument(rawDefault)
+        doc.compileMustacheTags()
+        guard doc.failure == nil else { return false }
+        let ns = doc.text as NSString
+        for op in doc.operations {
+            guard case .tag = op.kind, op.range.length >= 4 else { continue }
+            let bodyRange = NSRange(location: op.range.location + 2, length: op.range.length - 4)
+            let body = ns.substring(with: bodyRange)
+            switch MustacheTagParser.parse(body: body, bodyRange: bodyRange, captureNames: captureNames) {
+            case .clipboard, .selection, .date, .time, .calc, .uuid, .random, .counter, .transform, .capture:
+                return true
+            case .cursor, .shell, .script, .snippet, .unknown:
+                continue
+            }
+        }
+        return false
+    }
+
+    /// Evaluates a single `.text` or `.area` fill-in default expression in a single,
+    /// side-effect-free pass with literal provenance.
+    ///
+    /// Excludes `%shell:`, `%script:`, `{{shell:}}`, `{{script:}}`, nested `%snippet:` / `{{snippet:}}`,
+    /// counter mutations (`peekCounters = true`), `%key:`, cursor anchors (`%|` / `{{cursor}}`),
+    /// and nested fill-in tokens.
+    public static func evaluateDefaultValue(
+        _ rawDefault: String,
+        context: MacroRenderContext,
+        templateEngine: DynamicTemplateEngine = .shared
+    ) -> String {
+        guard !rawDefault.isEmpty, rawDefault.contains("%") || rawDefault.contains("{{") else {
+            return rawDefault
+        }
+        guard rawDefault.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
+            return rawDefault
+        }
+
+        var safeEnvironment = context.environment
+        safeEnvironment.peekCounters = true
+        safeEnvironment.scriptResolver = nil
+        safeEnvironment.rendersScriptPlaceholders = true
+
+        let tokens = MacroParser.parse(rawDefault)
+        guard tokens.count <= MacroDocument.maximumOperations else {
+            return rawDefault
+        }
+
+        var out = MacroDocument()
+        var volatileOccurrence = 0
+        var caseStack: [(transform: TextCaseTransform, start: Int)] = []
+
+        for token in tokens {
+            guard out.failure == nil else { return rawDefault }
+            switch token {
+            case .text(let s):
+                out.append(s)
+            case .clipboard:
+                out.append(context.clipboardText, literal: true)
+            case .selection:
+                out.append(context.selectedText, literal: true)
+            case .date(let format):
+                out.append(
+                    DateFormatLibrary.format(
+                        format,
+                        now: context.now,
+                        locale: safeEnvironment.locale,
+                        timeZone: safeEnvironment.timeZone
+                    ),
+                    literal: true
+                )
+            case .uuid(let spec):
+                out.append(
+                    safeEnvironment.uuidValue(spec: spec, syntax: "te-default", occurrence: volatileOccurrence),
+                    literal: true
+                )
+                volatileOccurrence += 1
+            case .random(let spec):
+                out.append(
+                    safeEnvironment.randomValue(spec: spec, syntax: "te-default", occurrence: volatileOccurrence),
+                    literal: true
+                )
+                volatileOccurrence += 1
+            case .counter(let name, let step):
+                out.append(safeEnvironment.counterValue(name: name, step: step), literal: true)
+            case .caseStart(let transform):
+                caseStack.append((transform: transform, start: out.length))
+            case .caseEnd:
+                if let open = caseStack.popLast() {
+                    out.addCase(open.transform, from: open.start)
+                }
+            case .shell, .script, .snippet, .key, .cursor,
+                 .fillText, .fillArea, .fillPopup,
+                 .fillPartStart, .fillPartEnd,
+                 .fillCondStart, .fillBranch, .fillCondEnd:
+                out.append(MacroParser.literal(of: token), literal: true)
+            }
+        }
+
+        let document = templateEngine.renderDefault(
+            out,
+            currentDate: context.now,
+            clipboardText: context.clipboardText,
+            selectedText: context.selectedText,
+            environment: safeEnvironment
+        )
+        guard document.failure == nil else {
+            return rawDefault
+        }
+        return document.text
+    }
+
+    /// Side-effect-free convenience overload for evaluating a default expression outside an active
+    /// expansion session (for example, live resolved-default preview in `FillInBuilderSheet`).
+    public static func evaluateDefaultValue(
+        _ rawDefault: String,
+        clipboardText: String = "",
+        selectedText: String = "",
+        now: Date = Date(),
+        templateEngine: DynamicTemplateEngine = .shared,
+        environment: MacroEnvironment = .default,
+        captures: [String: String] = [:]
+    ) -> String {
+        let context = MacroRenderContext(
+            clipboardText: clipboardText,
+            selectedText: selectedText,
+            now: now,
+            environment: environment,
+            captures: captures
+        )
+        return evaluateDefaultValue(rawDefault, context: context, templateEngine: templateEngine)
+    }
+
+    private static func evaluateFillFields(
+        _ rawFields: [FillField],
+        context: MacroRenderContext,
+        templateEngine: DynamicTemplateEngine
+    ) -> [FillField] {
+        rawFields.map { field in
+            switch field.kind {
+            case .text, .area:
+                let evaluated = evaluateDefaultValue(
+                    field.rawDefaultValue,
+                    context: context,
+                    templateEngine: templateEngine
+                )
+                return FillField(
+                    id: field.id,
+                    name: field.name,
+                    kind: field.kind,
+                    defaultValue: evaluated,
+                    rawDefaultValue: field.rawDefaultValue,
+                    visibilityPaths: field.visibilityPaths
+                )
+            case .popup, .part, .conditional:
+                return field
+            }
+        }
+    }
+
+    /// Expands snippet content through TextExpander macros and DevType mustache templates.
+    ///
+    /// - Parameters:
+    ///   - content: Raw snippet replacement text.
+    ///   - fillValues: User-provided fill-in values keyed by `FillField.id`.
+    ///   - lookup: Resolves nested snippet triggers to replacement text.
+    ///   - clipboardText: Pre-snapshot clipboard; when nil, reads pasteboard once at call time.
+    ///   - selectedText: Captured selection text substituted for `{{selection}}` and `%selection`.
+    ///   - now: Date used for `%date:` and mustache date tags.
+    ///   - caseShape: the typed trigger's case (enhancement plan 1.4), applied to template text
+    ///     only — see `MacroDocument.propagatingCase`.
+  public static func expand(
+        content: String,
+        fillValues: [Int: String] = [:],
+        lookup: @escaping (String) -> String? = { _ in nil },
+        clipboardText: String? = nil,
+        selectedText: String = "",
+        now: Date = Date(),
+        templateEngine: DynamicTemplateEngine = .shared,
+        context: MacroRenderContext? = nil,
+        caseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:]
+    ) -> MacroExpansionResult {
+        expand(
+            content: content,
+            fillValues: fillValues,
+            lookup: lookup,
+            clipboardText: clipboardText,
+            selectedText: selectedText,
+            now: now,
+            templateEngine: templateEngine,
+            environment: .default,
+            context: context,
+            caseShape: caseShape,
+            captures: captures
+        )
+    }
+
+    /// An omitted context starts a new operation, even when content and timing match another
+    /// expansion. Repeated preparation explicitly passes the original context.
+  public static func expand(
+        content: String,
+        fillValues: [Int: String] = [:],
+        lookup: @escaping (String) -> String? = { _ in nil },
+        clipboardText: String? = nil,
+        selectedText: String = "",
+        now: Date = Date(),
+        templateEngine: DynamicTemplateEngine = .shared,
+        environment: MacroEnvironment,
+        context: MacroRenderContext? = nil,
+        caseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:]
+    ) -> MacroExpansionResult {
+        guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
+            return MacroExpansionResult(text: "", cursorOffset: nil, trailingKeys: [], fillFields: [], needsFillIn: false, failure: .sizeLimit)
+        }
+        let context = context ?? MacroRenderContext(
+            clipboardText: clipboardText ?? (NSPasteboard.general.string(forType: .string) ?? ""),
+            selectedText: selectedText,
+            now: now,
+            environment: environment,
+            captures: captures
+        )
+        let clipboardSnapshot = context.clipboardText
+        let selectionSnapshot = context.selectedText
+        let now = context.now
+        let environment = context.environment
+
+        let tokens: [MacroToken]
+        switch context.tokens(for: content, lookup: lookup) {
+        case .success(let compiled): tokens = compiled
+        case .failure(let reason):
+            return MacroExpansionResult(text: "", cursorOffset: nil, trailingKeys: [], fillFields: [], needsFillIn: false, failure: reason)
+        }
+        let rawFields = MacroParser.fillFields(in: tokens)
+        let fields = evaluateFillFields(rawFields, context: context, templateEngine: templateEngine)
+        let needsFillIn = MacroParser.hasFillIns(tokens)
+
+        if needsFillIn && fillValues.isEmpty {
+            return MacroExpansionResult(
+                text: "",
+                cursorOffset: nil,
+                trailingKeys: [],
+                fillFields: fields,
+                needsFillIn: true
+            )
+        }
+
+        let evaluatedDefaults = Dictionary(
+            uniqueKeysWithValues: fields.compactMap { field -> (Int, String)? in
+                guard field.kind == .text || field.kind == .area else { return nil }
+                return (field.id, field.defaultValue)
+            }
+        )
+
+        let teResult = MacroParser.renderDocument(
+            tokens: tokens,
+            fillValues: fillValues,
+            evaluatedDefaults: evaluatedDefaults,
+            clipboard: clipboardSnapshot,
+            selectedText: selectionSnapshot,
+            now: now,
+            environment: environment
+        )
+        let document = templateEngine.render(
+            teResult.document,
+            currentDate: now,
+            clipboardText: clipboardSnapshot,
+            selectedText: selectionSnapshot,
+            environment: environment
+        ).propagatingCase(caseShape, locale: environment.locale)
+        let mustacheResult = templateEngine.result(document)
+
+        return MacroExpansionResult(
+            text: mustacheResult.text,
+            cursorOffset: mustacheResult.cursorOffset,
+            trailingKeys: document.failure == nil ? document.orderedKeyNames() : [],
+            fillFields: fields,
+            needsFillIn: needsFillIn,
+            failure: mustacheResult.failure,
+            literalRanges: document.failure == nil ? document.literals : [],
+            segments: document.failure == nil ? document.segments() : [],
+            hasInlineKey: document.failure == nil ? teResult.hasInlineKey : false
+        )
+    }
+
     /// Side-effect-free live preview for an in-progress fill-in expansion.
     ///
     /// Reuses `context`'s frozen date, clipboard snapshot, compiled tokens, and volatile memo

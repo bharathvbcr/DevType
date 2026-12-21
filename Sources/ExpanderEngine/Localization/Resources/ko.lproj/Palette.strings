@@ -7,6 +7,8 @@
 "fillin.draft.restored" = "임시 저장 내용을 복원했습니다";
 "fillin.hint.newline" = "줄 바꿈";
 "fillin.preview" = "실시간 미리보기";
+"fillin.dynamicDefault.tooltip" = "동적 기본값: %@";
+"fillin.resetField.tooltip" = "동적 기본값으로 재설정(%@)";
 "fillin.builder.title" = "입력 필드 삽입";
 "fillin.builder.editTitle" = "입력 필드 편집";
 "fillin.builder.subtitle" = "아래 필드를 구성하여 입력 매크로를 생성합니다.";
@@ -20,6 +22,15 @@
 "fillin.builder.name.placeholder" = "예: 수신자 이름";
 "fillin.builder.default" = "기본값";
 "fillin.builder.default.placeholder" = "선택적 기본값";
+"fillin.builder.dynamic.insert" = "동적";
+"fillin.builder.dynamic.tooltip" = "커서 위치에 동적 기본값 매크로 삽입";
+"fillin.builder.dynamic.dateIso" = "오늘 날짜 (ISO)";
+"fillin.builder.dynamic.datePlus7d" = "날짜 (+7일)";
+"fillin.builder.dynamic.clipboard" = "클립보드";
+"fillin.builder.dynamic.selection" = "선택 영역";
+"fillin.builder.dynamic.uuid" = "UUID";
+"fillin.builder.dynamic.calc" = "계산";
+"fillin.builder.resolvedPreview" = "결과 미리보기: %@";
 "fillin.builder.options" = "옵션 (한 줄에 하나씩)";
 "fillin.builder.includeByDefault" = "기본적으로 섹션 포함";
 "fillin.builder.partContent" = "섹션 내용";
