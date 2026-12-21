@@ -220,7 +220,7 @@ final class TapEscapeInterceptionTests: TapEventTestCase {
             mouseCursorPosition: .zero,
             mouseButton: .left
         ) {
-            let mouseResult = engine.handleTapEvent(type: .leftMouseDown, event: mouseEvent)
+            let mouseResult = deliver(mouseEvent, type: .leftMouseDown)
             XCTAssertNotNil(mouseResult, "mouse down must pass through while clearing passive overlay")
         }
 

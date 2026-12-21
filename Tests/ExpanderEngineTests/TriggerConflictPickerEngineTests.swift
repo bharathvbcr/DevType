@@ -243,9 +243,10 @@ final class TriggerConflictPickerEngineTests: XCTestCase {
         let second = SnippetModel(title: "Beta", triggerKeyword: ";dup", replacementText: "SECOND")
         let (harness, engine) = try makeDriver(snippets: [first, second])
 
-        var reinjectedKeys: [SwallowedKey] = []
-        engine.swallowedKeyPoster = { key in
-            reinjectedKeys.append(key)
+        // A refused expansion puts its key back through the pipeline's poster, which the
+        // harness records; `engine.swallowedKeyPoster` is only the tap's hold-surrender seam.
+        func reinjectedKeys() -> [InjectionHarness.Event] {
+            harness.log.filter { $0 == .key(35) }
         }
 
         // Case 1: Cancelled with focus restored -> swallowed key is reinjected.
@@ -281,13 +282,12 @@ final class TriggerConflictPickerEngineTests: XCTestCase {
         )
 
         wait(for: [cancelledRestored], timeout: 3.0)
-        XCTAssertEqual(reinjectedKeys.count, 1)
-        XCTAssertEqual(reinjectedKeys.first?.unicode, "p")
+        XCTAssertEqual(reinjectedKeys().count, 1)
         XCTAssertEqual(engine.matchDropCounters.conflictPickerCancelled, 1)
         XCTAssertFalse(engine.isExpanding)
 
         // Case 2: Cancelled with target focus unavailable -> must NOT reinject swallowed key.
-        reinjectedKeys.removeAll()
+        harness.resetLog()
         let cancelledNoFocus = expectation(description: "cancelled without focus")
         engine.onExpansionRefused = { reason in
             if reason == .conflictPickerCancelled {
@@ -319,7 +319,7 @@ final class TriggerConflictPickerEngineTests: XCTestCase {
         )
 
         wait(for: [cancelledNoFocus], timeout: 3.0)
-        XCTAssertTrue(reinjectedKeys.isEmpty, "Must not reinject swallowed key when focus did not return")
+        XCTAssertTrue(reinjectedKeys().isEmpty, "Must not reinject swallowed key when focus did not return")
         XCTAssertEqual(engine.matchDropCounters.conflictPickerCancelled, 2)
     }
 
@@ -335,9 +335,13 @@ final class TriggerConflictPickerEngineTests: XCTestCase {
             browserURL: nil,
             windowTitle: "Pull Request"
         )
+        // PR #520 resolves every browser over Accessibility; Apple Events must stay unused.
         engine.browserURLBridge = BrowserURLBridge(
-            queryExecutor: { _ in .url("https://gitlab.com/org/repo") },
-            permissionProbe: { _ in .authorized }
+            queryExecutor: { _ in
+                XCTFail("Snippet-scoped URL lookup must not send Apple Events")
+                return .noActiveTab
+            },
+            axURLResolver: { _, _ in .url("https://gitlab.com/org/repo") }
         )
 
         harness.page.values[harness.page.key(harness.field)] = ";g"

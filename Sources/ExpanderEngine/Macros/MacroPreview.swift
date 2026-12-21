@@ -175,7 +175,7 @@ public enum MacroPreview {
 
             switch token {
             case .text(let s):
-                emit(s)
+                emit(maskingExecutableTags(s))
 
             case .fillText(let name, let def, _), .fillArea(let name, let def, _):
                 emit(def.isEmpty ? "(\(name))" : def)
@@ -278,6 +278,31 @@ public enum MacroPreview {
         // Unterminated blocks close here, innermost first — the same rule, and the same budget.
         while let open = caseStack.popLast() { applyCase(open) }
         return out
+    }
+
+    /// `{{shell:…}}` / `{{script:…}}` show the same placeholder as their `%shell:` / `%script:`
+    /// spellings. A preview never runs, or hands to a provider, either one.
+    private static func maskingExecutableTags(_ text: String) -> String {
+        guard text.contains("{{") else { return text }
+        var document = MacroDocument(text)
+        document.compileMustacheTags()
+        guard document.failure == nil else { return text }
+        let source = document.text as NSString
+        let result = NSMutableString(string: document.text)
+        for operation in document.operations.sorted(by: { $0.range.location > $1.range.location }) {
+            guard case .tag = operation.kind, operation.range.length >= 4 else { continue }
+            let bodyRange = NSRange(location: operation.range.location + 2, length: operation.range.length - 4)
+            let body = source.substring(with: bodyRange)
+            switch MustacheTagParser.parse(body: body, bodyRange: bodyRange, captureNames: []) {
+            case .shell:
+                result.replaceCharacters(in: operation.range, with: "[shell]")
+            case .script:
+                result.replaceCharacters(in: operation.range, with: "[script]")
+            default:
+                continue
+            }
+        }
+        return result as String
     }
 
     private static func formattedDate(

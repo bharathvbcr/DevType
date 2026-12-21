@@ -157,6 +157,7 @@ final class DynamicFillInDefaultTests: XCTestCase {
         XCTAssertTrue(MacroRenderer.referencesSelection("Quote: %filltext:name=Q:default={{selection}}%"))
         XCTAssertTrue(MacroRenderer.referencesSelection("Quote: %fillarea:name=Q:default=%%selection%"))
         XCTAssertFalse(MacroRenderer.referencesSelection("Due: %filltext:name=D:default={{date:iso}}%"))
+        XCTAssertTrue(MacroRenderer.referencesClipboard("Quote: %filltext:name=Q:default=%%clipboard%"))
     }
 
     func testTypinatorImportTranslatesSingleAndDoubleBracedDynamicDefaults() throws {

@@ -439,7 +439,18 @@ public final class TextInjectionPipeline {
         let revision = ledger.claim(operation, consumingUndo: purpose.consumesUndo)
         let target: PasteboardBroker.PasteTarget
         switch purpose {
-        case .expansion: target = PasteboardBroker.PasteTarget.capture(focus: targetFocus, frontmostPID: environment.frontmostApp().processIdentifier)
+        case .expansion:
+            // `.live` is read through the same seam the entry gate re-reads, so the capture and
+            // the comparison cannot describe two different focus sources.
+            let captureFocus: FocusedElementSource
+            if case .live = targetFocus {
+                captureFocus = .resolved(environment.focusedElement())
+            } else {
+                captureFocus = targetFocus
+            }
+            target = PasteboardBroker.PasteTarget.capture(
+                focus: captureFocus, frontmostPID: environment.frontmostApp().processIdentifier
+            )
         case .undo(let attempt): target = attempt.target
         }
         injectQueue.async {

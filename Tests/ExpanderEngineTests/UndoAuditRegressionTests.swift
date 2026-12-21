@@ -43,7 +43,7 @@ final class UndoAuditRegressionTests: XCTestCase {
 
     func testUndoUsesTheGuardedInjectionOwner() throws {
         let source = try SourceTree.text("Sources/ExpanderEngine/Engine/TextInjectionPipeline.swift")
-        let start = try XCTUnwrap(source.range(of: "    private func performUndo("))
+        let start = try XCTUnwrap(source.range(of: "    func performUndo("))
         let end = try XCTUnwrap(source.range(of: "    // MARK: - Inject (main thread)", range: start.upperBound..<source.endIndex))
         let undo = String(source[start.lowerBound..<end.lowerBound])
         XCTAssertTrue(undo.contains("enqueueInjection("))

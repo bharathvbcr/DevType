@@ -32,7 +32,7 @@ final class LayoutInputSourceFallbackTests: XCTestCase {
             from: [{ nil }, { dvorak }],
             modifiers: LiveKeyboardLayoutProvider.chordModifiers
         )
-        XCTAssertEqual(keyC, CGKeyCode(kVK_ANSI_J))
+        XCTAssertEqual(keyC, CGKeyCode(kVK_ANSI_I))
         XCTAssertEqual(keyV, CGKeyCode(kVK_ANSI_Period))
     }
 
@@ -51,7 +51,7 @@ final class LayoutInputSourceFallbackTests: XCTestCase {
             from: [{ imeSource }, { dvorak }],
             modifiers: LiveKeyboardLayoutProvider.chordModifiers
         )
-        XCTAssertEqual(keyC, CGKeyCode(kVK_ANSI_J))
+        XCTAssertEqual(keyC, CGKeyCode(kVK_ANSI_I))
         XCTAssertEqual(keyV, CGKeyCode(kVK_ANSI_Period))
     }
 
@@ -136,21 +136,9 @@ final class FunctionKeyAndDeadKeyResetTests: TapEventTestCase {
         keyCode: Int64 = Int64(kVK_ANSI_E),
         flags: CGEventFlags = .maskAlternate
     ) -> Unmanaged<CGEvent>? {
-        let source = CGEventSource(stateID: .privateState)
-        guard let event = CGEvent(
-            keyboardEventSource: source,
-            virtualKey: CGKeyCode(keyCode),
-            keyDown: true
-        ) else {
-            XCTFail("could not construct a dead-key event")
-            return nil
-        }
-        event.flags = flags
-        // Explicitly zero the Unicode string so macOS does not synthesize a character from keyCode.
-        event.keyboardSetUnicodeString(stringLength: 0, unicodeString: nil)
-        event.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
-        event.timestamp = CGEventTimestamp(DispatchTime.now().uptimeNanoseconds)
-        return engine.handleTapEvent(type: .keyDown, event: event)
+        // `key("")` sets an explicit zero-length string; passing a nil buffer instead leaves the
+        // event reporting the layout's "e", which is not a dead key at all.
+        key("", keyCode: keyCode, flags: flags)
     }
 
     func testFunctionKeysF1ThroughF20ClassifyAsClearBufferAndResetBuffer() {

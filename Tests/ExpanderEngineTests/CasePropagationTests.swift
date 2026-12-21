@@ -144,7 +144,14 @@ final class CasePropagationTests: XCTestCase {
     /// the first pass would vanish exactly when the user filled a field in.
     func testTheTypedPathShapesBothRenderPasses() throws {
         let tap = try source("Sources/ExpanderEngine/Engine/EventTapEngine.swift")
-        let body = try SourceTree.functionBody("func performDeferredExpand(", in: tap)
+        // PR #533's conflict picker split the typed path: `performDeferredExpand` settles which
+        // snippet fires, and both render passes live in the continuation it hands off to.
+        let selection = try SourceTree.functionBody("func performDeferredExpand(", in: tap)
+        let handOffs = selection.components(separatedBy: "continueDeferredExpandAfterSelection(").count - 1
+        XCTAssertEqual(handOffs, 2, "Direct expansion and the picker's choice")
+        XCTAssertTrue(selection.contains("caseShape: chosenCaseShape"), "The picker's choice is shaped")
+        XCTAssertTrue(selection.contains("caseShape: resolvedCaseShape"), "The direct expansion is shaped")
+        let body = try SourceTree.functionBody("func continueDeferredExpandAfterSelection(", in: tap)
         let expands = body.components(separatedBy: "MacroRenderer.expand(").count - 1
         XCTAssertEqual(expands, 2)
         // PR #49's fill-in panel renders a live preview between the two passes; it must show the
@@ -153,9 +160,17 @@ final class CasePropagationTests: XCTestCase {
         // PR #226's script macros hand both passes to `executeScriptMacrosAndInject`, which renders
         // later (after the scripts ran); each hand-off carries the shape, and that render uses it.
         let scriptHandOffs = body.components(separatedBy: "executeScriptMacrosAndInject(").count - 1
+        // `finishDeferredInject` also takes the shape (the pipeline re-renders rich snippets), and
+        // the deferred clipboard render takes it as `triggerCaseShape`.
+        let injectHandOffs = body.components(separatedBy: "finishDeferredInject(").count - 1
+        XCTAssertEqual(injectHandOffs, 2)
         XCTAssertEqual(body.components(separatedBy: "caseShape: caseShape").count - 1,
-                       expands + previews + scriptHandOffs,
-                       "Every render pass, the fill-in live preview, and every script hand-off is shaped")
+                       expands + previews + scriptHandOffs + injectHandOffs,
+                       "Every render pass, the fill-in live preview, and every hand-off is shaped")
+        XCTAssertTrue(body.contains("triggerCaseShape: caseShape"), "The deferred clipboard hand-off")
+        let clipboardRender = try SourceTree.functionBody("func finishDeferredClipboardInject(", in: tap)
+        XCTAssertEqual(clipboardRender.components(separatedBy: "MacroRenderer.expand(").count - 1, 1)
+        XCTAssertTrue(clipboardRender.contains("caseShape: triggerCaseShape"), "The deferred clipboard render")
         let scriptRender = try SourceTree.functionBody("func completeScriptMacroInject(", in: tap)
         let scriptExpands = scriptRender.components(separatedBy: "MacroRenderer.expand(").count - 1
         XCTAssertGreaterThan(scriptExpands, 0, "The script path renders its text")
