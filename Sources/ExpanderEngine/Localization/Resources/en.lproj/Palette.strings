@@ -351,3 +351,6 @@
 "fillin.inspector.includeByDefault" = "Include by default";
 "fillin.inspector.invalidPartContent" = "Content cannot include %fillpartend%, %fillpart:, %case:, or %caseend%.";
 "fillin.inspector.apply" = "Apply";
+"fillin.tokenBar.label" = "Fill-in macros";
+"fillin.tokenBar.itemLabel" = "%@, %@";
+"fillin.tokenBar.itemHint" = "Edit %@ (%@) fill-in macro";

@@ -349,3 +349,6 @@
 "fillin.inspector.includeByDefault" = "기본으로 포함";
 "fillin.inspector.invalidPartContent" = "내용에 %fillpartend%, %fillpart:, %case:, %caseend%를 포함할 수 없습니다.";
 "fillin.inspector.apply" = "적용";
+"fillin.tokenBar.label" = "채우기 매크로";
+"fillin.tokenBar.itemLabel" = "%@, %@";
+"fillin.tokenBar.itemHint" = "%@ (%@) 채우기 매크로 편집";

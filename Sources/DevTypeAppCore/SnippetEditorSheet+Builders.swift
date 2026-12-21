@@ -340,6 +340,7 @@ extension SnippetEditorController {
         if let macroButton { setViewVisibility(macroButton, isHidden: !showEditor) }
         if let fillInButton { setViewVisibility(fillInButton, isHidden: !showEditor) }
         if let imageButton { setViewVisibility(imageButton, isHidden: !showEditor || isCustomAITransform || isRichTextMode) }
+        syncFillInTokenBar()
     }
 
     var selectedGroupID: UUID? {
