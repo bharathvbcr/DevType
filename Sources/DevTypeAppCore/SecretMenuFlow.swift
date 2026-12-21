@@ -36,6 +36,7 @@ enum SecretMenuFlow {
         renderContext: MacroRenderContext? = nil,
         pendingMigration: (() -> Set<UUID>)? = nil,
         loc: LocalizationManager = .shared,
+        allowDisabled: Bool = false,
         completion: @escaping (Result<CopyPayload, ResolveFailure>) -> Void
     ) {
         guard Thread.isMainThread else {
@@ -43,13 +44,14 @@ enum SecretMenuFlow {
                 resolve(snippet, secretStore: secretStore, libraryStore: libraryStore, gate: gate,
                         preferenceEnabled: preferenceEnabled, clipboardText: clipboardText,
                         lookup: lookup, fillValues: fillValues, renderContext: renderContext,
-                        pendingMigration: pendingMigration, loc: loc, completion: completion)
+                        pendingMigration: pendingMigration, loc: loc, allowDisabled: allowDisabled,
+                        completion: completion)
             }
             return
         }
         let selectedSecret = snippet.isSecret ? SnippetDocument(snippets: [snippet]).secrets.first : nil
         let selectionIsCurrent = {
-            !snippet.isSecret || (snippet.enabled &&
+            !snippet.isSecret || ((allowDisabled || snippet.enabled) &&
                 libraryStore.loadCurrentSecrets()?.first(where: { $0.id == snippet.id }) == selectedSecret)
         }
         guard selectionIsCurrent() else { completion(.failure(.selectionChanged)); return }

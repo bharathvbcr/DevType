@@ -105,7 +105,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
 
     init(existing: SecretModel?, store: SnippetStore = .shared,
          resources: SnippetEditResourceAccess = .live, loc: LocalizationManager = .shared,
-         revealStoredValue: @escaping GatedSecretRead = { SecretMenuFlow.resolve($0, completion: $1) },
+         revealStoredValue: GatedSecretRead? = nil,
          checklistStore: OnboardingChecklistStore = .shared,
          biometricGate: BiometricGate = .shared,
          defaults: UserDefaults = .standard,
@@ -122,7 +122,21 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         self.defaults = defaults
         self.transaction = SnippetEditTransaction(resources: resources)
         self.loc = loc
-        self.revealStoredValue = revealStoredValue
+        self.revealStoredValue = revealStoredValue ?? { snippet, completion in
+            SecretMenuFlow.resolve(
+                snippet,
+                secretStore: store.secretStore,
+                libraryStore: store,
+                gate: biometricGate,
+                preferenceEnabled: SecretPreferences.requireBiometry(
+                    defaults: defaults,
+                    availability: biometricGate.availability()
+                ),
+                loc: loc,
+                allowDisabled: true,
+                completion: completion
+            )
+        }
         self.customAnnounce = announce
         self.notificationCenter = notificationCenter
         self.secretAccessCoordinator = secretAccessCoordinator
@@ -858,7 +872,7 @@ enum SecretEditorSheet {
         defaults: UserDefaults = .standard,
         secretAccessCoordinator: SecretAccessCoordinator = .shared,
         vaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared,
-        revealStoredValue: @escaping SecretEditorController.GatedSecretRead = { SecretMenuFlow.resolve($0, completion: $1) }
+        revealStoredValue: SecretEditorController.GatedSecretRead? = nil
     ) {
         if presenter.isOpen { return }
         if let host, host.attachedSheet != nil { return }
