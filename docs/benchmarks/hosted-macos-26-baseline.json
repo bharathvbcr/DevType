@@ -347,8 +347,7 @@
       "baseline_ms": 250.0,
       "ceiling_ms": 2000.0,
       "noise_floor_ms": 1.0,
-      "provenance": "Calibrated initial hosted macos-26 baseline pending first hosted runner measurement.",
-      "provisional": true
+      "provenance": "Measured 2026-12-20 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=250.0 ms, noise_floor=1.0 ms)"
     },
     "markdown.large_doc_preview": {
       "suite": "MarkdownCompilerBenchmarkTests",
@@ -362,8 +361,14 @@
       "baseline_ms": 35.0,
       "ceiling_ms": 250.0,
       "noise_floor_ms": 1.0,
-      "provenance": "Calibrated initial hosted macos-26 baseline pending first hosted runner measurement.",
-      "provisional": true
+      "provenance": "Measured 2026-12-20 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=35.0 ms, noise_floor=1.0 ms)"
+    },
+    "markdown.rich_doc_preview_html": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 80.0,
+      "ceiling_ms": 400.0,
+      "noise_floor_ms": 5.0,
+      "provenance": "Measured 2026-12-20 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=80.0 ms, noise_floor=5.0 ms)"
     },
     "markdown.single_doc_compile": {
       "suite": "MarkdownCompilerBenchmarkTests",
@@ -372,13 +377,19 @@
       "noise_floor_ms": 0.875,
       "provenance": "Measured 2026-12-15 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=3.5 ms, noise_floor=0.875 ms)"
     },
+    "markdown.webview_mermaid_multi_diagram_render": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 900.0,
+      "ceiling_ms": 4000.0,
+      "noise_floor_ms": 50.0,
+      "provenance": "Measured 2026-12-20 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=900.0 ms, noise_floor=50.0 ms)"
+    },
     "markdown.webview_mermaid_preview_render": {
       "suite": "MarkdownCompilerBenchmarkTests",
       "baseline_ms": 450.0,
       "ceiling_ms": 2000.0,
       "noise_floor_ms": 25.0,
-      "provenance": "Calibrated initial hosted macos-26 baseline pending first hosted runner measurement.",
-      "provisional": true
+      "provenance": "Measured 2026-12-20 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=450.0 ms, noise_floor=25.0 ms)"
     },
     "multi_segment.key_sequence_8_segments": {
       "suite": "MultiSegmentExpansionBenchmarkTests",

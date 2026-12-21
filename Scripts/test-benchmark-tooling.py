@@ -178,6 +178,128 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             self.assertEqual(over_ceiling.returncode, 1, over_ceiling.stdout + over_ceiling.stderr)
             self.assertIn("exceeds ceiling", over_ceiling.stdout)
 
+    def test_forbid_provisional_rejects_provisional_markdown_metrics(self) -> None:
+        synthetic_baseline = {
+            "schema_version": 1,
+            "default_max_regression_factor": 2.5,
+            "default_noise_floor_ms": 1.0,
+            "metrics": {
+                "markdown.large_doc_preview_html": {
+                    "suite": "MarkdownCompilerBenchmarkTests",
+                    "baseline_ms": 35.0,
+                    "ceiling_ms": 250.0,
+                    "noise_floor_ms": 1.0,
+                    "provenance": "Synthetic provisional Markdown fixture.",
+                    "provisional": True,
+                },
+                "library_dir.read_full_2000": {
+                    "suite": "LibraryDirectoryBenchmarkTests",
+                    "baseline_ms": 120.0,
+                    "ceiling_ms": 400.0,
+                    "provenance": "Synthetic provisional non-Markdown fixture.",
+                    "provisional": True,
+                },
+            },
+        }
+        current_doc = {
+            "schema_version": 1,
+            "configuration": "release",
+            "executed_tests": 2,
+            "suites": ["LibraryDirectoryBenchmarkTests", "MarkdownCompilerBenchmarkTests"],
+            "metrics": {
+                "markdown.large_doc_preview_html": {
+                    "suite": "MarkdownCompilerBenchmarkTests",
+                    "measured_ms": 35.0,
+                    "ceiling_ms": 250.0,
+                },
+                "library_dir.read_full_2000": {
+                    "suite": "LibraryDirectoryBenchmarkTests",
+                    "measured_ms": 120.0,
+                    "ceiling_ms": 400.0,
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-forbid-prov-") as directory:
+            baseline_path = Path(directory) / "baseline.json"
+            current_path = Path(directory) / "current.json"
+            baseline_path.write_text(json.dumps(synthetic_baseline), encoding="utf-8")
+            current_path.write_text(json.dumps(current_doc), encoding="utf-8")
+
+            # Strict --forbid-provisional on markdown tier must fail non-zero.
+            strict_md = subprocess.run(
+                [
+                    "python3",
+                    str(CHECK_SCRIPT),
+                    "--baseline",
+                    str(baseline_path),
+                    "--current",
+                    str(current_path),
+                    "--tier",
+                    "markdown",
+                    "--forbid-provisional",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(strict_md.returncode, 1, strict_md.stdout + strict_md.stderr)
+            self.assertIn("provisional baseline forbidden (--forbid-provisional)", strict_md.stdout)
+
+            # --forbid-provisional-suites MarkdownCompilerBenchmarkTests fails on full tier
+            # because Markdown metric is provisional, while not failing the unrelated suite.
+            suite_strict = subprocess.run(
+                [
+                    "python3",
+                    str(CHECK_SCRIPT),
+                    "--baseline",
+                    str(baseline_path),
+                    "--current",
+                    str(current_path),
+                    "--tier",
+                    "full",
+                    "--forbid-provisional-suites",
+                    "MarkdownCompilerBenchmarkTests",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(suite_strict.returncode, 1, suite_strict.stdout + suite_strict.stderr)
+            self.assertIn(
+                "provisional baseline forbidden for suite 'MarkdownCompilerBenchmarkTests'",
+                suite_strict.stdout,
+            )
+            self.assertNotIn(
+                "provisional baseline forbidden for suite 'LibraryDirectoryBenchmarkTests'",
+                suite_strict.stdout,
+            )
+
+            # Clearing provisional on the Markdown metric lets --forbid-provisional-suites pass
+            # even when LibraryDirectoryBenchmarkTests stays provisional.
+            synthetic_baseline["metrics"]["markdown.large_doc_preview_html"].pop("provisional")
+            baseline_path.write_text(json.dumps(synthetic_baseline), encoding="utf-8")
+            suite_pass = subprocess.run(
+                [
+                    "python3",
+                    str(CHECK_SCRIPT),
+                    "--baseline",
+                    str(baseline_path),
+                    "--current",
+                    str(current_path),
+                    "--tier",
+                    "full",
+                    "--forbid-provisional-suites",
+                    "MarkdownCompilerBenchmarkTests",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(suite_pass.returncode, 0, suite_pass.stdout + suite_pass.stderr)
+
     def test_detects_ceiling_violation(self) -> None:
         regressed = self._make_current_from_baseline({"snippet_store.async_dispatch_2000": 1.25})
         result = self._run_checker(regressed)
@@ -526,15 +648,18 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("--strict-new", full_body)
         self.assertIn("--max-retries 1", full_body)
 
-    def test_advisory_markdown_benchmark_job_is_decoupled_from_pr_and_full_jobs(self) -> None:
-        # The Markdown gate stays advisory (continue-on-error: true) until
-        # calibrate-benchmarks.yml measures its provisional hosted baselines.
+    def test_blocking_markdown_benchmark_job_and_history_archiving_in_ci(self) -> None:
+        # The Markdown gate is blocking (no continue-on-error: true) and enforces
+        # --forbid-provisional; benchmark-markdown-history archives main pushes with
+        # continue-on-error: true bookkeeping.
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        md_body = ci.split("\n  benchmark-markdown:\n", 1)[1].split("\n  resource-metrics-filter:\n", 1)[0]
+        md_body = ci.split("\n  benchmark-markdown:\n", 1)[1].split(
+            "\n  benchmark-markdown-history:\n", 1
+        )[0]
         md_header = md_body.split("\n    steps:\n", 1)[0]
         self.assertIn("runs-on: macos-26", md_header)
         self.assertIn("timeout-minutes: 15", md_header)
-        self.assertIn("continue-on-error: true", md_header)
+        self.assertNotIn("continue-on-error: true", md_header)
         self.assertIn("github.event_name == 'pull_request'", md_header)
         self.assertIn("github.event_name == 'workflow_call'", md_header)
         self.assertIn("github.event_name == 'workflow_dispatch'", md_header)
@@ -544,44 +669,51 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", md_body)
         self.assertIn("--output .build/benchmark-report-markdown.json", md_body)
         self.assertIn("--strict-new", md_body)
+        self.assertIn("--forbid-provisional", md_body)
         self.assertIn("--max-retries 1", md_body)
 
-    def test_hosted_baseline_contains_all_six_markdown_metrics_and_flags_unmeasured_ones(self) -> None:
+        hist_body = ci.split("\n  benchmark-markdown-history:\n", 1)[1].split(
+            "\n  resource-metrics-filter:\n", 1
+        )[0]
+        hist_header = hist_body.split("\n    steps:\n", 1)[0]
+        self.assertIn("needs: [benchmark-markdown]", hist_header)
+        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main'", hist_header)
+        self.assertIn("continue-on-error: true", hist_header)
+        self.assertIn("contents: write", hist_header)
+        self.assertIn("Scripts/publish-markdown-benchmark-history.py", hist_body)
+        self.assertIn("benchmark-history", hist_body)
+
+        release_yml = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("--forbid-provisional-suites MarkdownCompilerBenchmarkTests", release_yml)
+
+    def test_hosted_baseline_contains_all_eight_non_provisional_markdown_metrics(self) -> None:
         baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
         metrics = baseline["metrics"]
         expected_ids = (
             "markdown.single_doc_compile",
             "markdown.large_doc_preview",
             "markdown.large_doc_preview_html",
+            "markdown.rich_doc_preview_html",
             "markdown.docs_corpus_preview_41",
             "markdown.docs_corpus_preview_html_42",
             "markdown.webview_mermaid_preview_render",
+            "markdown.webview_mermaid_multi_diagram_render",
         )
         markdown_entries = {
             mid: entry
             for mid, entry in metrics.items()
             if entry.get("suite") == "MarkdownCompilerBenchmarkTests"
         }
-        # These three were never produced by a hosted run; they stay provisional until
-        # calibrate-benchmarks.yml records them.
-        unmeasured_ids = {
-            "markdown.large_doc_preview_html",
-            "markdown.docs_corpus_preview_html_42",
-            "markdown.webview_mermaid_preview_render",
-        }
         self.assertEqual(set(markdown_entries.keys()), set(expected_ids))
         for metric_id in expected_ids:
             entry = markdown_entries[metric_id]
-            if metric_id in unmeasured_ids:
-                self.assertIs(entry.get("provisional"), True, f"{metric_id} is not measured on macos-26 yet")
-            else:
-                self.assertNotIn("provisional", entry, f"{metric_id} must be non-provisional on macos-26")
+            self.assertNotIn("provisional", entry, f"{metric_id} must be non-provisional on macos-26")
             self.assertGreater(entry["baseline_ms"], 0)
             self.assertGreaterEqual(entry["ceiling_ms"], entry["baseline_ms"])
             self.assertIn("noise_floor_ms", entry)
             self.assertIn("macos-26", entry["provenance"])
 
-    def test_markdown_tier_gate_runs_six_metrics_and_blocks_regressions(self) -> None:
+    def test_markdown_tier_gate_runs_eight_metrics_and_blocks_regressions(self) -> None:
         baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
         md_metrics = {
             mid: {
@@ -592,7 +724,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
             for mid, entry in baseline["metrics"].items()
             if entry["suite"] == "MarkdownCompilerBenchmarkTests"
         }
-        self.assertEqual(len(md_metrics), 6)
+        self.assertEqual(len(md_metrics), 8)
 
         with tempfile.TemporaryDirectory(prefix="devtype-bench-md-tier-") as tmp:
             tmp_dir = Path(tmp)
@@ -602,7 +734,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
                     "schema_version": 1,
                     "configuration": "release",
                     "tier": "markdown",
-                    "executed_tests": 6,
+                    "executed_tests": 8,
                     "suites": ["MarkdownCompilerBenchmarkTests"],
                     "metrics": md_metrics,
                 }
@@ -638,6 +770,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
                     "--runner-script",
                     str(pass_runner),
                     "--strict-new",
+                    "--forbid-provisional",
                     "--max-retries",
                     "1",
                 ],
@@ -647,10 +780,10 @@ class HostedBenchmarkJobTests(unittest.TestCase):
                 timeout=15,
             )
             self.assertEqual(pass_res.returncode, 0, pass_res.stdout + pass_res.stderr)
-            self.assertIn("6 metrics verified", pass_res.stdout)
+            self.assertIn("8 metrics verified", pass_res.stdout)
 
             # Simulate a regression in a measured (non-provisional) Markdown metric past its
-            # ceiling: the gate must fail non-zero after retry.
+            # allowed bound: the gate must fail non-zero after retry.
             regressed_metrics = {k: dict(v) for k, v in md_metrics.items()}
             regressed_metrics["markdown.large_doc_preview"]["measured_ms"] = 300.0
             fail_payload = json.dumps(
@@ -658,7 +791,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
                     "schema_version": 1,
                     "configuration": "release",
                     "tier": "markdown",
-                    "executed_tests": 6,
+                    "executed_tests": 8,
                     "suites": ["MarkdownCompilerBenchmarkTests"],
                     "metrics": regressed_metrics,
                 }
@@ -692,6 +825,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
                     "--runner-script",
                     str(fail_runner),
                     "--strict-new",
+                    "--forbid-provisional",
                     "--max-retries",
                     "1",
                 ],
@@ -1425,7 +1559,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
 
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
             baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(baseline["metrics"]), 84, baseline_path.name)
+            self.assertEqual(len(baseline["metrics"]), 86, baseline_path.name)
             emitted_suites = sorted({entry["suite"] for entry in baseline["metrics"].values()})
             self.assertEqual(len(emitted_suites), 18, baseline_path.name)
             for suite in emitted_suites:
@@ -1560,11 +1694,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
-            # 48 rows from #367's calibration, 3 provisional rows from #364, 3 Markdown
-            # preview/Mermaid rows, #427's 7 provisional hot-path rows, #434's 11
-            # feature benchmark rows, #488's 4 voice_finish.* provisional rows, and #504's
-            # 3 typed-repetition provisional rows, and #505's 5 pasteboard.* provisional rows.
-            self.assertEqual(len(baseline["metrics"]), 84)
+            # 84 prior baseline metrics plus 2 new rich-GFM and multi-diagram Mermaid metrics.
+            self.assertEqual(len(baseline["metrics"]), 86)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)

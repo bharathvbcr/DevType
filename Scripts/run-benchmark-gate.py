@@ -63,8 +63,13 @@ def _is_retryable_failure(evaluation: object) -> bool:
     reason = getattr(evaluation, "reason", "")
     if status != "FAIL":
         return False
-    # Missing or unbaselined metrics are structural contract failures, never transient jitter.
-    if "missing from current report" in reason or "--strict-new" in reason:
+    # Missing, unbaselined, or forbidden-provisional metrics are structural contract failures,
+    # never transient jitter.
+    if (
+        "missing from current report" in reason
+        or "--strict-new" in reason
+        or "provisional baseline forbidden" in reason
+    ):
         return False
     return True
 
@@ -290,6 +295,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Fail if current report contains metrics not present in the baseline.",
     )
     parser.add_argument(
+        "--forbid-provisional",
+        action="store_true",
+        help="Fail if any evaluated baseline metric is marked provisional: true.",
+    )
+    parser.add_argument(
+        "--forbid-provisional-suites",
+        default=None,
+        help="Optional comma-separated list of suites whose baseline metrics must not be marked provisional: true.",
+    )
+    parser.add_argument(
         "--markdown-summary",
         type=pathlib.Path,
         default=None,
@@ -315,6 +330,9 @@ def _run_paired_mode(args: argparse.Namespace, checker: object) -> int:
         head_sha = _resolve_git_commit(repo_root, "HEAD")
         static_baseline_doc = checker._load_json(baseline_path, "baseline")
         suites_filter = checker.resolve_suites_filter(args.tier, None)
+        forbid_provisional_suites = checker.resolve_forbid_provisional_suites(
+            args.forbid_provisional_suites
+        )
     except (TypeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -388,6 +406,8 @@ def _run_paired_mode(args: argparse.Namespace, checker: object) -> int:
                     head_doc,
                     strict_new=args.strict_new,
                     suites_filter=suites_filter,
+                    forbid_provisional=args.forbid_provisional,
+                    forbid_provisional_suites=forbid_provisional_suites,
                 )
             except (TypeError, ValueError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
@@ -452,6 +472,8 @@ def _run_paired_mode(args: argparse.Namespace, checker: object) -> int:
                         head_doc,
                         strict_new=args.strict_new,
                         suites_filter=suites_filter,
+                        forbid_provisional=args.forbid_provisional,
+                        forbid_provisional_suites=forbid_provisional_suites,
                     )
 
             head_doc["paired_comparison"] = {
@@ -533,11 +555,16 @@ def main(argv: list[str] | None = None) -> int:
         baseline_doc = checker._load_json(args.baseline, "baseline")
         current_doc = checker._load_json(args.output, "current")
         suites_filter = checker.resolve_suites_filter(args.tier, None)
+        forbid_provisional_suites = checker.resolve_forbid_provisional_suites(
+            args.forbid_provisional_suites
+        )
         evaluations = checker.evaluate_report(
             baseline_doc,
             current_doc,
             strict_new=args.strict_new,
             suites_filter=suites_filter,
+            forbid_provisional=args.forbid_provisional,
+            forbid_provisional_suites=forbid_provisional_suites,
         )
     except (TypeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -578,6 +605,8 @@ def main(argv: list[str] | None = None) -> int:
                     current_doc,
                     strict_new=args.strict_new,
                     suites_filter=suites_filter,
+                    forbid_provisional=args.forbid_provisional,
+                    forbid_provisional_suites=forbid_provisional_suites,
                 )
 
     print(checker.format_text_table(evaluations))

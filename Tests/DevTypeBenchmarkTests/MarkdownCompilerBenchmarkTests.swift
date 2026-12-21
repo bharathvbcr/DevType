@@ -19,9 +19,11 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
         static let singleDocCompileMs: Double = 25
         static let largeDocPreviewMs: Double = 250
         static let largeDocPreviewHTMLMs: Double = 250
+        static let richDocPreviewHTMLMs: Double = 400
         static let docsCorpusPreviewMs: Double = 2_000
         static let docsCorpusPreviewHTMLMs: Double = 2_000
         static let webViewMermaidPreviewRenderMs: Double = 2_000
+        static let webViewMermaidMultiDiagramRenderMs: Double = 4_000
     }
 
     private static let singleDocSample = """
@@ -64,6 +66,68 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
     Verified **offline** preview pipeline with `devtype-preview://` isolation.
     """
 
+    private static let multiDiagramMermaidSample = """
+    # Multi-Diagram Preview Benchmark
+
+    | Component | Responsibility | Mode |
+    | :--- | :--- | ---: |
+    | Compiler | `MarkdownRichTextCompiler.compilePreviewHTML` | Offline |
+    | Sanitizer | `DOMPurify` allowlist | Strict |
+    | Renderer | Bundled `mermaid.min.js` | SVG |
+
+    > Multi-diagram documents exercise sequential SVG rendering, DOM sanitization, and layout stability.
+
+    1. Parse Markdown AST with GFM extensions
+       - Validate link schemes via `MarkdownLinkPolicy`
+       - Preserve fenced `mermaid` code blocks
+    2. Render diagrams in sandboxed `WKWebView`
+       1. Execute Mermaid layout pass
+       2. Record `mermaidRenderedCount` and `mermaidErrorCount`
+
+    ```swift
+    let preview = MarkdownRichTextCompiler.compilePreviewHTML(source)
+    assert(!preview.html.isEmpty)
+    ```
+
+    ## 1. Pipeline Flowchart
+
+    ```mermaid
+    flowchart TD
+        A[Markdown Source] --> B[Parse AST]
+        B --> C[compilePreviewHTML]
+        C --> D[DOMPurify Sanitize]
+        D --> E[Mermaid SVG Render]
+    ```
+
+    ## 2. Editor Sequence
+
+    ```mermaid
+    sequenceDiagram
+        Editor->>Compiler: compilePreviewHTML(source)
+        Compiler-->>Editor: PreviewHTMLOutput
+        Editor->>WebView: update(html, theme)
+        WebView-->>Editor: renderState=ready
+    ```
+
+    ## 3. Preview Lifecycle State
+
+    ```mermaid
+    stateDiagram-v2
+        [*] --> Idle
+        Idle --> Parsing
+        Parsing --> Sanitizing
+        Sanitizing --> Ready
+    ```
+
+    ## 4. Module Relationships
+
+    ```mermaid
+    classDiagram
+        MarkdownPreviewWebController --> MarkdownRichTextCompiler
+        MarkdownRichTextCompiler --> PreviewHTMLOutput
+    ```
+    """
+
     private static func makeLargeDocument(sectionCount: Int) -> String {
         var sections: [String] = []
         sections.reserveCapacity(sectionCount)
@@ -76,6 +140,44 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
 
             - Bullet one for section \(idx + 1)
             - Bullet two with **bold** details
+            """)
+        }
+        return sections.joined(separator: "\n\n")
+    }
+
+    private static func makeRichBlocksDocument(sectionCount: Int) -> String {
+        var sections: [String] = []
+        sections.reserveCapacity(sectionCount)
+        for idx in 0..<sectionCount {
+            let number = idx + 1
+            sections.append("""
+            ## Rich Section \(number)
+
+            Overview paragraph for section \(number) with **bold**, *italic*, ~~strikethrough~~, `inlineCode_\(number)`, and [spec link](https://example.com/rich/\(number)).
+
+            | Metric | Target | Notes |
+            | :--- | ---: | :--- |
+            | Compile | `\(number) ms` | **Pure** release path |
+            | Preview | `\(number * 2) ms` | Sanitized *HTML* output |
+            | Parity | `100%` | Verified offline |
+
+            1. Ordered step one for section \(number)
+               - Nested unordered detail A with `token_\(number)`
+               - Nested unordered detail B with [reference](https://example.com/detail/\(number))
+            2. Ordered step two for section \(number)
+               1. Sub-step 2.1 verifying nested ordered lists
+               2. Sub-step 2.2 with **strong** emphasis
+
+            > Blockquote summary for section \(number): rich GFM constructs must scale predictably.
+            >
+            > - Quoted checklist item with `code`
+
+            ```swift
+            struct RichSection\(number) {
+                let id = \(number)
+                let label = "section-\(number)"
+            }
+            ```
             """)
         }
         return sections.joined(separator: "\n\n")
@@ -168,6 +270,20 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
         )
     }
 
+    func testAlgorithmicCompileRichDocPreviewHTMLScalesSubQuadratically() {
+        let base = Self.makeRichBlocksDocument(sectionCount: 10)
+        let scaled = Self.makeRichBlocksDocument(sectionCount: 40)
+        let growth = BenchmarkGate.growthMinimums(rounds: 5, base: base, scaled: scaled) { doc in
+            _ = MarkdownRichTextCompiler.compilePreviewHTML(doc)
+        }
+        let ratio = growth.scaled / growth.base
+        XCTAssertLessThan(
+            ratio,
+            10.0,
+            "4x rich GFM document size must scale sub-quadratically for compilePreviewHTML (\(growth.base)s -> \(growth.scaled)s, ratio \(ratio)x)"
+        )
+    }
+
     // MARK: - Tier 2: Release benchmark gate (DEVTYPE_BENCH=1)
 
     func testBenchSingleDocumentCompile() throws {
@@ -217,6 +333,30 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
             XCTAssertFalse(preview.html.isEmpty)
             XCTAssertFalse(preview.plainText.isEmpty)
         }
+    }
+
+    func testBenchRichDocPreviewHTML() throws {
+        try BenchmarkGate.requireBenchMode()
+        let richDoc = Self.makeRichBlocksDocument(sectionCount: 40)
+        var lastHTML = ""
+        BenchmarkGate.assertWithin(
+            "Markdown rich GFM blocks preview HTML (40 sections: tables, nested lists, code, quotes)",
+            metricID: "markdown.rich_doc_preview_html",
+            suite: "MarkdownCompilerBenchmarkTests",
+            ceilingMs: Ceiling.richDocPreviewHTMLMs,
+            warmup: 1,
+            runs: 5
+        ) {
+            let preview = MarkdownRichTextCompiler.compilePreviewHTML(richDoc)
+            XCTAssertFalse(preview.html.isEmpty)
+            XCTAssertFalse(preview.plainText.isEmpty)
+            lastHTML = preview.html
+        }
+        XCTAssertTrue(lastHTML.contains("<table>"), "Rich fixture must render GFM tables")
+        XCTAssertTrue(lastHTML.contains("<blockquote>"), "Rich fixture must render blockquotes")
+        XCTAssertTrue(lastHTML.contains("<pre><code"), "Rich fixture must render fenced code blocks")
+        XCTAssertTrue(lastHTML.contains("<ol>"), "Rich fixture must render ordered lists")
+        XCTAssertTrue(lastHTML.contains("<ul>"), "Rich fixture must render nested unordered lists")
     }
 
     func testBenchDocsCorpusPreview() throws {
@@ -322,6 +462,69 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
             in: webView
         )
         XCTAssertEqual(renderedCount, "1")
+        XCTAssertEqual(errorCount, "0")
+    }
+
+    @MainActor
+    func testBenchWebViewMermaidMultiDiagramRender() throws {
+        try BenchmarkGate.requireBenchMode()
+        _ = NSApplication.shared
+
+        let controller = MarkdownPreviewWebController()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        controller.containerView.isHidden = false
+        controller.containerView.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        window.contentView = controller.containerView
+        defer {
+            controller.tearDown()
+            window.close()
+        }
+
+        let preview = MarkdownRichTextCompiler.compilePreviewHTML(Self.multiDiagramMermaidSample)
+        XCTAssertFalse(preview.html.isEmpty)
+
+        BenchmarkGate.assertWithin(
+            "Markdown WKWebView + multi-diagram Mermaid preview render (4 diagrams)",
+            metricID: "markdown.webview_mermaid_multi_diagram_render",
+            suite: "MarkdownCompilerBenchmarkTests",
+            ceilingMs: Ceiling.webViewMermaidMultiDiagramRenderMs,
+            warmup: 1,
+            runs: 3
+        ) {
+            MainActor.assumeIsolated {
+                controller.update(
+                    html: preview.html,
+                    plainText: preview.plainText,
+                    isDarkMode: true,
+                    fontSize: 13
+                )
+                guard let webView = controller.webView else {
+                    XCTFail("Expected MarkdownPreviewWebController to materialize WKWebView")
+                    return
+                }
+                XCTAssertTrue(
+                    self.waitForPreviewReady(in: webView, timeout: 15.0),
+                    "Timed out waiting for WKWebView multi-diagram Mermaid preview renderState == 'ready'"
+                )
+            }
+        }
+
+        let webView = try XCTUnwrap(controller.webView)
+        let renderedCount = evaluateJSString(
+            "document.documentElement.dataset.mermaidRenderedCount || '0'",
+            in: webView
+        )
+        let errorCount = evaluateJSString(
+            "document.documentElement.dataset.mermaidErrorCount || ''",
+            in: webView
+        )
+        XCTAssertEqual(renderedCount, "4")
         XCTAssertEqual(errorCount, "0")
     }
 }
