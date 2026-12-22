@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -182,6 +184,35 @@ class ExtractXCTMetricsTests(unittest.TestCase):
         source = SCRIPT_PATH.read_text(encoding="utf-8")
         self.assertNotIn("import subprocess", source)
         self.assertNotIn("subprocess.", source)
+
+    def test_runner_passes_the_plan_without_needing_a_shared_scheme(self) -> None:
+        """A package's generated scheme has no custom plan, so `-testPlan` fails in a fresh clone."""
+        root = SCRIPT_PATH.parent.parent
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "xcodebuild"
+            fake.write_text(
+                '#!/bin/bash\necho "metric=$TEST_RUNNER_DEVTYPE_XCTMETRIC"\nprintf "%s\\n" "$@"\nexit 7\n',
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            result = subprocess.run(
+                [
+                    "/bin/bash", str(root / "Scripts/run-resource-metrics.sh"),
+                    "--result-bundle", f"{tmp}/none.xcresult", "--output", f"{tmp}/none.json",
+                ],
+                env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"},
+                capture_output=True, text=True, check=False, timeout=60,
+            )
+        lines = result.stdout.splitlines()
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertNotIn("-testPlan", lines)
+        self.assertIn("metric=1", lines)
+        plan = json.loads((root / "ResourceMetrics.xctestplan").read_text(encoding="utf-8"))
+        expected = [
+            f"-only-testing:{target['target']['name']}/{name}"
+            for target in plan["testTargets"] for name in target["selectedTests"]
+        ]
+        self.assertEqual([line for line in lines if line.startswith("-only-testing:")], expected)
 
     def test_committed_baselines_and_test_plan_cover_all_eight_benchmarks(self) -> None:
         root = SCRIPT_PATH.parent.parent

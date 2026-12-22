@@ -44,12 +44,46 @@ mkdir -p "$(dirname "${RESULT_BUNDLE}")" "$(dirname "${TREND_JSON}")"
 RAW_METRICS_JSON="$(mktemp "${TMPDIR:-/tmp}/devtype-xctmetrics.XXXXXX.json")"
 trap 'rm -f "${RAW_METRICS_JSON:-}"' EXIT
 
+# `xcodebuild -testPlan` only finds a plan that a shared scheme references, and the scheme Xcode
+# generates for a Swift package references none. Pass the plan's own tests and environment instead;
+# xcodebuild hands TEST_RUNNER_<NAME> to the test process as <NAME>.
+TEST_PLAN="${ROOT}/ResourceMetrics.xctestplan"
+PLAN_ARGUMENTS="$(python3 - "${TEST_PLAN}" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    plan = json.load(handle)
+tests = [
+    f"-only-testing:{target['target']['name']}/{name}"
+    for target in plan["testTargets"]
+    for name in target["selectedTests"]
+]
+if not tests:
+    sys.exit("error: the test plan selects no tests")
+print("\n".join(tests))
+for configuration in plan["configurations"]:
+    for entry in configuration["options"]["environmentVariableEntries"]:
+        print(f"TEST_RUNNER_{entry['key']}={entry['value']}")
+PY
+)"
+ONLY_TESTING=()
+RUNNER_ENVIRONMENT=()
+while IFS= read -r argument; do
+  case "${argument}" in
+    -only-testing:*) ONLY_TESTING+=("${argument}") ;;
+    TEST_RUNNER_*) RUNNER_ENVIRONMENT+=("${argument}") ;;
+  esac
+done <<<"${PLAN_ARGUMENTS}"
+
 echo "==> Running ResourceMetrics.xctestplan via xcodebuild"
 XCODEBUILD_STATUS=0
-xcodebuild test \
+env "${RUNNER_ENVIRONMENT[@]}" xcodebuild test \
   -scheme DevType-Package \
   -destination 'platform=macOS' \
-  -testPlan ResourceMetrics \
+  -enableCodeCoverage NO \
+  -test-timeouts-enabled YES \
+  "${ONLY_TESTING[@]}" \
   -resultBundlePath "${RESULT_BUNDLE}" || XCODEBUILD_STATUS=$?
 
 if [[ ! -d "${RESULT_BUNDLE}" ]]; then
