@@ -84,6 +84,12 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
         self.assertIn("FAIL", result.stdout)
         self.assertIn("regressed", result.stdout)
 
+    def _assert_provisional_or_measured(self, metric_id: str, row: dict) -> None:
+        """A row is an openly marked placeholder until a calibration records a measurement."""
+        if row.get("provisional") is not True:
+            self.assertNotIn("provisional", row, metric_id)
+            self.assertRegex(row["provenance"], r"^Measured \d{4}-\d{2}-\d{2} on ", metric_id)
+
     def test_provisional_rows_regress_as_advisory_but_still_fail_their_ceiling(self) -> None:
         provisional_ids = (
             "app_rule_pacing.hid_backspace_zero_vs_paced_200",
@@ -602,7 +608,7 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             for metric_id, suite in expected.items():
                 self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
                 self.assertEqual(metrics[metric_id]["suite"], suite)
-                self.assertIs(metrics[metric_id].get("provisional"), True, metric_id)
+                self._assert_provisional_or_measured(metric_id, metrics[metric_id])
                 self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
                 self.assertGreaterEqual(
                     metrics[metric_id]["ceiling_ms"],
@@ -641,7 +647,7 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             for metric_id in expected:
                 self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
                 self.assertEqual(metrics[metric_id]["suite"], "VoiceSynthesisBenchmarkTests")
-                self.assertIs(metrics[metric_id].get("provisional"), True, metric_id)
+                self._assert_provisional_or_measured(metric_id, metrics[metric_id])
                 self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
                 self.assertGreaterEqual(
                     metrics[metric_id]["ceiling_ms"],
@@ -670,7 +676,7 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             for metric_id, suite in expected.items():
                 self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
                 self.assertEqual(metrics[metric_id]["suite"], suite)
-                self.assertIs(metrics[metric_id].get("provisional"), True, metric_id)
+                self._assert_provisional_or_measured(metric_id, metrics[metric_id])
                 self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
                 self.assertGreaterEqual(
                     metrics[metric_id]["ceiling_ms"],
@@ -1554,14 +1560,16 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         }
 
     def test_bounded_single_retry_recovers_transient_jitter_and_blocks_real_regression(self) -> None:
+        hosted = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))["metrics"]
+        normal_ms = hosted["audit.b6_clip_window"]["baseline_ms"]
         with tempfile.TemporaryDirectory(prefix="devtype-bench-gate-") as tmp:
             root = Path(tmp)
             # Case 1: transient 5x spike on run 1, normal on retry -> PASS.
             transient_runner = self._make_fake_runner(
                 root,
                 [
-                    self._pr_report({"audit.b6_clip_window": 0.25}),
-                    self._pr_report({"audit.b6_clip_window": 0.05}),
+                    self._pr_report({"audit.b6_clip_window": normal_ms * 5}),
+                    self._pr_report({"audit.b6_clip_window": normal_ms}),
                 ],
             )
             out_path = root / "report-pass.json"
@@ -1600,8 +1608,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             regressed_runner = self._make_fake_runner(
                 regressed_dir,
                 [
-                    self._pr_report({"audit.b6_clip_window": 0.25}),
-                    self._pr_report({"audit.b6_clip_window": 0.26}),
+                    self._pr_report({"audit.b6_clip_window": normal_ms * 5}),
+                    self._pr_report({"audit.b6_clip_window": normal_ms * 5.2}),
                 ],
             )
             fail_res = subprocess.run(
@@ -1648,7 +1656,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
 
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
             baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(baseline["metrics"]), 103, baseline_path.name)
+            # A calibration may add rows a new benchmark emits, never drop one.
+            self.assertGreaterEqual(len(baseline["metrics"]), 103, baseline_path.name)
             emitted_suites = sorted({entry["suite"] for entry in baseline["metrics"].values()})
             self.assertEqual(len(emitted_suites), 23, baseline_path.name)
             for suite in emitted_suites:
@@ -1783,9 +1792,6 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
-            # 84 prior baseline metrics plus 2 rich-GFM/Mermaid rows, 4 voice_synthesis.* rows,
-            # and 13 hot-path AX/dead-key/pacing/fill-in provisional rows.
-            self.assertEqual(len(baseline["metrics"]), 103)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)
@@ -1986,6 +1992,9 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
                 f"mapped class {test_class} for suite {suite} not found in DevTypeBenchmarkTests",
             )
 
+        post_paste = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))["metrics"][
+            "post_paste.coordinator_dispatch_1000"
+        ]
         # End-to-end retry of post_paste.coordinator_dispatch_1000 must pass
         # PostPasteActionCoordinatorBenchmarkTests as --filter.
         with tempfile.TemporaryDirectory(prefix="devtype-bench-post-paste-") as tmp:
@@ -1997,8 +2006,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             payloads_file.write_text(
                 json.dumps(
                     [
-                        self._full_report({"post_paste.coordinator_dispatch_1000": 60.0}),
-                        self._full_report({"post_paste.coordinator_dispatch_1000": 8.0}),
+                        self._full_report({"post_paste.coordinator_dispatch_1000": post_paste["ceiling_ms"] * 1.5}),
+                        self._full_report({"post_paste.coordinator_dispatch_1000": post_paste["baseline_ms"]}),
                     ]
                 ),
                 encoding="utf-8",
