@@ -42,6 +42,7 @@ A native macOS menu bar app for reusable snippets, voice dictation, on-device wr
 
    ```sh
    brew tap bharathvbcr/devtype https://github.com/bharathvbcr/DevType
+   brew trust --cask bharathvbcr/devtype/devtype
    brew install --cask devtype
    ```
 

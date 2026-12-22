@@ -4,15 +4,15 @@ cask "devtype" do
 
   url "https://github.com/bharathvbcr/DevType/releases/download/v#{version}/DevType-#{version}.dmg"
   name "DevType"
-  desc "Native macOS menu bar app for reusable snippets, voice dictation, and secrets"
+  desc "Menu bar app for reusable snippets, voice dictation, and secrets"
   homepage "https://github.com/bharathvbcr/DevType"
 
   livecheck do
     url :url
-    strategy :github_latest
+    strategy :github_releases
   end
 
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "DevType.app"
 
