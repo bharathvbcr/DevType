@@ -60,14 +60,21 @@ jobs:
           runner: ${{ matrix.runner }}
 
       - name: Build (debug)
-        run: swift build
+        run: swift build --build-tests
+
+      - name: Compile colour catalogs SwiftPM left raw
+        # Xcode 16.4's SwiftPM copies Colors.xcassets uncompiled. Xcode 27 compiles it, and the
+        # package job requires that, so this must not run there and hide a regression.
+        if: matrix.runner == 'macos-15'
+        run: ./Scripts/compile-asset-catalogs.sh "$(swift build --show-bin-path)"
 
       - name: Test
         # ExpanderEngineTests is headless: no window server, no TCC grants.
         # Tests that need a real event tap or AX access must stay out of this
         # target. Debug timings are not the gate; strip DEVTYPE_BENCH so a
         # caller cannot fail the suite on a wall-clock ceiling.
-        run: env -u DEVTYPE_BENCH ./Scripts/test.sh
+        # --skip-build: a rebuild could replace the bundle prepared above.
+        run: env -u DEVTYPE_BENCH ./Scripts/test.sh --skip-build
 
       - name: Build (release)
         # The release configuration compiled on macOS 15 is the only place the stub path
