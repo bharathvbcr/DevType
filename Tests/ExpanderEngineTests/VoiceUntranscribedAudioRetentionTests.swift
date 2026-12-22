@@ -136,6 +136,22 @@ final class VoiceUntranscribedAudioRetentionTests: XCTestCase {
         XCTAssertTrue(hasAudio(newest))
     }
 
+    /// Delivered history is kilobytes. It cannot make room for recordings that are over the limit
+    /// by themselves, so it must survive them.
+    func testStorageLimitDoesNotSpendDeliveredHistoryOnOversizedRecordings() throws {
+        let oldest = try write(age: 3 * day, audioBytes: 40_000)
+        let newest = try write(age: 2 * day, audioBytes: 40_000)
+        let delivered = try (1...5).map {
+            try write(age: Double($0) * 60, audioBytes: 0, text: "inserted", delivered: true)
+        }
+
+        _ = prune(maxDiskBytes: 70_000)
+
+        XCTAssertFalse(hasAudio(oldest))
+        XCTAssertTrue(hasAudio(newest))
+        for id in delivered { XCTAssertNotNil(service.session(id: id, baseDirectory: base)) }
+    }
+
     // MARK: - What the writer really produces
 
     /// `emptyCaptureByteCount` is a property of the CAF writer, so measure the writer.

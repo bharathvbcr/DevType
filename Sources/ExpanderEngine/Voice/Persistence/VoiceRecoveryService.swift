@@ -332,7 +332,8 @@ public final class VoiceRecoveryService: Sendable {
     /// preserving lightweight JSON transcripts until `olderThan` expires. Audio that is the only
     /// copy of a dictation (`audioIsOnlyCopy`) does not expire and ranks with undelivered text
     /// under `keepingAtMost`. When `maxDiskBytes` is provided, oldest replaceable audio is evicted
-    /// first, then delivered sessions, and only-copy audio last.
+    /// first; only-copy audio goes next only if the cap cannot be met without it, then delivered
+    /// sessions.
     @discardableResult
     public func prune(
         olderThan maxAge: TimeInterval = 7 * 24 * 60 * 60,
@@ -448,15 +449,10 @@ public final class VoiceRecoveryService: Sendable {
                 }
             }
 
-            // Phase 2: If that is not enough, evict the oldest delivered sessions, then the oldest
-            // recordings that never became text. Audio is what fills the disk, so the cap must be
-            // able to reach those recordings, but only once nothing replaceable is left.
-            // Undelivered text is the only copy of words the user never received and is tiny; the
-            // disk cap never deletes it (the session-count cap still bounds it).
-            let evictable: [(RetentionCandidate) -> Bool] = [{ $0.isDelivered }, { $0.audioIsOnlyCopy }]
-            for isEvictable in evictable {
+            /// Evicts the oldest matching sessions while `overCap` holds.
+            func evictOldest(_ isEvictable: (RetentionCandidate) -> Bool, while overCap: () -> Bool) {
                 var index = retained.count - 1
-                while totalRetainedBytes > maxDiskBytes, index >= 0 {
+                while overCap(), index >= 0 {
                     let candidate = retained[index]
                     if isEvictable(candidate), discardDirectory(at: candidate.directoryURL) {
                         removedSessions += 1
@@ -468,6 +464,17 @@ public final class VoiceRecoveryService: Sendable {
                     index -= 1
                 }
             }
+
+            // Phase 2: Recordings that never became text, oldest first, but only while they are over
+            // the cap by themselves. Delivered sessions are now small JSON; deleting that history
+            // could not make room for the recordings, so it must not be spent trying.
+            evictOldest(\.audioIsOnlyCopy) {
+                retained.reduce(Int64(0)) { $0 + ($1.isDelivered ? 0 : $1.totalBytes) } > maxDiskBytes
+            }
+            // Phase 3: If that is not enough, the oldest delivered sessions. Undelivered text is the
+            // only copy of words the user never received; the disk cap never deletes it (the
+            // session-count cap still bounds it).
+            evictOldest(\.isDelivered) { totalRetainedBytes > maxDiskBytes }
             if totalRetainedBytes > maxDiskBytes {
                 DevTypeLog.voice.error(
                     "[Voice] history disk cap exceeded by undelivered sessions; kept \(totalRetainedBytes, privacy: .public) bytes over a \(maxDiskBytes, privacy: .public)-byte cap"
