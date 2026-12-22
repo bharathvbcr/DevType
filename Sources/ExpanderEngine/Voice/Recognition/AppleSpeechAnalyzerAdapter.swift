@@ -88,8 +88,11 @@ struct AppleSpeechAnalyzerRuntime: Sendable {
             .prefix(100))
     }
 
+    /// `SpeechAnalyzer` arrived with the macOS 26 SDK, which ships with Swift 6.2. `canImport(Speech)`
+    /// cannot tell the SDKs apart because the module is older, so every guard in this file keys off
+    /// the compiler; Xcode 16 (Swift 6.0 and 6.1) must take the stub path.
     static func system() -> AppleSpeechAnalyzerRuntime {
-        #if compiler(>=6.0)
+        #if compiler(>=6.2)
         return AppleSpeechAnalyzerRuntime(
             isPlatformSupported: {
                 if #available(macOS 26.0, *) { return true }
@@ -187,7 +190,7 @@ enum AppleSpeechAssetReservation {
     }
 }
 
-#if compiler(>=6.0)
+#if compiler(>=6.2)
 @available(macOS 26.0, *)
 private enum SystemAppleSpeechAnalyzerRuntime {
     private static let reservationOperations = AppleSpeechAssetReservation.Operations(
@@ -413,7 +416,7 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
     /// False only when this binary was compiled on a toolchain without `SpeechAnalyzer`;
     /// it says nothing about the machine the binary is running on.
     static let isBuiltWithSpeechAnalyzer: Bool = {
-        #if compiler(>=6.0)
+        #if compiler(>=6.2)
         return true
         #else
         return false

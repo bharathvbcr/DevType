@@ -105,7 +105,7 @@ final class AppleSpeechAnalyzerAdapterTests: XCTestCase {
     /// The flag has to track the toolchain, not the host: it is the one input above that a
     /// released binary carries with it.
     func testBuiltWithSpeechAnalyzerTracksTheToolchain() {
-        #if compiler(>=6.0)
+        #if compiler(>=6.2)
         XCTAssertTrue(AppleSpeechAnalyzerAdapter.isBuiltWithSpeechAnalyzer)
         #else
         XCTAssertFalse(AppleSpeechAnalyzerAdapter.isBuiltWithSpeechAnalyzer)
