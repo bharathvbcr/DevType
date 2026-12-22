@@ -260,7 +260,8 @@ final class BlankLibrarySecretPurgeTests: XCTestCase {
     }
 
     func testWellFormedEmptyDocumentStillAdoptsAndPurgesOrphans() throws {
-        let documents = [
+        let byteOrderMark = Data([0xEF, 0xBB, 0xBF])
+        let documents: [Data] = [
             Data("[]".utf8),
             Data(" \n\t[]\r\n".utf8),
             Data("[ ]".utf8),
@@ -272,8 +273,8 @@ final class BlankLibrarySecretPurgeTests: XCTestCase {
             Data("\n{\"schemaVersion\":3,\"groups\":[],\"secrets\":[]}\n".utf8),
             Data("{\"groups\":[]}".utf8),
             Data(" \n{\"groups\":[{\"name\":\"General\"}]}\n".utf8),
-            Data([0xEF, 0xBB, 0xBF]) + Data("[]".utf8),
-            Data([0xEF, 0xBB, 0xBF]) + Data("{\"groups\":[],\"secrets\":[]}".utf8),
+            byteOrderMark + Data("[]".utf8),
+            byteOrderMark + Data("{\"groups\":[],\"secrets\":[]}".utf8),
         ]
         for document in documents {
             let fixture = try makeLoadedLibrary()

@@ -768,16 +768,21 @@ final class InjectionHarness {
         let promisedContent = NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-content-type")
         let promisedURL = NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-url")
         let promisedName = NSPasteboard.PasteboardType("com.apple.pasteboard.promised-suggested-file-name")
-        return (0..<(PasteboardBroker.snapshotMaxItems + 2)).map { index in
-            [
-                .string: Data("Over-cap clipboard item \(index)".utf8),
-                .rtf: Data("{\\rtf1\\ansi Over-cap item \(index)}".utf8),
-                .png: deterministicPNGData(byteLength: 700 * 1_024, seed: UInt8((index + 3) * 19)),
-                .tiff: Data(repeating: UInt8((index + 7) & 0xFF), count: 256 * 1_024),
-                promisedContent: Data("public.png".utf8),
-                promisedURL: Data("file:///tmp/promised-\(index).png".utf8),
-                promisedName: Data("promised-\(index).png".utf8)
-            ]
+        // Typed steps: Swift 6.3 (Xcode 26.6, the hosted macos-26 runner) gives up on type-checking
+        // this as one dictionary literal inside an untyped closure.
+        let itemCount = PasteboardBroker.snapshotMaxItems + 2
+        return (0..<itemCount).map { (index: Int) -> [NSPasteboard.PasteboardType: Data] in
+            let pngSeed = UInt8((index + 3) * 19)
+            let tiffByte = UInt8((index + 7) & 0xFF)
+            var item: [NSPasteboard.PasteboardType: Data] = [:]
+            item[.string] = Data("Over-cap clipboard item \(index)".utf8)
+            item[.rtf] = Data("{\\rtf1\\ansi Over-cap item \(index)}".utf8)
+            item[.png] = deterministicPNGData(byteLength: 700 * 1_024, seed: pngSeed)
+            item[.tiff] = Data(repeating: tiffByte, count: 256 * 1_024)
+            item[promisedContent] = Data("public.png".utf8)
+            item[promisedURL] = Data("file:///tmp/promised-\(index).png".utf8)
+            item[promisedName] = Data("promised-\(index).png".utf8)
+            return item
         }
     }
 
