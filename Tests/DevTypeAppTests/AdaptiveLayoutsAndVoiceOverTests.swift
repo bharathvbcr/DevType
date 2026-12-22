@@ -873,7 +873,8 @@ final class AdaptiveLayoutsAndVoiceOverTests: XCTestCase {
         ])
         contentView.layoutSubtreeIfNeeded()
 
-        XCTAssertEqual(editor.flowRowsForTesting.count, 6)
+        // One row per setting (14) plus the app picker.
+        XCTAssertEqual(editor.flowRowsForTesting.count, 15)
         XCTAssertEqual(editor.tableContainerForTesting.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
         XCTAssertEqual(editor.feedbackBannerForTesting.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
         XCTAssertEqual(editor.tableHeightConstraintForTesting?.constant ?? 0, 120, accuracy: 0.5)

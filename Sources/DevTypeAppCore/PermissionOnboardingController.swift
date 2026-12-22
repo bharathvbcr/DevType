@@ -102,6 +102,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private let store: SnippetStore
     private let checklistStore: OnboardingChecklistStore
     private let permissionSnapshotProvider: () -> PermissionSnapshot
+    private let voiceStatusProvider: () -> VoicePermissionStatus
     private let isTapRunningProvider: () -> Bool
     private let runTestExpansionHandler: ((NSWindow?) -> Void)?
     private let sandboxChipExpansionHandler: SandboxChipExpansionHandler?
@@ -187,6 +188,15 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         cornerRadius: 10,
         observesDisplayOptions: true
     )
+    /// Optional Microphone and Speech Recognition rows on the Done step.
+    private let voiceContainer = ThemedSurfaceView(
+        background: { DevTypeTheme.editorWellBackground },
+        border: { DevTypeTheme.accent.withAlphaComponent(0.32) },
+        borderWidth: 1,
+        cornerRadius: 10,
+        observesDisplayOptions: true
+    )
+    private let voiceSection: VoicePermissionsSectionView
     private let sandboxTitleLabel = NSTextField(labelWithString: "")
     private let sandboxHintLabel = AutoWrappingLabel()
     private let sandboxChipsStack = NSStackView()
@@ -268,6 +278,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         checklistStore: OnboardingChecklistStore = .shared,
         defaults: UserDefaults = .standard,
         permissionSnapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
+        voiceStatusProvider: @escaping () -> VoicePermissionStatus = { .live() },
+        voiceRequestHandler: @escaping VoicePermissionsSectionView.RequestHandler
+            = VoicePermissionsSectionView.liveRequest,
         isTapRunningProvider: @escaping () -> Bool = { EventTapEngine.shared.isTapRunning },
         runTestExpansionHandler: ((NSWindow?) -> Void)? = nil,
         sandboxChipExpansionHandler: SandboxChipExpansionHandler? = nil,
@@ -312,6 +325,11 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.store = store
         self.checklistStore = checklistStore
         self.permissionSnapshotProvider = permissionSnapshotProvider
+        self.voiceStatusProvider = voiceStatusProvider
+        self.voiceSection = VoicePermissionsSectionView(
+            statusProvider: voiceStatusProvider,
+            requestHandler: voiceRequestHandler
+        )
         self.isTapRunningProvider = isTapRunningProvider
         self.runTestExpansionHandler = runTestExpansionHandler
         self.sandboxChipExpansionHandler = sandboxChipExpansionHandler
@@ -581,6 +599,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
 
         // Compact inline live expansion sandbox shown on the Done step.
         setupSandboxContainer()
+        setupVoiceContainer()
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         bodyLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -592,15 +611,16 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             sandboxContainer,
             statusLabel,
             limitedModeBanner,
+            voiceContainer,
             troubleshootingSeparator,
             troubleshootingDisclosureButton,
             identityBlock
         ])
         contentStack.orientation = .vertical
-        contentStack.alignment = .width
         contentStack.spacing = 12
         contentStack.detachesHiddenViews = true
         contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.fillWidth(except: [troubleshootingDisclosureButton])
         content.addSubview(contentStack)
 
         updateTroubleshootingDisclosure()
@@ -880,6 +900,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             String(resolved.canListenTap),
             String(resolved.canUseAX),
             String(resolved.canPostEvents),
+            voiceStatusProvider().signature,
             String(isTapRunningProvider()),
             String(cdHashLoadFinished),
             String(ProcessIdentity.shared.cachedDevelopmentBundlePresent),
@@ -1063,6 +1084,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         guard let primaryButton, let secondaryButton, let utilityButton else { return }
         let isDone = (step == .done)
         sandboxContainer.isHidden = !isDone
+        voiceContainer.isHidden = !isDone
+        if isDone {
+            voiceSection.refresh()
+        }
         if !isDone {
             hasPreparedDoneSandbox = false
             lastSandboxLiveListeningActive = nil
@@ -1768,6 +1793,37 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
 
     // MARK: - Inline Live Expansion Sandbox
 
+    private func setupVoiceContainer() {
+        voiceContainer.translatesAutoresizingMaskIntoConstraints = false
+        voiceContainer.isHidden = true
+        voiceSection.onOpenSettings = { [weak self] kind in self?.openVoiceSettings(for: kind) }
+        voiceSection.onRequestFinished = { [weak self] message in
+            guard let self, let window = self.view.window else { return }
+            self.accessibilityAnnouncementPoster(window, message)
+        }
+        voiceContainer.addSubview(voiceSection)
+        NSLayoutConstraint.activate([
+            voiceSection.topAnchor.constraint(equalTo: voiceContainer.topAnchor, constant: 10),
+            voiceSection.leadingAnchor.constraint(equalTo: voiceContainer.leadingAnchor, constant: 12),
+            voiceSection.trailingAnchor.constraint(equalTo: voiceContainer.trailingAnchor, constant: -12),
+            voiceSection.bottomAnchor.constraint(equalTo: voiceContainer.bottomAnchor, constant: -12)
+        ])
+    }
+
+    private func openVoiceSettings(for kind: PermissionKind) {
+        if let openSettingsHandler {
+            openSettingsHandler(kind)
+            return
+        }
+        settingsDeepLinker.open(for: kind) { [weak self] result in
+            guard let self, !result.didOpen else { return }
+            self.setTransientHint(
+                self.permissionCopy.settingsOpenFailureMessage(for: kind),
+                color: DevTypeTheme.statusOrange
+            )
+        }
+    }
+
     private func setupSandboxContainer() {
         sandboxContainer.translatesAutoresizingMaskIntoConstraints = false
         sandboxContainer.isHidden = true
@@ -2355,6 +2411,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     }
     var stepProgressBarForTesting: AccessibleStepProgressBar? { stepProgressBar }
     var limitedModeIconForTesting: NSImageView { limitedModeIcon }
+    var voiceSectionForTesting: VoicePermissionsSectionView { voiceSection }
+    var isVoiceSectionHiddenForTesting: Bool { voiceContainer.isHidden }
     var sandboxCheckIconForTesting: NSImageView? { sandboxCheckIcon }
     var bodyLabelForTesting: AutoWrappingLabel { bodyLabel }
     var statusLabelForTesting: AutoWrappingLabel { statusLabel }
@@ -2368,6 +2426,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var presentationCoordinatorForTesting: PermissionRequestPresentationCoordinator { presentationCoordinator }
     var focusManagerForTesting: WindowFocusManager { focusManager }
     var secondaryButtonForTesting: NSButton? { secondaryButton }
+    var titleLabelForTesting: NSView { titleLabel }
     var primaryButtonForTesting: NSButton? { primaryButton }
     var backButtonForTesting: NSButton? { backButton }
     var footerButtonBarForTesting: AdaptiveButtonBar? { footerButtonBar }

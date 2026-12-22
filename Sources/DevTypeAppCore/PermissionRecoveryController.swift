@@ -67,6 +67,7 @@ final class PermissionRecoveryController: NSViewController {
     }
 
     private let permissionSnapshotProvider: () -> PermissionSnapshot
+    private let voiceStatusProvider: () -> VoicePermissionStatus
     private let bundlePathProvider: () -> String
     /// Other running DevType copies, which the guidance asks the user to quit.
     private let siblingPathsProvider: () -> [String]
@@ -95,6 +96,10 @@ final class PermissionRecoveryController: NSViewController {
     private var accessibilityRequestButton: CapsuleButton?
     private var inputMonitoringRequestButton: CapsuleButton?
     private var postEventRequestButton: CapsuleButton?
+    private var accessibilityRow: PermissionRowView?
+    private var inputMonitoringRow: PermissionRowView?
+    private var postEventRow: PermissionRowView?
+    private let voiceSection: VoicePermissionsSectionView
 
     private var statusPane = NSStackView()
     private var statusScrollView: NSScrollView?
@@ -137,6 +142,9 @@ final class PermissionRecoveryController: NSViewController {
 
     init(
         permissionSnapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
+        voiceStatusProvider: @escaping () -> VoicePermissionStatus = { .live() },
+        voiceRequestHandler: @escaping VoicePermissionsSectionView.RequestHandler
+            = VoicePermissionsSectionView.liveRequest,
         bundlePathProvider: @escaping () -> String = { ProcessIdentity.shared.bundlePath },
         siblingPathsProvider: @escaping () -> [String] = { ProcessIdentity.shared.siblingPaths() },
         requestHandler: ((PermissionKind) -> Void)? = nil,
@@ -158,6 +166,11 @@ final class PermissionRecoveryController: NSViewController {
         relaunchHandler: (() -> Bool)? = nil
     ) {
         self.permissionSnapshotProvider = permissionSnapshotProvider
+        self.voiceStatusProvider = voiceStatusProvider
+        self.voiceSection = VoicePermissionsSectionView(
+            statusProvider: voiceStatusProvider,
+            requestHandler: voiceRequestHandler
+        )
         self.bundlePathProvider = bundlePathProvider
         self.siblingPathsProvider = siblingPathsProvider
         self.requestHandler = requestHandler
@@ -349,10 +362,10 @@ final class PermissionRecoveryController: NSViewController {
             summaryLabel, livePreflightLabel, guidanceLabel, duplicateWarningLabel
         ])
         statusStack.orientation = .vertical
-        statusStack.alignment = .width
         statusStack.spacing = 6
         statusStack.translatesAutoresizingMaskIntoConstraints = false
         statusCard.contentView.addSubview(statusStack)
+        statusStack.fillWidth()
         NSLayoutConstraint.activate([
             statusStack.topAnchor.constraint(equalTo: statusCard.contentView.topAnchor, constant: 14),
             statusStack.leadingAnchor.constraint(equalTo: statusCard.contentView.leadingAnchor, constant: 16),
@@ -370,7 +383,8 @@ final class PermissionRecoveryController: NSViewController {
             openTitle: permissionCopy.openSettingsButtonTitle(for: .accessibility),
             openAction: #selector(openAccessibilitySettings),
             requestAction: #selector(requestAccessibility),
-            requestButtonOut: &accessRequest
+            requestButtonOut: &accessRequest,
+            rowOut: &accessibilityRow
         )
         accessibilityRequestButton = accessRequest
 
@@ -383,7 +397,8 @@ final class PermissionRecoveryController: NSViewController {
             openTitle: permissionCopy.openSettingsButtonTitle(for: .inputMonitoring),
             openAction: #selector(openInputMonitoringSettings),
             requestAction: #selector(requestInputMonitoring),
-            requestButtonOut: &inputRequest
+            requestButtonOut: &inputRequest,
+            rowOut: &inputMonitoringRow
         )
         inputMonitoringRequestButton = inputRequest
 
@@ -396,9 +411,24 @@ final class PermissionRecoveryController: NSViewController {
             openTitle: permissionCopy.openSettingsButtonTitle(for: .postEvent),
             openAction: #selector(openPostEventSettings),
             requestAction: #selector(requestPostEvent),
-            requestButtonOut: &postRequest
+            requestButtonOut: &postRequest,
+            rowOut: &postEventRow
         )
         postEventRequestButton = postRequest
+
+        // MARK: Voice permissions
+        voiceSection.onOpenSettings = { [weak self] kind in self?.openVoiceSettings(for: kind) }
+        voiceSection.onRequestFinished = { [weak self] message in
+            self?.announcementCoordinator.announceImmediate(message, priority: .high)
+        }
+        let voiceCard = makeCard()
+        voiceCard.contentView.addSubview(voiceSection)
+        NSLayoutConstraint.activate([
+            voiceSection.topAnchor.constraint(equalTo: voiceCard.contentView.topAnchor, constant: 12),
+            voiceSection.leadingAnchor.constraint(equalTo: voiceCard.contentView.leadingAnchor, constant: 14),
+            voiceSection.trailingAnchor.constraint(equalTo: voiceCard.contentView.trailingAnchor, constant: -14),
+            voiceSection.bottomAnchor.constraint(equalTo: voiceCard.contentView.bottomAnchor, constant: -12)
+        ])
 
         // MARK: Action row
         let relaunchBtn = CapsuleButton(
@@ -456,11 +486,12 @@ final class PermissionRecoveryController: NSViewController {
         pane.addArrangedSubview(accessCard)
         pane.addArrangedSubview(inputCard)
         pane.addArrangedSubview(postCard)
+        pane.addArrangedSubview(voiceCard)
         pane.addArrangedSubview(actionRow)
         pane.addArrangedSubview(toggle)
         pane.addArrangedSubview(extendedGuidanceLabel)
 
-        for card in [statusCard, accessCard, inputCard, postCard] {
+        for card in [statusCard, accessCard, inputCard, postCard, voiceCard] {
             card.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
         }
         settingsFallbackLabel.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
@@ -525,6 +556,7 @@ final class PermissionRecoveryController: NSViewController {
             String(resolvedSnapshot.canListenTap),
             String(resolvedSnapshot.canUseAX),
             String(resolvedSnapshot.canPostEvents),
+            voiceStatusProvider().signature,
             cdHash ?? "",
             String(ProcessIdentity.shared.cachedDevelopmentBundlePresent),
             String(requestInFlight)
@@ -581,25 +613,9 @@ final class PermissionRecoveryController: NSViewController {
         openTitle: String,
         openAction: Selector,
         requestAction: Selector,
-        requestButtonOut: inout CapsuleButton?
+        requestButtonOut: inout CapsuleButton?,
+        rowOut: inout PermissionRowView?
     ) -> NSView {
-        let container = makeCard()
-
-        let badge = IconBadgeView(symbol: symbol, tint: DevTypeTheme.accent, size: 34, pointSize: 15)
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-
-        let titleField = DevTypeTheme.makeLabel(title, style: .body, weight: .bold, color: DevTypeTheme.textPrimary)
-        let descField = AutoWrappingLabel(wrappingText: description)
-        descField.dtBindFont(style: .caption2)
-        descField.textColor = DevTypeTheme.textSecondary
-
-        textStack.addArrangedSubview(titleField)
-        textStack.addArrangedSubview(descField)
-
         let openButton = CapsuleButton(
             title: openTitle,
             symbol: "gearshape",
@@ -616,43 +632,23 @@ final class PermissionRecoveryController: NSViewController {
         )
         requestButtonOut = requestButton
 
-        let buttonStack = NSStackView(views: [openButton, requestButton])
-        buttonStack.orientation = .horizontal
-        buttonStack.spacing = 8
-
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        // §5.1: the capability row is one meaningful unit — name it so VoiceOver
-        // announces "Accessibility, granted" rather than three loose labels.
+        let row = PermissionRowView(
+            symbol: symbol,
+            title: title,
+            description: description,
+            statusLabel: statusLabel,
+            buttons: [openButton, requestButton]
+        )
+        let container = makeCard()
         container.setAccessibilityLabel(title)
-        statusLabel.setAccessibilityLabel(title)
-        openButton.accessibilityLabelProvider = { "\($0) — \(title)" }
-        requestButton.accessibilityLabelProvider = { "\($0) — \(title)" }
-
-        // Keep the explanatory copy on a full-width row. The earlier single horizontal row
-        // squeezed it between two buttons and a status badge, producing 70–96 pt text columns
-        // and visibly clipping required permission guidance in the default 640 pt window.
-        let summaryRow = NSStackView(views: [badge, textStack, statusLabel])
-        summaryRow.translatesAutoresizingMaskIntoConstraints = false
-        summaryRow.orientation = .horizontal
-        summaryRow.alignment = .top
-        summaryRow.spacing = 12
-        textStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
-        statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        buttonStack.translatesAutoresizingMaskIntoConstraints = false
-        container.contentView.addSubview(summaryRow)
-        container.contentView.addSubview(buttonStack)
-
+        container.contentView.addSubview(row)
         NSLayoutConstraint.activate([
-            summaryRow.topAnchor.constraint(equalTo: container.contentView.topAnchor, constant: 12),
-            summaryRow.leadingAnchor.constraint(equalTo: container.contentView.leadingAnchor, constant: 14),
-            summaryRow.trailingAnchor.constraint(equalTo: container.contentView.trailingAnchor, constant: -14),
-            buttonStack.topAnchor.constraint(equalTo: summaryRow.bottomAnchor, constant: 10),
-            buttonStack.trailingAnchor.constraint(equalTo: container.contentView.trailingAnchor, constant: -14),
-            buttonStack.bottomAnchor.constraint(equalTo: container.contentView.bottomAnchor, constant: -12)
+            row.topAnchor.constraint(equalTo: container.contentView.topAnchor, constant: 12),
+            row.leadingAnchor.constraint(equalTo: container.contentView.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: container.contentView.trailingAnchor, constant: -14),
+            row.bottomAnchor.constraint(equalTo: container.contentView.bottomAnchor, constant: -12)
         ])
+        rowOut = row
         return container
     }
 
@@ -686,6 +682,7 @@ final class PermissionRecoveryController: NSViewController {
         // next live tick only fires when TCC state actually moved.
         defer { liveRefresh?.recordSignature(currentRenderSignature(snapshot: snapshot)) }
         clearSettingsFallbackIfResolved(for: snapshot)
+        voiceSection.refresh()
         presentationCoordinator.handlePermissionSnapshot(snapshot)
 
         let identity = ProcessIdentity.shared
@@ -807,6 +804,8 @@ final class PermissionRecoveryController: NSViewController {
         livePreflightLabel.stringValue = permissionCopy.livePreflightSummary(snapshot: snapshot)
         livePreflightLabel.textColor = snapshot.isFullyCapable
             ? DevTypeTheme.statusGreen : DevTypeTheme.accentBright
+        // With everything granted this line only repeats the three rows below it.
+        livePreflightLabel.isHidden = snapshot.isFullyCapable
         ProcessIdentity.rememberAccessibilityGranted(
             snapshot.canUseAX,
             cdHash: resolvedCDHash
@@ -815,9 +814,9 @@ final class PermissionRecoveryController: NSViewController {
         updateStatusLabel(accessibilityStatusLabel, isGranted: snapshot.canUseAX)
         updateStatusLabel(inputMonitoringStatusLabel, isGranted: snapshot.canListenTap)
         updateStatusLabel(postEventStatusLabel, isGranted: snapshot.canPostEvents)
-        styleRequestButton(accessibilityRequestButton, isGranted: snapshot.canUseAX)
-        styleRequestButton(inputMonitoringRequestButton, isGranted: snapshot.canListenTap)
-        styleRequestButton(postEventRequestButton, isGranted: snapshot.canPostEvents)
+        styleRequestButton(accessibilityRequestButton, in: accessibilityRow, isGranted: snapshot.canUseAX)
+        styleRequestButton(inputMonitoringRequestButton, in: inputMonitoringRow, isGranted: snapshot.canListenTap)
+        styleRequestButton(postEventRequestButton, in: postEventRow, isGranted: snapshot.canPostEvents)
 
         if let previousSnapshot, previousSnapshot != snapshot {
             announceCapabilityTransition(from: previousSnapshot, to: snapshot)
@@ -1071,7 +1070,11 @@ final class PermissionRecoveryController: NSViewController {
         label.setAccessibilityValue(label.stringValue)
     }
 
-    private func styleRequestButton(_ button: CapsuleButton?, isGranted: Bool) {
+    private func styleRequestButton(
+        _ button: CapsuleButton?,
+        in row: PermissionRowView?,
+        isGranted: Bool
+    ) {
         guard let button else { return }
         let presentation = PermissionRequestButtonPresentation.resolve(
             isGranted: isGranted,
@@ -1087,6 +1090,9 @@ final class PermissionRecoveryController: NSViewController {
             button.buttonStyle = .primary
             button.setSymbol("hand.raised")
         }
+        // The row's status already says "Granted"; a disabled button repeating it is noise.
+        button.isHidden = presentation.isGranted
+        row?.buttonsDidChange()
     }
 
     // MARK: - Settings / request actions
@@ -1145,6 +1151,15 @@ final class PermissionRecoveryController: NSViewController {
 
     private func openSettings(for kind: PermissionKind) {
         SettingsDeepLinker.shared.open(for: kind) { [weak self] result in
+            self?.presentOpenResult(result, kind: kind, didRequest: false)
+        }
+    }
+
+    /// Voice permissions need none of the "not listed?" guidance the other three do, so only a
+    /// failure to open System Settings is worth reporting.
+    private func openVoiceSettings(for kind: PermissionKind) {
+        SettingsDeepLinker.shared.open(for: kind) { [weak self] result in
+            guard !result.didOpen else { return }
             self?.presentOpenResult(result, kind: kind, didRequest: false)
         }
     }
@@ -1320,6 +1335,7 @@ final class PermissionRecoveryController: NSViewController {
     var postEventRequestButtonForTesting: CapsuleButton? { postEventRequestButton }
     var relaunchButtonForTesting: CapsuleButton? { relaunchButton }
     var actionRowForTesting: AdaptiveButtonBar? { actionBar }
+    var voiceSectionForTesting: VoicePermissionsSectionView { voiceSection }
     var summaryLabelForTesting: AutoWrappingLabel { summaryLabel }
     var livePreflightLabelForTesting: AutoWrappingLabel { livePreflightLabel }
     var guidanceLabelForTesting: AutoWrappingLabel { guidanceLabel }

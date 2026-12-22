@@ -238,7 +238,7 @@
 "onboarding.done.body.blocked" = "설정을 완료하려면 텍스트 대체 권한이 필요합니다. 아래의 손쉬운 사용 요청 또는 손쉬운 사용 열기를 사용해 활성화하세요. 키보드 감지는 지금 또는 나중에 켤 수 있습니다.";
 "onboarding.done.body.pending" = "텍스트 대체가 준비되면 바로 설정을 완료할 수 있습니다. 터미널 및 커서 지원은 선택 사항입니다.";
 "onboarding.done.body.ready" = "완료할 준비가 되었습니다. 설정 완료 상태가 저장되므로 이 창은 다시 나타나지 않습니다.\n\n권한은 언제든 권한 복구(⌘⇧P)에서 다시 확인할 수 있습니다.";
-"onboarding.done.summary.allReady" = "모든 권한이 활성화되었습니다.";
+"onboarding.done.summary.allReady" = "텍스트 확장에 필요한 모든 권한이 활성화되었습니다.";
 "onboarding.done.summary.readyOptional" = "텍스트 대체와 키보드 감지가 활성화되었습니다.";
 "onboarding.done.summary.textOnly" = "텍스트 대체가 활성화되었습니다.";
 "onboarding.done.summary.missingRequired" = "텍스트 대체 권한이 아직 필요합니다.";
@@ -281,6 +281,8 @@
 "permission.description.speechRecognition" = "Apple 기반 전사에 필요하며 다른 음성 엔진의 선택적 실시간 미리보기에 사용됩니다.";
 "permission.cap.microphone" = "마이크";
 "permission.cap.speechRecognition" = "음성 인식";
+"permission.voice.title" = "음성 받아쓰기 (선택 사항)";
+"permission.voice.hint" = "스마트 받아쓰기에만 사용됩니다. 텍스트 확장은 이 권한 없이도 작동합니다.";
 "permission.button.openSettings" = "설정 열기";
 "permission.button.openAccessibility" = "손쉬운 사용 열기";
 "permission.button.openMicrophone" = "마이크 설정 열기";
@@ -332,7 +334,7 @@
 "permission.summary.two" = "없음: %@ 및 %@";
 "permission.summary.many" = "없음: %@, %@";
 "recovery.title" = "권한 복구";
-"recovery.subtitle" = "권한 구분 • 요청 ≠ 설정 열기";
+"recovery.subtitle" = "macOS 권한 상태를 확인하고 부족한 권한을 해결하세요";
 "recovery.tab.status" = "상태 및 해결";
 "recovery.tab.diagnostics" = "진단";
 "recovery.cap.accessibility" = "손쉬운 사용";
@@ -349,7 +351,7 @@
 "recovery.testExpansion" = "확장 테스트";
 "recovery.more" = "추가 문제 해결";
 "recovery.less" = "문제 해결 숨기기";
-"recovery.summary.allGood" = "✓ 모든 권한 · 탭 실행 중 · 엔진: %@";
+"recovery.summary.allGood" = "✓ 텍스트 확장 준비 완료 · 탭 실행 중 · 엔진: %@";
 "recovery.guidance.allGood" = "준비되었습니다 — %@에서 텍스트 확장이 활성화되어 있습니다.";
 "recovery.summary.degraded" = "탭 실행 중 · 삽입 축소됨 · 엔진: %@";
 "recovery.summary.tapCreateFailed" = "수신+AX 허용됨 · 탭 생성 실패 · 엔진: %@";
@@ -358,8 +360,8 @@
 "recovery.suffix.listenAXRequired" = " · 이벤트 탭에는 수신+AX 필요";
 "recovery.suffix.axReset" = " · 손쉬운 사용 재설정됨";
 "recovery.suffix.identityChanged" = " · 바이너리 식별 정보 변경됨";
-"recovery.guidance.skippedInputMonitoring" = "손쉬운 사용이 활성화되어 인라인 검색과 단축키를 사용할 수 있습니다. 자동 트리거 확장을 켜려면 위 입력 모니터링 옆의 요청을 클릭하세요.";
-"recovery.guidance.finishGranting" = "위에서 부족한 권한을 마저 허용하세요.";
+"recovery.guidance.skippedInputMonitoring" = "손쉬운 사용이 활성화되어 인라인 검색과 단축키를 사용할 수 있습니다. 자동 트리거 확장을 켜려면 아래 입력 모니터링 옆의 요청을 클릭하세요.";
+"recovery.guidance.finishGranting" = "아래에서 부족한 권한을 마저 허용하세요.";
 "recovery.guidance.siblings" = "설정 토글이 %@에 적용되도록 다른 DevType 사본(특히 .build)을 종료하세요.";
 "recovery.tap.running" = "실행 중";
 "recovery.tap.notRunning" = "실행 중 아님";

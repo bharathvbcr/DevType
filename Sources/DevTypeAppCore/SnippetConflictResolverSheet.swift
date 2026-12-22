@@ -790,7 +790,6 @@ private final class ConflictRowView: NSView, ThemeReactive {
 
         let snippetsStack = NSStackView()
         snippetsStack.orientation = .vertical
-        snippetsStack.alignment = .width
         snippetsStack.spacing = metrics.snippetSpacing
         snippetsStack.translatesAutoresizingMaskIntoConstraints = false
         snippetsStackRef = snippetsStack
@@ -805,6 +804,7 @@ private final class ConflictRowView: NSView, ThemeReactive {
             itemHeightConstraints.append((itemHeight, isRenaming))
             snippetsStack.addArrangedSubview(summary)
         }
+        snippetsStack.fillWidth()
 
         content.addSubview(winnerBadge)
         content.addSubview(countBadge)
