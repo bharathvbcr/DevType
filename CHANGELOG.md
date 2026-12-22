@@ -11,6 +11,8 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 - **Vault status refreshes sooner.** DevType checks the vault again after the keychain is unlocked, and when the menu opens while a problem is showing.
 - **Security impact: tests cannot reach the user's keychain.** Under XCTest the default secret, writing-style and API-key stores no longer use the app's login-keychain items. Before, they shared the real vault key with the installed app. The shipped app's keychain access is unchanged.
 - **Local updates keep your permissions.** `Scripts/install-app.sh` signs with the certificate the installed copy already uses instead of switching to a newly added one. A build that would clear the granted permissions is refused before the running app is touched, unless `DEVTYPE_ALLOW_PERMISSION_RESET=1` is set.
+- **Nothing is cut off in the snippet editor.** Behavior options, suggestions, tags and aliases wrap onto more lines instead of running past the edge. The form scrolls when it needs more room, and Cancel and Save stay in place. Trigger conflicts show the full sentence.
+- **Snippets page filters and tags stay readable.** Filters wrap when the list is narrow. Rows show the tags that fit and a "+N" for the rest, and group counts no longer disappear beside long names.
 
 ## [1.5.0]
 

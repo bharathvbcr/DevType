@@ -86,18 +86,14 @@ extension SnippetEditorController {
         rebuildKeyViewLoop()
     }
 
-    private func insertChipBeforeTagField(_ chip: ToggleChip, in row: NSStackView) {
-        if let index = row.arrangedSubviews.firstIndex(of: tagTokenField) {
-            row.insertArrangedSubview(chip, at: index)
-        } else {
-            row.addArrangedSubview(chip)
-        }
+    private func insertChipBeforeTagField(_ chip: ToggleChip, in row: AdaptiveFlowRow) {
+        let index = row.arrangedViews.firstIndex(of: tagTokenField) ?? row.arrangedViews.count
+        row.insertArrangedView(chip, at: index)
     }
 
     func clearSuggestionChips() {
         for chip in suggestionChips {
-            chipsRow?.removeArrangedSubview(chip)
-            chip.removeFromSuperview()
+            chipsRow?.removeArrangedView(chip)
         }
         suggestionChips.removeAll()
         groupSuggestionChip = nil
@@ -124,6 +120,7 @@ extension SnippetEditorController {
                 title: SnippetAppScopeSummary.chipTitle(scope: result, loc: self.loc),
                 isActive: result.isScoped
             )
+            self.chipsRow?.invalidateLayout()
         }
     }
 
@@ -136,9 +133,12 @@ extension SnippetEditorController {
         tagTokenField.action = #selector(tagTokensAction)
         tagTokenField.setAccessibilityLabel(loc.s("editor.tags.add.placeholder"))
         tagTokenField.setAccessibilityPlaceholderValue(loc.s("editor.tags.add.placeholder"))
-        tagTokenField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        tagTokenField.setContentCompressionResistancePriority(.required, for: .horizontal)
-        tagTokenField.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
+        // Hugging and compression are `AdaptiveFlowRow`'s to set: the field fills its row.
+        let width = tagTokenField.widthAnchor.constraint(
+            greaterThanOrEqualToConstant: ThemeEngine.shared.snapshot.scaled(SnippetEditorSheet.tagFieldMinimumWidth)
+        )
+        width.priority = NSLayoutConstraint.Priority(998)
+        width.isActive = true
         tagTokenField.objectValue = seed?.tags ?? []
     }
 
@@ -232,13 +232,8 @@ extension SnippetEditorController {
     }
 
     func scrollTagTokenFieldIntoView() {
-        chipsRow?.layoutSubtreeIfNeeded()
-        if let chipsScrollView, let documentView = chipsScrollView.documentView {
-            let rectInDocument = tagTokenField.convert(tagTokenField.bounds, to: documentView)
-            documentView.scrollToVisible(rectInDocument)
-        } else {
-            tagTokenField.scrollToVisible(tagTokenField.bounds)
-        }
+        if isViewLoaded { view.layoutSubtreeIfNeeded() }
+        tagTokenField.scrollToVisible(tagTokenField.bounds)
     }
 
     func syncTagFieldTextChange() {

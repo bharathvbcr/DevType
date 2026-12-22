@@ -284,6 +284,8 @@ extension SnippetEditorController {
         aiTransformPopup.translatesAutoresizingMaskIntoConstraints = false
         aiTransformPopup.pullsDown = false
         aiTransformPopup.dtBindFont(style: .footnote, weight: .medium)
+        aiTransformPopup.lineBreakMode = .byTruncatingTail
+        aiTransformPopup.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         aiTransformPopup.setAccessibilityLabel(loc.s("editor.aiTransform"))
 
         let menu = NSMenu()
@@ -649,10 +651,13 @@ extension SnippetEditorController {
         container.addSubview(scroll)
         container.addSubview(markdownPreviewView)
         container.addSubview(toolbarRule)
-        container.addSubview(macro)
-        container.addSubview(fillIn)
-        container.addSubview(image)
-        container.addSubview(listen)
+        // A stack, so a pill hidden in one mode (Image, in Rich Text) leaves no hole in the row.
+        let pills = NSStackView(views: [macro, fillIn, image, listen])
+        pills.orientation = .horizontal
+        pills.alignment = .centerY
+        pills.spacing = 6
+        pills.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(pills)
         container.addSubview(charCountLabel)
 
         NSLayoutConstraint.activate([
@@ -700,25 +705,16 @@ extension SnippetEditorController {
 
             toolbarRule.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
             toolbarRule.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
-            toolbarRule.bottomAnchor.constraint(equalTo: macro.topAnchor, constant: -5),
+            toolbarRule.bottomAnchor.constraint(equalTo: pills.topAnchor, constant: -5),
 
-            macro.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
-            macro.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6),
-
-            fillIn.leadingAnchor.constraint(equalTo: macro.trailingAnchor, constant: 6),
-            fillIn.centerYAnchor.constraint(equalTo: macro.centerYAnchor),
-
-            image.leadingAnchor.constraint(equalTo: fillIn.trailingAnchor, constant: 6),
-            image.centerYAnchor.constraint(equalTo: macro.centerYAnchor),
-
-            listen.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 6),
-            listen.centerYAnchor.constraint(equalTo: macro.centerYAnchor),
+            pills.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+            pills.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6),
 
             charCountLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
-            charCountLabel.centerYAnchor.constraint(equalTo: macro.centerYAnchor),
+            charCountLabel.centerYAnchor.constraint(equalTo: pills.centerYAnchor),
             // The count had no relation to the pills beside it; a long localized count in a
             // narrow slot would have been drawn straight through the Listen button.
-            charCountLabel.leadingAnchor.constraint(greaterThanOrEqualTo: listen.trailingAnchor, constant: 8)
+            charCountLabel.leadingAnchor.constraint(greaterThanOrEqualTo: pills.trailingAnchor, constant: 8)
         ])
         return container
     }
@@ -852,7 +848,7 @@ extension SnippetEditorController {
         return strip
     }
 
-    /// Inline collapsing validation strip attached directly beneath `chipsScroll` for
+    /// Inline collapsing validation strip attached directly beneath `chipsRow` for
     /// custom tag rule errors.
     func makeTagErrorStrip() -> NSView {
         let strip = ThemedSurfaceView(

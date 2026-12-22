@@ -163,8 +163,6 @@ final class SnippetManagerViewController:
     var activeFilter: SnippetListFilter = .all
     var isCompactDensity: Bool = false
     let densityControl = DevTypeTheme.makeSegmentedControl()
-    private let filterChipsStack = NSStackView()
-    private let filterOverflow = NSScrollView()
     var filterChipButtons: [SnippetFilterChip: CapsuleButton] = [:]
 
     // Bulk Operations Bar
@@ -548,14 +546,11 @@ final class SnippetManagerViewController:
         listCard.translatesAutoresizingMaskIntoConstraints = false
         let listContent = listCard.contentView
 
-        // Filter Chips Bar. Localized filter labels can overflow the list column at the
-        // window's supported 700pt minimum. Keep the direct, glanceable chips, but put
-        // them in an explicit horizontal overflow strip rather than letting Auto Layout
-        // push the last controls through the card edge.
-        filterChipsStack.orientation = .horizontal
-        filterChipsStack.alignment = .centerY
-        filterChipsStack.spacing = 6
-        filterChipsStack.translatesAutoresizingMaskIntoConstraints = false
+        // Filter chips. They are wider than the list column at the window's minimum width, with the
+        // inspector docked, and in some languages, so they wrap. They used to scroll sideways
+        // behind an overlay bar that hides itself, which left the last filters cut off with no
+        // sign that there were more.
+        var filterButtons: [NSView] = []
         for chip in SnippetFilterChip.allCases {
             let btn = CapsuleButton(
                 title: loc.s(chip.localizationKey),
@@ -566,24 +561,14 @@ final class SnippetManagerViewController:
             btn.tag = chip.rawValue
             btn.controlSize = .small
             filterChipButtons[chip] = btn
-            filterChipsStack.addArrangedSubview(btn)
+            filterButtons.append(btn)
         }
         updateFilterChipStates()
-        filterOverflow.identifier = NSUserInterfaceItemIdentifier("manager.filterOverflow")
-        filterOverflow.translatesAutoresizingMaskIntoConstraints = false
-        filterOverflow.hasHorizontalScroller = true
-        filterOverflow.hasVerticalScroller = false
-        filterOverflow.autohidesScrollers = true
-        filterOverflow.scrollerStyle = .overlay
-        filterOverflow.borderType = .noBorder
-        filterOverflow.drawsBackground = false
-        filterOverflow.horizontalScrollElasticity = .allowed
-        filterOverflow.verticalScrollElasticity = .none
-        filterOverflow.automaticallyAdjustsContentInsets = false
-        filterOverflow.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 14, right: 0)
-        filterOverflow.setAccessibilityLabel(loc.s("manager.filter"))
-        filterOverflow.documentView = filterChipsStack
-        listContent.addSubview(filterOverflow)
+        let filterChipsRow = AdaptiveFlowRow(views: filterButtons, horizontalSpacing: 6, rowSpacing: 6)
+        filterChipsRow.identifier = NSUserInterfaceItemIdentifier("manager.filterChips")
+        filterChipsRow.setAccessibilityRole(.group)
+        filterChipsRow.setAccessibilityLabel(loc.s("manager.filter"))
+        listContent.addSubview(filterChipsRow)
 
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.hasVerticalScroller = true
@@ -673,18 +658,11 @@ final class SnippetManagerViewController:
         NSLayoutConstraint.activate(inspectorDockedConstraints)
 
         NSLayoutConstraint.activate([
-            filterOverflow.topAnchor.constraint(equalTo: listContent.topAnchor, constant: 8),
-            filterOverflow.leadingAnchor.constraint(equalTo: listContent.leadingAnchor, constant: 10),
-            filterOverflow.trailingAnchor.constraint(equalTo: listContent.trailingAnchor, constant: -10),
-            filterOverflow.heightAnchor.constraint(equalTo: filterChipsStack.heightAnchor, constant: 14),
+            filterChipsRow.topAnchor.constraint(equalTo: listContent.topAnchor, constant: 10),
+            filterChipsRow.leadingAnchor.constraint(equalTo: listContent.leadingAnchor, constant: 10),
+            filterChipsRow.trailingAnchor.constraint(equalTo: listContent.trailingAnchor, constant: -10),
 
-            // Preserve the stack's intrinsic width: that width is the scrollable document.
-            // A trailing pin would instead compress every required-width capsule.
-            filterChipsStack.leadingAnchor.constraint(equalTo: filterOverflow.contentView.leadingAnchor),
-            filterChipsStack.topAnchor.constraint(equalTo: filterOverflow.contentView.topAnchor),
-            filterChipsStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 28),
-
-            healthBanner.topAnchor.constraint(equalTo: filterOverflow.bottomAnchor, constant: 4),
+            healthBanner.topAnchor.constraint(equalTo: filterChipsRow.bottomAnchor, constant: 6),
             healthBanner.leadingAnchor.constraint(equalTo: listContent.leadingAnchor, constant: 8),
             healthBanner.trailingAnchor.constraint(equalTo: listContent.trailingAnchor, constant: -8),
 

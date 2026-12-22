@@ -1102,6 +1102,20 @@ final class ThemedButton: NSButton, ThemeReactive {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// Extra width on each side of the content. A borderless `NSButton` reports a width that fits
+    /// its image and title exactly, which puts both against the edge of a filled capsule.
+    var horizontalContentPadding: CGFloat = 0 {
+        didSet { invalidateIntrinsicContentSize() }
+    }
+
+    override var intrinsicContentSize: NSSize {
+        var size = super.intrinsicContentSize
+        if horizontalContentPadding > 0, size.width != NSView.noIntrinsicMetric {
+            size.width += 2 * lastSnapshot.scaled(horizontalContentPadding)
+        }
+        return size
+    }
+
     func setThemedAttributedTitle(
         _ title: String,
         style: DevTypeTextStyle,
@@ -3317,6 +3331,11 @@ final class ThemedSheetScrollContainer: NSView, ThemeReactive {
 
     private func updateScrollerVisibility() {
         let needsScroll = isClamped || isVerticalScrollingNeeded
+        // An overlay scroller is invisible until something scrolls, so flash it when the body
+        // first outgrows its viewport; otherwise nothing says there is more below.
+        if needsScroll, !scrollView.hasVerticalScroller, window?.isVisible == true {
+            defer { scrollView.flashScrollers() }
+        }
         scrollView.hasVerticalScroller = needsScroll
         scrollView.autohidesScrollers = !isClamped
     }
@@ -3327,7 +3346,7 @@ final class ThemedSheetScrollContainer: NSView, ThemeReactive {
 /// Shared keyboard focus-ring helper for custom borderless controls.
 ///
 /// Draws an inset focus border strictly inside `view.bounds` so it is never clipped
-/// by horizontally scrolling containers (such as `chipsScroll`) or `masksToBounds`
+/// by scrolling containers (such as `ThemedSheetScrollContainer`) or `masksToBounds`
 /// layers. Observes `NSWindow.didBecomeKeyNotification`, `NSWindow.didResignKeyNotification`,
 /// Full Keyboard Access, Light/Dark appearance, and `DevTypeAccessibility` display options.
 final class DevTypeFocusRing {
@@ -3498,9 +3517,22 @@ final class FocusRingTextField: NSTextField {
     }
 }
 
-/// Single-line, theme-reactive `NSTokenField` matching `DevTypeTheme` glass styling
-/// with an inset `DevTypeFocusRing` that stays strictly inside `bounds`.
-final class GlassTokenField: NSTokenField, ThemeReactive {
+/// Insets the text of a `GlassTokenField` so tokens and the placeholder clear its border, both at
+/// rest and while the field editor is up.
+private final class GlassTokenFieldCell: NSTokenFieldCell {
+    static let inset = NSSize(width: 4, height: 4)
+
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        super.drawingRect(forBounds: rect.insetBy(dx: Self.inset.width, dy: Self.inset.height))
+    }
+}
+
+/// Theme-reactive `NSTokenField` matching `DevTypeTheme` glass styling with an inset
+/// `DevTypeFocusRing` that stays strictly inside `bounds`.
+///
+/// Tokens wrap, and the field reports the height they need at its current width. A single-line
+/// field cut off every token past its right edge with nothing to show there were more.
+final class GlassTokenField: NSTokenField, ThemeReactive, AdaptiveFlowRowSizing {
     private let focusRing = DevTypeFocusRing(requiresFullKeyboardAccess: false)
     var focusRingCornerRadius: CGFloat = 6
 
@@ -3510,6 +3542,11 @@ final class GlassTokenField: NSTokenField, ThemeReactive {
     private var lastSnapshot: ThemeSnapshot
     private var themedPlaceholderText: String?
     private var themedPlaceholderColor: NSColor = DevTypeTheme.textTertiary
+
+    override static var cellClass: AnyClass? {
+        get { GlassTokenFieldCell.self }
+        set { _ = newValue }
+    }
 
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
@@ -3536,12 +3573,11 @@ final class GlassTokenField: NSTokenField, ThemeReactive {
         isBordered = false
         drawsBackground = false
         focusRingType = .none
-        maximumNumberOfLines = 1
-        usesSingleLineMode = true
-        lineBreakMode = .byClipping
-        cell?.usesSingleLineMode = true
-        cell?.isScrollable = true
-        cell?.wraps = false
+        usesSingleLineMode = false
+        cell?.usesSingleLineMode = false
+        cell?.isScrollable = false
+        cell?.wraps = true
+        lineBreakMode = .byWordWrapping
         wantsLayer = true
         layer?.cornerRadius = focusRingCornerRadius
         layer?.borderWidth = 1
@@ -3616,8 +3652,50 @@ final class GlassTokenField: NSTokenField, ThemeReactive {
         let base = super.intrinsicContentSize
         let resolvedFont = font ?? lastSnapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
         let lineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: resolvedFont]).height)
-        let height = max(base.height, lineHeight + 8)
-        return NSSize(width: base.width, height: height)
+        let chrome = 2 * GlassTokenFieldCell.inset.height
+        return NSSize(width: base.width, height: max(ceil(textHeight()) + chrome, lineHeight + chrome))
+    }
+
+    /// The chrome is drawn on the frame itself, so the frame is what lines up with other fields.
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+
+    /// Width all tokens need on one line, including the field's insets.
+    var preferredFlowRowWidth: CGFloat {
+        guard let cell, !committedTokens.isEmpty else { return 0 }
+        let unbounded = NSRect(x: 0, y: 0, width: 10_000, height: 10_000)
+        return ceil(cell.cellSize(forBounds: unbounded).width) + 2 * GlassTokenFieldCell.inset.width
+    }
+
+    private func textHeight() -> CGFloat {
+        guard bounds.width > 2 * GlassTokenFieldCell.inset.width, let cell else { return 0 }
+        // While editing, the field editor holds the live text and the cell still has the old value.
+        if let editor = currentEditor() as? NSTextView,
+           let container = editor.textContainer, let manager = editor.layoutManager {
+            manager.ensureLayout(for: container)
+            return manager.usedRect(for: container).height
+        }
+        let available = NSRect(x: 0, y: 0, width: bounds.width - 2 * GlassTokenFieldCell.inset.width, height: 10_000)
+        return cell.cellSize(forBounds: available).height
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = abs(newSize.width - frame.width) > 0.5
+        super.setFrameSize(newSize)
+        if widthChanged { invalidateIntrinsicContentSize() }
+    }
+
+    override var objectValue: Any? {
+        didSet { tokensDidChange() }
+    }
+
+    private func tokensDidChange() {
+        invalidateIntrinsicContentSize()
+        (superview as? AdaptiveFlowRow)?.invalidateLayout()
+    }
+
+    override func textDidChange(_ notification: Notification) {
+        super.textDidChange(notification)
+        invalidateIntrinsicContentSize()
     }
 
     func applyTheme(_ snapshot: ThemeSnapshot) {
@@ -3682,6 +3760,7 @@ final class GlassTokenField: NSTokenField, ThemeReactive {
     override func textDidEndEditing(_ notification: Notification) {
         super.textDidEndEditing(notification)
         focusRing.didResignFirstResponder(in: self)
+        tokensDidChange()
     }
 
     override func draw(_ dirtyRect: NSRect) {

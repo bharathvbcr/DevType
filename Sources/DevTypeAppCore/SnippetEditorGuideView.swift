@@ -105,9 +105,6 @@ final class SnippetEditorGuideView: NSView, ThemeReactive {
         set { UserDefaults.standard.set(newValue, forKey: dismissedDefaultsKey) }
     }
 
-    /// Height the editor reserves for this strip when it is visible.
-    static let preferredHeight: CGFloat = 116
-
     private let loc: LocalizationManager
     private let onStarter: (SnippetStarterTemplate) -> Void
     private let onDismiss: () -> Void
@@ -193,20 +190,25 @@ final class SnippetEditorGuideView: NSView, ThemeReactive {
             builtStarters.append(button)
         }
         starterButtons = builtStarters
-        let startersRow = NSStackView(views: starterButtons)
-        startersRow.orientation = .horizontal
-        startersRow.alignment = .centerY
-        startersRow.spacing = 6
-        startersRow.translatesAutoresizingMaskIntoConstraints = false
+        // Caption and examples share a line and wrap together when they need more than one.
+        let startersRow = AdaptiveFlowRow(
+            views: [startersCaption] + starterButtons,
+            horizontalSpacing: 6,
+            rowSpacing: 6
+        )
 
         addSubview(icon)
         addSubview(titleLabel)
         addSubview(hideButton)
         addSubview(ruleLabel)
-        addSubview(startersCaption)
         addSubview(startersRow)
 
+        // The strip is as tall as its content; the editor overrides this to collapse it.
+        let contentBottom = startersRow.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12)
+        contentBottom.priority = NSLayoutConstraint.Priority(999)
+
         NSLayoutConstraint.activate([
+            contentBottom,
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             icon.topAnchor.constraint(equalTo: topAnchor, constant: 10),
             icon.widthAnchor.constraint(equalToConstant: 13),
@@ -222,12 +224,9 @@ final class SnippetEditorGuideView: NSView, ThemeReactive {
             ruleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             ruleLabel.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 7),
 
-            startersCaption.leadingAnchor.constraint(equalTo: ruleLabel.leadingAnchor),
-            startersCaption.topAnchor.constraint(equalTo: ruleLabel.bottomAnchor, constant: 8),
-
             startersRow.leadingAnchor.constraint(equalTo: ruleLabel.leadingAnchor),
-            startersRow.topAnchor.constraint(equalTo: startersCaption.bottomAnchor, constant: 5),
-            startersRow.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12)
+            startersRow.topAnchor.constraint(equalTo: ruleLabel.bottomAnchor, constant: 8),
+            startersRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12)
         ])
 
         // §4: a labelled container whose children stay individually reachable —
@@ -309,9 +308,11 @@ final class SnippetEditorGuideView: NSView, ThemeReactive {
         )
         button.translatesAutoresizingMaskIntoConstraints = false
         button.isBordered = false
+        button.horizontalContentPadding = 6
         if let symbol {
             button.image = DevTypeTheme.tintedSymbol(symbol, size: 9, weight: .bold, color: DevTypeTheme.accentBright)
             button.imagePosition = .imageLeading
+            button.imageHugsTitle = true
         }
         button.setThemedAttributedTitle(
             title,

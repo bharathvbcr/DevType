@@ -79,10 +79,10 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
         XCTAssertTrue(secretsButton.target === controller)
         XCTAssertEqual(secretsButton.action, #selector(SnippetManagerViewController.openSecrets))
 
-        let filterOverflow = try XCTUnwrap(views.compactMap { $0 as? NSScrollView }.first {
-            $0.identifier?.rawValue == "manager.filterOverflow"
+        let filterChips = try XCTUnwrap(views.compactMap { $0 as? AdaptiveFlowRow }.first {
+            $0.identifier?.rawValue == "manager.filterChips"
         })
-        let chipTitles = Set(descendants(of: filterOverflow).compactMap { ($0 as? NSButton)?.title })
+        let chipTitles = Set(descendants(of: filterChips).compactMap { ($0 as? NSButton)?.title })
         XCTAssertFalse(chipTitles.contains(loc.s("manager.filter.secrets")))
         XCTAssertEqual(chipTitles, Set(SnippetFilterChip.allCases.map { loc.s($0.localizationKey) }))
     }

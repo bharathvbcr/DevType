@@ -8,13 +8,16 @@ extension SnippetEditorController {
     func applyGuideVisibility() {
         // The composer is pinned top and bottom, so it absorbs the guide's
         // height automatically — there is no second constant to keep in step.
-        guideHeightConstraint?.constant = guideVisible ? SnippetEditorGuideView.preferredHeight : 0
+        guideCollapsedHeightConstraint?.isActive = !guideVisible
         if let guideView {
             setViewVisibility(guideView, isHidden: !guideVisible)
         }
-        let key = guideVisible ? "guide.hide" : "guide.show"
-        helpButton?.toolTip = loc.s(key)
-        helpButton?.setAccessibilityLabel(loc.s(key))
+        // The guide has its own Hide button. A header button still reading "Show tips" next to
+        // visible tips was wrong, and a second Hide would be redundant.
+        if let helpButton {
+            helpButton.toolTip = loc.s("guide.show")
+            setViewVisibility(helpButton, isHidden: guideVisible)
+        }
         // Guarded: this runs once from inside `loadView`, where touching `view`
         // before it is assigned would re-enter `loadView` forever.
         if isViewLoaded { view.layoutSubtreeIfNeeded() }

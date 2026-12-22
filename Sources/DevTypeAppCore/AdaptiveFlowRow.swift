@@ -1,5 +1,12 @@
 import AppKit
 
+/// A flexible item that wants more than its minimum width while it has content to show. The row
+/// moves it to a line with more room before it has to wrap inside itself.
+@MainActor
+protocol AdaptiveFlowRowSizing: NSView {
+    var preferredFlowRowWidth: CGFloat { get }
+}
+
 /// Shared `ThemeReactive` container that wraps mixed control groups (labels, popups,
 /// shortcut recorders, spinners, badges, buttons, and flexible `NSTextField` controls)
 /// across multiple Auto Layout rows based on available width.
@@ -17,8 +24,9 @@ final class AdaptiveFlowRow: NSView, ThemeReactive {
     /// A row holding several items must yield to its container, or it pins the container to its
     /// unwrapped width and never learns that it should wrap. Below `.windowSizeStayPut` (500).
     private static let wrappableRowTrailingClampPriority = NSLayoutConstraint.Priority(490)
+    private static let rowHeightHuggingPriority = NSLayoutConstraint.Priority(260)
 
-    let arrangedViews: [NSView]
+    private(set) var arrangedViews: [NSView]
     private let horizontalSpacing: CGFloat
     private let rowSpacing: CGFloat
 
@@ -26,6 +34,7 @@ final class AdaptiveFlowRow: NSView, ThemeReactive {
     private var activeRowConstraints: [NSLayoutConstraint] = []
     private var appliedRowIdentifiers: [[ObjectIdentifier]] = []
     private var lastLayoutWidth: CGFloat = -1
+    private var rowsChangedSinceLayout = false
     private var needsPartitionRebuild = true
 
     private(set) var isWrapped = false
@@ -52,12 +61,7 @@ final class AdaptiveFlowRow: NSView, ThemeReactive {
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         for view in views {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            if isFlexible(view) {
-                view.setContentHuggingPriority(Self.flexibleTextFieldHuggingPriority, for: .horizontal)
-                view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            }
-            addSubview(view)
+            install(view)
         }
 
         rebuildConstraintsIfNeeded(forWidth: 0)
@@ -70,6 +74,46 @@ final class AdaptiveFlowRow: NSView, ThemeReactive {
     func applyTheme(_ snapshot: ThemeSnapshot) {
         _ = snapshot
         invalidateLayout()
+        // Items inserted after this row registered with `ThemeEngine` hear about a new text scale
+        // later than the row does, so measure again on the layout pass that follows the broadcast.
+        needsPartitionRebuild = true
+    }
+
+    // MARK: - Changing the arranged views
+
+    /// Inserts `view` at `index` in reading order (clamped to the end) and re-wraps the rows.
+    func insertArrangedView(_ view: NSView, at index: Int) {
+        guard !arrangedViews.contains(where: { $0 === view }) else { return }
+        discardRowConstraints()
+        install(view)
+        arrangedViews.insert(view, at: min(max(0, index), arrangedViews.count))
+        invalidateLayout()
+    }
+
+    /// Removes `view` from the row and from the view hierarchy, then re-wraps the rows.
+    func removeArrangedView(_ view: NSView) {
+        guard let index = arrangedViews.firstIndex(where: { $0 === view }) else { return }
+        discardRowConstraints()
+        arrangedViews.remove(at: index)
+        view.removeFromSuperview()
+        invalidateLayout()
+    }
+
+    private func install(_ view: NSView) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        if isFlexible(view) {
+            view.setContentHuggingPriority(Self.flexibleTextFieldHuggingPriority, for: .horizontal)
+            view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        addSubview(view)
+    }
+
+    /// Forgets the applied partition. Rows are compared by object identity, and a freed view's
+    /// address can be reused by its replacement, so a stale list could match and skip the rebuild.
+    private func discardRowConstraints() {
+        NSLayoutConstraint.deactivate(activeRowConstraints)
+        activeRowConstraints.removeAll()
+        appliedRowIdentifiers = []
     }
 
     /// Recomputes row wrapping after child `isHidden` flags, titles, popup items, or text scale change.
@@ -94,6 +138,17 @@ final class AdaptiveFlowRow: NSView, ThemeReactive {
             rebuildConstraintsIfNeeded(forWidth: width)
         }
         super.layout()
+        requestSuperviewLayoutIfNeeded()
+    }
+
+    /// Asks the superview for one more pass after the rows changed, so this view and the ones
+    /// below it move to the new height. The width arrives while the superview is laying out, and
+    /// a request made then is cleared when it finishes. `layout()` runs after that, so this one
+    /// holds. It ends by itself: the next pass finds the same rows and changes nothing.
+    private func requestSuperviewLayoutIfNeeded() {
+        guard rowsChangedSinceLayout else { return }
+        rowsChangedSinceLayout = false
+        superview?.needsLayout = true
     }
 
     // MARK: - Row computation and Auto Layout constraints
@@ -121,6 +176,8 @@ final class AdaptiveFlowRow: NSView, ThemeReactive {
         rowGuides.removeAll()
 
         appliedRowIdentifiers = rowIdentifiers
+        rowsChangedSinceLayout = true
+        needsLayout = true
 
         guard !rows.isEmpty else {
             let zeroHeight = heightAnchor.constraint(equalToConstant: 0)
@@ -150,6 +207,12 @@ final class AdaptiveFlowRow: NSView, ThemeReactive {
             if rowIndex == rows.count - 1 {
                 newConstraints.append(guide.bottomAnchor.constraint(equalTo: bottomAnchor))
             }
+
+            // A row is as tall as its tallest item. The items only bound it from below, so in a
+            // container with height to spare the rows would otherwise drift apart and take it.
+            let snug = guide.heightAnchor.constraint(equalToConstant: 0)
+            snug.priority = Self.rowHeightHuggingPriority
+            newConstraints.append(snug)
 
             let rowHasFlexibleView = rowViews.contains { isFlexible($0) }
 
@@ -239,7 +302,8 @@ final class AdaptiveFlowRow: NSView, ThemeReactive {
     private func preferredWidth(for view: NSView) -> CGFloat {
         let constraintMinWidth = explicitMinimumWidth(for: view)
         if isFlexible(view) {
-            return constraintMinWidth > 0 ? constraintMinWidth : 160
+            let minimum = constraintMinWidth > 0 ? constraintMinWidth : 160
+            return max(minimum, (view as? AdaptiveFlowRowSizing)?.preferredFlowRowWidth ?? 0)
         }
         let intrinsic = view.intrinsicContentSize.width
         let naturalWidth: CGFloat
