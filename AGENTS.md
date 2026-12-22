@@ -50,7 +50,7 @@ Use this file as the quick reference for local hygiene, static analysis, and CI 
   ```
   Optional strict flags for `./ci:local` (and `./Scripts/ci-local.sh`):
   - `DEVTYPE_BENCH=1 ./ci:local` — runs the release benchmark regression gate (step 2b; skipped with a `SKIPPED:` notice when unset).
-  - `DEVTYPE_REQUIRE_FOUNDATION_MODELS=1 ./ci:local` — requires weak-linked `FoundationModels.framework` in `Scripts/verify-packaged-bundle.sh` (step 6), matching the `macos-26` CI packaging job and tagged releases.
+  - `DEVTYPE_REQUIRE_FOUNDATION_MODELS=1 ./ci:local` — requires weak-linked `FoundationModels.framework` in `Scripts/verify-packaged-bundle.sh` (step 6), matching the `xcode-27` CI packaging job and tagged releases.
   - `DEVTYPE_REQUIRE_DEVCOUNCIL=1 ./ci:local` — fails loudly if `devcouncil` is not on `PATH` during step 0b (`Scripts/verify-specs.sh`).
 
 ## Git Hooks
@@ -80,7 +80,7 @@ DEVTYPE_REQUIRE_DEVCOUNCIL=1 ./Scripts/verify-specs.sh  # fail loudly instead of
 
 When `devcouncil` is absent from `PATH` and `DEVTYPE_REQUIRE_DEVCOUNCIL` is not `1`, `./Scripts/verify-specs.sh` prints an explicit `SKIPPED:` notice and exits `0`.
 
-- **AI evaluation unit tests (headless, runs on macOS 14 and macOS 26):**
+- **AI evaluation unit tests (headless, runs on macOS 15 and Xcode 27):**
   ```bash
   ./Scripts/test.sh --filter AIEvalCoreTests
   ```

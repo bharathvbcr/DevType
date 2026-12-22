@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "calibration": {
-    "targetRunner": "macos-14",
+    "targetRunner": "xcode-27",
     "updatedAt": "2026-12-15",
-    "status": "provisional-tightened-pending-macos-14-trend-calibration",
+    "status": "provisional-tightened-pending-xcode-27-trend-calibration",
     "headroomPolicy": "workload average plus bounded shared-runner variance; refine from uploaded resource-metrics-trend-<sha>.json artifacts"
   },
-  "notes": "Upper-bound regression budgets for ResourceMetrics.xctestplan on macos-14. Ceilings cover all ten headless XCTMemoryMetric and XCTCPUMetric workloads while bounding shared-runner variance.",
+  "notes": "Upper-bound regression budgets for ResourceMetrics.xctestplan on xcode-27. The ceilings were set for the retired macos-14 image and carried over unchanged. They cover all ten headless XCTMemoryMetric and XCTCPUMetric workloads while bounding shared-runner variance.",
   "baselines": {
     "ResourceMetricBenchmarks/testSnippetSearchResourceMetrics": {
       "com.apple.dt.XCTMetric_Memory.physical": {
