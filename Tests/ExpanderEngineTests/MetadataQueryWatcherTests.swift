@@ -4,7 +4,7 @@ import XCTest
 
 final class MetadataQueryWatcherTests: XCTestCase {
     private func temporaryDirectory() throws -> URL {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("metadata-watcher-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root

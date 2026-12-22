@@ -33,7 +33,7 @@ final class SearchIndexRevisionTests: XCTestCase {
     }
 
     private func makeStore() throws -> (SnippetStore, URL) {
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+        let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-rev-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return (SnippetStore(fileURL: dir.appendingPathComponent("snippets.json")), dir)

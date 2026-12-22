@@ -140,7 +140,7 @@ final class BulkExportSelectionTests: XCTestCase {
     }
 
     func testFilesystemFailureThrowsInsteadOfProducingAnExportReceipt() throws {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-export-failure-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -169,7 +169,7 @@ final class EspansoDirectoryExportTests: XCTestCase {
     private var root: URL!
 
     override func setUpWithError() throws {
-        root = URL(fileURLWithPath: NSTemporaryDirectory())
+        root = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-export-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }

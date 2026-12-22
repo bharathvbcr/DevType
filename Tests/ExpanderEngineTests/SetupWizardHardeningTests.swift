@@ -158,7 +158,7 @@ final class SetupWizardHardeningTests: XCTestCase {
         try parent.run()
         let parentPID = parent.processIdentifier
 
-        let marker = URL(fileURLWithPath: NSTemporaryDirectory())
+        let marker = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-relaunch-\(parentPID).marker")
         try? FileManager.default.removeItem(at: marker)
 

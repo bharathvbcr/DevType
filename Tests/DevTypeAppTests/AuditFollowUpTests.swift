@@ -291,7 +291,7 @@ final class AuditFollowUpTests: XCTestCase {
 
     /// The revision it gates on has to actually move when usage is recorded.
     func testUsageRevisionMovesWhenUsageIsRecorded() throws {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-usage-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         let store = UsageStatsStore(fileURL: url, flushInterval: 0, flushRetryDelay: 0)

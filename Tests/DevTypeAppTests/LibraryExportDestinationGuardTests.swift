@@ -8,7 +8,7 @@ final class LibraryExportDestinationGuardTests: XCTestCase {
     private var library: URL!
 
     override func setUpWithError() throws {
-        root = URL(fileURLWithPath: NSTemporaryDirectory())
+        root = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-export-guard-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         library = root.appendingPathComponent("snippets.json")

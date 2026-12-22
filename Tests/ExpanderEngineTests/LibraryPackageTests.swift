@@ -8,7 +8,7 @@ final class LibraryPackageTests: XCTestCase {
     private var defaults: UserDefaults!
 
     override func setUpWithError() throws {
-        root = URL(fileURLWithPath: NSTemporaryDirectory())
+        root = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-package-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defaultsSuite = "devtype.package.tests.\(UUID().uuidString)"

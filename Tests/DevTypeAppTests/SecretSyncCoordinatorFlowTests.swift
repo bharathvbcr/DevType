@@ -12,7 +12,7 @@ final class SecretSyncCoordinatorFlowTests: XCTestCase {
 
     override func setUpWithError() throws {
         _ = NSApplication.shared
-        root = URL(fileURLWithPath: NSTemporaryDirectory())
+        root = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-secret-sync-ui-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defaultsSuite = "devtype.secret-sync-ui.tests.\(UUID().uuidString)"

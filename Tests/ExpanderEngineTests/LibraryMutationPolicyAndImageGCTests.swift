@@ -14,7 +14,7 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
     private var defaults: UserDefaults!
 
     override func setUpWithError() throws {
-        root = URL(fileURLWithPath: NSTemporaryDirectory())
+        root = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-policy-gc-\(UUID().uuidString)", isDirectory: true)
         support = root.appendingPathComponent("support", isDirectory: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)

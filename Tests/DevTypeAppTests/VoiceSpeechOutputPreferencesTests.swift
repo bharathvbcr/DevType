@@ -1095,7 +1095,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
     }
 
     func testSyncedPreferencesStoreUpdateRefreshesOpenSpeechControlsAndCleansUpOnDeinit() throws {
-        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-voice-sync-ui-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -1448,7 +1448,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
 
     func testRemoteReadAloudDisableTearsDownPlaybackUpdatesAllSurfacesWithoutFeedbackWrite() async throws {
         defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
-        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-runtime-coord-disable-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -1580,7 +1580,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
     }
 
     func testRemoteReadAloudDisableStopsActiveAndDebouncedPreviewBeforeHidingControls() throws {
-        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-prefs-preview-disable-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -1613,7 +1613,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
 
     func testRemoteUnrelatedPreferenceUpdateLeavesActiveSpeechUninterruptedWithoutNotification() async throws {
         defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
-        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-runtime-coord-unrelated-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -1701,7 +1701,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
     }
 
     func testUseSystemDefaultOnThisMacWritesOnlyLocalOverridePreservesSyncedSnapshotAndPreviewsDefault() throws {
-        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-local-voice-ui-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -2094,7 +2094,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
     }
 
     func testLocalOverrideScopePopupSelectionIncomingSyncUpdateAndClearRestore() throws {
-        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+        let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-local-voice-scope-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }

@@ -16,7 +16,7 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
 
     override func setUpWithError() throws {
         previousActiveLibraryDirectory = SnippetStore.activeLibraryDirectory
-        root = URL(fileURLWithPath: NSTemporaryDirectory())
+        root = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-dir-lib-\(UUID().uuidString)", isDirectory: true)
         support = root.appendingPathComponent("support", isDirectory: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
