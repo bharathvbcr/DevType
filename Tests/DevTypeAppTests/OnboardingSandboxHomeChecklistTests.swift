@@ -565,8 +565,16 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
                 $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.actionBar")
             }
         )
-        let footerControls = descendants(of: actionBar).compactMap { $0 as? NSControl }
-        XCTAssertEqual(footerControls.count, 3, "AISandboxSheet footer must hold at most three controls")
+        // Some macOS versions draw a button's title or image with a nested NSControl of their own.
+        let footerControls = descendants(of: actionBar).compactMap { $0 as? NSControl }.filter { control in
+            var ancestor = control.superview
+            while let view = ancestor, view !== actionBar {
+                if view is NSControl { return false }
+                ancestor = view.superview
+            }
+            return true
+        }
+        XCTAssertEqual(footerControls.count, 3, "AISandboxSheet footer must hold exactly three controls")
 
         let moreActionsBtn = try XCTUnwrap(
             footerControls.compactMap { $0 as? NSPopUpButton }.first {

@@ -99,6 +99,9 @@ final class SnippetEditorComposerToolbarTests: XCTestCase {
     // MARK: - Toolbar Roles, Native Controls & Theme Scaling
 
     func testBothComposerToolbarsExposeToolbarRoleLabelsAndScaleWithThemeSnapshot() throws {
+        // The size lock stops at the screen's edge, so give it room for the full 1.5x sheet.
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_440, height: 1_200)
+        defer { WindowContentSizeLock.visibleFrameOverride = nil }
         let loc = self.loc
         let (panel, controller) = makeController(loc: loc)
         defer { panel.close() }

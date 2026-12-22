@@ -92,7 +92,12 @@ final class MainMenuAndActivationPolicyTests: XCTestCase {
             )
             XCTAssertTrue(mainItem.target === delegate)
             XCTAssertTrue(statusItem.target === delegate)
-            XCTAssertEqual(mainItem.title, statusItem.title)
+            // The status menu marks Diagnostics while a permission or the engine needs attention,
+            // which depends on what the host has granted this test process.
+            let statusTitle = command.action == AppMenuCommand.diagnostics.action && statusItem.title.hasSuffix(" ⚠")
+                ? String(statusItem.title.dropLast(2))
+                : statusItem.title
+            XCTAssertEqual(mainItem.title, statusTitle)
             XCTAssertEqual(mainItem.keyEquivalent, command.keyEquivalent)
             XCTAssertEqual(mainItem.keyEquivalentModifierMask, command.modifierMask)
             XCTAssertEqual(statusItem.keyEquivalent, command.keyEquivalent)
