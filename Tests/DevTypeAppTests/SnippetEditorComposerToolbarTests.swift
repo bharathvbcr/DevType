@@ -100,7 +100,7 @@ final class SnippetEditorComposerToolbarTests: XCTestCase {
 
     func testBothComposerToolbarsExposeToolbarRoleLabelsAndScaleWithThemeSnapshot() throws {
         // The size lock stops at the screen's edge, so give it room for the full 1.5x sheet.
-        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_440, height: 1_200)
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 2_560, height: 1_600)
         defer { WindowContentSizeLock.visibleFrameOverride = nil }
         let loc = self.loc
         let (panel, controller) = makeController(loc: loc)
@@ -145,9 +145,6 @@ final class SnippetEditorComposerToolbarTests: XCTestCase {
         let baseSymbolSize = firstRichButton.appliedSymbolPointSize
         let baseIntrinsic = firstRichButton.intrinsicContentSize
 
-        // The sheet is clamped to the screen and scrolls, so give it one with room for 1.5×.
-        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 2_560, height: 1_600)
-        defer { WindowContentSizeLock.visibleFrameOverride = nil }
         ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5, increaseContrast: true))
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.layoutIfNeeded()

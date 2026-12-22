@@ -109,6 +109,12 @@ final class SecretSearchWindowTests: XCTestCase {
 
     private func click(_ table: NSTableView, at point: NSPoint, count: Int = 1) throws {
         let window = try XCTUnwrap(table.window)
+        // AppKit spends the first click on a panel that is not key on focusing it. The palette is
+        // key whenever a person clicks it, but on a CI host that has lost activation the window
+        // server refuses key status to any panel, so take AppKit's own step for becoming key.
+        if !window.isKeyWindow { window.makeKey() }
+        if !window.isKeyWindow { window.becomeKey() }
+        XCTAssertTrue(window.isKeyWindow, "The palette must be key before it is clicked")
         let location = table.convert(point, to: nil)
         let down = try XCTUnwrap(NSEvent.mouseEvent(
             with: .leftMouseDown, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,

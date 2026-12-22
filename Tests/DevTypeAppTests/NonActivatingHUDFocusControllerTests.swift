@@ -334,7 +334,12 @@ final class NonActivatingHUDFocusControllerTests: XCTestCase {
         XCTAssertEqual(lockButton.layer?.borderWidth ?? 0, 0.75 * 1.5, accuracy: 0.01)
         XCTAssertNotNil(lockButton.image)
 
-        // Panel layout expands cleanly at 1.5x text scale.
+        // Panel layout expands cleanly at 1.5x text scale. The resize lands on a later main-queue
+        // turn, so wait for it: a fixed 50 ms is not enough on a loaded host.
+        let deadline = Date().addingTimeInterval(5)
+        while hud.frame.width <= baseWidth || hud.frame.height <= baseHeight, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
         XCTAssertGreaterThan(hud.frame.width, baseWidth)
         XCTAssertGreaterThan(hud.frame.height, baseHeight)
 
