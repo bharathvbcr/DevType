@@ -21,7 +21,7 @@ final class LibraryBackupStoreTests: XCTestCase {
     }
 
     override func setUpWithError() throws {
-        root = URL(fileURLWithPath: NSTemporaryDirectory())
+        root = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-backups-\(UUID().uuidString)", isDirectory: true)
     }
 

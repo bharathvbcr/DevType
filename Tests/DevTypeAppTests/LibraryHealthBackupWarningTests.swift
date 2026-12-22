@@ -21,7 +21,7 @@ final class LibraryHealthBackupWarningTests: XCTestCase {
     private let loc = LocalizationManager.shared
 
     override func setUpWithError() throws {
-        root = URL(fileURLWithPath: NSTemporaryDirectory())
+        root = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-backup-warning-ui-\(UUID().uuidString)", isDirectory: true)
         support = root.appendingPathComponent("support", isDirectory: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)

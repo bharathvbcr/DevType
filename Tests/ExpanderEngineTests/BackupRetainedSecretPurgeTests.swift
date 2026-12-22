@@ -22,7 +22,7 @@ final class BackupRetainedSecretPurgeTests: XCTestCase {
         initialGroups: [SnippetGroup] = [],
         initialSecrets: [(SecretModel, String)] = []
     ) throws -> Fixture {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-backup-secret-purge-\(UUID().uuidString)", isDirectory: true)
         let support = root.appendingPathComponent("support", isDirectory: true)
         let holdDirectory = root.appendingPathComponent("holds", isDirectory: true)

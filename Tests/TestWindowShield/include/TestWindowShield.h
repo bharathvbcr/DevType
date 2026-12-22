@@ -19,4 +19,16 @@ NS_ASSUME_NONNULL_BEGIN
 /// Returns whether the shield is active in this process.
 BOOL DTTestWindowShieldIsInstalled(void);
 
+/// The temporary directory private to this test process, or nil when it is not installed.
+///
+/// `FileManager.default.temporaryDirectory` returns it, so everything a test or a default store
+/// writes there is removed when the process exits. A process that crashed or was killed leaves its
+/// directory behind; the next test process removes it, and never one whose process still runs.
+/// Set `DEVTYPE_TEST_SHARED_TMP=1` to keep the files while debugging. See TestScratchDirectory.m.
+NSString *_Nullable DTTestScratchDirectory(void);
+
+/// Removes the directories in `parent` that such a process left and that no live process owns.
+/// Runs by itself when a test process starts; exposed so its rules can be tested.
+void DTRemoveStaleTestScratch(NSString *parent);
+
 NS_ASSUME_NONNULL_END

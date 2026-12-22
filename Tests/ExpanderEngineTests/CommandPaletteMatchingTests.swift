@@ -588,7 +588,7 @@ final class CommandPaletteMatchingTests: XCTestCase {
     }
 
     func testCommandUsageStatsStoreMethodsAndRevisions() {
-        let store = CommandUsageStatsStore(fileURL: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("test-cmd-stats-\(UUID()).json"), flushInterval: 0)
+        let store = CommandUsageStatsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("test-cmd-stats-\(UUID()).json"), flushInterval: 0)
         XCTAssertEqual(store.totalUsage(), 0)
         let rev0 = store.revision
 
