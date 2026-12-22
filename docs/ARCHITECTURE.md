@@ -172,7 +172,7 @@ Snippet bodies are rendered by two cooperating parsers — `MacroParser` (TextEx
 
 ```mermaid
 flowchart LR
-    Raw[Raw Snippet Template] --> Tokenize[Tokenize: Mustache {{...}} & TextExpander %...%]
+    Raw[Raw Snippet Template] --> Tokenize["Tokenize: Mustache {{...}} & TextExpander %...%"]
     Tokenize --> Parser[AST & Token Parser]
     Parser --> Resolvers{Resolve Dynamic Tokens}
     
@@ -188,7 +188,7 @@ flowchart LR
     NestCalc --> Assembler
     ClipCalc --> Assembler
     
-    Assembler --> CaretExtract[Extract {{cursor}} Offset]
+    Assembler --> CaretExtract["Extract {{cursor}} Offset"]
     CaretExtract --> FinalText[Rendered Text + Caret Plan]
 ```
 
