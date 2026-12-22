@@ -135,7 +135,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
 
         // Switching to Regex mode hides the alias strip and ignores aliases during validation.
         controller.chipTapped(controller.regexChip)
-        XCTAssertTrue(controller.aliasScrollView?.isHidden ?? false)
+        XCTAssertTrue(controller.aliasTokenField.isHidden)
         XCTAssertEqual(controller.formState.triggerValidation, .valid)
         XCTAssertTrue(controller.formState.isSaveEnabled)
     }
@@ -158,7 +158,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         controller.triggerField.stringValue = ""
         controller.triggerDidChange()
 
-        XCTAssertTrue(controller.aliasScrollView?.isHidden ?? false)
+        XCTAssertTrue(controller.aliasTokenField.isHidden)
         XCTAssertEqual(controller.formState.triggerValidation, .emptySubmitted)
         XCTAssertFalse(controller.formState.isSaveEnabled)
         XCTAssertEqual(controller.switchToSearchOnlyButton?.isHidden, false)
@@ -774,7 +774,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         regexController.triggerField.stringValue = "foo\\d+"
         regexController.replacementView.string = "Matched"
         regexController.chipTapped(regexController.regexChip)
-        XCTAssertEqual(regexController.aliasScrollView?.isHidden, true)
+        XCTAssertTrue(regexController.aliasTokenField.isHidden)
         regexController.aliasTokenField.objectValue = [":ignored"]
         regexController.triggerDidChange()
         XCTAssertEqual(regexController.formState.triggerValidation, .valid)
@@ -793,7 +793,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         paramController.triggerField.stringValue = ":pr{num:digits}"
         paramController.replacementView.string = "PR {{num}}"
         paramController.triggerDidChange()
-        XCTAssertEqual(paramController.aliasScrollView?.isHidden, true)
+        XCTAssertTrue(paramController.aliasTokenField.isHidden)
         paramController.aliasTokenField.objectValue = [":ignored"]
         paramController.triggerDidChange()
         XCTAssertEqual(paramController.formState.triggerValidation, .valid)

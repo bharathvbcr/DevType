@@ -13,13 +13,12 @@ final class SnippetRowView: NSView {
     /// title and preview would be starved of space.
     private static let maxPillWidth: CGFloat = 150
     private static let maxCompactAliasedPillWidth: CGFloat = 116
-    private static let maxVisibleTags = 3
 
     let enableSwitch = NSSwitch()
     let pinButton = NSButton()
     private let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
     private let previewLabel = MarqueeLabel(style: .caption2, color: DevTypeTheme.textSecondary)
-    private let tagsStack = NSStackView()
+    let tagStrip = SnippetTagStrip()
     let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .caption2, weight: .bold, family: .monospaced, truncates: true)
     let aliasBadge = PillBadgeView(text: "", tint: DevTypeTheme.textSecondary, style: .micro, weight: .semibold, family: .monospaced, truncates: false)
     private let usageLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, family: .monospaced, color: DevTypeTheme.textTertiary)
@@ -63,12 +62,7 @@ final class SnippetRowView: NSView {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        tagsStack.orientation = .horizontal
-        tagsStack.alignment = .centerY
-        tagsStack.spacing = 4
-        tagsStack.translatesAutoresizingMaskIntoConstraints = false
-        tagsStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        tagsStack.isHidden = true
+        tagStrip.isHidden = true
 
         textStack.orientation = .vertical
         textStack.alignment = .leading
@@ -77,7 +71,7 @@ final class SnippetRowView: NSView {
         textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textStack.addArrangedSubview(titleLabel)
         textStack.addArrangedSubview(previewLabel)
-        textStack.addArrangedSubview(tagsStack)
+        textStack.addArrangedSubview(tagStrip)
 
         // Trailing metrics live in a stack so the usage counter can be *removed*
         // from layout when it is zero. The old fixed 24pt reservation meant the
@@ -141,6 +135,7 @@ final class SnippetRowView: NSView {
             // it needs: it outranks the text on hugging and compression alike.
             titleLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor),
             previewLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor),
+            tagStrip.widthAnchor.constraint(equalTo: textStack.widthAnchor),
 
             thumbnail.leadingAnchor.constraint(equalTo: pinButton.trailingAnchor, constant: 8),
             thumbnail.centerYAnchor.constraint(equalTo: centerYAnchor, constant: centreOffset),
@@ -243,43 +238,11 @@ final class SnippetRowView: NSView {
     }
 
     private func configureTags(for snippet: SnippetModel, isCompact: Bool) {
-        for subview in tagsStack.arrangedSubviews {
-            tagsStack.removeArrangedSubview(subview)
-            subview.removeFromSuperview()
-        }
         let cleaned = snippet.tags
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        guard !isCompact, !cleaned.isEmpty else {
-            tagsStack.isHidden = true
-            return
-        }
-        tagsStack.isHidden = false
-        let visible = cleaned.prefix(Self.maxVisibleTags)
-        let overflowCount = cleaned.count - visible.count
-        for tag in visible {
-            let pill = PillBadgeView(
-                text: "#\(tag)",
-                tint: DevTypeTheme.textSecondary,
-                style: .micro,
-                weight: .medium,
-                truncates: true
-            )
-            pill.maximumWidth = 68
-            pill.dtSetAccessibilityElement(false)
-            tagsStack.addArrangedSubview(pill)
-        }
-        if overflowCount > 0 {
-            let overflowPill = PillBadgeView(
-                text: "+\(overflowCount)",
-                tint: DevTypeTheme.textTertiary,
-                style: .micro,
-                weight: .semibold,
-                truncates: false
-            )
-            overflowPill.dtSetAccessibilityElement(false)
-            tagsStack.addArrangedSubview(overflowPill)
-        }
+        tagStrip.setTags(isCompact ? [] : cleaned)
+        tagStrip.isHidden = isCompact || cleaned.isEmpty
     }
 
     /// §4.5: `usageCount` is passed in rather than read from `snippet.usageCount`
@@ -457,6 +420,11 @@ final class GroupRowView: NSView {
         statusBadgeView.imageScaling = .scaleProportionallyUpOrDown
         statusBadgeView.isHidden = true
         countLabel.translatesAutoresizingMaskIntoConstraints = false
+        // The name truncates; the count never does. At equal priority a long name won and the
+        // count collapsed to nothing.
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        countLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         iconChip.addSubview(iconView)
         addSubview(iconChip)

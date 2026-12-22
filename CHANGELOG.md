@@ -4,6 +4,9 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 
 ## [Unreleased]
 
+- **Nothing is cut off in the snippet editor.** Behavior options, suggestions, tags and aliases wrap onto more lines instead of running past the edge. The form scrolls when it needs more room, and Cancel and Save stay in place. Trigger conflicts show the full sentence.
+- **Snippets page filters and tags stay readable.** Filters wrap when the list is narrow. Rows show the tags that fit and a "+N" for the rest, and group counts no longer disappear beside long names.
+
 ## [1.5.0]
 
 **DevType 1.5.0 — local and opt-in cloud AI, richer snippets, voice, library packages, and reliable delivery**

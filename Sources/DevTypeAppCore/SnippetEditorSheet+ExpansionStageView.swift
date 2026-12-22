@@ -79,7 +79,10 @@ final class ExpansionStageView: NSView, ThemeReactive {
         errorIconView.setContentCompressionResistancePriority(.required, for: .horizontal)
         chipLabel.translatesAutoresizingMaskIntoConstraints = false
         chipLabel.lineBreakMode = .byTruncatingTail
-        chipLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Above the preview, which must give way first. Both were at low priority, so a long
+        // replacement squeezed the trigger out and left an empty pill. The cap on the chip's
+        // width (below) keeps a long trigger from doing the same to the preview.
+        chipLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(740), for: .horizontal)
         let chipContentStack = NSStackView(views: [errorIconView, chipLabel])
         chipContentStack.orientation = .horizontal
         chipContentStack.alignment = .centerY
@@ -127,7 +130,8 @@ final class ExpansionStageView: NSView, ThemeReactive {
         previewLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         previewLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         keptDelimiterChip.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let previewGroup = NSStackView(views: [previewLabel, keptDelimiterChip])
+        // The fill-in count sits in the row. Pinned to the corner, it overlapped a long preview.
+        let previewGroup = NSStackView(views: [previewLabel, keptDelimiterChip, fillPill])
         previewGroup.orientation = .horizontal
         previewGroup.alignment = .centerY
         previewGroup.spacing = 6
@@ -143,7 +147,6 @@ final class ExpansionStageView: NSView, ThemeReactive {
         addSubview(triggerGroup)
         addSubview(arrowView)
         addSubview(previewGroup)
-        addSubview(fillPill)
         addSubview(testRunButton)
 
         let trailingToEdge = previewGroup.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12)
@@ -163,6 +166,7 @@ final class ExpansionStageView: NSView, ThemeReactive {
             triggerGroup.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             triggerGroup.centerYAnchor.constraint(equalTo: centerYAnchor),
 
+            chip.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.4),
             chipContentStack.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 9),
             chipContentStack.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -9),
             chipContentStack.topAnchor.constraint(equalTo: chip.topAnchor, constant: 5),
@@ -189,9 +193,6 @@ final class ExpansionStageView: NSView, ThemeReactive {
             keptDelimiterLabel.trailingAnchor.constraint(equalTo: keptDelimiterChip.trailingAnchor, constant: -5),
             keptDelimiterLabel.topAnchor.constraint(equalTo: keptDelimiterChip.topAnchor, constant: 3),
             keptDelimiterLabel.bottomAnchor.constraint(equalTo: keptDelimiterChip.bottomAnchor, constant: -3),
-
-            fillPill.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-            fillPill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
 
             testRunButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             testRunButton.centerYAnchor.constraint(equalTo: centerYAnchor)
@@ -314,7 +315,8 @@ final class ExpansionStageView: NSView, ThemeReactive {
             previewLabel.stringValue = "—"
             previewLabel.textColor = DevTypeTheme.textTertiary
         } else {
-            previewLabel.stringValue = MacroPreview.clampedForStage(rendered)
+            // One line: a line break made the label taller than the strip and pushed the text up.
+            previewLabel.stringValue = SnippetOneLinePreview.text(MacroPreview.clampedForStage(rendered))
             previewLabel.textColor = DevTypeTheme.textSecondary
         }
         if let fillInsText {

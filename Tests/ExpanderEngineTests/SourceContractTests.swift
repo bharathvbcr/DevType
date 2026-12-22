@@ -1454,29 +1454,20 @@ final class SourceContractTests: XCTestCase {
     }
 
     /// The behaviour chips outgrew the panel the moment a fifth was added, and the row had no
-    /// trailing constraint, so the overflow ran off the edge unreachable. It scrolls now — the
-    /// trailing edge is the part that makes that true.
+    /// trailing constraint, so the overflow ran off the edge unreachable. Scrolling sideways made
+    /// it reachable in principle, but the overlay bar hides itself, so the cut-off chips and the
+    /// tag field after them still looked lost. The chips wrap now, at the trailing edge pinned
+    /// here. `PillClippingRegressionTests` measures the result.
     func testBehaviourChipsAreBoundedByThePanelWidth() throws {
         let editor = try source("Sources/DevTypeAppCore/SnippetEditorSheet.swift")
-        XCTAssertTrue(editor.contains("chipsScroll.documentView = chipsRow"))
+        XCTAssertTrue(editor.contains("let chipsRow = AdaptiveFlowRow("))
         XCTAssertTrue(
-            editor.contains("chipsScroll.trailingAnchor.constraint(equalTo: titleField.trailingAnchor)"),
-            "Without a trailing edge the row overflows instead of scrolling."
+            editor.contains("chipsRow.trailingAnchor.constraint(equalTo: titleField.trailingAnchor)"),
+            "Without a trailing edge the row overflows instead of wrapping."
         )
         XCTAssertFalse(
-            editor.contains("root.addSubview(chipsRow)"),
-            "The row belongs to the scroller now; adding it to the root again reintroduces the "
-                + "unbounded version."
-        )
-
-        // An overlay scroller floats over its content, so without a reserved band it is drawn
-        // across the bottom of the pills for as long as the user is scrolling them.
-        XCTAssertTrue(editor.contains("chipsScroll.automaticallyAdjustsContentInsets = false"))
-        XCTAssertTrue(editor.contains("bottom: SnippetEditorSheet.chipScrollerBand"))
-        XCTAssertFalse(
-            editor.contains("chipsRow.bottomAnchor.constraint(equalTo: chipsScroll.contentView.bottomAnchor)"),
-            "Pinned to the bottom the stack stretches across the band and the pills end up under "
-                + "the scroller again."
+            editor.contains("hasHorizontalScroller = true"),
+            "A sideways scroller hides whatever does not fit; wrap instead."
         )
     }
 

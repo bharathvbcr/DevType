@@ -121,10 +121,8 @@ extension SnippetEditorController {
     }
 
     func refreshAliasSectionVisibility(isAllowed: Bool) {
-        guard let aliasScrollView else { return }
-        aliasScrollView.isHidden = !isAllowed
-        let targetHeight = isAllowed ? aliasExpandedHeight : 0
-        aliasScrollHeightConstraint?.constant = targetHeight
+        aliasTokenField.isHidden = !isAllowed
+        aliasCollapsedHeightConstraint?.isActive = !isAllowed
         aliasTopConstraint?.constant = isAllowed ? 4 : 0
     }
 
@@ -311,6 +309,7 @@ extension SnippetEditorController {
         bodyErrorLabel.stringValue = message
         bodyErrorLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
         bodyErrorLabel.setAccessibilityValue(message)
+        let isNewError = bodyErrorStrip?.isHidden ?? true
         bodyErrorStrip?.isHidden = false
         let font = bodyErrorLabel.font ?? DevTypeTheme.font(.micro, .medium)
         let bounds = (message as NSString).boundingRect(
@@ -321,6 +320,12 @@ extension SnippetEditorController {
         let lineCap = 2 * ceil(font.boundingRectForFont.height) + 12
         bodyErrorHeightConstraint?.constant = max(24, min(lineCap, ceil(bounds.height) + 12))
         bodyErrorTopConstraint?.constant = 6
+        // The strip can land below the fold. Bring it up when it appears, but not on every
+        // keystroke: that would pull the form away from the field being typed in.
+        if isNewError, isViewLoaded, let bodyErrorStrip {
+            view.layoutSubtreeIfNeeded()
+            bodyErrorStrip.scrollToVisible(bodyErrorStrip.bounds)
+        }
     }
 
     private func applyFooterError(_ message: String?) {
@@ -328,7 +333,7 @@ extension SnippetEditorController {
             errorLabel.stringValue = ""
             errorLabel.isHidden = true
             errorHeightConstraint?.constant = 0
-            chipsToErrorConstraint?.constant = -4
+            errorTopConstraint?.constant = 0
             errorBottomConstraint?.constant = 0
             return
         }
@@ -347,7 +352,7 @@ extension SnippetEditorController {
         )
         let lineCap = 2 * ceil(font.boundingRectForFont.height) + 6
         errorHeightConstraint?.constant = min(lineCap, ceil(bounds.height) + 6)
-        chipsToErrorConstraint?.constant = -8
+        errorTopConstraint?.constant = 8
         errorBottomConstraint?.constant = -8
     }
 

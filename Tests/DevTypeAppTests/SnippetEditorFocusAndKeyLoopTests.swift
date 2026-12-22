@@ -1341,8 +1341,8 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertTrue(controller.tagTokenField.isInvalid)
         XCTAssertGreaterThan(controller.tagErrorHeightConstraint?.constant ?? 0, 0)
 
-        // Scroll chipsScroll away from tagTokenField, then attempt Save from titleField.
-        controller.chipsScrollView?.documentView?.scroll(.zero)
+        // Scroll the form back to the top, away from tagTokenField, then attempt Save from titleField.
+        controller.sheetScroll?.bodyView.scroll(.zero)
         announcements.removeAll()
         controller.saveTapped()
 

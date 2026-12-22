@@ -2,6 +2,44 @@ import AppKit
 import ExpanderEngine
 import UniformTypeIdentifiers
 
+// MARK: - Chip title
+
+/// Title drawing shared by `ToggleChip` and `ActionChip`.
+///
+/// Suggestion chips carry library data (a group name can be any length). A chip gives way just
+/// below `AdaptiveFlowRow`'s single-item trailing clamp and ends in an ellipsis, so an overlong
+/// name stays inside its row instead of being cut off at the panel edge.
+private enum ChipTitle {
+    static let compressionResistance = NSLayoutConstraint.Priority(998)
+    static let minimumPadding: CGFloat = 4
+
+    /// Returns whether the title had to be shortened.
+    static func draw(
+        _ title: String,
+        atX x: CGFloat,
+        size: NSSize,
+        in bounds: NSRect,
+        attributes: [NSAttributedString.Key: Any]
+    ) -> Bool {
+        let y = (bounds.height - size.height) / 2
+        let available = bounds.width - x - minimumPadding
+        guard size.width > available + 0.5 else {
+            (title as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attributes)
+            return false
+        }
+        guard available > 0 else { return true }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        var truncating = attributes
+        truncating[.paragraphStyle] = paragraph
+        (title as NSString).draw(
+            in: NSRect(x: x, y: y, width: available, height: size.height),
+            withAttributes: truncating
+        )
+        return true
+    }
+}
+
 // MARK: - Toggle chip
 
 /// Capsule toggle used for snippet behavior flags — crimson when on, ghost when off.
@@ -21,6 +59,8 @@ final class ToggleChip: NSButton, ThemeReactive {
     private let symbolName: String
     private var hovering = false { didSet { needsDisplay = true } }
     private var helpText: String = ""
+    /// Whether the last draw had to end the title in an ellipsis.
+    private(set) var isTitleTruncated = false
     private let focusRing = DevTypeFocusRing()
     private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
 
@@ -60,7 +100,7 @@ final class ToggleChip: NSButton, ThemeReactive {
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .vertical)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(ChipTitle.compressionResistance, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .vertical)
 
         toolTip = help
@@ -183,7 +223,7 @@ final class ToggleChip: NSButton, ThemeReactive {
         let imageWidth = image?.size.width ?? 0
         let spacing: CGFloat = image == nil ? 0 : 5
         let combined = checkWidth + checkSpacing + imageWidth + spacing + textSize.width
-        var x = (bounds.width - combined) / 2
+        var x = max(ChipTitle.minimumPadding, (bounds.width - combined) / 2)
         if let checkImage {
             checkImage.draw(
                 in: NSRect(
@@ -218,7 +258,7 @@ final class ToggleChip: NSButton, ThemeReactive {
             )
             x += imageWidth + spacing
         }
-        (title as NSString).draw(at: NSPoint(x: x, y: (bounds.height - textSize.height) / 2), withAttributes: attributes)
+        isTitleTruncated = ChipTitle.draw(title, atX: x, size: textSize, in: bounds, attributes: attributes)
         DevTypeTheme.drawFocusRing(for: self, cornerRadius: nil, policy: focusRing)
     }
 }
@@ -235,6 +275,8 @@ final class ActionChip: NSButton, ThemeReactive {
     private let symbolName: String
     private let showsActiveCheckmark: Bool
     private var hovering = false { didSet { needsDisplay = true } }
+    /// Whether the last draw had to end the title in an ellipsis.
+    private(set) var isTitleTruncated = false
     private let focusRing = DevTypeFocusRing()
     private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
 
@@ -265,7 +307,7 @@ final class ActionChip: NSButton, ThemeReactive {
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .vertical)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(ChipTitle.compressionResistance, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .vertical)
 
         toolTip = help
@@ -383,7 +425,7 @@ final class ActionChip: NSButton, ThemeReactive {
         let imageWidth = image?.size.width ?? 0
         let spacing: CGFloat = image == nil ? 0 : 5
         let combined = checkWidth + checkSpacing + imageWidth + spacing + textSize.width
-        var x = (bounds.width - combined) / 2
+        var x = max(ChipTitle.minimumPadding, (bounds.width - combined) / 2)
         if let checkImage {
             checkImage.draw(
                 in: NSRect(
@@ -416,7 +458,7 @@ final class ActionChip: NSButton, ThemeReactive {
             )
             x += imageWidth + spacing
         }
-        (title as NSString).draw(at: NSPoint(x: x, y: (bounds.height - textSize.height) / 2), withAttributes: attributes)
+        isTitleTruncated = ChipTitle.draw(title, atX: x, size: textSize, in: bounds, attributes: attributes)
         DevTypeTheme.drawFocusRing(for: self, cornerRadius: nil, policy: focusRing)
     }
 }

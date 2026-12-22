@@ -37,25 +37,15 @@ enum SnippetEditorSheet {
     /// §1 / §3: sized once here so the panel and its glass container can never
     /// disagree. The extra height over the old 500×548 buys the new-snippet
     /// guide strip and a materially taller replacement editor.
-    /// Height of the behaviour pill row itself — `ToggleChip.intrinsicContentSize.height` plus a
-    /// hair, so a focus ring is not clipped.
-    static let chipRowHeight: CGFloat = 26
-
-    /// Strip reserved *below* the pills for the horizontal overlay scroller.
     ///
-    /// Overlay scrollers float over their content rather than taking layout space, which is
-    /// exactly the problem: while scrolling, the bar was drawn across the bottom of the pills.
-    /// Giving it a band of its own is cheaper than hiding it, and hiding it would leave the
-    /// overflowing chips with no affordance at all.
-    ///
-    /// Sized by eye rather than by the scroller's own metrics: `NSScroller.scrollerWidth` reports
-    /// the bar alone (~11pt at overlay size), which leaves it touching the pills above and the
-    /// error line below. The extra clearance is the difference between "not overlapping" and
-    /// "not crowded".
-    static let chipScrollerBand: CGFloat = 20
-
+    /// This is the height at 1.0× on a screen that has room. The form scrolls inside it, so an
+    /// error strip, a second row of chips or larger text never squeezes the fields out.
     static let panelWidth: CGFloat = 520
     static let panelHeight: CGFloat = 690
+    /// Shortest useful replacement editor, toolbar included. Below this the form scrolls.
+    static let composerMinimumHeight: CGFloat = 100
+    /// Room the tag field asks for while it is empty; it widens to a full row as tags are added.
+    static let tagFieldMinimumWidth: CGFloat = 96
 
     private static let presenter = ModalSheetPresenter(context: "SnippetEditor")
 
@@ -301,11 +291,11 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     /// Fixed at construction. A mutable handler would let any module code swap in a closure
     /// that approves a script hash without the biometric gate.
     let scriptApprovalHandler: ScriptApprovalHandler
-    /// The option-chip row, held so suggestion chips can be appended to and removed from it.
-    weak var chipsRow: NSStackView?
-    weak var chipsScrollView: NSScrollView?
-    private var chipsRowHeightConstraint: NSLayoutConstraint?
-    private var chipsScrollHeightConstraint: NSLayoutConstraint?
+    /// The option-chip rows, held so suggestion chips can be inserted and removed.
+    weak var chipsRow: AdaptiveFlowRow?
+    /// Scrolls the form above the pinned footer when it outgrows the panel.
+    weak var sheetScroll: ThemedSheetScrollContainer?
+    private var composerMinimumHeightConstraint: NSLayoutConstraint?
     var macroButton: NSButton!
     var fillInButton: NSButton!
     /// The attach-image button, disabled while Secret is on: a snippet cannot be both.
@@ -351,7 +341,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     let triggerStatusLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.statusGreen)
     /// §1: full-width sentence under the trigger field describing exactly what
     /// will happen with the trigger the user has typed.
-    let triggerRuleLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
+    let triggerRuleLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary, wrapping: true)
     /// Unified validation and async save state machine.
     var formState = SnippetEditorFormState()
     /// Computed compatibility properties backed by `formState`.
@@ -360,11 +350,12 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
 
     // §1: dismissible new-snippet guide.
     var guideView: SnippetEditorGuideView?
-    var guideHeightConstraint: NSLayoutConstraint?
+    /// Active only while the guide is hidden; otherwise the guide is as tall as its content.
+    var guideCollapsedHeightConstraint: NSLayoutConstraint?
     /// Collapses the footer transaction error to zero height while there is nothing to say.
     var errorHeightConstraint: NSLayoutConstraint?
     var errorBottomConstraint: NSLayoutConstraint?
-    var chipsToErrorConstraint: NSLayoutConstraint?
+    var errorTopConstraint: NSLayoutConstraint?
     var helpButton: NSButton?
     var guideVisible: Bool
 
@@ -426,15 +417,14 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     var appScope: SnippetAppScope = .unscoped
     weak var appScopeChip: ActionChip?
 
-    /// Custom tags token field. Lives at the trailing end of the chip row, so it costs no
-    /// vertical space in a panel whose height is fixed — the row already scrolls horizontally.
+    /// Custom tags token field, last in the chip rows. It fills what is left of a row while it is
+    /// empty and takes a row of its own once its tags need one.
     let tagTokenField = GlassTokenField(style: .caption2, weight: .medium)
     /// Inline trigger aliases token field (ordered, excluding the primary trigger).
     let aliasTokenField = GlassTokenField(style: .caption2, weight: .medium, family: .monospaced)
     var lastKnownAliases: [String] = []
-    weak var aliasScrollView: NSScrollView?
-    var aliasExpandedHeight: CGFloat = SnippetEditorSheet.chipRowHeight
-    var aliasScrollHeightConstraint: NSLayoutConstraint?
+    /// Active only while the alias field is hidden; otherwise it is as tall as its tokens need.
+    var aliasCollapsedHeightConstraint: NSLayoutConstraint?
     var aliasTopConstraint: NSLayoutConstraint?
     /// The group selected before the group chip was switched on, restored if it is switched
     /// back off — accepting a suggestion and then changing your mind must not strand you on it.
@@ -544,7 +534,14 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             width: SnippetEditorSheet.panelWidth,
             height: SnippetEditorSheet.panelHeight
         )
-        let root = glass.contentView
+        // The form scrolls and the footer does not. Every row here has a size it cannot usefully
+        // go below, and their sum can exceed the panel (guide + error + large text). Without a
+        // scroller Auto Layout made up the difference by flattening captions to zero height.
+        let sheetScroll = ThemedSheetScrollContainer()
+        glass.contentView.addSubview(sheetScroll)
+        self.sheetScroll = sheetScroll
+        let root = sheetScroll.bodyView
+        let footer = sheetScroll.footerView
 
         // Header
         let isNew = existing == nil
@@ -564,7 +561,13 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         root.addSubview(headerLabel)
         scriptStatusBadge.translatesAutoresizingMaskIntoConstraints = false
         scriptStatusBadge.isHidden = true
-        root.addSubview(scriptStatusBadge)
+        // A stack, so hiding either item closes the gap it would leave.
+        let headerAccessories = NSStackView(views: [scriptStatusBadge])
+        headerAccessories.orientation = .horizontal
+        headerAccessories.alignment = .centerY
+        headerAccessories.spacing = 8
+        headerAccessories.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(headerAccessories)
 
         // §1: the "?" affordance — dismissing the guide is never permanent.
         if isNew {
@@ -575,18 +578,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
                 action: #selector(toggleGuide)
             )
             helpButton = button
-            root.addSubview(button)
-            NSLayoutConstraint.activate([
-                button.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-                button.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
-                scriptStatusBadge.trailingAnchor.constraint(equalTo: button.leadingAnchor, constant: -8),
-                scriptStatusBadge.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
-            ])
-        } else {
-            NSLayoutConstraint.activate([
-                scriptStatusBadge.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-                scriptStatusBadge.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
-            ])
+            headerAccessories.addArrangedSubview(button)
         }
 
         // Expansion stage (live simulation hero)
@@ -628,15 +620,14 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         triggerStatusLabel.translatesAutoresizingMaskIntoConstraints = false
         triggerStatusLabel.lineBreakMode = .byTruncatingTail
         triggerRuleLabel.translatesAutoresizingMaskIntoConstraints = false
-        triggerRuleLabel.maximumNumberOfLines = 2
-        triggerRuleLabel.lineBreakMode = .byWordWrapping
-        triggerRuleLabel.cell?.wraps = true
-        triggerRuleLabel.cell?.isScrollable = false
+        triggerRuleLabel.maximumNumberOfLines = 3
+        // A conflict can name dozens of triggers. End in an ellipsis; the tooltip has the rest.
+        triggerRuleLabel.cell?.truncatesLastVisibleLine = true
         triggerRuleLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 42
         // Both carry text the user controls — the rule sentence embeds the typed trigger and, on
         // a conflict, the full message naming every shadowed trigger. At the default resistance
         // (750) their intrinsic width beat the window's 500 and pushed the panel wider; at low
-        // resistance they stay bounded inside the fixed panel width and wrap up to two lines.
+        // resistance they stay bounded inside the fixed panel width, and the rule wraps.
         triggerStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         triggerRuleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         triggerRuleLabel.setAccessibilityLabel(loc.s("ax.editor.triggerStatus"))
@@ -668,28 +659,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         // Inline trigger aliases strip (literal triggers only; collapses on regex/parameterized)
         configureAliasSection()
 
-        let aliasScroll = NSScrollView()
-        aliasScroll.translatesAutoresizingMaskIntoConstraints = false
-        aliasScroll.hasHorizontalScroller = true
-        aliasScroll.hasVerticalScroller = false
-        aliasScroll.autohidesScrollers = true
-        aliasScroll.scrollerStyle = .overlay
-        aliasScroll.borderType = .noBorder
-        aliasScroll.drawsBackground = false
-        aliasScroll.horizontalScrollElasticity = .allowed
-        aliasScroll.verticalScrollElasticity = .none
-        aliasScroll.automaticallyAdjustsContentInsets = false
-        aliasScroll.documentView = aliasTokenField
-        aliasScroll.setAccessibilityLabel(loc.s("ax.editor.aliases"))
-        self.aliasScrollView = aliasScroll
-        root.addSubview(aliasScroll)
-
-        NSLayoutConstraint.activate([
-            aliasTokenField.leadingAnchor.constraint(equalTo: aliasScroll.contentView.leadingAnchor),
-            aliasTokenField.topAnchor.constraint(equalTo: aliasScroll.contentView.topAnchor),
-            aliasTokenField.widthAnchor.constraint(equalTo: aliasScroll.contentView.widthAnchor),
-            aliasTokenField.heightAnchor.constraint(equalTo: aliasScroll.contentView.heightAnchor)
-        ])
+        aliasTokenField.isHidden = true
+        root.addSubview(aliasTokenField)
 
         // Replacement — the macro palette and image picker live in the
         // composer's own toolbar, so the caption line stays quiet apart from the
@@ -797,12 +768,6 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             help: loc.s("editor.richText.help"),
             target: self, action: #selector(chipTapped(_:))
         )
-        let chipsRow = NSStackView(views: [
-            enabledChip, searchOnlyChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip
-        ])
-        // Suggestion chips are appended to this same row rather than given a row of their own:
-        // the panel is a fixed 690pt and this one already scrolls horizontally when it overflows.
-        self.chipsRow = chipsRow
         appScope = SnippetAppScope(
             includeApps: seed?.includeApps ?? [],
             excludeApps: seed?.excludeApps ?? [],
@@ -820,62 +785,25 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             action: #selector(appScopeChipTapped)
         )
         appScopeChip = scopeChip
-        chipsRow.addArrangedSubview(scopeChip)
         configureTagTokenField()
-        chipsRow.addArrangedSubview(tagTokenField)
-        chipsRow.orientation = .horizontal
-        chipsRow.alignment = .centerY
-        chipsRow.spacing = 8
-        chipsRow.translatesAutoresizingMaskIntoConstraints = false
 
-        // The row is wider than the panel. `ToggleChip.intrinsicContentSize` says as much in its
-        // own comment — "any wider and the four chips stop fitting on one row inside the 480pt
-        // content width" — and Secret is the fifth. The row had only a leading constraint, so the
-        // overflow simply ran off the edge with no way to reach it.
-        //
-        // Scrolled rather than wrapped: a second line would have to come out of the composer's
-        // height, which is the part of this panel worth the space, and every chip stays on the
-        // baseline the caption labels.
-        let chipsScroll = NSScrollView()
-        chipsScroll.translatesAutoresizingMaskIntoConstraints = false
-        chipsScroll.hasHorizontalScroller = true
-        chipsScroll.hasVerticalScroller = false
-        chipsScroll.autohidesScrollers = true
-        chipsScroll.scrollerStyle = .overlay
-        chipsScroll.borderType = .noBorder
-        chipsScroll.drawsBackground = false
-        chipsScroll.horizontalScrollElasticity = .allowed
-        chipsScroll.verticalScrollElasticity = .none
-        // An overlay scroller draws *on top of* the content it scrolls, so mid-scroll it sat
-        // across the bottom of the pills. Reserve a band for it instead: the content inset keeps
-        // the document out of the strip the scroller appears in, so the two never share pixels.
-        chipsScroll.automaticallyAdjustsContentInsets = false
-        chipsScroll.contentInsets = NSEdgeInsets(
-            top: 0,
-            left: 0,
-            bottom: SnippetEditorSheet.chipScrollerBand,
-            right: 0
+        // Wrapped, not scrolled. These rows used to be one line in a horizontal scroller whose
+        // overlay bar hides itself, so half the options and the tag field sat past the panel edge
+        // with nothing to say so and, without a trackpad, no way to get there.
+        let chipsRow = AdaptiveFlowRow(
+            views: [
+                enabledChip, searchOnlyChip, regexChip, ignoreGroupAffixesChip,
+                plainChip, richTextChip, scopeChip, tagTokenField
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
         )
-        chipsScroll.documentView = chipsRow
-        self.chipsScrollView = chipsScroll
-        root.addSubview(chipsScroll)
+        self.chipsRow = chipsRow
+        root.addSubview(chipsRow)
 
         let tagErrorStrip = makeTagErrorStrip()
         self.tagErrorStrip = tagErrorStrip
         root.addSubview(tagErrorStrip)
-
-        let chipsRowHeight = chipsRow.heightAnchor.constraint(equalToConstant: SnippetEditorSheet.chipRowHeight)
-        chipsRowHeightConstraint = chipsRowHeight
-
-        NSLayoutConstraint.activate([
-            // Pin the row inside the clip view so the stack keeps its intrinsic width (that is
-            // what there is to scroll) while its height matches the visible strip.
-            chipsRow.leadingAnchor.constraint(equalTo: chipsScroll.contentView.leadingAnchor),
-            chipsRow.topAnchor.constraint(equalTo: chipsScroll.contentView.topAnchor),
-            // Height, not a bottom pin: pinned to the bottom the stack would stretch across the
-            // scroller's band and put the pills back under it.
-            chipsRowHeight
-        ])
 
         // Inline error
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -886,11 +814,11 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         errorLabel.lineBreakMode = .byWordWrapping
         errorLabel.cell?.wraps = true
         errorLabel.cell?.isScrollable = false
-        root.addSubview(errorLabel)
+        footer.addSubview(errorLabel)
 
         // Buttons
         let hairline = DevTypeTheme.makeHairline()
-        root.addSubview(hairline)
+        footer.addSubview(hairline)
 
         let cancelButton = CapsuleButton(
             title: loc.s("common.cancel"),
@@ -911,8 +839,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         saveButton.keyEquivalent = "\r"
         saveButton.keyEquivalentModifierMask = [.command]
         self.saveButton = saveButton
-        root.addSubview(cancelButton)
-        root.addSubview(saveButton)
+        footer.addSubview(cancelButton)
+        footer.addSubview(saveButton)
 
         // Visible shortcut hints — a shortcut you can't discover may as well not exist.
         let escHint = KeyCapView("esc")
@@ -936,7 +864,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         hintStack.setCustomSpacing(12, after: escLabel)
         hintStack.translatesAutoresizingMaskIntoConstraints = false
         self.hintStack = hintStack
-        root.addSubview(hintStack)
+        footer.addSubview(hintStack)
 
         // Inline saving indicator swapped in for `hintStack` while an async save is in flight.
         let savingSpinner = NSProgressIndicator()
@@ -965,7 +893,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         savingStatusStack.translatesAutoresizingMaskIntoConstraints = false
         savingStatusStack.isHidden = true
         self.savingStatusStack = savingStatusStack
-        root.addSubview(savingStatusStack)
+        footer.addSubview(savingStatusStack)
 
         let columnGap: CGFloat = 12
 
@@ -973,12 +901,18 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         // everything below it hangs off the bottom edge, leaving the replacement
         // editor as the single flexible row. Collapsing the guide — or hiding
         // the inline error — therefore hands its space straight to the editor
-        // with no per-state height arithmetic to keep in sync, and no element
-        // can ever grow through the footer.
-        let guideHeight = guide?.heightAnchor.constraint(
-            equalToConstant: guideVisible ? SnippetEditorGuideView.preferredHeight : 0
+        // with no per-state height arithmetic to keep in sync. The form is at least
+        // as tall as its viewport; once the editor is at its minimum, the form
+        // outgrows the viewport and scrolls, and the footer never moves.
+        guideCollapsedHeightConstraint = guide?.heightAnchor.constraint(equalToConstant: 0)
+        let bodyFillsViewport = root.heightAnchor.constraint(
+            greaterThanOrEqualTo: sheetScroll.scrollView.contentView.heightAnchor
         )
-        guideHeightConstraint = guideHeight
+        let bodyHugsViewport = root.heightAnchor.constraint(
+            equalTo: sheetScroll.scrollView.contentView.heightAnchor
+        )
+        // Weaker than any row's own height, so rows push the form taller instead of being squeezed.
+        bodyHugsViewport.priority = NSLayoutConstraint.Priority(200)
 
         // Fill-in token bar collapses to zero height and zero top gap when no fill-in macros exist.
         let fillInTokenBarTop = fillInTokenBar.topAnchor.constraint(equalTo: editorContainer.bottomAnchor, constant: 0)
@@ -1001,50 +935,47 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         // Tag validation strip collapses to zero height and zero top gap until needed.
         let tagErrorHeight = tagErrorStrip.heightAnchor.constraint(equalToConstant: 0)
         tagErrorHeightConstraint = tagErrorHeight
-        let tagErrorTop = tagErrorStrip.topAnchor.constraint(equalTo: chipsScroll.bottomAnchor, constant: 0)
+        let tagErrorTop = tagErrorStrip.topAnchor.constraint(equalTo: chipsRow.bottomAnchor, constant: 0)
         tagErrorTopConstraint = tagErrorTop
 
         // The footer transaction error takes no space until there is something to say.
         errorLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 40
         let errorHeight = errorLabel.heightAnchor.constraint(equalToConstant: 0)
         errorHeightConstraint = errorHeight
-        let chipsToError = tagErrorStrip.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -4)
-        chipsToErrorConstraint = chipsToError
+        let errorTop = errorLabel.topAnchor.constraint(equalTo: footer.topAnchor, constant: 0)
+        errorTopConstraint = errorTop
         let errorBottom = errorLabel.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: 0)
         errorBottomConstraint = errorBottom
 
-        // Floor for the flexible row, below required so a pathological state
-        // (very long error, very tall guide) degrades instead of logging a
-        // constraint conflict.
-        let editorMinHeight = editorContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 88)
-        editorMinHeight.priority = NSLayoutConstraint.Priority(999)
+        // Floor for the flexible row. The form scrolls, so nothing has to give way to it.
+        let editorMinHeight = editorContainer.heightAnchor.constraint(
+            greaterThanOrEqualToConstant: ThemeEngine.shared.snapshot.scaled(SnippetEditorSheet.composerMinimumHeight)
+        )
+        composerMinimumHeightConstraint = editorMinHeight
 
         // The inline alias strip sits below BOTH trigger and group columns; this low-priority
         // spring pulls it snug against whichever column ends lower.
-        let aliasTopSpring = aliasScroll.topAnchor.constraint(
+        let aliasTopSpring = aliasTokenField.topAnchor.constraint(
             equalTo: groupPopup.bottomAnchor,
             constant: 6
         )
         aliasTopSpring.priority = .defaultLow
 
-        let aliasScrollHeight = aliasScroll.heightAnchor.constraint(
-            equalToConstant: SnippetEditorSheet.chipRowHeight
-        )
-        aliasScrollHeightConstraint = aliasScrollHeight
+        let aliasCollapsedHeight = aliasTokenField.heightAnchor.constraint(equalToConstant: 0)
+        aliasCollapsedHeightConstraint = aliasCollapsedHeight
 
         let ruleToAlias = triggerRuleLabel.topAnchor.constraint(
-            equalTo: aliasScroll.bottomAnchor,
-            constant: 4
+            equalTo: aliasTokenField.bottomAnchor,
+            constant: 0
         )
         aliasTopConstraint = ruleToAlias
 
         var extraConstraints: [NSLayoutConstraint] = []
-        if let guide, let guideHeight {
+        if let guide {
             extraConstraints = [
                 guide.topAnchor.constraint(equalTo: stage.bottomAnchor, constant: 8),
                 guide.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
-                guide.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
-                guideHeight
+                guide.trailingAnchor.constraint(equalTo: stage.trailingAnchor)
             ]
         }
 
@@ -1056,13 +987,14 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             constant: 8
         )
 
-        let chipsScrollHeight = chipsScroll.heightAnchor.constraint(
-            equalToConstant: SnippetEditorSheet.chipRowHeight + SnippetEditorSheet.chipScrollerBand
-        )
-        chipsScrollHeightConstraint = chipsScrollHeight
-
         NSLayoutConstraint.activate(extraConstraints)
         NSLayoutConstraint.activate([
+            sheetScroll.topAnchor.constraint(equalTo: glass.contentView.topAnchor),
+            sheetScroll.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor),
+            sheetScroll.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor),
+            sheetScroll.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor),
+            bodyFillsViewport,
+            bodyHugsViewport,
             editorMinHeight,
             fillInTokenBarTop,
             fillInTokenBarCollapsedHeight,
@@ -1073,15 +1005,18 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             scriptTrustHeight,
             scriptTrustTop,
             errorHeight,
-            chipsToError,
+            errorTop,
             errorBottom,
             aliasTopSpring,
-            aliasScrollHeight,
+            aliasCollapsedHeight,
             ruleToAlias,
             badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
             headerLabel.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
             headerLabel.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+            headerLabel.trailingAnchor.constraint(lessThanOrEqualTo: headerAccessories.leadingAnchor, constant: -10),
+            headerAccessories.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            headerAccessories.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
 
             stage.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 10),
             stage.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
@@ -1107,10 +1042,10 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             triggerField.trailingAnchor.constraint(equalTo: root.centerXAnchor, constant: -columnGap / 2),
 
             // Inline trigger aliases strip sits below BOTH columns.
-            aliasScroll.topAnchor.constraint(greaterThanOrEqualTo: triggerField.bottomAnchor, constant: 6),
-            aliasScroll.topAnchor.constraint(greaterThanOrEqualTo: groupPopup.bottomAnchor, constant: 6),
-            aliasScroll.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
-            aliasScroll.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
+            aliasTokenField.topAnchor.constraint(greaterThanOrEqualTo: triggerField.bottomAnchor, constant: 6),
+            aliasTokenField.topAnchor.constraint(greaterThanOrEqualTo: groupPopup.bottomAnchor, constant: 6),
+            aliasTokenField.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            aliasTokenField.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
 
             // Sits below the alias strip — spans the full width of the sheet.
             triggerRuleLabel.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
@@ -1125,7 +1060,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             // Composer header: caption on the left, AI Transform on the right.
             aiTransformPopup.topAnchor.constraint(equalTo: triggerRuleLabel.bottomAnchor, constant: 8),
             aiTransformPopup.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
-            aiTransformPopup.widthAnchor.constraint(equalToConstant: 136),
+            aiTransformPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 136),
+            aiTransformPopup.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, multiplier: 0.42),
             aiCaption.trailingAnchor.constraint(equalTo: aiTransformPopup.leadingAnchor, constant: -8),
             aiCaption.centerYAnchor.constraint(equalTo: aiTransformPopup.centerYAnchor),
 
@@ -1158,49 +1094,50 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             // Bottom half, anchored UP from the footer: the composer's bottom
             // edge is whatever is left over.
             scriptTrustCard.bottomAnchor.constraint(equalTo: delimiterModeRow.topAnchor, constant: -8),
-            delimiterModeRow.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            delimiterModeRow.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
             delimiterModeRow.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
             delimiterModeRow.bottomAnchor.constraint(equalTo: caseModeRow.topAnchor, constant: -6),
-            caseModeRow.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            caseModeRow.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
+            // One caption column, so the two menus below each other line up.
+            caseModeCaption.widthAnchor.constraint(equalTo: delimiterModeCaption.widthAnchor),
             caseModeRow.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
             caseModeRow.bottomAnchor.constraint(equalTo: behaviorCaption.topAnchor, constant: -8),
             behaviorCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
-            behaviorCaption.bottomAnchor.constraint(equalTo: chipsScroll.topAnchor, constant: -6),
-            chipsScroll.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
-            // The trailing edge is the whole point: without it the row had nothing telling it
-            // where the panel ends, so it overflowed instead of scrolling.
-            chipsScroll.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
-            chipsScrollHeight,
+            behaviorCaption.bottomAnchor.constraint(equalTo: chipsRow.topAnchor, constant: -6),
+            chipsRow.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            // The trailing edge is the whole point: it is the width the chips wrap at.
+            chipsRow.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
 
             tagErrorStrip.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             tagErrorStrip.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
+            tagErrorStrip.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10),
 
-            // §3: anchored UP from the divider rather than DOWN from the chips.
-            // Top-anchored, a two-line error grew straight through the hairline
-            // and the buttons; from here it grows into the gap above itself.
-            errorLabel.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
-            errorLabel.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
+            // §3: in the pinned footer, so a save error stays on screen wherever the form is
+            // scrolled. It grows upwards and takes the space from the form.
+            errorLabel.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 20),
+            errorLabel.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -20),
 
-            hairline.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            hairline.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            hairline.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 16),
+            hairline.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -16),
             hairline.bottomAnchor.constraint(equalTo: cancelButton.topAnchor, constant: -10),
 
-            hintStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            hintStack.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 20),
             hintStack.centerYAnchor.constraint(equalTo: cancelButton.centerYAnchor),
 
-            savingStatusStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            savingStatusStack.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 20),
             savingStatusStack.centerYAnchor.constraint(equalTo: cancelButton.centerYAnchor),
             savingStatusStack.trailingAnchor.constraint(lessThanOrEqualTo: cancelButton.leadingAnchor, constant: -10),
 
             cancelButton.trailingAnchor.constraint(equalTo: saveButton.leadingAnchor, constant: -10),
-            cancelButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
-            saveButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            saveButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
+            cancelButton.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -14),
+            saveButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -20),
+            saveButton.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -14)
         ])
 
         lastTextLength = (replacementView.string as NSString).length
         stage.updateTrigger(triggerField.stringValue)
         applyGuideVisibility()
+        refreshAliasSectionVisibility(isAllowed: false)
         updateImageUI()
         updateAITransformUI()
         updateRichTextModeUI()
@@ -1215,15 +1152,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     func applyTheme(_ snapshot: ThemeSnapshot) {
-        let chipFont = snapshot.font(for: .caption2, weight: .semibold)
-        let chipLineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: chipFont]).height)
-        let rowHeight = max(SnippetEditorSheet.chipRowHeight, chipLineHeight + 12)
-        chipsRowHeightConstraint?.constant = rowHeight
-        chipsScrollHeightConstraint?.constant = rowHeight + SnippetEditorSheet.chipScrollerBand
-        aliasExpandedHeight = rowHeight
-        if aliasScrollView?.isHidden == false {
-            aliasScrollHeightConstraint?.constant = rowHeight
-        }
+        composerMinimumHeightConstraint?.constant = snapshot.scaled(SnippetEditorSheet.composerMinimumHeight)
         updateRichTextStyleControlSymbols(for: snapshot)
         if isRTFDBodyLocked {
             rtfdLoadBannerHeightConstraint?.constant = measuredRTFDLoadBannerHeight(snapshot: snapshot)
@@ -1238,6 +1167,15 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             )
         }
         updateRichTextBannerUI()
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        // The panel width follows the text size, so the wrap widths follow the panel.
+        let ruleWidth = triggerRuleLabel.alignmentRect(forFrame: triggerRuleLabel.frame).width
+        if ruleWidth > 0, abs(triggerRuleLabel.preferredMaxLayoutWidth - ruleWidth) > 0.5 {
+            triggerRuleLabel.preferredMaxLayoutWidth = ruleWidth
+        }
     }
 
     override func viewWillDisappear() {
@@ -1264,7 +1202,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         if let switchToSearchOnlyButton, !switchToSearchOnlyButton.isHidden {
             formTopSection.append(switchToSearchOnlyButton)
         }
-        if aliasScrollView?.isHidden == false {
+        if !aliasTokenField.isHidden {
             formTopSection.append(aliasTokenField)
         }
         formTopSection.append(contentsOf: [groupPopup, aiTransformPopup])
@@ -1289,7 +1227,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         if let scriptTrustActionButton { composerSection.append(scriptTrustActionButton) }
 
         let delimiterSection: [NSView] = [delimiterModePopup, caseModePopup]
-        let chipsSection: [NSView] = chipsRow?.arrangedSubviews ?? [
+        let chipsSection: [NSView] = chipsRow?.arrangedViews ?? [
             enabledChip, searchOnlyChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip, tagTokenField
         ].compactMap { $0 }
         let footerSection: [NSView] = [cancelButton, saveButton].compactMap { $0 }

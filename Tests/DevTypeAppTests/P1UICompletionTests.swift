@@ -32,16 +32,22 @@ final class P1UICompletionTests: XCTestCase {
             controller.view.layoutSubtreeIfNeeded()
 
             let views = descendants(of: controller.view)
-            let filterOverflow = try XCTUnwrap(views.compactMap { $0 as? NSScrollView }.first {
-                $0.identifier?.rawValue == "manager.filterOverflow"
+            // The filters wrap. A sideways scroller held them all too, but showed no sign of it.
+            let filterChips = try XCTUnwrap(views.compactMap { $0 as? AdaptiveFlowRow }.first {
+                $0.identifier?.rawValue == "manager.filterChips"
             })
-            XCTAssertTrue(filterOverflow.hasHorizontalScroller)
-            let filterTitles = Set(descendants(of: filterOverflow).compactMap { ($0 as? NSButton)?.title })
+            let filterTitles = Set(filterChips.arrangedViews.compactMap { ($0 as? NSButton)?.title })
             XCTAssertEqual(
                 filterTitles,
                 Set(SnippetFilterChip.allCases.map { loc.s($0.localizationKey) }),
-                "Every localized filter must remain reachable through the overflow strip"
+                "Every localized filter must be in the filter row"
             )
+            for chip in filterChips.arrangedViews {
+                XCTAssertTrue(
+                    filterChips.bounds.insetBy(dx: -0.5, dy: -0.5).contains(chip.frame),
+                    "\(language): filter chip \(chip.frame) is cut off by its row \(filterChips.bounds)"
+                )
+            }
 
             let utilityOverflow = try XCTUnwrap(views.compactMap { $0 as? NSPopUpButton }.first {
                 $0.identifier?.rawValue == "manager.utilityOverflow"
