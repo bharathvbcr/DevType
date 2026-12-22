@@ -811,7 +811,14 @@ public actor VoiceSessionCoordinator {
 
     @discardableResult
     public func cancelSession() async -> Bool {
-        await performCancelSession(rollbackInsertion: true)
+        await performCancelSession(rollbackInsertion: true, discardedByUser: false)
+    }
+
+    /// Cancels the session because the user threw this dictation away. `cancelSession()` is for
+    /// interruptions (sleep, lock, supersession), whose audio may still be wanted.
+    @discardableResult
+    public func discardSession() async -> Bool {
+        await performCancelSession(rollbackInsertion: true, discardedByUser: true)
     }
 
     /// Cancels any active session during process termination without hopping back to `MainActor`.
@@ -824,10 +831,10 @@ public actor VoiceSessionCoordinator {
             await capture.cancelCapture()
             return false
         }
-        return await performCancelSession(rollbackInsertion: false)
+        return await performCancelSession(rollbackInsertion: false, discardedByUser: false)
     }
 
-    private func performCancelSession(rollbackInsertion: Bool) async -> Bool {
+    private func performCancelSession(rollbackInsertion: Bool, discardedByUser: Bool) async -> Bool {
         guard let state = activeState, taskBag != nil else { return false }
         // Reduce cancellation while the session generation is still current. Advancing the bag
         // first makes the reducer reject its own `.cancel` event as stale, which skips the
@@ -846,6 +853,16 @@ public actor VoiceSessionCoordinator {
         let accepted = processEvent(.cancel, generation: generation)
         await capture.cancelCapture()
         await releaseActiveAudioLease(for: generation)
+        // Written after the microphone is released, so a slow disk cannot hold it open.
+        if discardedByUser {
+            do {
+                try store.markDiscardedByUser(state.snapshot.sessionID)
+            } catch {
+                DevTypeLog.voice.error(
+                    "[Voice] could not mark cancelled session; its audio is kept until the storage limit \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
+            }
+        }
         captureStartTask = nil
         self.activeState = nil
         self.taskBag = nil

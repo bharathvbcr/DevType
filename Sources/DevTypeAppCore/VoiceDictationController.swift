@@ -669,7 +669,10 @@ public final class VoiceDictationController: @unchecked Sendable {
     }
 
     /// Abandons the session and erases anything progressive typing already inserted.
-    public func cancelDictation() {
+    ///
+    /// Pass `discardedByUser` only when the user asked to cancel: an interruption (sleep, lock,
+    /// user switch) leaves audio they may still want, which cleanup then keeps.
+    public func cancelDictation(discardedByUser: Bool = false) {
         let hadActiveTransform = discardActiveAITransform()
         let decision = lock.withLock { () -> VoiceDictationLifecycle.FinishDecision in
             carbonChordPressedAt = nil
@@ -678,7 +681,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         EventTapEngine.shared.setVoiceSessionActive(false)
         switch decision {
         case .stop(let attempt):
-            finishCoordinatorSession(attempt: attempt, cancel: true)
+            finishCoordinatorSession(attempt: attempt, cancel: true, discardedByUser: discardedByUser)
         case .cancelPreparation:
             Task { @MainActor in VoiceHUDPanel.shared.hide() }
         case .none:
@@ -740,7 +743,8 @@ public final class VoiceDictationController: @unchecked Sendable {
     }
 
 
-    /// Cancels an active voice dictation session or in-flight voice AI transform if one is running.
+    /// Cancels an active voice dictation session or in-flight voice AI transform if one is running,
+    /// because the user pressed Escape.
     ///
     /// Safe to call synchronously from the event-tap thread: returns `false` immediately when idle
     /// so Escape passes through untouched (including while a passive `.success`/`.error` HUD is
@@ -782,7 +786,7 @@ public final class VoiceDictationController: @unchecked Sendable {
             if let cancelCoordinatorSessionForTesting {
                 cancelCoordinatorSessionForTesting(attempt)
             } else {
-                finishCoordinatorSession(attempt: attempt, cancel: true)
+                finishCoordinatorSession(attempt: attempt, cancel: true, discardedByUser: true)
             }
             return true
         case .discardAndHide:
@@ -1253,7 +1257,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         }
     }
 
-    private func finishCoordinatorSession(attempt: UInt64, cancel: Bool) {
+    private func finishCoordinatorSession(attempt: UInt64, cancel: Bool, discardedByUser: Bool = false) {
         let pendingStart = lock.withLock {
             coordinatorStartTask?.attempt == attempt ? coordinatorStartTask?.task : nil
         }
@@ -1262,7 +1266,9 @@ public final class VoiceDictationController: @unchecked Sendable {
         }
         Task {
             if cancel {
-                let accepted = await VoiceSessionCoordinator.shared.cancelSession()
+                let accepted = discardedByUser
+                    ? await VoiceSessionCoordinator.shared.discardSession()
+                    : await VoiceSessionCoordinator.shared.cancelSession()
                 if !accepted {
                     _ = self.finishAttempt(attempt)
                     await MainActor.run { VoiceHUDPanel.shared.hide() }

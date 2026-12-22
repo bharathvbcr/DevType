@@ -85,6 +85,21 @@ public final class VoiceSessionStore: @unchecked Sendable {
         try saveJSON(artifact, file: Self.audioArtifactFile, sessionID: sessionID)
     }
 
+    /// Present only in the directory of a dictation the user cancelled.
+    static let discardedMarkerName = "discarded-by-user"
+
+    /// Records that the user cancelled this dictation, so its audio follows the normal time limit
+    /// instead of being kept as the only copy of something they wanted.
+    public func markDiscardedByUser(_ sessionID: VoiceSessionID) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try atomicWrite(
+            data: Data(),
+            to: sessionDirectory(for: sessionID).appendingPathComponent(Self.discardedMarkerName),
+            maximumBytes: 0
+        )
+    }
+
     private func saveJSON<Value: Encodable>(
         _ value: Value,
         file: SessionFile,

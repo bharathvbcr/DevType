@@ -105,6 +105,8 @@ Audio is journaled to `capture.caf` inside a per-session folder at:
 
 These local records can contain your voice and transcript. They support recovery when recording, transcription, or delivery is interrupted; local processing does not mean nothing is saved. Use the application's voice history/recovery controls to inspect saved sessions.
 
+Launch cleanup removes audio older than **Keep audio recordings for** (24 hours by default) once the dictation has a transcript. Audio that was never turned into text is kept until the storage limit is reached, because it is the only copy; open Dictation History to transcribe it again or delete it. If you cancelled the dictation with Escape or the Cancel button, its audio follows the normal time limit.
+
 The session coordinator owns capture, recognition, correction, and delivery. Generation checks reject retired work; a watchdog bounds the overall session. Recovery writes use atomic replacement and size limits. A transcript existing on disk does not prove it reached the target app. The resampler flushes its withholding tail upon stop, ensuring short clips upload complete data rather than empty FLAC files. Terminal records and activity history safely skip unreadable entries rather than discarding historical records.
 
 Detailed voice tracing is **off by default** and can include dictated text when enabled. Review local recordings and traces before sharing them. Ordinary diagnostic summaries use bounded, redacted outcomes; do not attach your entire application-support folder to a bug report.

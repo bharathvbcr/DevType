@@ -232,6 +232,22 @@ final class VoiceDictationLifecycleTests: XCTestCase {
         )
     }
 
+    /// Sleep and lock interrupt a dictation; only Escape and the Cancel button throw it away.
+    /// Launch cleanup keeps untranscribed audio unless it was thrown away.
+    func testOnlyUserCancelRoutesDiscardTheRecording() throws {
+        let hud = try SourceTree.functionBody(
+            "func cancelRecording(", in: SourceTree.text("Sources/DevTypeAppCore/VoiceHUDPanel.swift")
+        )
+        XCTAssertTrue(hud.contains("cancelDictation(discardedByUser: true)"))
+
+        let controller = try SourceTree.text("Sources/DevTypeAppCore/VoiceDictationController.swift")
+        let escape = try SourceTree.functionBody("func cancelActiveDictationIfNeeded(", in: controller)
+        XCTAssertTrue(escape.contains("discardedByUser: true"))
+
+        let delegate = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate.swift")
+        XCTAssertFalse(delegate.contains("discardedByUser"))
+    }
+
     func testAppDelegateWiresSystemLifecycleObserverAndTerminationTeardown() throws {
         let delegate = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate.swift")
 

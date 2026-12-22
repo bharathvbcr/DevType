@@ -597,7 +597,7 @@
 "prefs.voice.history.audioRetention" = "Keep audio recordings for";
 "prefs.voice.history.transcriptRetention" = "Keep transcripts for";
 "prefs.voice.history.diskCap" = "Storage limit";
-"prefs.voice.history.hint" = "Expired audio files are pruned automatically while transcripts remain searchable until their own retention window ends. When storage reaches the cap, oldest audio recordings are removed first.";
+"prefs.voice.history.hint" = "Expired audio files are pruned automatically while transcripts remain searchable until their own retention window ends. A recording that was never turned into text is kept until storage reaches the cap, unless you cancelled that dictation. At the cap, the oldest recordings that have text are removed first.";
 "prefs.voice.history.open" = "Open Dictation History…";
 "prefs.voice.history.retention.1h" = "1 hour";
 "prefs.voice.history.retention.24h" = "24 hours";

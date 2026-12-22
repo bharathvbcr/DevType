@@ -592,7 +592,7 @@
 "prefs.voice.history.audioRetention" = "오디오 녹음 보관 기간";
 "prefs.voice.history.transcriptRetention" = "받아쓰기 내용 보관 기간";
 "prefs.voice.history.diskCap" = "저장 공간 제한";
-"prefs.voice.history.hint" = "만료된 오디오 파일은 자동으로 정리되며 받아쓰기 내용은 자체 보관 기간이 끝날 때까지 검색할 수 있습니다. 저장 공간이 한도에 도달하면 오래된 오디오 녹음부터 제거됩니다.";
+"prefs.voice.history.hint" = "만료된 오디오 파일은 자동으로 정리되며 받아쓰기 내용은 자체 보관 기간이 끝날 때까지 검색할 수 있습니다. 텍스트로 변환되지 않은 녹음은 직접 취소한 받아쓰기가 아니면 저장 공간이 한도에 도달할 때까지 보관됩니다. 한도에 도달하면 텍스트가 있는 오래된 녹음부터 제거됩니다.";
 "prefs.voice.history.open" = "받아쓰기 기록 열기…";
 "prefs.voice.history.retention.1h" = "1시간";
 "prefs.voice.history.retention.24h" = "24시간";

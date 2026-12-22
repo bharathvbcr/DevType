@@ -10,6 +10,8 @@ public struct RecoverableVoiceSession: Sendable, Identifiable {
     public let finalTranscript: FinalTranscript?
     public let receipt: DeliveryReceipt?
     public let isDelivered: Bool
+    /// The user cancelled this dictation themselves, so its audio is not something to rescue.
+    public let isDiscardedByUser: Bool
 
     public init(
         snapshot: VoiceSessionSnapshot,
@@ -19,7 +21,8 @@ public struct RecoverableVoiceSession: Sendable, Identifiable {
         rawTranscript: RawTranscript?,
         finalTranscript: FinalTranscript?,
         receipt: DeliveryReceipt?,
-        isDelivered: Bool
+        isDelivered: Bool,
+        isDiscardedByUser: Bool = false
     ) {
         self.snapshot = snapshot
         self.directoryURL = directoryURL
@@ -29,6 +32,7 @@ public struct RecoverableVoiceSession: Sendable, Identifiable {
         self.finalTranscript = finalTranscript
         self.receipt = receipt
         self.isDelivered = isDelivered
+        self.isDiscardedByUser = isDiscardedByUser
     }
 }
 
@@ -272,6 +276,18 @@ public final class VoiceRecoveryService: Sendable {
         return session.rawTranscript?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
+    /// The CAF writer reserves this much for the file header; a recording with any sound is larger.
+    static let emptyCaptureByteCount: Int64 = 4_096
+
+    /// True when the recording is the only copy of what the user said: it holds sound, produced no
+    /// readable text, never reached an app, and was not cancelled by the user.
+    private static func audioIsOnlyCopy(_ session: RecoverableVoiceSession, audioBytes: Int64) -> Bool {
+        !session.isDelivered
+            && !session.isDiscardedByUser
+            && audioBytes > emptyCaptureByteCount
+            && recoveredText(session).isEmpty
+    }
+
     /// Summary of a retention pruning pass. Content-free: counts and byte totals only.
     public struct PruneReport: Sendable, Equatable {
         public let removedSessions: Int
@@ -313,9 +329,10 @@ public final class VoiceRecoveryService: Sendable {
     /// they are still bounded: past `keepingAtMost` the oldest are dropped.
     ///
     /// When `audioOlderThan` is provided, expired `capture.caf` files are deleted while
-    /// preserving lightweight JSON transcripts until `olderThan` expires. When `maxDiskBytes`
-    /// is provided, oldest audio files are evicted first to satisfy the cap before any
-    /// remaining session directories are removed.
+    /// preserving lightweight JSON transcripts until `olderThan` expires. Audio that is the only
+    /// copy of a dictation (`audioIsOnlyCopy`) does not expire and ranks with undelivered text
+    /// under `keepingAtMost`. When `maxDiskBytes` is provided, oldest replaceable audio is evicted
+    /// first, then delivered sessions, and only-copy audio last.
     @discardableResult
     public func prune(
         olderThan maxAge: TimeInterval = 7 * 24 * 60 * 60,
@@ -375,8 +392,10 @@ public final class VoiceRecoveryService: Sendable {
             var currentAudioBytes = sizes.audioBytes
             var currentTotalBytes = sizes.totalBytes
 
+            let audioIsOnlyCopy = Self.audioIsOnlyCopy(session, audioBytes: currentAudioBytes)
             if let audioMaxAge,
                age > audioMaxAge,
+               !audioIsOnlyCopy,
                let audioURL = currentAudioURL,
                discardAudioFile(at: audioURL) {
                 removedAudioFiles += 1
@@ -390,8 +409,10 @@ public final class VoiceRecoveryService: Sendable {
                 directoryURL: session.directoryURL,
                 audioFileURL: currentAudioURL,
                 createdAt: session.snapshot.createdAt,
-                isRecovery: !session.isDelivered && !Self.recoveredText(session).isEmpty,
+                isRecovery: audioIsOnlyCopy
+                    || (!session.isDelivered && !Self.recoveredText(session).isEmpty),
                 isDelivered: session.isDelivered,
+                audioIsOnlyCopy: audioIsOnlyCopy,
                 audioBytes: currentAudioBytes,
                 totalBytes: currentTotalBytes
             )
@@ -408,11 +429,13 @@ public final class VoiceRecoveryService: Sendable {
         if let maxDiskBytes, maxDiskBytes >= 0 {
             var totalRetainedBytes = retained.reduce(Int64(0)) { $0 + $1.totalBytes }
 
-            // Phase 1: Evict oldest/lowest-priority `capture.caf` files first so transcripts stay readable.
+            // Phase 1: Evict oldest/lowest-priority replaceable `capture.caf` files first so
+            // transcripts stay readable.
             if totalRetainedBytes > maxDiskBytes {
                 for index in retained.indices.reversed() {
                     guard totalRetainedBytes > maxDiskBytes else { break }
-                    guard let audioURL = retained[index].audioFileURL else { continue }
+                    guard !retained[index].audioIsOnlyCopy,
+                          let audioURL = retained[index].audioFileURL else { continue }
                     if discardAudioFile(at: audioURL) {
                         let audioBytes = retained[index].audioBytes
                         removedAudioFiles += 1
@@ -425,19 +448,25 @@ public final class VoiceRecoveryService: Sendable {
                 }
             }
 
-            // Phase 2: If lightweight JSON still exceeds the disk cap, evict the oldest delivered
-            // sessions. Undelivered ones are the only copy of text the user never received; the
-            // disk cap never deletes them (the session-count cap still bounds them).
-            var index = retained.count - 1
-            while totalRetainedBytes > maxDiskBytes, index >= 0 {
-                let candidate = retained[index]
-                if candidate.isDelivered, discardDirectory(at: candidate.directoryURL) {
-                    removedSessions += 1
-                    freedBytes += candidate.totalBytes
-                    totalRetainedBytes = max(0, totalRetainedBytes - candidate.totalBytes)
-                    retained.remove(at: index)
+            // Phase 2: If that is not enough, evict the oldest delivered sessions, then the oldest
+            // recordings that never became text. Audio is what fills the disk, so the cap must be
+            // able to reach those recordings, but only once nothing replaceable is left.
+            // Undelivered text is the only copy of words the user never received and is tiny; the
+            // disk cap never deletes it (the session-count cap still bounds it).
+            let evictable: [(RetentionCandidate) -> Bool] = [{ $0.isDelivered }, { $0.audioIsOnlyCopy }]
+            for isEvictable in evictable {
+                var index = retained.count - 1
+                while totalRetainedBytes > maxDiskBytes, index >= 0 {
+                    let candidate = retained[index]
+                    if isEvictable(candidate), discardDirectory(at: candidate.directoryURL) {
+                        removedSessions += 1
+                        if candidate.audioFileURL != nil { removedAudioFiles += 1 }
+                        freedBytes += candidate.totalBytes
+                        totalRetainedBytes = max(0, totalRetainedBytes - candidate.totalBytes)
+                        retained.remove(at: index)
+                    }
+                    index -= 1
                 }
-                index -= 1
             }
             if totalRetainedBytes > maxDiskBytes {
                 DevTypeLog.voice.error(
@@ -564,6 +593,7 @@ public final class VoiceRecoveryService: Sendable {
         let createdAt: Date
         let isRecovery: Bool
         let isDelivered: Bool
+        let audioIsOnlyCopy: Bool
         var audioBytes: Int64
         var totalBytes: Int64
     }
@@ -790,7 +820,10 @@ public final class VoiceRecoveryService: Sendable {
             rawTranscript: rawTranscript,
             finalTranscript: finalTranscript,
             receipt: receipt,
-            isDelivered: receipt != nil
+            isDelivered: receipt != nil,
+            isDiscardedByUser: FileManager.default.fileExists(
+                atPath: sessionDirectory.appendingPathComponent(VoiceSessionStore.discardedMarkerName).path
+            )
         )
     }
 

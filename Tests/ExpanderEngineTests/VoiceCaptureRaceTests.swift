@@ -172,6 +172,28 @@ final class VoiceCaptureRaceTests: XCTestCase {
         FileManager.default.temporaryDirectory.appendingPathComponent("VoiceCaptureRaceTests")
     }
 
+    // MARK: - Cancel: only the user's own cancel marks the recording as unwanted
+
+    func testOnlyAUserCancelMarksTheSessionDiscarded() async throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VoiceDiscardMarker-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = VoiceSessionStore(baseDirectory: base)
+        let service = VoiceRecoveryService(sessionStore: store, liveSessions: VoiceLiveSessionRegistry())
+
+        for byUser in [true, false] {
+            let coordinator = VoiceSessionCoordinator(capture: CaptureSpy(), store: store)
+            let snapshot = makeSnapshot()
+            try await coordinator.startSession(
+                snapshot: snapshot, mode: .handsFree, enableLiveRecognition: false
+            )
+            let accepted = byUser ? await coordinator.discardSession() : await coordinator.cancelSession()
+            XCTAssertTrue(accepted)
+            let session = try XCTUnwrap(service.session(id: snapshot.sessionID, baseDirectory: base))
+            XCTAssertEqual(session.isDiscardedByUser, byUser)
+        }
+    }
+
     // MARK: - Start: the generation must be re-checked after setup
 
     func testGenerationRetiredDuringHandlerSetupNeverOpensMicrophone() async {

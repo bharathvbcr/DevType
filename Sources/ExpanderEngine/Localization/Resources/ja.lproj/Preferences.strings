@@ -592,7 +592,7 @@
 "prefs.voice.history.audioRetention" = "音声録音の保持期間";
 "prefs.voice.history.transcriptRetention" = "文字起こしの保持期間";
 "prefs.voice.history.diskCap" = "ストレージ上限";
-"prefs.voice.history.hint" = "期限切れの音声ファイルは自動的に削除され、文字起こしは独自の保持期間が終わるまで検索可能なまま残ります。容量上限に達すると古い音声録音から先に削除されます。";
+"prefs.voice.history.hint" = "期限切れの音声ファイルは自動的に削除され、文字起こしは独自の保持期間が終わるまで検索可能なまま残ります。文字起こしされていない録音は、自分でキャンセルした音声入力を除き、容量上限に達するまで保持されます。上限に達すると、文字起こしのある古い録音から先に削除されます。";
 "prefs.voice.history.open" = "ディクテーション履歴を開く…";
 "prefs.voice.history.retention.1h" = "1 時間";
 "prefs.voice.history.retention.24h" = "24 時間";

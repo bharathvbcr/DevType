@@ -104,7 +104,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
     var onStopSpeaking: (() -> Void)?
     /// Injectable pause/resume hook for speech playback; defaults to `VoiceSpeechController.shared.togglePause()`.
     var onTogglePause: (() -> Void)?
-    /// Injectable cancel hook for dictation; defaults to `VoiceDictationController.shared.cancelDictation()`.
+    /// Injectable cancel hook for dictation; defaults to `VoiceDictationController.shared.cancelDictation(discardedByUser: true)`.
     var onCancelDictation: (() -> Void)?
     private var pinBtn: ThemedButton!
     private var compactBtn: ThemedButton!
@@ -735,7 +735,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             if let onCancelDictation {
                 onCancelDictation()
             } else {
-                VoiceDictationController.shared.cancelDictation()
+                VoiceDictationController.shared.cancelDictation(discardedByUser: true)
             }
         }
         hide()
