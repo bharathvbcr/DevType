@@ -864,13 +864,17 @@ private final class ConflictRowView: NSView, ThemeReactive {
         let isWinner = item.isWinner
         let statusBadgeText: String
         let statusBadgeTint: NSColor
-        if row.conflict.kind == .emptyTrigger {
+        switch item.outcome {
+        case .unusable:
             statusBadgeText = loc.s("conflict.resolver.badge.unusable")
             statusBadgeTint = DevTypeTheme.statusOrange
-        } else if isWinner {
+        case .wins:
             statusBadgeText = loc.s("conflict.resolver.badge.winner")
             statusBadgeTint = DevTypeTheme.statusGreen
-        } else {
+        case .asks:
+            statusBadgeText = loc.s("conflict.resolver.badge.asks")
+            statusBadgeTint = DevTypeTheme.accent
+        case .shadowed:
             statusBadgeText = loc.s("conflict.resolver.badge.shadowed")
             statusBadgeTint = DevTypeTheme.statusOrange
         }

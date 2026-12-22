@@ -1403,6 +1403,10 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         assertAccessibilityTreeAudit(in: fillInForm.view, context: "FillInFormController")
 
         // 7. SnippetConflictResolverSheet (conflict rows with winner value + empty state row)
+        // Duplicates only have a winner while the runtime picker is off.
+        let previousPicker = EventTapEngine.isTriggerConflictPickerEnabled
+        EventTapEngine.isTriggerConflictPickerEnabled = false
+        defer { EventTapEngine.isTriggerConflictPickerEnabled = previousPicker }
         let conflictSheet = SnippetConflictResolverSheet(store: store)
         _ = conflictSheet.view
         var conflictRows: [NSView] = []

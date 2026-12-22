@@ -702,6 +702,7 @@
 "conflict.resolver.resolving" = "Updating conflicts…";
 "conflict.resolver.badge.winner" = "Wins";
 "conflict.resolver.badge.shadowed" = "Shadowed";
+"conflict.resolver.badge.asks" = "Asks";
 "conflict.resolver.badge.unusable" = "Unusable";
 "conflict.resolver.badge.alias" = "Alias";
 "conflict.resolver.ax.table" = "Trigger conflicts";

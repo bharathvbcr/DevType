@@ -857,6 +857,10 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
     }
 
     func testConflictResolverKeyLoopIncludesRowActionsInlineRenameAndBusyGuard() throws {
+        // Duplicates only have a winner while the runtime picker is off.
+        let previousPicker = EventTapEngine.isTriggerConflictPickerEnabled
+        EventTapEngine.isTriggerConflictPickerEnabled = false
+        defer { EventTapEngine.isTriggerConflictPickerEnabled = previousPicker }
         let previousDetection = SnippetStore.isConflictDetectionEnabled
         SnippetStore.isConflictDetectionEnabled = true
         defer { SnippetStore.isConflictDetectionEnabled = previousDetection }

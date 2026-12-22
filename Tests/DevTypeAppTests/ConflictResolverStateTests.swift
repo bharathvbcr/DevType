@@ -217,7 +217,8 @@ final class ConflictResolverStateTests: XCTestCase {
             groups: [SnippetGroup(name: "G", snippets: [
                 insensitive, sensitive, empty, searchOnlyEmpty, short, long, duplicateA, duplicateB
             ])],
-            detectionEnabled: true
+            detectionEnabled: true,
+            picksConflicts: false
         )
 
         let emptyRow = try XCTUnwrap(snapshot.rows.first { $0.conflict.kind == .emptyTrigger })
@@ -237,6 +238,56 @@ final class ConflictResolverStateTests: XCTestCase {
         })
         XCTAssertEqual(duplicateRow.items.map(\.snippet.id), [duplicateA.id, duplicateB.id])
         XCTAssertEqual(duplicateRow.items.map(\.isWinner), [true, false])
+    }
+
+    func testSharedTriggersAskInsteadOfNamingAWinnerWhileThePickerIsOn() throws {
+        let duplicates = [snippet(":dup", title: "First"), snippet(":dup", title: "Second")]
+        let mixedCase = [snippet(":Hi", title: "Any case"), snippet(":Hi", title: "Exact", caseSensitive: true)]
+        let prefix = [snippet("`go", title: "Short"), snippet("`going", title: "Long")]
+        let snapshot = ConflictResolverSnapshot(
+            groups: [SnippetGroup(name: "G", snippets: duplicates + mixedCase + prefix)],
+            detectionEnabled: true,
+            picksConflicts: true
+        )
+
+        func outcomes(_ kind: SnippetStore.TriggerConflict.Kind) throws -> [ConflictResolverSnapshot.Outcome] {
+            try XCTUnwrap(snapshot.rows.first { $0.conflict.kind == kind }).items.map(\.outcome)
+        }
+        XCTAssertEqual(try outcomes(.duplicateTrigger), [.asks, .asks])
+        XCTAssertEqual(try outcomes(.caseShadow), [.asks, .asks])
+        XCTAssertEqual(try outcomes(.prefixShadow), [.wins, .shadowed], "the picker never sees a prefix conflict")
+    }
+
+    /// The badge must agree with the matcher, including when the later snippet is the one that fires.
+    func testPickerOutcomesAgreeWithTheMatcher() throws {
+        func make(_ title: String, _ mode: ExpansionDelimiterMode) -> SnippetModel {
+            var model = snippet(":dup", title: title)
+            model.delimiterModeOverride = mode
+            return model
+        }
+        let cases: [([ExpansionDelimiterMode], [ConflictResolverSnapshot.Outcome])] = [
+            ([.keepDelimiter, .immediate], [.shadowed, .wins]),
+            ([.immediate, .abandonDelimiter], [.wins, .shadowed]),
+            ([.keepDelimiter, .abandonDelimiter], [.asks, .asks]),
+            ([.immediate, .keepDelimiter, .immediate], [.asks, .shadowed, .asks]),
+        ]
+        for (modes, expected) in cases {
+            let snippets = modes.enumerated().map { make("S\($0.offset)", $0.element) }
+            let snapshot = ConflictResolverSnapshot(
+                groups: [SnippetGroup(name: "G", snippets: snippets)],
+                detectionEnabled: true,
+                picksConflicts: true
+            )
+            let row = try XCTUnwrap(snapshot.rows.first { $0.conflict.kind == .duplicateTrigger })
+            XCTAssertEqual(row.items.map(\.outcome), expected, "\(modes)")
+
+            let matcher = AbbreviationMatcher(snippets: snippets)
+            let typed = Array(modes.contains(.immediate) ? ":dup" : ":dup ")
+            let match = try XCTUnwrap(matcher.match(characters: typed))
+            let fired = Set([match.snippet.id] + match.additionalCandidates.map(\.id))
+            let marked = Set(row.items.filter { $0.outcome != .shadowed }.map(\.snippet.id))
+            XCTAssertEqual(fired, marked, "\(modes)")
+        }
     }
 
     func testDynamicRowHeightGrowsForEveryRenderedSnippetAndIsBoundedForEmptyInput() {
@@ -327,6 +378,7 @@ final class ConflictResolverStateTests: XCTestCase {
             "conflict.resolver.resolving",
             "conflict.resolver.badge.winner",
             "conflict.resolver.badge.shadowed",
+            "conflict.resolver.badge.asks",
             "conflict.resolver.badge.unusable",
             "conflict.resolver.badge.alias",
             "conflict.resolver.ax.table",

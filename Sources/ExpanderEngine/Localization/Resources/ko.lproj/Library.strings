@@ -672,6 +672,7 @@
 "conflict.resolver.resolving" = "충돌 업데이트 중…";
 "conflict.resolver.badge.winner" = "우선";
 "conflict.resolver.badge.shadowed" = "가려짐";
+"conflict.resolver.badge.asks" = "선택 창 표시";
 "conflict.resolver.badge.unusable" = "사용 불가";
 "conflict.resolver.badge.alias" = "별칭";
 "conflict.resolver.ax.table" = "트리거 충돌";

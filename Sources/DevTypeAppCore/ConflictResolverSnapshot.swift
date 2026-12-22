@@ -21,7 +21,18 @@ struct ConflictResolverSnapshot: Equatable {
         /// in the conflict.
         let triggerSlot: SnippetStore.TriggerSlot
         let target: SnippetStore.TriggerConflictTarget
-        let isWinner: Bool
+        fileprivate(set) var outcome: Outcome
+
+        var isWinner: Bool { outcome == .wins }
+    }
+
+    /// What typing the shared trigger does for one participant.
+    enum Outcome: Equatable {
+        case wins
+        case shadowed
+        /// The runtime conflict picker lists this snippet and the user chooses.
+        case asks
+        case unusable
     }
 
     struct Row: Equatable {
@@ -35,7 +46,13 @@ struct ConflictResolverSnapshot: Equatable {
     let detectionEnabled: Bool
     let rows: [Row]
 
-    init(groups: [SnippetGroup], detectionEnabled: Bool) {
+    /// - Parameter picksConflicts: whether the runtime conflict picker is on. It decides whether
+    ///   snippets sharing a trigger have a winner at all (see `AbbreviationMatcher.collisionHits`).
+    init(
+        groups: [SnippetGroup],
+        detectionEnabled: Bool,
+        picksConflicts: Bool = EventTapEngine.isTriggerConflictPickerEnabled
+    ) {
         self.groups = groups
         self.detectionEnabled = detectionEnabled
         guard detectionEnabled else {
@@ -74,7 +91,7 @@ struct ConflictResolverSnapshot: Equatable {
 
         rows = SnippetStore.triggerConflicts(in: groups).map { conflict in
             var occurrenceByID: [UUID: Int] = [:]
-            let items = conflict.snippetIDs.enumerated().compactMap { position, id -> Item? in
+            var items = conflict.snippetIDs.enumerated().compactMap { position, id -> Item? in
                 guard let candidates = locations[id], !candidates.isEmpty else {
                     return nil
                 }
@@ -114,12 +131,20 @@ struct ConflictResolverSnapshot: Equatable {
                         snippet: located.snippet,
                         occurrence: located.occurrence
                     ),
-                    isWinner: Self.isWinner(
+                    outcome: Self.libraryOrderOutcome(
                         snippet: located.snippet,
                         position: position,
                         conflict: conflict
                     )
                 )
+            }
+            if picksConflicts, conflict.kind == .duplicateTrigger || conflict.kind == .caseShadow {
+                Self.applyPickerOutcomes(to: &items) { item in
+                    item.snippet.resolvedDelimiterMode(
+                        forTrigger: item.effectiveTrigger,
+                        in: groups.first { $0.id == item.groupID }
+                    ) == .immediate
+                }
             }
             return Row(conflict: conflict, items: items)
         }
@@ -142,21 +167,35 @@ struct ConflictResolverSnapshot: Equatable {
         return detectionEnabled ? .noConflicts : .detectionDisabled
     }
 
-    private static func isWinner(
+    /// With the picker on, snippets that fire on the same keystroke are offered together. Those
+    /// that fire as soon as the trigger is typed leave nothing for one that waits for a delimiter.
+    private static func applyPickerOutcomes(to items: inout [Item], firesImmediately: (Item) -> Bool) {
+        let immediate = items.map(firesImmediately)
+        let firing = immediate.contains(true) ? immediate : immediate.map { _ in true }
+        // The picker lists a snippet once, however many of its triggers collide.
+        let offered = Set(zip(items, firing).filter(\.1).map(\.0.snippet.id))
+        for index in items.indices {
+            items[index].outcome = !firing[index] ? .shadowed : offered.count > 1 ? .asks : .wins
+        }
+    }
+
+    /// The outcome when library order alone decides: always for unusable and prefix conflicts, and
+    /// for shared triggers while the picker is off.
+    private static func libraryOrderOutcome(
         snippet: SnippetModel,
         position: Int,
         conflict: SnippetStore.TriggerConflict
-    ) -> Bool {
+    ) -> Outcome {
         switch conflict.kind {
         case .emptyTrigger:
-            return false
+            return .unusable
         case .duplicateTrigger, .prefixShadow:
-            return position == 0
+            return position == 0 ? .wins : .shadowed
         case .caseShadow:
             // The matcher checks its exact/case-sensitive table before the folded table. Every
             // sensitive spelling therefore wins at its exact spelling; the insensitive entry
             // still handles other casing and is the partially shadowed participant.
-            return snippet.isCaseSensitive
+            return snippet.isCaseSensitive ? .wins : .shadowed
         }
     }
 }
