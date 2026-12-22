@@ -142,6 +142,9 @@ final class SnippetTemplateController: NSViewController, NSTableViewDataSource, 
         tableView.gridStyleMask = []
         tableView.usesAlternatingRowBackgroundColors = false
         tableView.allowsEmptySelection = false
+        // macOS 27.0 raises "The row at 0 is not floating" when `rowHeight` changes under a floating
+        // group row, which every text-size change does. The headers scroll with their templates.
+        tableView.floatsGroupRows = false
         tableView.selectionHighlightStyle = .regular
         tableView.dataSource = self
         tableView.delegate = self
