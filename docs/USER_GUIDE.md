@@ -49,6 +49,8 @@ When you first launch DevType, the **Permissions Setup Wizard** will guide you t
 1. **Accessibility**: Allows DevType to perform fast, non-intrusive text replacement directly inside your active application.
 2. **Input Monitoring**: Enables DevType to listen for your typed snippet triggers and swallow the trigger characters.
 
+The last step also offers **Microphone** and **Speech Recognition**. Only Smart Dictation uses them, and you can finish without them.
+
 > [!TIP]
 > For a detailed guide and troubleshooting tips for permissions, see the [Permissions Guide](PERMISSIONS_GUIDE.md).
 

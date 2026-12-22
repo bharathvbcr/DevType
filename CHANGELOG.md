@@ -10,6 +10,7 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 - **No more reset prompt after a repair.** Manage Secrets kept the key status it had read before a repair, so a successful repair uncovered a banner offering to reset a working vault. A key macOS is only withholding is also no longer called missing, and the reset confirmation says when secrets are still recoverable or the vault is working.
 - **Vault status refreshes sooner.** DevType checks the vault again after the keychain is unlocked, and when the menu opens while a problem is showing.
 - **Security impact: tests cannot reach the user's keychain.** Under XCTest the default secret, writing-style and API-key stores no longer use the app's login-keychain items. Before, they shared the real vault key with the installed app. The shipped app's keychain access is unchanged.
+- **Local updates keep your permissions.** `Scripts/install-app.sh` signs with the certificate the installed copy already uses instead of switching to a newly added one. A build that would clear the granted permissions is refused before the running app is touched, unless `DEVTYPE_ALLOW_PERMISSION_RESET=1` is set.
 
 ## [1.5.0]
 

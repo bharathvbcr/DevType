@@ -74,12 +74,12 @@ When you first launch DevType, the **Permission Onboarding Wizard** will open au
 3. If prompted to "Quit & Reopen", allow macOS to restart DevType so the event tap activates immediately.
 
 ### 3. Enable Microphone (for Smart Dictation)
-1. Trigger Smart Dictation with `⌘⌥V` or open **Preferences** (`⌘,`) → **Voice** → **Request Access**.
+1. Click **Request** next to **Microphone** on the last step of Setup or in **Permission Recovery** (`⌘⇧P`). You can also trigger Smart Dictation with `⌘⌥V`, or open **Preferences** (`⌘,`) → **Voice** → **Request Access**.
 2. When the macOS system modal appears (*"DevType would like to access the microphone"*), click **Allow**.
 3. You can also view or change this in **System Settings** → **Privacy & Security** → **Microphone**.
 
 ### 4. Enable Speech Recognition (for Apple Speech or Local AI)
-1. Select **Apple Speech** or **Local AI** in **Preferences** → **Voice**, then start Smart Dictation.
+1. Click **Request** next to **Speech Recognition** on the last step of Setup or in **Permission Recovery**, or select **Apple Speech** or **Local AI** in **Preferences** → **Voice** and start Smart Dictation.
 2. When macOS asks whether DevType may use Speech Recognition, click **Allow**.
 3. You can review the grant in **System Settings** → **Privacy & Security** → **Speech Recognition**. Gemini and Local Whisper need this grant only when a "While you speak" mode that shows a live preview is selected.
 
@@ -103,6 +103,12 @@ If you compile DevType locally using ad-hoc signing (`-`), Xcode or SwiftPM gene
 | 4 | ad-hoc (`-`) | Last resort. Changed code can invalidate prior grants. |
 
 A stable designated requirement supports permission continuity across rebuilds; verify the installed copy and live TCC state after an identity change. Set `DEVTYPE_SIGN_IDENTITY` to override the choice, or to `-` to force ad-hoc.
+
+`./Scripts/install-app.sh` does not follow this order when DevType is already installed. It keeps the installed copy's certificate, because macOS ties each permission to it, and it refuses to install a build that would lose your permissions. To change certificates on purpose, for example from Apple Development to Developer ID, run the command below and grant permissions again afterwards:
+
+```bash
+DEVTYPE_ALLOW_PERMISSION_RESET=1 ./Scripts/install-app.sh release
+```
 
 ### Preferred: an Apple Development certificate (free Apple ID)
 

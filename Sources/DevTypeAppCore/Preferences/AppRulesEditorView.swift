@@ -76,6 +76,8 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
     private var appDelimiterRow: AdaptiveFlowRow?
     private var appPickerFlowRow: AdaptiveFlowRow?
     private var flowRows: [AdaptiveFlowRow] = []
+    /// Labels of every setting row, kept at one shared width so the controls start on one line.
+    private var columnLabels: [(label: NSTextField, width: NSLayoutConstraint)] = []
     private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
     private var tableHeightConstraint: NSLayoutConstraint?
     private var settleDelayWidthConstraint: NSLayoutConstraint?
@@ -181,9 +183,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         tableHeightConstraint?.constant = snapshot.scaled(120)
         settleDelayWidthConstraint?.constant = snapshot.scaled(110)
         applyDynamicLayerColors()
-        for row in flowRows {
-            row.invalidateLayout()
-        }
+        updateLabelColumnWidth()
         needsLayout = true
     }
 
@@ -247,18 +247,40 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
 
     // MARK: - Setup
 
-    private func setupUI() {
-        configureFilterModePopup()
-        let filterModeLabel = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.appRules.filterMode"),
+    /// One setting per row: a label in the shared column, then its controls. The row still wraps
+    /// its controls under the label when the card is too narrow for both.
+    private func makeSettingRow(_ titleKey: String, controls: [NSView]) -> AdaptiveFlowRow {
+        let label = DevTypeTheme.makeLabel(
+            loc.s(titleKey),
             style: .caption,
             color: DevTypeTheme.textSecondary
         )
-        let filterModeRow = NSStackView(views: [filterModeLabel, filterModePopup])
-        filterModeRow.orientation = .horizontal
-        filterModeRow.alignment = .centerY
-        filterModeRow.spacing = 8
-        filterModeRow.translatesAutoresizingMaskIntoConstraints = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+        let width = label.widthAnchor.constraint(equalToConstant: 0)
+        columnLabels.append((label, width))
+        let row = AdaptiveFlowRow(views: [label] + controls, horizontalSpacing: 8, rowSpacing: 8)
+        flowRows.append(row)
+        return row
+    }
+
+    /// Text scale and language change how wide the longest label is.
+    private func updateLabelColumnWidth() {
+        let widest = columnLabels.map { ceil($0.label.intrinsicContentSize.width) }.max() ?? 0
+        for entry in columnLabels {
+            entry.width.constant = widest
+            entry.width.isActive = true
+        }
+        for row in flowRows {
+            row.invalidateLayout()
+        }
+    }
+
+    private func setupUI() {
+        configureFilterModePopup()
+        let filterModeRow = makeSettingRow(
+            "prefs.general.appRules.filterMode",
+            controls: [filterModePopup]
+        )
 
         filterModeHintLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -287,27 +309,13 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             action: #selector(resetGlobalShortcutTapped)
         )
 
-        let globalBackendLabel = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.deliveryRules.backend"),
-            style: .caption,
-            color: DevTypeTheme.textSecondary
+        let globalBackendRow = makeSettingRow(
+            "prefs.general.deliveryRules.backend",
+            controls: [globalBackendPopup]
         )
-        let globalShortcutLabel = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.deliveryRules.pasteShortcut"),
-            style: .caption,
-            color: DevTypeTheme.textSecondary
-        )
-
-        let globalControlsRow = AdaptiveFlowRow(
-            views: [
-                globalBackendLabel,
-                globalBackendPopup,
-                globalShortcutLabel,
-                globalShortcutRecorder,
-                globalResetShortcutButton
-            ],
-            horizontalSpacing: 8,
-            rowSpacing: 8
+        let globalShortcutRow = makeSettingRow(
+            "prefs.general.deliveryRules.pasteShortcut",
+            controls: [globalShortcutRecorder, globalResetShortcutButton]
         )
 
         configurePostPasteActionsPopup(
@@ -317,19 +325,10 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             accessibilityHelp: loc.s("prefs.general.deliveryRules.postPasteActions.help"),
             action: #selector(globalPostPasteActionsChanged)
         )
-        let globalPostPasteLabel = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.deliveryRules.postPasteActions"),
-            style: .caption,
-            color: DevTypeTheme.textSecondary
+        let globalPostPasteRow = makeSettingRow(
+            "prefs.general.deliveryRules.postPasteActions",
+            controls: [globalPostPasteActionsPopup]
         )
-        let globalPostPasteRow = NSStackView(views: [
-            globalPostPasteLabel,
-            globalPostPasteActionsPopup
-        ])
-        globalPostPasteRow.orientation = .horizontal
-        globalPostPasteRow.alignment = .centerY
-        globalPostPasteRow.spacing = 8
-        globalPostPasteRow.translatesAutoresizingMaskIntoConstraints = false
 
         configureForcePlainTextPopup(
             globalForcePlainTextPopup,
@@ -338,19 +337,10 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             accessibilityHelp: loc.s("prefs.general.deliveryRules.forcePlainText.help"),
             action: #selector(globalForcePlainTextChanged)
         )
-        let globalForcePlainTextLabel = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.deliveryRules.forcePlainText"),
-            style: .caption,
-            color: DevTypeTheme.textSecondary
+        let globalForcePlainTextRow = makeSettingRow(
+            "prefs.general.deliveryRules.forcePlainText",
+            controls: [globalForcePlainTextPopup]
         )
-        let globalForcePlainTextRow = NSStackView(views: [
-            globalForcePlainTextLabel,
-            globalForcePlainTextPopup
-        ])
-        globalForcePlainTextRow.orientation = .horizontal
-        globalForcePlainTextRow.alignment = .centerY
-        globalForcePlainTextRow.spacing = 8
-        globalForcePlainTextRow.translatesAutoresizingMaskIntoConstraints = false
 
         let unicodeHint = DevTypeTheme.makeLabel(
             loc.s("prefs.general.deliveryRules.unicodeHint"),
@@ -415,28 +405,17 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             rowSpacing: 8
         )
         appPickerFlowRow = appPickerRow
+        flowRows.append(appPickerRow)
 
         configureAppStatusPopup()
         configureAppTriggerModePopup()
-        let appStatusLabel = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.appRules.status"),
-            style: .caption,
-            color: DevTypeTheme.textSecondary
+        let appStatusRow = makeSettingRow(
+            "prefs.general.appRules.status",
+            controls: [appStatusPopup]
         )
-        let appTriggerModeLabel = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.appRules.triggerMode"),
-            style: .caption,
-            color: DevTypeTheme.textSecondary
-        )
-        let appBehaviorRow = AdaptiveFlowRow(
-            views: [
-                appStatusLabel,
-                appStatusPopup,
-                appTriggerModeLabel,
-                appTriggerModePopup
-            ],
-            horizontalSpacing: 8,
-            rowSpacing: 8
+        let appTriggerModeRow = makeSettingRow(
+            "prefs.general.appRules.triggerMode",
+            controls: [appTriggerModePopup]
         )
 
         configureAppDelimiterSetPopup()
@@ -448,19 +427,9 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         appCustomDelimitersField.action = #selector(saveRuleTapped)
         appCustomDelimitersField.widthAnchor.constraint(greaterThanOrEqualToConstant: 110).isActive = true
 
-        let appDelimiterSetLabel = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.appRules.delimiterSet"),
-            style: .caption,
-            color: DevTypeTheme.textSecondary
-        )
-        let delimiterRow = AdaptiveFlowRow(
-            views: [
-                appDelimiterSetLabel,
-                appDelimiterSetPopup,
-                appCustomDelimitersField
-            ],
-            horizontalSpacing: 8,
-            rowSpacing: 8
+        let delimiterRow = makeSettingRow(
+            "prefs.general.appRules.delimiterSet",
+            controls: [appDelimiterSetPopup, appCustomDelimitersField]
         )
         appDelimiterRow = delimiterRow
 
@@ -483,14 +452,13 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         )
         appResetShortcutButton.isEnabled = false
 
-        let appRuleControlsRow = AdaptiveFlowRow(
-            views: [
-                appBackendPopup,
-                appShortcutRecorder,
-                appResetShortcutButton
-            ],
-            horizontalSpacing: 8,
-            rowSpacing: 8
+        let appBackendRow = makeSettingRow(
+            "prefs.general.deliveryRules.backend",
+            controls: [appBackendPopup]
+        )
+        let appShortcutRow = makeSettingRow(
+            "prefs.general.deliveryRules.pasteShortcut",
+            controls: [appShortcutRecorder, appResetShortcutButton]
         )
 
         configurePostPasteActionsPopup(
@@ -502,15 +470,9 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         )
         selectAppPostPasteActionMode(nil)
 
-        let appPostPasteLabel = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.deliveryRules.postPasteActions"),
-            style: .caption,
-            color: DevTypeTheme.textSecondary
-        )
-        let appSettleDelayLabel = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.deliveryRules.settleDelay"),
-            style: .caption,
-            color: DevTypeTheme.textSecondary
+        let appPostPasteRow = makeSettingRow(
+            "prefs.general.deliveryRules.postPasteActions",
+            controls: [appPostPasteActionsPopup]
         )
 
         appSettleDelayField.translatesAutoresizingMaskIntoConstraints = false
@@ -524,24 +486,10 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         settleDelayWidth.isActive = true
         settleDelayWidthConstraint = settleDelayWidth
 
-        let appPostPasteRow = AdaptiveFlowRow(
-            views: [
-                appPostPasteLabel,
-                appPostPasteActionsPopup,
-                appSettleDelayLabel,
-                appSettleDelayField
-            ],
-            horizontalSpacing: 8,
-            rowSpacing: 8
+        let appSettleDelayRow = makeSettingRow(
+            "prefs.general.deliveryRules.settleDelay",
+            controls: [appSettleDelayField]
         )
-        flowRows = [
-            globalControlsRow,
-            appPickerRow,
-            appBehaviorRow,
-            delimiterRow,
-            appRuleControlsRow,
-            appPostPasteRow
-        ]
 
         configureForcePlainTextPopup(
             appForcePlainTextPopup,
@@ -552,34 +500,16 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         )
         selectAppForcePlainText(nil)
 
-        let appForcePlainTextLabel = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.deliveryRules.forcePlainText"),
-            style: .caption,
-            color: DevTypeTheme.textSecondary
+        let appForcePlainTextRow = makeSettingRow(
+            "prefs.general.deliveryRules.forcePlainText",
+            controls: [appForcePlainTextPopup]
         )
-        let appForcePlainTextRow = NSStackView(views: [
-            appForcePlainTextLabel,
-            appForcePlainTextPopup
-        ])
-        appForcePlainTextRow.orientation = .horizontal
-        appForcePlainTextRow.alignment = .centerY
-        appForcePlainTextRow.spacing = 8
-        appForcePlainTextRow.translatesAutoresizingMaskIntoConstraints = false
 
         configureAppAIEgressPolicyPopup()
-        let appAIEgressPolicyLabel = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.appRules.aiEgress"),
-            style: .caption,
-            color: DevTypeTheme.textSecondary
+        let appAIEgressPolicyRow = makeSettingRow(
+            "prefs.general.appRules.aiEgress",
+            controls: [appAIEgressPolicyPopup]
         )
-        let appAIEgressPolicyRow = NSStackView(views: [
-            appAIEgressPolicyLabel,
-            appAIEgressPolicyPopup
-        ])
-        appAIEgressPolicyRow.orientation = .horizontal
-        appAIEgressPolicyRow.alignment = .centerY
-        appAIEgressPolicyRow.spacing = 8
-        appAIEgressPolicyRow.translatesAutoresizingMaskIntoConstraints = false
 
         saveRuleButton = CapsuleButton(
             title: loc.s("prefs.general.appRules.saveRule"),
@@ -622,7 +552,8 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             filterModeRow,
             filterModeHintLabel,
             globalSectionLabel,
-            globalControlsRow,
+            globalBackendRow,
+            globalShortcutRow,
             globalPostPasteRow,
             globalForcePlainTextRow,
             unicodeHint,
@@ -630,10 +561,13 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             perAppSectionLabel,
             tableContainer,
             appPickerRow,
-            appBehaviorRow,
+            appStatusRow,
+            appTriggerModeRow,
             delimiterRow,
-            appRuleControlsRow,
+            appBackendRow,
+            appShortcutRow,
             appPostPasteRow,
+            appSettleDelayRow,
             appForcePlainTextRow,
             appAIEgressPolicyRow,
             actionRow,
@@ -652,17 +586,12 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
             rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
             filterModeHintLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            globalControlsRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             unicodeHint.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             postPasteHint.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             tableContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            appPickerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            appBehaviorRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            delimiterRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            appRuleControlsRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            appPostPasteRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             feedbackBanner.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
-        ])
+        ] + flowRows.map { $0.widthAnchor.constraint(equalTo: rootStack.widthAnchor) })
+        updateLabelColumnWidth()
 
         applyDynamicLayerColors()
     }

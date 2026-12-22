@@ -148,7 +148,6 @@ extension VoicePreferencesViewController {
         }
 
         speechControlsContainer.orientation = .vertical
-        speechControlsContainer.alignment = .width
         speechControlsContainer.spacing = 8
         speechControlsContainer.detachesHiddenViews = true
         speechControlsContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -169,14 +168,14 @@ extension VoicePreferencesViewController {
         ] {
             speechControlsContainer.addArrangedSubview(subview)
         }
-        unavailableSection.widthAnchor.constraint(equalTo: speechControlsContainer.widthAnchor).isActive = true
+        speechControlsContainer.fillWidth()
 
         let bodyStack = NSStackView(views: [speechDisabledNoticeLabel, speechControlsContainer])
         bodyStack.orientation = .vertical
-        bodyStack.alignment = .width
         bodyStack.spacing = 8
         bodyStack.detachesHiddenViews = true
         bodyStack.translatesAutoresizingMaskIntoConstraints = false
+        bodyStack.fillWidth()
         speechCard.contentView.addSubview(bodyStack)
         NSLayoutConstraint.activate([
             bodyStack.topAnchor.constraint(equalTo: speechCard.contentView.topAnchor, constant: 46),
@@ -364,9 +363,9 @@ extension VoicePreferencesViewController {
 
         let section = NSStackView(views: [presetRow, sliderRow])
         section.orientation = .vertical
-        section.alignment = .width
         section.spacing = 4
         section.translatesAutoresizingMaskIntoConstraints = false
+        section.fillWidth()
         return section
     }
 

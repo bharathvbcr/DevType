@@ -238,7 +238,7 @@
 "onboarding.done.body.blocked" = "セットアップを完了するにはテキスト置換が必要です。下の「アクセシビリティをリクエスト」または「アクセシビリティを開く」から有効にしてください。キーボード監視は今すぐでもあとからでも有効にできます。";
 "onboarding.done.body.pending" = "テキスト置換が有効になるとすぐに完了できます。ターミナル・カーソル対応は任意です。";
 "onboarding.done.body.ready" = "完了の準備が整いました。セットアップ完了が記録されるため、このウィンドウは再表示されません。\n\n権限の設定はいつでも「権限の復旧（⌘⇧P）」から見直せます。";
-"onboarding.done.summary.allReady" = "すべての権限が有効です。";
+"onboarding.done.summary.allReady" = "テキスト展開に必要な権限はすべて有効です。";
 "onboarding.done.summary.readyOptional" = "テキスト置換とキーボード監視が有効です。";
 "onboarding.done.summary.textOnly" = "テキスト置換が有効です。";
 "onboarding.done.summary.missingRequired" = "テキスト置換がまだ必要です。";
@@ -281,6 +281,8 @@
 "permission.description.speechRecognition" = "Apple ベースの文字起こしに必要で、ほかの音声エンジンの任意のライブプレビューにも使用されます。";
 "permission.cap.microphone" = "マイク";
 "permission.cap.speechRecognition" = "音声認識";
+"permission.voice.title" = "音声入力（任意）";
+"permission.voice.hint" = "スマート音声入力でのみ使用します。テキスト展開はこれらの権限がなくても動作します。";
 "permission.button.openSettings" = "設定を開く";
 "permission.button.openAccessibility" = "アクセシビリティを開く";
 "permission.button.openMicrophone" = "マイク設定を開く";
@@ -332,7 +334,7 @@
 "permission.summary.two" = "不足: %@ と %@";
 "permission.summary.many" = "不足: %@、%@";
 "recovery.title" = "権限の復旧";
-"recovery.subtitle" = "権限の分離 • リクエスト ≠ 設定を開く";
+"recovery.subtitle" = "macOS の権限を確認し、不足している権限を設定できます";
 "recovery.tab.status" = "状態と修正";
 "recovery.tab.diagnostics" = "診断";
 "recovery.cap.accessibility" = "アクセシビリティ";
@@ -349,7 +351,7 @@
 "recovery.testExpansion" = "展開をテスト";
 "recovery.more" = "詳しいトラブルシューティング";
 "recovery.less" = "トラブルシューティングを隠す";
-"recovery.summary.allGood" = "✓ すべての権限 · タップ動作中 · エンジン: %@";
+"recovery.summary.allGood" = "✓ テキスト展開の準備完了 · タップ動作中 · エンジン: %@";
 "recovery.guidance.allGood" = "準備完了です — %@ でテキスト展開が有効です。";
 "recovery.summary.degraded" = "タップ動作中 · 挿入が縮退 · エンジン: %@";
 "recovery.summary.tapCreateFailed" = "受信+AX 許可済み · タップ作成失敗 · エンジン: %@";
@@ -358,8 +360,8 @@
 "recovery.suffix.listenAXRequired" = " · イベントタップには受信+AX が必要";
 "recovery.suffix.axReset" = " · アクセシビリティがリセットされました";
 "recovery.suffix.identityChanged" = " · バイナリ識別情報が変わりました";
-"recovery.guidance.skippedInputMonitoring" = "アクセシビリティが有効なため、インライン検索とホットキーは使用できます。自動トリガー展開を有効にするには、上の「入力監視」の横にある「リクエスト」をクリックしてください。";
-"recovery.guidance.finishGranting" = "上に残っている権限を許可してください。";
+"recovery.guidance.skippedInputMonitoring" = "アクセシビリティが有効なため、インライン検索とホットキーは使用できます。自動トリガー展開を有効にするには、下の「入力監視」の横にある「リクエスト」をクリックしてください。";
+"recovery.guidance.finishGranting" = "下に残っている権限を許可してください。";
 "recovery.guidance.siblings" = "設定のトグルが %@ に適用されるよう、他の DevType のコピー（特に .build）を終了してください。";
 "recovery.tap.running" = "動作中";
 "recovery.tap.notRunning" = "停止中";

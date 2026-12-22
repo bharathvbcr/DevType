@@ -245,7 +245,7 @@
 "onboarding.done.body.blocked" = "Setup needs Text Replacement before finishing. Use Request Accessibility or Open Accessibility below to enable it; Keyboard Listening can be turned on now or later.";
 "onboarding.done.body.pending" = "Finish becomes available as soon as Text Replacement is ready. Terminal & Cursor Support stays optional.";
 "onboarding.done.body.ready" = "You're ready to finish. DevType remembers that setup is complete so this window will not appear again.\n\nYou can revisit permissions anytime from Permission Recovery (⌘⇧P).";
-"onboarding.done.summary.allReady" = "All permissions are enabled.";
+"onboarding.done.summary.allReady" = "Every permission text expansion needs is enabled.";
 "onboarding.done.summary.readyOptional" = "Text Replacement and Keyboard Listening are enabled.";
 "onboarding.done.summary.textOnly" = "Text Replacement is enabled.";
 "onboarding.done.summary.missingRequired" = "Text Replacement is still required.";
@@ -288,6 +288,8 @@
 "permission.description.speechRecognition" = "Required by Apple-based transcription and used for optional live previews with other voice engines.";
 "permission.cap.microphone" = "Microphone";
 "permission.cap.speechRecognition" = "Speech Recognition";
+"permission.voice.title" = "Voice dictation (optional)";
+"permission.voice.hint" = "Only Smart Dictation uses these. Text expansion works without them.";
 "permission.button.openSettings" = "Open Settings";
 "permission.button.openAccessibility" = "Open Accessibility";
 "permission.button.openMicrophone" = "Open Microphone Settings";
@@ -341,7 +343,7 @@
 
 /* §6.1: permission recovery. */
 "recovery.title" = "Permission Recovery";
-"recovery.subtitle" = "Capability split • Request ≠ Open Settings";
+"recovery.subtitle" = "See what macOS allows, and fix what is missing";
 "recovery.tab.status" = "Status & Fix";
 "recovery.tab.diagnostics" = "Diagnostics";
 "recovery.cap.accessibility" = "Accessibility";
@@ -358,7 +360,7 @@
 "recovery.testExpansion" = "Test Expansion";
 "recovery.more" = "More troubleshooting";
 "recovery.less" = "Hide troubleshooting";
-"recovery.summary.allGood" = "✓ All capabilities · Tap running · Engine: %@";
+"recovery.summary.allGood" = "✓ Text expansion is ready · Tap running · Engine: %@";
 "recovery.guidance.allGood" = "You're set — text expansions are active for %@.";
 "recovery.summary.degraded" = "Tap running · Inject degraded · Engine: %@";
 "recovery.summary.tapCreateFailed" = "Listen+AX granted · Tap create failed · Engine: %@";
@@ -367,8 +369,8 @@
 "recovery.suffix.listenAXRequired" = " · Listen+AX required for event tap";
 "recovery.suffix.axReset" = " · Accessibility reset";
 "recovery.suffix.identityChanged" = " · Binary identity changed";
-"recovery.guidance.skippedInputMonitoring" = "Accessibility is active, so inline search and hotkeys work. Click Request next to Input Monitoring above to enable automatic trigger expansion.";
-"recovery.guidance.finishGranting" = "Finish granting the missing capabilities above.";
+"recovery.guidance.skippedInputMonitoring" = "Accessibility is active, so inline search and hotkeys work. Click Request next to Input Monitoring below to enable automatic trigger expansion.";
+"recovery.guidance.finishGranting" = "Finish granting the missing permissions below.";
 "recovery.guidance.siblings" = "Quit other DevType copies (especially .build) so Settings toggles apply to %@.";
 "recovery.tap.running" = "running";
 "recovery.tap.notRunning" = "not running";
