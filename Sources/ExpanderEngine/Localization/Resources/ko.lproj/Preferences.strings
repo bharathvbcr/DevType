@@ -230,7 +230,7 @@
 "prefs.advanced.secretRepair.message" = "macOS가 키체인 접근 허용을 최대 %@회 요청합니다. 앱 서명이 변경될 때(재빌드 또는 새로 내려받은 경우) 발생합니다. '항상 허용'을 선택하면 다시 묻지 않습니다.";
 "prefs.advanced.secretRepair.running" = "보안 저장소를 복구하는 중…";
 "prefs.advanced.secretRepair.result" = "보안 저장소를 복구했습니다 (%@개 항목)";
-"prefs.advanced.secretRepair.partial" = "%@개 항목에 여전히 인증이 필요합니다";
+"prefs.advanced.secretRepair.partial" = "%@개 항목에 여전히 인증이 필요합니다. 다시 복구하고 '항상 허용'을 선택하세요.";
 "prefs.advanced.vaultRecovery" = "보관함 복구…";
 "prefs.advanced.secretCleanup.running" = "비밀 정보 정리를 다시 시도하는 중…";
 "prefs.advanced.secretCleanup.none" = "정리할 고아 비밀 정보가 없습니다.";

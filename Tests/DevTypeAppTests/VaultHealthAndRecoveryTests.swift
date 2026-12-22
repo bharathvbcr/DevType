@@ -58,6 +58,19 @@ private final class VaultKeyMismatchBackingStore: SecretBackingStore {
     }
 }
 
+private final class KeyHealthBacking: SecretBackingStore {
+    var health = SecretVaultHealth.healthy
+    var resets = 0
+
+    func set(_ value: String, account: String) -> OSStatus { errSecSuccess }
+    func value(account: String) -> String? { nil }
+    func contains(account: String) -> Bool { false }
+    func delete(account: String) -> OSStatus { errSecSuccess }
+    func accounts() -> Set<String> { [] }
+    func vaultHealth() -> SecretVaultHealth { health }
+    func resetVault() -> Bool { resets += 1; return true }
+}
+
 final class VaultHealthAndRecoveryTests: XCTestCase {
     private var tempDirectory: URL!
 
@@ -126,24 +139,87 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
         XCTAssertEqual(direct, .failure(.migrationRequired(pendingCount: 1)))
     }
 
-    func testStatusItemPresentationReflectsVaultUnhealthyWarning() {
-        let snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
-        let warningText = "Vault key needs authorization"
-        let presentation = StatusItemPresentation(
-            display: .active,
+    private func statusItem(
+        vault: VaultCondition?,
+        display: EngineDisplayStatus = .active,
+        snapshot: PermissionSnapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true),
+        muted: Bool = false,
+        urgentInject: Bool = false,
+        posture: OnboardingPosture = .completedFull,
+        loc: LocalizationManager = .shared
+    ) -> StatusItemPresentation {
+        StatusItemPresentation(
+            display: display,
             snapshot: snapshot,
             isSecureInputActive: false,
-            urgentInject: false,
-            libraryUnhealthy: false,
-            vaultUnhealthy: true,
-            vaultWarningText: warningText,
+            isFrontmostAppMuted: muted,
+            urgentInject: urgentInject,
+            vaultCondition: vault,
             differentiateWithoutColor: false,
-            highlighted: false
+            highlighted: false,
+            onboardingPosture: posture,
+            loc: loc
         )
+    }
 
-        XCTAssertFalse(presentation.title.isEmpty)
-        XCTAssertTrue(presentation.toolTip.contains(warningText))
-        XCTAssertTrue(presentation.accessibilityHelp.contains(warningText))
+    private let vaultKeyMismatch = VaultCondition.vaultKeyACLMismatch(pendingAuthorizations: 1, quarantinedCount: 0)
+
+    /// A vault problem used to show the attention badge beside the word "Active", which read as
+    /// unfinished setup. The button names the vault; the menu's engine rows keep saying the
+    /// engine is active, because it is.
+    func testStatusItemNamesTheVaultProblemInsteadOfActive() {
+        let loc = LocalizationManager.shared
+        let repair = loc.s("status.vaultNeedsRepair")
+        let attention = loc.s("status.vaultNeedsAttention")
+        let archive = QuarantinedVaultArchive(
+            url: URL(fileURLWithPath: "/tmp/secrets.enc.unreadable"),
+            fileName: "secrets.enc.unreadable",
+            modificationDate: nil,
+            byteSize: 1
+        )
+        let cases: [(VaultCondition, String)] = [
+            (vaultKeyMismatch, repair),
+            (.unreadableLiveArchive(quarantinedCount: 0), repair),
+            (.keyUnusable(.vaultKeyMissing(sealedCount: 5)), repair),
+            (.quarantinedArchives([archive]), attention),
+            (.pendingLegacyAccounts(count: 2), attention)
+        ]
+        for (condition, label) in cases {
+            let subject = statusItem(vault: condition)
+            XCTAssertEqual(subject.title, " \(label)")
+            XCTAssertEqual(subject.accessibilityValue, label)
+            XCTAssertEqual(subject.image.accessibilityDescription, label)
+            XCTAssertTrue(subject.accessibilityHelp.contains(label))
+            XCTAssertTrue(subject.toolTip.contains(condition.bannerText(loc: loc)))
+            XCTAssertTrue(subject.accessibilityHelp.contains(condition.bannerText(loc: loc)))
+            XCTAssertEqual(subject.statusName, loc.s("status.active"))
+            XCTAssertEqual(subject.headerStatusName, loc.s("status.active"))
+        }
+        XCTAssertEqual(statusItem(vault: vaultKeyMismatch, muted: true).title, " \(repair)")
+    }
+
+    func testStatusItemKeepsEngineLabelWhenTheEngineNeedsActionOrTheVaultIsHealthy() {
+        let loc = LocalizationManager.shared
+        let healthy = statusItem(vault: nil)
+        XCTAssertEqual(healthy.title, "")
+        XCTAssertEqual(healthy.accessibilityValue, loc.s("status.active"))
+
+        let engineStates: [(EngineDisplayStatus, String)] = [
+            (.needsPermissions, "status.needsPermissions"),
+            (.tapFailed, "status.tapFailed"),
+            (.paused, "status.paused")
+        ]
+        for (display, key) in engineStates {
+            XCTAssertEqual(statusItem(vault: vaultKeyMismatch, display: display).title, " \(loc.s(key))")
+        }
+        XCTAssertEqual(
+            statusItem(vault: vaultKeyMismatch, posture: .deferred).title,
+            " \(loc.s("status.setupIncomplete"))"
+        )
+        XCTAssertEqual(
+            statusItem(vault: vaultKeyMismatch, urgentInject: true).title,
+            " \(loc.s("status.injectIssue"))"
+        )
     }
 
     func testSecretManagerBannerShowsAndHidesWithVaultHealthMonitor() throws {
@@ -255,5 +331,154 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
         XCTAssertTrue(report.contains("secrets.enc.unreadable"))
         XCTAssertTrue(report.contains("bytes=2048"))
         XCTAssertFalse(report.contains(tempDirectory.path))
+    }
+
+    // MARK: - Lost or damaged vault key
+
+    /// The probe reported these states and `VaultCondition` ignored them, so the menu bar and
+    /// Vault Recovery both called a vault healthy that could not open a single secret.
+    func testEveryKeyProblemBecomesAVaultCondition() {
+        for health in [
+            SecretVaultHealth.vaultKeyMissing(sealedCount: 5),
+            .vaultKeyMismatch(sealedCount: 5),
+            .vaultKeyMalformed(sealedCount: 5)
+        ] {
+            let condition = VaultCondition.from(snapshot: VaultHealthSnapshot(keyEpoch: health))
+            XCTAssertEqual(condition, .keyUnusable(health))
+            XCTAssertEqual(condition?.isBlocking, true)
+            XCTAssertEqual(condition?.bannerText(), health.bannerText())
+        }
+        XCTAssertEqual(
+            VaultCondition.from(snapshot: VaultHealthSnapshot(keyEpoch: .vaultKeyUnreadable(sealedCount: 1))),
+            .vaultKeyACLMismatch(pendingAuthorizations: 1, quarantinedCount: 0)
+        )
+        XCTAssertEqual(
+            VaultCondition.from(snapshot: VaultHealthSnapshot(keyEpoch: .archiveUnavailable)),
+            .unreadableLiveArchive(quarantinedCount: 0)
+        )
+        XCTAssertNil(VaultCondition.from(snapshot: .healthy))
+    }
+
+    func testRecoverySheetNamesALostKeyAndNeverCallsItHealthy() {
+        let loc = LocalizationManager.shared
+        let lost = SecretVaultHealth.vaultKeyMissing(sealedCount: 5)
+        let monitor = VaultHealthMonitor(store: SecretStore(backing: InMemorySecretBackingStore()))
+        let controller = VaultRecoveryViewController(
+            monitor: monitor,
+            store: SecretStore(backing: InMemorySecretBackingStore())
+        )
+        _ = controller.view
+        monitor.applySnapshotForTesting(VaultHealthSnapshot(keyEpoch: lost))
+
+        XCTAssertTrue(controller.activeIssuesTextForTesting.contains(lost.bannerText() ?? "missing"))
+        XCTAssertTrue(controller.activeIssuesTextForTesting.contains(loc.s("vault.issue.keyUnusable.hint")))
+
+        var alerts = 0
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in alerts += 1 }
+        defer { DevTypeAlert.presenterOverride = nil }
+        controller.repairKeychainTapped()
+        XCTAssertEqual(alerts, 0, "No password dialog can repair a lost key")
+        XCTAssertEqual(controller.feedbackTextForTesting, lost.bannerText())
+        XCTAssertTrue(monitor.sanitizedDiagnosticsReport().contains("key_epoch: vaultKeyMissing"))
+    }
+
+    /// Restore and Reset exist only on the key banner, so the generic vault banner must not
+    /// cover it. Once the key works again the banner goes away without reopening the window.
+    func testSecretManagerKeepsRestoreAndResetForALostKey() throws {
+        try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
+        let backing = KeyHealthBacking()
+        let secretStore = SecretStore(backing: backing)
+        let monitor = VaultHealthMonitor(store: secretStore)
+        let controller = SecretManagerViewController(
+            store: SnippetStore(fileURL: tempDirectory.appendingPathComponent("snippets.json")),
+            secretStore: secretStore,
+            vaultMonitor: monitor,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = controller.view
+
+        backing.health = .vaultKeyMissing(sealedCount: 5)
+        monitor.applySnapshotForTesting(VaultHealthSnapshot(keyEpoch: backing.health))
+        XCTAssertTrue(controller.isKeyEpochBannerVisibleForTesting)
+        XCTAssertFalse(controller.isVaultBannerVisibleForTesting)
+
+        backing.health = .healthy
+        monitor.applySnapshotForTesting(.healthy)
+        XCTAssertFalse(controller.isKeyEpochBannerVisibleForTesting)
+    }
+
+    func testMonitorReprobesOnMenuOpenOnlyWhenTheAnswerMayBeStale() {
+        let backing = VaultKeyMismatchBackingStore()
+        let monitor = VaultHealthMonitor(store: SecretStore(backing: backing))
+        func probesAfterMenuOpen(_ snapshot: VaultHealthSnapshot) -> Int {
+            monitor.applySnapshotForTesting(snapshot)
+            let before = backing.probeThreadsWereMain.count
+            monitor.refreshIfUnresolved()
+            let settled = expectation(description: "main queue drained")
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) {
+                DispatchQueue.main.async { settled.fulfill() }
+            }
+            wait(for: [settled], timeout: 3)
+            return backing.probeThreadsWereMain.count - before
+        }
+        XCTAssertEqual(probesAfterMenuOpen(.healthy), 0)
+        XCTAssertEqual(probesAfterMenuOpen(VaultHealthSnapshot(keychainLocked: true)), 1)
+        XCTAssertEqual(probesAfterMenuOpen(VaultHealthSnapshot(vaultKeyACLMismatch: true)), 1)
+    }
+
+    /// The window kept the key status it read before the repair. When the repair succeeded, the
+    /// "Recover Vault" banner left and uncovered a stale one offering to reset a working vault.
+    func testSecretManagerDoesNotOfferAResetAfterASuccessfulRepair() throws {
+        try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
+        let backing = KeyHealthBacking()
+        backing.health = .vaultKeyUnreadable(sealedCount: 5)
+        let secretStore = SecretStore(backing: backing)
+        let monitor = VaultHealthMonitor(store: secretStore)
+        monitor.applySnapshotForTesting(
+            VaultHealthSnapshot(vaultKeyACLMismatch: true, totalAccountsNeedingAuthorization: 1)
+        )
+        let controller = SecretManagerViewController(
+            store: SnippetStore(fileURL: tempDirectory.appendingPathComponent("snippets.json")),
+            secretStore: secretStore,
+            vaultMonitor: monitor,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = controller.view
+        XCTAssertTrue(controller.isVaultBannerVisibleForTesting)
+
+        backing.health = .healthy
+        monitor.applySnapshotForTesting(.healthy)
+
+        XCTAssertFalse(controller.isVaultBannerVisibleForTesting)
+        XCTAssertFalse(controller.isKeyEpochBannerVisibleForTesting)
+    }
+
+    /// Reset deletes the vault key. While the key exists the secrets are recoverable, so the
+    /// confirmation must say that and name the repair, not call the archive unreadable.
+    func testResetConfirmationSaysWhenTheSecretsAreStillRecoverable() {
+        let loc = LocalizationManager.shared
+        let backing = KeyHealthBacking()
+        var messages: [String] = []
+        DevTypeAlert.presenterOverride = { _, message, _, _, _, handler in
+            messages.append(message)
+            handler?(1) // cancel
+        }
+        defer { DevTypeAlert.presenterOverride = nil }
+
+        for health in [
+            SecretVaultHealth.vaultKeyUnreadable(sealedCount: 5), .healthy, .vaultKeyMissing(sealedCount: 5)
+        ] {
+            backing.health = health
+            SecretVaultFlow.beginReset(from: nil, secretStore: SecretStore(backing: backing), onReset: {})
+        }
+
+        XCTAssertEqual(messages, [
+            loc.s("secrets.vault.reset.message.recoverable"),
+            loc.s("secrets.vault.reset.message.healthy"),
+            loc.s("secrets.vault.reset.message")
+        ])
+        XCTAssertEqual(backing.resets, 0)
     }
 }

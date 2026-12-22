@@ -30,6 +30,7 @@ struct EngineDisplayPresentation: Equatable {
         statusName = Self.statusName(
             for: display,
             urgentInject: urgentInject,
+            isInsertionDegraded: snapshot.isDegradedInject,
             isFrontmostAppMuted: isFrontmostAppMuted,
             onboardingPosture: onboardingPosture,
             temporaryPauseMode: temporaryPauseMode,
@@ -107,6 +108,7 @@ struct EngineDisplayPresentation: Equatable {
     static func statusName(
         for display: EngineDisplayStatus,
         urgentInject: Bool,
+        isInsertionDegraded: Bool = false,
         isFrontmostAppMuted: Bool = false,
         onboardingPosture: OnboardingPosture = .completedFull,
         temporaryPauseMode: TemporaryPauseMode? = nil,
@@ -118,6 +120,7 @@ struct EngineDisplayPresentation: Equatable {
         switch display {
         case .active:
             if isSetupDeferred { return loc.s("status.setupIncomplete") }
+            if isInsertionDegraded { return loc.s("status.insertionLimited") }
             if isFrontmostAppMuted { return loc.s("status.muted") }
             if temporaryPauseMode == .skipNextExpansion { return loc.s("status.skipNext") }
             return loc.s("status.active")
@@ -136,6 +139,33 @@ struct EngineDisplayPresentation: Equatable {
             return loc.s(isSetupDeferred ? "status.setupIncomplete" : "status.needsPermissions")
         case .tapFailed: return loc.s("status.tapFailed")
         }
+    }
+}
+
+/// What the menu bar says about the snippet library and the secret vault, the two stores that can
+/// need the user while the engine itself is fine. `nil` when both are healthy.
+struct StorageNotice {
+    /// Names one problem: a blocking one before an advisory one, the library before the vault.
+    let statusName: String
+    /// Describes every problem, library first.
+    let details: [String]
+
+    init?(library: LibraryCondition?, vault: VaultCondition?, loc: LocalizationManager) {
+        var problems: [(name: String, detail: String, isBlocking: Bool)] = []
+        if let library {
+            let detail = library.bannerText(loc: loc) + " " + loc.s("status.tooltip.libraryRecovery")
+            problems.append((loc.s("status.libraryNeedsAttention"), detail, library.isBlocking))
+        }
+        if let vault {
+            problems.append((vault.statusName(loc: loc), vault.bannerText(loc: loc), vault.isBlocking))
+        }
+        guard let named = problems.first(where: \.isBlocking) ?? problems.first else { return nil }
+        statusName = named.name
+        details = problems.map(\.detail)
+    }
+
+    static func append(_ notice: StorageNotice?, to text: String, separator: String) -> String {
+        ([text] + (notice?.details ?? [])).joined(separator: separator)
     }
 }
 
@@ -163,9 +193,8 @@ struct StatusItemPresentation {
         speechState: SpeechPlaybackState = .idle,
         isFrontmostAppMuted: Bool = false,
         urgentInject: Bool,
-        libraryUnhealthy: Bool,
-        vaultUnhealthy: Bool = false,
-        vaultWarningText: String? = nil,
+        libraryCondition: LibraryCondition? = nil,
+        vaultCondition: VaultCondition? = nil,
         differentiateWithoutColor: Bool,
         highlighted: Bool,
         injectIssueIsSafeRefusal: Bool = false,
@@ -175,6 +204,7 @@ struct StatusItemPresentation {
         loc: LocalizationManager = .shared
     ) {
         let isSetupDeferred = onboardingPosture == .deferred
+        let storage = StorageNotice(library: libraryCondition, vault: vaultCondition, loc: loc)
         let urgent = urgentInject || snapshot.isDegradedInject
         let isMutedActive = display == .active && !urgent && !isSetupDeferred && isFrontmostAppMuted
         let enginePresentation = EngineDisplayPresentation(
@@ -220,15 +250,14 @@ struct StatusItemPresentation {
                 ?? DevTypeTheme.statusItemImage(badge: nil, highlighted: highlighted, accessibilityLabel: action)
             let help = loc.s("status.secure.copyHelp", action)
             let showsSeparateDiagnosis = needsAttention && enginePresentation.toolTip != help
-            var fullToolTip = showsSeparateDiagnosis ? "\(help)\n\(enginePresentation.toolTip)" : help
-            if vaultUnhealthy, let vaultWarningText, !vaultWarningText.isEmpty {
-                fullToolTip += "\n\(vaultWarningText)"
-            }
-            toolTip = fullToolTip
+            let diagnosis = showsSeparateDiagnosis ? "\(help)\n\(enginePresentation.toolTip)" : help
+            toolTip = StorageNotice.append(storage, to: diagnosis, separator: "\n")
             accessibilityValue = action
-            accessibilityHelp = showsSeparateDiagnosis
-                ? "\(help) \(statusName). \(enginePresentation.toolTip)"
-                : help
+            accessibilityHelp = StorageNotice.append(
+                storage,
+                to: showsSeparateDiagnosis ? "\(help) \(statusName). \(enginePresentation.toolTip)" : help,
+                separator: " "
+            )
         } else if offersStopSpeaking {
             let action = loc.s("menu.stopSpeaking")
             let isPaused = speechState == .paused
@@ -241,37 +270,43 @@ struct StatusItemPresentation {
                 action
             )
             let showsSeparateDiagnosis = needsAttention && enginePresentation.toolTip != help
-            toolTip = showsSeparateDiagnosis ? "\(help)\n\(enginePresentation.toolTip)" : help
+            let diagnosis = showsSeparateDiagnosis ? "\(help)\n\(enginePresentation.toolTip)" : help
+            toolTip = StorageNotice.append(storage, to: diagnosis, separator: "\n")
             accessibilityValue = action
-            accessibilityHelp = showsSeparateDiagnosis
-                ? "\(help) \(statusName). \(enginePresentation.toolTip)"
-                : help
+            accessibilityHelp = StorageNotice.append(
+                storage,
+                to: showsSeparateDiagnosis ? "\(help) \(statusName). \(enginePresentation.toolTip)" : help,
+                separator: " "
+            )
         } else {
-            let kind = Self.statusKind(for: display, isFrontmostAppMuted: isMutedActive)
-            let quiet = display == .active && !urgent && !vaultUnhealthy && !isMutedActive && !isSetupDeferred
+            // The engine is fine but the library or vault is not: name that. The attention badge
+            // beside "Active" read as unfinished setup. `statusName` stays the engine's state.
+            let engineNeedsAttention = urgent || isSetupDeferred
+            let buttonStatusName = display == .active && !engineNeedsAttention
+                ? storage?.statusName ?? statusName
+                : statusName
             let badge: (EngineDisplayStatusKind, NSColor)?
-            if quiet {
-                badge = nil
-            } else if display == .active && !urgent && (vaultUnhealthy || isSetupDeferred) {
+            if display == .active, engineNeedsAttention || storage != nil {
                 badge = (.needsPermissions, DevTypeTheme.statusOrange)
+            } else if display == .active, !isMutedActive {
+                badge = nil
             } else {
-                badge = (kind, statusColor)
+                badge = (Self.statusKind(for: display, isFrontmostAppMuted: isMutedActive), statusColor)
             }
             image = DevTypeTheme.statusItemImage(
                 badge: badge,
                 highlighted: highlighted,
-                accessibilityLabel: statusName
+                accessibilityLabel: buttonStatusName
             )
-            let showsText = differentiateWithoutColor || needsAttention || libraryUnhealthy || vaultUnhealthy
-            title = showsText ? " \(statusName)" : ""
-            if vaultUnhealthy, let vaultWarningText, !vaultWarningText.isEmpty {
-                toolTip = "\(enginePresentation.toolTip)\n\(vaultWarningText)"
-                accessibilityHelp = "\(loc.s("ax.status.item.help", statusName)) \(vaultWarningText)"
-            } else {
-                toolTip = enginePresentation.toolTip
-                accessibilityHelp = loc.s("ax.status.item.help", statusName)
-            }
-            accessibilityValue = statusName
+            let showsText = differentiateWithoutColor || needsAttention || storage != nil
+            title = showsText ? " \(buttonStatusName)" : ""
+            toolTip = StorageNotice.append(storage, to: enginePresentation.toolTip, separator: "\n")
+            accessibilityHelp = StorageNotice.append(
+                storage,
+                to: loc.s("ax.status.item.help", buttonStatusName),
+                separator: " "
+            )
+            accessibilityValue = buttonStatusName
         }
     }
 

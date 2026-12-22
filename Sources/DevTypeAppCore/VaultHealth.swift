@@ -12,6 +12,9 @@ enum VaultCondition: Equatable {
     case vaultKeyACLMismatch(pendingAuthorizations: Int, quarantinedCount: Int)
     /// The live `secrets.enc` archive on disk could not be decoded or safely opened.
     case unreadableLiveArchive(quarantinedCount: Int)
+    /// The master key is missing, malformed, or belongs to another archive. Sealed secrets stay
+    /// closed and no Keychain authorization can help: the way back is a backup or a vault reset.
+    case keyUnusable(SecretVaultHealth)
     /// One or more quarantined `secrets.enc.unreadable*` archive copies exist for forensics.
     case quarantinedArchives([QuarantinedVaultArchive])
     /// Legacy Keychain accounts are waiting for the one-time interactive migration pass.
@@ -27,6 +30,19 @@ enum VaultCondition: Equatable {
         if snapshot.unreadableLiveArchive {
             return .unreadableLiveArchive(quarantinedCount: snapshot.quarantinedArchives.count)
         }
+        switch snapshot.keyEpoch {
+        case .healthy:
+            break
+        case .vaultKeyMissing, .vaultKeyMismatch, .vaultKeyMalformed:
+            return .keyUnusable(snapshot.keyEpoch)
+        case .vaultKeyUnreadable:
+            return .vaultKeyACLMismatch(
+                pendingAuthorizations: max(1, snapshot.totalAccountsNeedingAuthorization),
+                quarantinedCount: snapshot.quarantinedArchives.count
+            )
+        case .archiveUnreadable, .archiveUnavailable:
+            return .unreadableLiveArchive(quarantinedCount: snapshot.quarantinedArchives.count)
+        }
         if !snapshot.quarantinedArchives.isEmpty {
             return .quarantinedArchives(snapshot.quarantinedArchives)
         }
@@ -38,11 +54,16 @@ enum VaultCondition: Equatable {
 
     var isBlocking: Bool {
         switch self {
-        case .vaultKeyACLMismatch, .unreadableLiveArchive:
+        case .vaultKeyACLMismatch, .unreadableLiveArchive, .keyUnusable:
             return true
         case .quarantinedArchives, .pendingLegacyAccounts:
             return false
         }
+    }
+
+    /// Short name for the menu bar button, where `bannerText` does not fit.
+    func statusName(loc: LocalizationManager = .shared) -> String {
+        loc.s(isBlocking ? "status.vaultNeedsRepair" : "status.vaultNeedsAttention")
     }
 
     func bannerText(loc: LocalizationManager = .shared) -> String {
@@ -51,10 +72,32 @@ enum VaultCondition: Equatable {
             return loc.s("vault.banner.masterKeyACL")
         case .unreadableLiveArchive:
             return loc.s("vault.banner.unreadableArchive")
+        case .keyUnusable(let health):
+            return health.bannerText(loc: loc) ?? loc.s("vault.status.needsAttention")
         case .quarantinedArchives(let archives):
             return loc.s("vault.banner.quarantined", "\(archives.count)")
         case .pendingLegacyAccounts(let count):
             return loc.s("vault.banner.pendingLegacy", "\(count)")
+        }
+    }
+}
+
+extension SecretVaultHealth {
+    /// Localized description of the key or archive problem; `nil` when healthy.
+    func bannerText(loc: LocalizationManager = .shared) -> String? {
+        switch self {
+        case .healthy:
+            return nil
+        case .vaultKeyMissing(let count):
+            return loc.s("secrets.vault.banner.missingKey", "\(count)")
+        case .vaultKeyMismatch(let count):
+            return loc.s("secrets.vault.banner.mismatchKey", "\(count)")
+        case .vaultKeyUnreadable:
+            return loc.s("secrets.vault.banner.unreadableKey")
+        case .vaultKeyMalformed:
+            return loc.s("secrets.vault.banner.malformedKey")
+        case .archiveUnreadable, .archiveUnavailable:
+            return loc.s("secrets.vault.banner.archiveUnavailable")
         }
     }
 }
@@ -124,6 +167,12 @@ final class VaultHealthMonitor {
         refresh()
     }
 
+    /// Re-probes only while the last answer could be out of date: a problem the user may have fixed
+    /// outside DevType, or a locked keychain that hid the vault key. Cheap enough for a menu open.
+    func refreshIfUnresolved() {
+        if condition != nil || snapshot.keychainLocked { refresh() }
+    }
+
     /// Runs a silent vault health probe on the background utility queue and delivers updated state
     /// to observers on the main queue.
     func refresh(completion: ((VaultHealthSnapshot, VaultCondition?) -> Void)? = nil) {
@@ -138,7 +187,7 @@ final class VaultHealthMonitor {
             let nextCondition = VaultCondition.from(snapshot: nextSnapshot)
 
             DevTypeLog.store.notice(
-                "[VaultHealth] probe masterKeyACL=\(nextSnapshot.vaultKeyACLMismatch, privacy: .public) unreadableLive=\(nextSnapshot.unreadableLiveArchive, privacy: .public) quarantined=\(nextSnapshot.quarantinedArchives.count, privacy: .public) legacy=\(nextSnapshot.pendingLegacyAccountCount, privacy: .public) authNeeded=\(nextSnapshot.totalAccountsNeedingAuthorization, privacy: .public) locked=\(nextSnapshot.keychainLocked, privacy: .public)"
+                "[VaultHealth] probe masterKeyACL=\(nextSnapshot.vaultKeyACLMismatch, privacy: .public) unreadableLive=\(nextSnapshot.unreadableLiveArchive, privacy: .public) quarantined=\(nextSnapshot.quarantinedArchives.count, privacy: .public) legacy=\(nextSnapshot.pendingLegacyAccountCount, privacy: .public) authNeeded=\(nextSnapshot.totalAccountsNeedingAuthorization, privacy: .public) locked=\(nextSnapshot.keychainLocked, privacy: .public) keyUsable=\(!nextSnapshot.keyEpoch.needsRecovery, privacy: .public)"
             )
 
             DispatchQueue.main.async { [weak self] in
@@ -197,7 +246,8 @@ final class VaultHealthMonitor {
             "quarantined_archives_count: \(current.quarantinedArchives.count)",
             "pending_legacy_accounts: \(current.pendingLegacyAccountCount)",
             "accounts_needing_authorization: \(current.totalAccountsNeedingAuthorization)",
-            "keychain_locked: \(current.keychainLocked)"
+            "keychain_locked: \(current.keychainLocked)",
+            "key_epoch: \(current.keyEpoch)"
         ]
         if !current.quarantinedArchives.isEmpty {
             let iso = ISO8601DateFormatter()

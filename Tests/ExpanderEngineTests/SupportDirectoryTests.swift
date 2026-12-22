@@ -52,4 +52,30 @@ final class SupportDirectoryTests: XCTestCase {
         XCTAssertEqual(fallback.lastPathComponent, "DevType")
         XCTAssertTrue(fallback.path.contains("Application Support") || fallback.path.contains(FileManager.default.temporaryDirectory.path))
     }
+
+    /// The default stores once paired a scratch archive with the user's real login-keychain key, so
+    /// a test that reset or purged the shared vault could have destroyed it.
+    func testDefaultKeychainStoresNeverReachTheLoginKeychainFromATest() {
+        XCTAssertTrue(SupportDirectory.isTestHost)
+        let diagnostics = SecretAccessDiagnostics()
+        XCTAssertTrue(ConsolidatedSecretBackingStore.defaultTier(diagnostics: diagnostics) is InMemorySecretBackingStore)
+        XCTAssertTrue(WritingStyleMemoryStore.defaultKeyStore() is InMemoryWritingStyleKeyStore)
+        XCTAssertNotEqual(
+            ProviderAPIKeyStore.keychainService(GeminiAPIKeyStore.defaultServiceName),
+            GeminiAPIKeyStore.defaultServiceName
+        )
+    }
+
+    func testDefaultKeychainStoresUseTheLoginKeychainInTheApp() {
+        let diagnostics = SecretAccessDiagnostics()
+        XCTAssertTrue(
+            ConsolidatedSecretBackingStore.defaultTier(diagnostics: diagnostics, isTestHost: false)
+                is KeychainSecretBackingStore
+        )
+        XCTAssertTrue(WritingStyleMemoryStore.defaultKeyStore(isTestHost: false) is KeychainWritingStyleKeyStore)
+        XCTAssertEqual(
+            ProviderAPIKeyStore.keychainService(GeminiAPIKeyStore.defaultServiceName, isTestHost: false),
+            GeminiAPIKeyStore.defaultServiceName
+        )
+    }
 }

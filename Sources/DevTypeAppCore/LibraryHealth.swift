@@ -36,8 +36,7 @@ enum LibraryCondition {
     /// iCloud has unresolved conflict versions.
     case conflicts([SnippetStore.ConflictVersion])
 
-    var bannerText: String {
-        let loc = LocalizationManager.shared
+    func bannerText(loc: LocalizationManager = .shared) -> String {
         switch self {
         case .readBlocked:
             return loc.s("library.blocked.banner")
@@ -371,7 +370,7 @@ final class LibraryHealthBannerView: NSView, AccessibleAlertBanner {
             weight: .bold,
             color: tint
         )
-        let text = condition.bannerText
+        let text = condition.bannerText()
         messageLabel.stringValue = text
         messageLabel.textColor = DevTypeTheme.textPrimary
         setAccessibilityLabel(text)

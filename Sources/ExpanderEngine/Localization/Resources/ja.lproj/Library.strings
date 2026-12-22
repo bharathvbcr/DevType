@@ -100,6 +100,8 @@
 "secrets.vault.restore.success" = "%@ 件のシークレットをローカルボールトに復元しました";
 "secrets.vault.reset.title" = "シークレットボールトをリセットしますか？";
 "secrets.vault.reset.message" = "読み取れない secrets.enc アーカイブをバックアップとして隔離し、新しいマスターキーを作成します。.devtypevault バックアップから復元しない限り、既存の暗号化シークレットは読み取れません。";
+"secrets.vault.reset.message.recoverable" = "シークレットは失われていません。macOS が DevType による鍵の読み取りを止めているだけです。キャンセルし、詳細設定の「シークレット保存領域を修復」を実行して「常に許可」を選んでください。\n\nリセットするとこの鍵は削除され、シークレットは .devtypevault バックアップからしか復元できなくなります。";
+"secrets.vault.reset.message.healthy" = "ボールトは正常に動作しています。シークレットの編集にリセットは不要です。\n\nリセットするとボールトの鍵は削除され、保存されているすべてのシークレットは .devtypevault バックアップからしか復元できなくなります。";
 "secrets.vault.reset.confirm" = "ボールトをリセット";
 "secrets.vault.reset.success" = "新しいマスターキーでボールトをリセットしました";
 "secrets.vault.reset.failed" = "シークレットボールトをリセットできませんでした。キーチェーンへのアクセスを確認して再試行してください。";
@@ -860,6 +862,7 @@
 "vault.status.warning" = "要注意";
 "vault.status.needsAttention" = "修復が必要";
 "vault.issue.masterKeyACL" = "マスター鍵の ACL 不一致: 封印されたシークレットを開くにはキーチェーン許可が必要です。";
+"vault.issue.keyUnusable.hint" = "「シークレットを管理…」を開き、バックアップを復元するかボールトをリセットしてください。";
 "vault.issue.unreadableArchive" = "現在のシークレットアーカイブが読み取り不能または利用できません。";
 "vault.issue.quarantinedCount" = "隔離された読み取り不能アーカイブのコピー %@ 件がディスクに保持されています。";
 "vault.issue.pendingLegacy" = "%@ 件の旧キーチェーンシークレットが 1 回限りのアップグレード待ちです。";

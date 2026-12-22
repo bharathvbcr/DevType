@@ -81,6 +81,11 @@
 "status.setupIncomplete" = "설정 미완료";
 "status.tapFailed" = "탭 실패";
 "status.injectIssue" = "삽입 문제";
+"status.vaultNeedsRepair" = "보관함 복구 필요";
+"status.vaultNeedsAttention" = "보관함 확인 필요";
+"status.libraryNeedsAttention" = "라이브러리 확인 필요";
+"status.insertionLimited" = "삽입 제한됨";
+"status.tooltip.libraryRecovery" = "DevType 메뉴에서 스니펫 관리…를 열어 복구 옵션을 확인하세요.";
 "status.tooltip.needsPermissions.generic" = "입력 감시를 시작하려면 권한 복구(⌘⇧P)에서 입력 모니터링과 손쉬운 사용을 허용하세요.";
 "status.tooltip.needsPermissions" = "%@. 권한 복구(⌘⇧P)를 여세요.";
 "status.tooltip.setupIncomplete.generic" = "설정이 완료되지 않았습니다. DevType 메뉴에서 '설정 완료…'를 열어 입력 모니터링과 손쉬운 사용 권한을 완료하세요.";

@@ -764,9 +764,8 @@ extension AppDelegate {
             speechState: statusItemContext.speechState,
             isFrontmostAppMuted: isFrontmostAppMuted,
             urgentInject: urgentInject,
-            libraryUnhealthy: LibraryHealthMonitor.shared.condition != nil,
-            vaultUnhealthy: vaultUnhealthy,
-            vaultWarningText: vaultCondition?.bannerText(loc: loc),
+            libraryCondition: LibraryHealthMonitor.shared.condition,
+            vaultCondition: vaultCondition,
             differentiateWithoutColor: DevTypeAccessibility.differentiateWithoutColor,
             highlighted: statusItemContext.menuIsOpen,
             // Urgent, but not a failure: a guard refused and the engine is fine.
@@ -1215,6 +1214,7 @@ extension AppDelegate {
     private func showStatusMenu(from button: NSButton) {
         guard let menu = statusMenu, !statusItemContext.menuIsOpen else { return }
         updateDynamicMenuItems()
+        VaultHealthMonitor.shared.refreshIfUnresolved()
         statusItemContext.openMenu(
             secureInputActive: statusItemContext.offersCopySecret,
             speechState: speechPlaybackState

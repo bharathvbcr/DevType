@@ -353,6 +353,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var bannerRestoreButton: CapsuleButton?
     private var bannerResetButton: CapsuleButton?
     private var lastKeyEpochHealth: SecretVaultHealth = .healthy
+    private var lastVaultCondition: VaultCondition?
     private let table = SecretTableView()
     private let status = NSTextField(wrappingLabelWithString: "")
     private let lockStatusButton = SecretLockStatusButton(text: "", tint: DevTypeTheme.statusGray)
@@ -1348,7 +1349,18 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     private func applyVaultHealthBanner(_ condition: VaultCondition?) {
-        vaultBanner.apply(condition, loc: loc) { [weak self] in
+        // A lost or damaged key needs Restore or Reset, which only the key banner offers.
+        let isKeyProblem: Bool
+        if case .keyUnusable = condition { isKeyProblem = true } else { isKeyProblem = false }
+        // The key status read earlier is out of date once the vault changes. Keeping it offered a
+        // reset for a vault that had just been repaired.
+        let vaultChanged = condition != lastVaultCondition
+        lastVaultCondition = condition
+        if vaultChanged {
+            lastKeyEpochHealth = secretStore.vaultHealth()
+            refreshVaultSyncStatus()
+        }
+        vaultBanner.apply(isKeyProblem ? nil : condition, loc: loc) { [weak self] in
             guard let self else { return }
             if let onOpenVaultRecovery = self.onOpenVaultRecovery {
                 onOpenVaultRecovery()
@@ -1377,6 +1389,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         case .missingKeyWithSealedEntries:
             vaultSyncSubtitleLabel.stringValue = loc.s("secrets.vaultSync.status.missingKey")
             vaultSyncSubtitleLabel.textColor = DevTypeTheme.statusOrange
+        case .keyUnreadable:
+            vaultSyncSubtitleLabel.stringValue = loc.s("secrets.vault.banner.unreadableKey")
+            vaultSyncSubtitleLabel.textColor = DevTypeTheme.statusOrange
         case .empty, .matched, .legacyUntagged, .unreadableArchive:
             vaultSyncSubtitleLabel.textColor = DevTypeTheme.textSecondary
             switch syncStatus.readiness {
@@ -1389,7 +1404,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             }
         }
 
-        if syncStatus.keyEpochStatus.isWarning {
+        if syncStatus.keyEpochStatus == .keyUnreadable {
+            keyGuardBadge.update(text: loc.s("vault.status.needsAttention"), tint: DevTypeTheme.statusOrange)
+        } else if syncStatus.keyEpochStatus.isWarning {
             keyGuardBadge.update(text: loc.s("secrets.keyGuard.mismatch"), tint: DevTypeTheme.statusOrange)
         } else {
             keyGuardBadge.update(text: loc.s("secrets.keyGuard.active"), tint: DevTypeTheme.statusGreen)
@@ -1587,20 +1604,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
     private func applyKeyEpochBanner() {
         let health = lastKeyEpochHealth
-        switch health {
-        case .healthy:
-            keyEpochBannerLabel.stringValue = ""
-        case .vaultKeyMissing(let count):
-            keyEpochBannerLabel.stringValue = loc.s("secrets.vault.banner.missingKey", "\(count)")
-        case .vaultKeyMismatch(let count):
-            keyEpochBannerLabel.stringValue = loc.s("secrets.vault.banner.mismatchKey", "\(count)")
-        case .vaultKeyUnreadable:
-            keyEpochBannerLabel.stringValue = loc.s("secrets.vault.banner.unreadableKey")
-        case .vaultKeyMalformed:
-            keyEpochBannerLabel.stringValue = loc.s("secrets.vault.banner.malformedKey")
-        case .archiveUnreadable, .archiveUnavailable:
-            keyEpochBannerLabel.stringValue = loc.s("secrets.vault.banner.archiveUnavailable")
-        }
+        keyEpochBannerLabel.stringValue = health.bannerText(loc: loc) ?? ""
         keyEpochBanner.isHidden = !health.needsRecovery || !vaultBanner.isHidden
         if keyEpochBanner.isHidden {
             bannerRestoreButton?.nextKeyView = nil

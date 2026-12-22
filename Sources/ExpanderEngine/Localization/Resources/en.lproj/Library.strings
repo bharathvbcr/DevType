@@ -100,6 +100,8 @@
 "secrets.vault.restore.success" = "Restored %@ secrets into local vault";
 "secrets.vault.reset.title" = "Reset Secrets Vault?";
 "secrets.vault.reset.message" = "This quarantines the unreadable secrets.enc archive to a backup copy and creates a fresh master key. Existing sealed secrets will not be readable unless restored from a .devtypevault backup.";
+"secrets.vault.reset.message.recoverable" = "Your secrets are not lost. macOS is only keeping DevType from reading their key. Cancel, then use Repair Secret Storage in Advanced preferences and choose Always Allow.\n\nResetting deletes that key. Your secrets could then only come back from a .devtypevault backup.";
+"secrets.vault.reset.message.healthy" = "Your vault is working, and you can edit secrets without resetting it.\n\nResetting deletes the vault key. Every secret saved in it could then only come back from a .devtypevault backup.";
 "secrets.vault.reset.confirm" = "Reset Vault";
 "secrets.vault.reset.success" = "Vault reset with a fresh master key";
 "secrets.vault.reset.failed" = "Could not reset the secrets vault. Check Keychain access and try again.";
@@ -897,6 +899,7 @@
 "vault.status.warning" = "Attention";
 "vault.status.needsAttention" = "Needs Repair";
 "vault.issue.masterKeyACL" = "Master key ACL mismatch: Keychain authorization is needed to unlock sealed secrets.";
+"vault.issue.keyUnusable.hint" = "Open Manage Secrets… to restore a backup or reset the vault.";
 "vault.issue.unreadableArchive" = "Live secret archive is unreadable or unavailable.";
 "vault.issue.quarantinedCount" = "%@ quarantined unreadable archive copy(s) preserved on disk.";
 "vault.issue.pendingLegacy" = "%@ legacy Keychain secret(s) pending one-time upgrade.";

@@ -360,6 +360,9 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         case .missingKeyWithSealedEntries:
             vaultSyncStatus.stringValue = loc.s("prefs.advanced.vaultSync.status.missingKey")
             vaultSyncStatus.textColor = DevTypeTheme.statusOrange
+        case .keyUnreadable:
+            vaultSyncStatus.stringValue = loc.s("secrets.vault.banner.unreadableKey")
+            vaultSyncStatus.textColor = DevTypeTheme.statusOrange
         case .empty, .matched, .legacyUntagged, .unreadableArchive:
             switch syncStatus.readiness {
             case .enabled:
@@ -499,10 +502,12 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         guard !operationCenter.isRunning(.secretStorageRepair) else { return }
         let pending = secretStore.accountsNeedingAuthorizationCount()
         guard pending > 0 else {
+            // Nothing to authorize is not the same as healthy: a lost or damaged key has no repair.
+            let problem = secretStore.vaultHealth().bannerText(loc: loc)
             setMaintenanceStatus(
-                loc.s("prefs.advanced.secretRepair.none"),
-                color: DevTypeTheme.statusGreen,
-                announcePriority: .medium
+                problem ?? loc.s("prefs.advanced.secretRepair.none"),
+                color: problem == nil ? DevTypeTheme.statusGreen : DevTypeTheme.accentBright,
+                announcePriority: problem == nil ? .medium : .high
             )
             return
         }

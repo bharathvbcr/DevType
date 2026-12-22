@@ -14,14 +14,20 @@ import Foundation
 /// Nothing here creates directories: callers that need the directory to exist already
 /// create it themselves, at the moment they are about to write.
 public enum SupportDirectory {
+    /// Whether this process is running an XCTest bundle, including release-mode test runs.
+    ///
+    /// Default stores must not reach the user's data from a test: files go to `testDirectory`,
+    /// and default Keychain-backed stores swap to an in-memory or renamed one. Isolating only the
+    /// files left `SecretStore.shared` pairing a scratch archive with the real login-keychain
+    /// key, where a vault reset would have destroyed the only key to the user's sealed secrets.
+    static let isTestHost = Bundle.allBundles.contains { $0.bundleURL.pathExtension == "xctest" }
+
     /// SwiftPM/Xcode tests exercise shared stores as well as isolated fixtures. Resolving
     /// production paths there lets synthetic failures and learned AX verdicts leak into the
     /// installed app. Detect the loaded test bundle, including release-mode test runs, and
     /// give every default store the same process-local scratch root.
     static var testDirectory: URL? = {
-        guard Bundle.allBundles.contains(where: { $0.bundleURL.pathExtension == "xctest" }) else {
-            return nil
-        }
+        guard isTestHost else { return nil }
         return FileManager.default.temporaryDirectory
             .appendingPathComponent("DevType-tests-\(UUID().uuidString)", isDirectory: true)
             .appendingPathComponent("DevType", isDirectory: true)

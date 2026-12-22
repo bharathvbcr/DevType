@@ -118,7 +118,6 @@ final class RefusalRemedyTests: XCTestCase {
                 snapshot: PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true),
                 isSecureInputActive: false,
                 urgentInject: true,
-                libraryUnhealthy: false,
                 differentiateWithoutColor: false,
                 highlighted: false,
                 injectIssueIsSafeRefusal: safeRefusal,

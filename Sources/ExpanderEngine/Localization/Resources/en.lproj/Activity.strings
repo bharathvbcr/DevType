@@ -83,6 +83,11 @@
 "status.setupIncomplete" = "Setup Incomplete";
 "status.tapFailed" = "Tap Failed";
 "status.injectIssue" = "Inject Issue";
+"status.vaultNeedsRepair" = "Vault Needs Repair";
+"status.vaultNeedsAttention" = "Vault Needs Attention";
+"status.libraryNeedsAttention" = "Library Needs Attention";
+"status.insertionLimited" = "Insertion Limited";
+"status.tooltip.libraryRecovery" = "Open Manage Snippets… from the DevType menu for recovery options.";
 "status.tooltip.needsPermissions.generic" = "Grant Input Monitoring and Accessibility in Permission Recovery (⌘⇧P) so the typing monitor can start.";
 "status.tooltip.needsPermissions" = "%@. Open Permission Recovery (⌘⇧P).";
 "status.tooltip.setupIncomplete.generic" = "Setup is incomplete. Open Complete Setup… from the DevType menu to finish granting Input Monitoring and Accessibility.";

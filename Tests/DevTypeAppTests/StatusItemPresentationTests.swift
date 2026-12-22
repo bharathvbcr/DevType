@@ -16,7 +16,7 @@ final class StatusItemPresentationTests: XCTestCase {
         StatusItemPresentation(
             display: display, snapshot: snapshot, isSecureInputActive: secure,
             speechState: speechState,
-            urgentInject: false, libraryUnhealthy: false,
+            urgentInject: false,
             differentiateWithoutColor: false, highlighted: highlighted
         )
     }
@@ -41,7 +41,8 @@ final class StatusItemPresentationTests: XCTestCase {
                 let differentiate = options & 4 != 0
                 let subject = StatusItemPresentation(
                     display: display, snapshot: snapshot, isSecureInputActive: secure,
-                    urgentInject: urgent, libraryUnhealthy: unhealthy,
+                    urgentInject: urgent,
+                    libraryCondition: unhealthy ? .emptyFile(path: "library") : nil,
                     differentiateWithoutColor: differentiate, highlighted: options & 8 != 0
                 )
                 let enginePresentation = EngineDisplayPresentation(
@@ -70,7 +71,12 @@ final class StatusItemPresentationTests: XCTestCase {
                     let textRequired = differentiate || unhealthy || subject.needsAttention
                     XCTAssertEqual(button.title.isEmpty, !textRequired)
                     XCTAssertEqual(button.imagePosition, textRequired ? .imageLeading : .imageOnly)
-                    XCTAssertEqual(button.toolTip, enginePresentation.toolTip)
+                    if unhealthy {
+                        XCTAssertTrue(button.toolTip?.hasPrefix(enginePresentation.toolTip) == true)
+                        XCTAssertTrue(button.toolTip?.contains(LocalizationManager.shared.s("library.empty.title")) == true)
+                    } else {
+                        XCTAssertEqual(button.toolTip, enginePresentation.toolTip)
+                    }
                 }
                 checked += 1
             }
@@ -173,7 +179,6 @@ final class StatusItemPresentationTests: XCTestCase {
                         isSecureInputActive: secure,
                         speechState: speechState,
                         urgentInject: false,
-                        libraryUnhealthy: false,
                         differentiateWithoutColor: false,
                         highlighted: false
                     )
@@ -325,7 +330,6 @@ final class StatusItemPresentationTests: XCTestCase {
             isSecureInputActive: false,
             isFrontmostAppMuted: true,
             urgentInject: false,
-            libraryUnhealthy: false,
             differentiateWithoutColor: false,
             highlighted: false,
             loc: loc
@@ -345,7 +349,6 @@ final class StatusItemPresentationTests: XCTestCase {
                 isSecureInputActive: state == .secure,
                 isFrontmostAppMuted: true,
                 urgentInject: false,
-                libraryUnhealthy: false,
                 differentiateWithoutColor: false,
                 highlighted: false,
                 loc: loc
@@ -361,7 +364,6 @@ final class StatusItemPresentationTests: XCTestCase {
             isSecureInputActive: false,
             isFrontmostAppMuted: true,
             urgentInject: true,
-            libraryUnhealthy: false,
             differentiateWithoutColor: false,
             highlighted: false,
             loc: loc
@@ -852,7 +854,6 @@ final class StatusItemPresentationTests: XCTestCase {
                 snapshot: missingSnapshot,
                 isSecureInputActive: false,
                 urgentInject: false,
-                libraryUnhealthy: false,
                 differentiateWithoutColor: false,
                 highlighted: false,
                 onboardingPosture: .deferred,
@@ -873,7 +874,6 @@ final class StatusItemPresentationTests: XCTestCase {
                 snapshot: missingSnapshot,
                 isSecureInputActive: false,
                 urgentInject: false,
-                libraryUnhealthy: false,
                 differentiateWithoutColor: false,
                 highlighted: false,
                 onboardingPosture: .completedFull,
@@ -893,7 +893,6 @@ final class StatusItemPresentationTests: XCTestCase {
             snapshot: missingSnapshot,
             isSecureInputActive: false,
             urgentInject: false,
-            libraryUnhealthy: false,
             differentiateWithoutColor: false,
             highlighted: false,
             onboardingPosture: .deferred,
@@ -910,7 +909,6 @@ final class StatusItemPresentationTests: XCTestCase {
             snapshot: snapshot,
             isSecureInputActive: false,
             urgentInject: false,
-            libraryUnhealthy: false,
             differentiateWithoutColor: false,
             highlighted: false,
             onboardingPosture: .deferred,
@@ -927,7 +925,6 @@ final class StatusItemPresentationTests: XCTestCase {
             snapshot: missingSnapshot,
             isSecureInputActive: true,
             urgentInject: false,
-            libraryUnhealthy: false,
             differentiateWithoutColor: false,
             highlighted: false,
             onboardingPosture: .deferred,
@@ -935,5 +932,105 @@ final class StatusItemPresentationTests: XCTestCase {
         )
         XCTAssertTrue(deferredSecure.offersCopySecret)
         XCTAssertEqual(deferredSecure.title, " \(loc.s("menu.copySecret"))")
+    }
+
+    // MARK: - Every warning names itself
+
+    func testLibraryAndVaultProblemsShareTheLabelByUrgency() {
+        let loc = LocalizationManager.shared
+        let library = loc.s("status.libraryNeedsAttention")
+        let locked = VaultCondition.vaultKeyACLMismatch(pendingAuthorizations: 1, quarantinedCount: 0)
+        let legacy = VaultCondition.pendingLegacyAccounts(count: 1)
+        let blocked = LibraryCondition.emptyFile(path: "library")
+        let advisory = LibraryCondition.backupFailed(reason: "disk full")
+        let cases: [(LibraryCondition?, VaultCondition?, String)] = [
+            (blocked, nil, library),
+            (blocked, locked, library),
+            (advisory, legacy, library),
+            (advisory, locked, loc.s("status.vaultNeedsRepair")),
+            (nil, legacy, loc.s("status.vaultNeedsAttention"))
+        ]
+        for (libraryCondition, vaultCondition, expected) in cases {
+            let subject = StatusItemPresentation(
+                display: .active, snapshot: snapshot, isSecureInputActive: false,
+                urgentInject: false, libraryCondition: libraryCondition, vaultCondition: vaultCondition,
+                differentiateWithoutColor: false, highlighted: false
+            )
+            XCTAssertEqual(subject.title, " \(expected)")
+            for detail in [libraryCondition?.bannerText(), vaultCondition?.bannerText()].compactMap({ $0 }) {
+                XCTAssertTrue(subject.toolTip.contains(detail), "tooltip must explain: \(detail)")
+                XCTAssertTrue(subject.accessibilityHelp.contains(detail), "VoiceOver must explain: \(detail)")
+            }
+        }
+    }
+
+    func testMissingPostPermissionIsNamedInsteadOfActive() {
+        let loc = LocalizationManager.shared
+        let subject = StatusItemPresentation(
+            display: .active,
+            snapshot: PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false),
+            isSecureInputActive: false, urgentInject: false,
+            differentiateWithoutColor: false, highlighted: false
+        )
+        XCTAssertEqual(subject.title, " \(loc.s("status.insertionLimited"))")
+        XCTAssertEqual(subject.statusName, loc.s("status.insertionLimited"))
+        XCTAssertTrue(subject.needsAttention)
+    }
+
+    /// Text beside the icon is itself the warning, so it may only say "Active" when the user asked
+    /// for text at all times. Vault and library problems stay explained in every state.
+    func testNoCombinationShowsAWarningThatSaysActive() {
+        let loc = LocalizationManager.shared
+        let active = loc.s("status.active")
+        let libraries: [LibraryCondition?] = [nil, .emptyFile(path: "library"), .backupFailed(reason: "full")]
+        let vaults: [VaultCondition?] = [
+            nil,
+            .vaultKeyACLMismatch(pendingAuthorizations: 1, quarantinedCount: 0),
+            .keyUnusable(.vaultKeyMissing(sealedCount: 1)),
+            .pendingLegacyAccounts(count: 1)
+        ]
+        let displays: [EngineDisplayStatus] = [.active, .paused, .secure, .needsPermissions, .tapFailed]
+        let speechStates: [SpeechPlaybackState] = [.idle, .speaking, .paused]
+        let postures: [OnboardingPosture] = [.completedFull, .deferred]
+        var checked = 0
+        for display in displays {
+            for library in libraries {
+                for vault in vaults {
+                    for speech in speechStates {
+                        for posture in postures {
+                            for flags in 0..<16 {
+                                let differentiate = flags & 8 != 0
+                                let subject = StatusItemPresentation(
+                                    display: display,
+                                    snapshot: PermissionSnapshot(
+                                        canListenTap: true, canUseAX: true, canPostEvents: flags & 1 == 0
+                                    ),
+                                    isSecureInputActive: display == .secure,
+                                    speechState: speech,
+                                    isFrontmostAppMuted: flags & 2 != 0,
+                                    urgentInject: flags & 4 != 0,
+                                    libraryCondition: library,
+                                    vaultCondition: vault,
+                                    differentiateWithoutColor: differentiate,
+                                    highlighted: false,
+                                    onboardingPosture: posture
+                                )
+                                if !differentiate { XCTAssertNotEqual(subject.title, " \(active)") }
+                                if library != nil || vault != nil {
+                                    XCTAssertFalse(subject.title.isEmpty)
+                                    XCTAssertNotEqual(subject.accessibilityValue, active)
+                                }
+                                for detail in [library?.bannerText(), vault?.bannerText()].compactMap({ $0 }) {
+                                    XCTAssertTrue(subject.toolTip.contains(detail))
+                                    XCTAssertTrue(subject.accessibilityHelp.contains(detail))
+                                }
+                                checked += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checked, 5 * 3 * 4 * 3 * 2 * 16)
     }
 }

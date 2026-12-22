@@ -133,7 +133,6 @@ final class PermissionPresentationLocalizationTests: XCTestCase {
             snapshot: snapshot,
             isSecureInputActive: false,
             urgentInject: false,
-            libraryUnhealthy: false,
             differentiateWithoutColor: true,
             highlighted: false,
             loc: localization

@@ -230,7 +230,7 @@
 "prefs.advanced.secretRepair.message" = "macOSがキーチェーンへのアクセス許可を最大%@回求めます。アプリの署名が変わったとき（再ビルドや新しいダウンロード）に発生します。「常に許可」を選ぶと次回以降は尋ねられません。";
 "prefs.advanced.secretRepair.running" = "シークレット保存領域を修復中…";
 "prefs.advanced.secretRepair.result" = "シークレット保存領域を修復しました（%@項目）";
-"prefs.advanced.secretRepair.partial" = "%@項目がまだ認証を必要としています";
+"prefs.advanced.secretRepair.partial" = "%@項目がまだ認証を必要としています。もう一度修復し、「常に許可」を選んでください。";
 "prefs.advanced.vaultRecovery" = "ボールトの回復…";
 "prefs.advanced.secretCleanup.running" = "シークレットの整理を再試行しています…";
 "prefs.advanced.secretCleanup.none" = "未使用のシークレットはありません。";

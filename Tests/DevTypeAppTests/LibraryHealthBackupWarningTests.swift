@@ -86,7 +86,7 @@ final class LibraryHealthBackupWarningTests: XCTestCase {
         }
         XCTAssertFalse(reason.isEmpty)
         XCTAssertFalse(monitor.condition?.isBlocking ?? true)
-        XCTAssertEqual(monitor.condition?.bannerText, loc.s("library.backup.banner"))
+        XCTAssertEqual(monitor.condition?.bannerText(), loc.s("library.backup.banner"))
 
         monitor.dismiss()
         XCTAssertNil(monitor.condition)

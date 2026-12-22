@@ -605,6 +605,9 @@ final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewD
         if snapshot.unreadableLiveArchive {
             issueLines.append("• " + loc.s("vault.issue.unreadableArchive"))
         }
+        if case .keyUnusable = condition, let text = snapshot.keyEpoch.bannerText(loc: loc) {
+            issueLines.append("• " + text + " " + loc.s("vault.issue.keyUnusable.hint"))
+        }
         if !snapshot.quarantinedArchives.isEmpty {
             issueLines.append("• " + loc.s("vault.issue.quarantinedCount", "\(snapshot.quarantinedArchives.count)"))
         }
@@ -677,7 +680,11 @@ final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewD
             monitor.snapshot.totalAccountsNeedingAuthorization
         )
         guard pending > 0 || monitor.snapshot.vaultKeyACLMismatch else {
-            showFeedback(loc.s("prefs.advanced.secretRepair.none"), isError: false)
+            if let problem = monitor.snapshot.keyEpoch.bannerText(loc: loc) {
+                showFeedback(problem, isError: true)
+            } else {
+                showFeedback(loc.s("prefs.advanced.secretRepair.none"), isError: false)
+            }
             monitor.refresh()
             return
         }

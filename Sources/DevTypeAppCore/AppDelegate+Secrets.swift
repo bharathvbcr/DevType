@@ -297,6 +297,11 @@ extension AppDelegate {
     }
 
     @objc func openVaultRecovery(_ sender: Any?) {
+        // Restore and Reset, the only ways out of a lost or damaged key, live in Manage Secrets.
+        if case .keyUnusable = VaultHealthMonitor.shared.condition {
+            openSecretManager(sender)
+            return
+        }
         if let existing = vaultRecoveryWindowController?.window, existing.isVisible {
             NSApp.activate(ignoringOtherApps: true)
             WindowOrdering.makeKeyAndOrderFront(existing, context: "VaultRecovery")
@@ -427,27 +432,32 @@ extension AppDelegate {
                 completion(.cancelled)
                 return
             }
-            let summary = SecretStore.shared.migrateLegacy(allowInteraction: true)
-            VaultHealthMonitor.shared.refresh()
-            let stillPending = SecretStore.shared.snippetIDsPendingMigration()
-            let remainingAuth = SecretStore.shared.accountsNeedingAuthorizationCount()
-            let snippetBlocked = stillPending.contains(snippet.id)
-                || (remainingAuth > stillPending.count && (summary.needsUser > 0 || summary.failed > 0))
+            // Off the main thread: this waits for the user to answer macOS's password dialog.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let summary = SecretStore.shared.migrateLegacy(allowInteraction: true)
+                let stillPending = SecretStore.shared.snippetIDsPendingMigration()
+                let remainingAuth = SecretStore.shared.accountsNeedingAuthorizationCount()
+                DispatchQueue.main.async {
+                    VaultHealthMonitor.shared.refresh()
+                    let snippetBlocked = stillPending.contains(snippet.id)
+                        || (remainingAuth > stillPending.count && (summary.needsUser > 0 || summary.failed > 0))
 
-            if !snippetBlocked {
-                // The one the user actually asked for is upgraded — finish their copy now,
-                // silently, and only mention any stragglers in passing.
-                if summary.needsUser > 0 || summary.failed > 0 {
-                    ToastPanel.show(
-                        loc.s("secret.migrate.partial.toast", "\(max(stillPending.count, remainingAuth))"),
-                        symbol: "exclamationmark.triangle.fill"
-                    )
+                    if !snippetBlocked {
+                        // The one the user actually asked for is upgraded — finish their copy now,
+                        // silently, and only mention any stragglers in passing.
+                        if summary.needsUser > 0 || summary.failed > 0 {
+                            ToastPanel.show(
+                                self.loc.s("secret.migrate.partial.toast", "\(max(stillPending.count, remainingAuth))"),
+                                symbol: "exclamationmark.triangle.fill"
+                            )
+                        }
+                        completion(.recovered)
+                    } else {
+                        // Callers (`applyCopyResult`, `expandFromSearch`, `SecretEditorController`)
+                        // surface the single unrecovered failure notice for `.failed`.
+                        completion(.failed)
+                    }
                 }
-                completion(.recovered)
-            } else {
-                // Callers (`applyCopyResult`, `expandFromSearch`, `SecretEditorController`)
-                // surface the single unrecovered failure notice for `.failed`.
-                completion(.failed)
             }
         }
     }
@@ -468,6 +478,8 @@ extension AppDelegate {
                 return
             }
             if SecretStore.shared.requestKeychainUnlock() {
+                // The lock hid the vault key from the last probe.
+                VaultHealthMonitor.shared.refresh()
                 completion(.recovered)
             } else {
                 // Callers surface the single unrecovered failure notice for `.failed`.
