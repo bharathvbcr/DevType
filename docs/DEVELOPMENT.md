@@ -52,7 +52,7 @@ flowchart TD
 | **Coverage (GitPulse LCOV)** | `./Scripts/test.sh --coverage` | Same suite, with Swift and `DevTypeSafety.m` instrumented, then writes `coverage/lcov.info` (per-file, per-line hit counts). `--enable-code-coverage` does the same. |
 | **Package Application** | `./Scripts/package-app.sh [release\|debug]` | Compiles binaries, bundles resources, stamps version from Git, and signs `.build/DevType.app`. Skips wipe+resign when nothing changed to preserve the CDHash. |
 | **Build Application** | `./Scripts/build_app.sh [release\|debug]` | Thin wrapper delegating to `package-app.sh`. |
-| **Install Application** | `./Scripts/install-app.sh [release\|debug]` | Packages if needed, validates and recoverably swaps the canonical copy into `/Applications` (falls back to `~/Applications`), then quarantines stale build artifacts and a same-bundle copy at the other canonical path. |
+| **Install Application** | `./Scripts/install-app.sh [release\|debug]` | Packages if needed, validates and recoverably swaps the canonical copy into `/Applications` (falls back to `~/Applications`), then quarantines stale build artifacts and a same-bundle copy at the other canonical path. Signs with the certificate the installed copy already uses, so permissions survive the update. |
 | **Installer Regression** | `./Scripts/test-install-app.sh` | Hermetically exercises staged-bundle validation, rollback, quarantine uniqueness, and canonical-path cleanup entirely under a temporary directory. |
 | **Local CI Verification** | `./Scripts/ci-local.sh` | Full validation pipeline: stale module-cache purge, optional DevCouncil spec gate (`Scripts/verify-specs.sh`; auto-runs when `devcouncil` is on `PATH`, skips with a `SKIPPED:` notice otherwise, or enforces with `DEVTYPE_REQUIRE_DEVCOUNCIL=1`), script syntax lint, plist lint, publication/installer fixtures, unit tests (including always-on algorithmic checks), optional release benchmark gate (`DEVTYPE_BENCH=1` via `Scripts/run-benchmarks.sh` + `Scripts/check-benchmark-baseline.py`), debug + release builds, packaging, bundle-ID/version verification (fails if placeholder versions survive), and codesign verification. |
 | **Release Benchmarks** | `./Scripts/run-benchmarks.sh [--output <path>]` | Runs all seven `DEVTYPE_BENCH=1` suites (plus `BenchmarkGateSelfTests`) in release mode, rejects skipped tests, and emits a machine-readable JSON timing report. |
@@ -266,9 +266,12 @@ again, so carry the same configuration, Xcode toolchain, and signing identity in
 It validates the staged signature and both identifiers before displacing the destination, keeps the
 old bundle available for rollback until the replacement verifies in place, and archives displaced
 copies under unique quarantine paths. It checks the two canonical Applications paths only; it does
-not claim to discover every DevType copy elsewhere on the machine. Compare the old and new
-designated requirements before replacing the app: the installer resets TCC if those requirements
-differ. Verify deep/strict codesign and Gatekeeper separately.
+not claim to discover every DevType copy elsewhere on the machine. The installer
+signs with the installed copy's certificate unless `DEVTYPE_SIGN_IDENTITY` names another, and it
+refuses, before quitting or replacing anything, a build that does not satisfy the installed copy's
+designated requirement. Set `DEVTYPE_ALLOW_PERMISSION_RESET=1` to change certificates on purpose;
+TCC is then reset and permissions must be granted again. An ad-hoc or unreadable installed copy has
+no grants that could carry over, so TCC is reset without the opt-in. Verify deep/strict codesign and Gatekeeper separately.
 
 ### Update Checking
 

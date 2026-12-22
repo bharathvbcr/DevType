@@ -104,6 +104,12 @@ If you compile DevType locally using ad-hoc signing (`-`), Xcode or SwiftPM gene
 
 A stable designated requirement supports permission continuity across rebuilds; verify the installed copy and live TCC state after an identity change. Set `DEVTYPE_SIGN_IDENTITY` to override the choice, or to `-` to force ad-hoc.
 
+`./Scripts/install-app.sh` does not follow this order when DevType is already installed. It keeps the installed copy's certificate, because macOS ties each permission to it, and it refuses to install a build that would lose your permissions. To change certificates on purpose, for example from Apple Development to Developer ID, run the command below and grant permissions again afterwards:
+
+```bash
+DEVTYPE_ALLOW_PERMISSION_RESET=1 ./Scripts/install-app.sh release
+```
+
 ### Preferred: an Apple Development certificate (free Apple ID)
 
 In Xcode, go to **Settings → Accounts**, add your Apple ID, then **Manage Certificates → + → Apple Development**. Confirm it landed:

@@ -2,6 +2,15 @@
 # Package DevType (if needed) and install the canonical daily-driver copy into Applications.
 # Prefers /Applications/DevType.app; falls back to ~/Applications if write fails.
 # Quits other DevType processes, validates before a recoverable swap, and quarantines known copies.
+#
+# Permissions: macOS ties every grant to the certificate that signed the app. An update therefore
+# signs with the certificate the installed copy already uses, even when a "better" one has since
+# appeared in the keychain, and refuses to install a build that would lose the grants.
+#
+# Env:
+#   DEVTYPE_SIGN_IDENTITY             exact identity to sign with (see Scripts/signing-identity.sh)
+#   DEVTYPE_ALLOW_PERMISSION_RESET=1  allow a change of certificate. Permissions are then cleared
+#                                     and must be granted again.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,14 +24,7 @@ USER_DEST="${HOME}/Applications/DevType.app"
 STALE_EXACT="${ROOT}/build/DevType.app"
 STALE_SUFFIX="${ROOT}/build/DevType.app.stale"
 QUARANTINE_DIR="${ROOT}/build/.quarantine"
-
-echo "==> packaging via Scripts/package-app.sh ${CONFIGURATION}"
-"${ROOT}/Scripts/package-app.sh" "${CONFIGURATION}"
-
-if [[ ! -d "${SRC_APP}" ]]; then
-  echo "error: missing ${SRC_APP} after package-app.sh" >&2
-  exit 1
-fi
+ALLOW_PERMISSION_RESET="${DEVTYPE_ALLOW_PERMISSION_RESET:-0}"
 
 designated_requirement() {
   local app="$1"
@@ -81,12 +83,6 @@ validate_app_bundle() {
   fi
 }
 
-# Validate the package before inspecting or mutating any installed copy. TCC continuity cannot be
-# established without a readable designated requirement, so an unknown new identity fails closed.
-if ! validate_app_bundle "${SRC_APP}" "packaged"; then
-  exit 1
-fi
-
 # Snapshot requirements only from bundles proven to own DevType's identifier. Destination
 # selection happens later: a wrong-ID /Applications occupant can force a user install, and must
 # never become the provenance source for the TCC comparison. Both matching canonical copies are
@@ -105,6 +101,119 @@ if [[ -e "${USER_DEST}" || -L "${USER_DEST}" ]] \
     && [[ "$(bundle_identifier "${USER_DEST}")" == "${BUNDLE_ID}" ]]; then
   USER_HAD_DEVTYPE=1
   USER_OLD_REQ="$(designated_requirement "${USER_DEST}")"
+fi
+
+# Leaf certificate name an installed copy was signed with; empty for ad-hoc.
+signing_authority() {
+  awk -F= '/^Authority=/{print $2; exit}' <<<"$(signed_information "$1")"
+}
+
+# True when a requirement names one exact build (ad-hoc signing). No later build can satisfy it, so
+# those grants are already lost to any update and there is no certificate worth keeping.
+requirement_is_build_pinned() {
+  [[ "$1" == *'cdhash H"'* ]]
+}
+
+# Keep the installed copy's certificate. Scripts/signing-identity.sh picks the best certificate in
+# the keychain, so without this a newly added one would silently take over at the next update.
+PINNED_IDENTITY=""
+if [[ -z "${DEVTYPE_SIGN_IDENTITY:-}" && "${ALLOW_PERMISSION_RESET}" != "1" ]]; then
+  if [[ -n "${SYSTEM_OLD_REQ}" ]]; then
+    PIN_SOURCE="${SYSTEM_DEST}"
+    PIN_REQ="${SYSTEM_OLD_REQ}"
+  else
+    PIN_SOURCE="${USER_DEST}"
+    PIN_REQ="${USER_OLD_REQ}"
+  fi
+  if [[ -n "${PIN_REQ}" ]] && ! requirement_is_build_pinned "${PIN_REQ}"; then
+    PINNED_IDENTITY="$(signing_authority "${PIN_SOURCE}")"
+  fi
+  if [[ -n "${PINNED_IDENTITY}" ]]; then
+    export DEVTYPE_SIGN_IDENTITY="${PINNED_IDENTITY}"
+    echo "==> keeping the installed copy's certificate so permissions survive: ${PINNED_IDENTITY}"
+    if [[ "${PINNED_IDENTITY}" != "Developer ID Application:"* ]]; then
+      echo "    note: release DMGs are signed with Developer ID. Installing one over this copy"
+      echo "          will need permissions granted again."
+    fi
+  fi
+fi
+
+echo "==> packaging via Scripts/package-app.sh ${CONFIGURATION}"
+if ! "${ROOT}/Scripts/package-app.sh" "${CONFIGURATION}"; then
+  if [[ -n "${PINNED_IDENTITY}" ]]; then
+    echo "error: packaging failed; the installed copy and its permissions are untouched." >&2
+    echo "       This update signs with the installed copy's certificate: ${PINNED_IDENTITY}" >&2
+    echo "       If that certificate is no longer usable, sign with another one and grant" >&2
+    echo "       permissions again: DEVTYPE_ALLOW_PERMISSION_RESET=1 ./Scripts/install-app.sh ${CONFIGURATION}" >&2
+  fi
+  exit 1
+fi
+
+if [[ ! -d "${SRC_APP}" ]]; then
+  echo "error: missing ${SRC_APP} after package-app.sh" >&2
+  exit 1
+fi
+
+# Validate the package before inspecting or mutating any installed copy. TCC continuity cannot be
+# established without a readable designated requirement, so an unknown new identity fails closed.
+if ! validate_app_bundle "${SRC_APP}" "packaged"; then
+  exit 1
+fi
+
+# Decide what happens to the permission grants while the installed copy is still running and in place.
+# macOS honours a grant when the new code satisfies the requirement recorded with it, so ask codesign
+# exactly that instead of comparing requirement text.
+#   satisfied                    → grants carry over
+#   unreadable or build-pinned   → grants cannot carry over whatever we install; clear the dead rows
+#   any other certificate        → avoidable loss: refuse unless the caller opted in
+NEW_REQ="$(designated_requirement "${SRC_APP}")"
+NEED_TCC_RESET=0
+REFUSE_INSTALL=0
+check_permission_continuity() {
+  local had="$1" old_req="$2"
+  [[ "${had}" -eq 1 ]] || return 0
+  if [[ -n "${old_req}" ]] \
+      && codesign --verify -R="${old_req}" "${SRC_APP}" >/dev/null 2>&1; then
+    return 0
+  fi
+  NEED_TCC_RESET=1
+  if [[ -n "${old_req}" ]] && ! requirement_is_build_pinned "${old_req}" \
+      && [[ "${ALLOW_PERMISSION_RESET}" != "1" ]]; then
+    REFUSE_INSTALL=1
+  fi
+}
+check_permission_continuity "${SYSTEM_HAD_DEVTYPE}" "${SYSTEM_OLD_REQ}"
+check_permission_continuity "${USER_HAD_DEVTYPE}" "${USER_OLD_REQ}"
+
+print_requirement_change() {
+  if [[ "${SYSTEM_HAD_DEVTYPE}" -eq 1 ]]; then
+    echo "    old (${SYSTEM_DEST}): ${SYSTEM_OLD_REQ:-unreadable}"
+  fi
+  if [[ "${USER_HAD_DEVTYPE}" -eq 1 ]]; then
+    echo "    old (${USER_DEST}): ${USER_OLD_REQ:-unreadable}"
+  fi
+  echo "    new: ${NEW_REQ}"
+}
+
+if [[ "${REFUSE_INSTALL}" -eq 1 ]]; then
+  {
+    echo "error: this build is signed with a different certificate, so installing it would clear"
+    echo "       every DevType permission. Nothing was changed."
+    print_requirement_change
+    if [[ -n "${PINNED_IDENTITY}" ]]; then
+      echo "    The installed copies above use different certificates. To keep permissions, remove the"
+      echo "    copy you do not use, then update again."
+    else
+      echo "    To keep permissions, unset DEVTYPE_SIGN_IDENTITY so the installed certificate is reused."
+    fi
+    echo "    To switch and grant permissions again:"
+    echo "      DEVTYPE_ALLOW_PERMISSION_RESET=1 ./Scripts/install-app.sh ${CONFIGURATION}"
+  } >&2
+  exit 1
+fi
+if [[ "${NEED_TCC_RESET}" -eq 1 ]]; then
+  echo "==> signing requirement changed or could not be verified — will reset TCC grants after install"
+  print_requirement_change
 fi
 
 # Quit every running DevType process before replacing the canonical install.
@@ -310,32 +419,6 @@ if [[ -e "${ALTERNATE_DEST}" || -L "${ALTERNATE_DEST}" ]]; then
   else
     echo "warning: leaving ${ALTERNATE_DEST} untouched; CFBundleIdentifier=${ALTERNATE_ID:-unreadable}" >&2
   fi
-fi
-
-# A CDHash-pinned (ad-hoc) → cert-pinned switch, or any other requirement change, leaves TCC
-# records authorizing an identity the installed app no longer satisfies. Compare the verified
-# installed requirement only with prior same-bundle identities that this completed flow displaced.
-# An unreadable prior requirement cannot prove continuity, so reset rather than preserve possibly
-# stale grants. Multiple prior canonical copies still result in one bounded reset.
-NEW_REQ="$(designated_requirement "${DEST}")"
-NEED_TCC_RESET=0
-if [[ "${SYSTEM_HAD_DEVTYPE}" -eq 1 ]] \
-    && { [[ -z "${SYSTEM_OLD_REQ}" ]] || [[ "${SYSTEM_OLD_REQ}" != "${NEW_REQ}" ]]; }; then
-  NEED_TCC_RESET=1
-fi
-if [[ "${USER_HAD_DEVTYPE}" -eq 1 ]] \
-    && { [[ -z "${USER_OLD_REQ}" ]] || [[ "${USER_OLD_REQ}" != "${NEW_REQ}" ]]; }; then
-  NEED_TCC_RESET=1
-fi
-if [[ "${NEED_TCC_RESET}" -eq 1 ]]; then
-  echo "==> signing requirement changed or could not be verified — will reset TCC grants after install"
-  if [[ "${SYSTEM_HAD_DEVTYPE}" -eq 1 ]]; then
-    echo "    old (${SYSTEM_DEST}): ${SYSTEM_OLD_REQ:-unreadable}"
-  fi
-  if [[ "${USER_HAD_DEVTYPE}" -eq 1 ]]; then
-    echo "    old (${USER_DEST}): ${USER_OLD_REQ:-unreadable}"
-  fi
-  echo "    new: ${NEW_REQ}"
 fi
 
 ICON_FILE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "${DEST}/Contents/Info.plist" 2>/dev/null || true)"

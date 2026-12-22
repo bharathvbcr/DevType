@@ -4,6 +4,8 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 
 ## [Unreleased]
 
+- **Local updates keep your permissions.** `Scripts/install-app.sh` signs with the certificate the installed copy already uses instead of switching to a newly added one. A build that would clear the granted permissions is refused before the running app is touched, unless `DEVTYPE_ALLOW_PERMISSION_RESET=1` is set.
+
 ## [1.5.0]
 
 **DevType 1.5.0 — local and opt-in cloud AI, richer snippets, voice, library packages, and reliable delivery**
