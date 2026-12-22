@@ -1,6 +1,6 @@
 {
   "publishedVersion": "1.2.0",
-  "nextVersion": "1.6.1",
+  "nextVersion": "1.5.0",
   "preferencesTabs": {
     "count": 8,
     "cases": [
@@ -32,11 +32,12 @@
     ]
   },
   "importers": {
-    "count": 11,
+    "count": 12,
     "formats": [
       { "id": "textExpander", "name": "TextExpander" },
       { "id": "espanso", "name": "Espanso" },
       { "id": "typinator", "name": "Typinator" },
+      { "id": "aText", "name": "aText" },
       { "id": "devTypePackage", "name": "DevType Package" },
       { "id": "devTypeArchive", "name": "DevType Archive" },
       { "id": "devTypeJSON", "name": "DevType JSON" },
@@ -74,6 +75,34 @@
     "maxSlots": 2,
     "minPrefixLength": 2,
     "slotKinds": ["digits", "word", "alnum", "any"]
+  },
+  "appFilterModes": {
+    "count": 2,
+    "modes": [
+      { "id": "denylist", "ruleStoreId": "allExcept", "title": "Muted Apps (Denylist)" },
+      { "id": "allowlist", "ruleStoreId": "onlyListed", "title": "Allowlist" }
+    ]
+  },
+  "perAppRules": {
+    "fileName": "app-rules.json",
+    "schemaVersion": 1,
+    "supportsEnablement": true,
+    "supportsTriggerOverrides": true,
+    "supportsDeliveryOverrides": true
+  },
+  "invocationModes": {
+    "count": 2,
+    "modes": [
+      { "id": "typedAndSearch", "title": "Typed & Search" },
+      { "id": "searchOnly", "title": "Search-Only" }
+    ]
+  },
+  "secretSync": {
+    "optIn": true,
+    "fileName": "secrets.syncvault",
+    "containerFormat": "devtype-secret-sync-vault",
+    "preservedOnRelocation": true,
+    "includedInFullPackageExportByDefault": true
   },
   "updates": {
     "automaticCheckDefault": true,

@@ -54,6 +54,7 @@ final class HomeViewController: NSViewController {
     private var isChecklistExpandedAfterCompletion = false
     private let statusPill = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, showsDot: true)
     private let statusActionBtn = CapsuleButton(title: "", style: .secondary)
+    private var scratchTitleLabel: NSTextField?
     private let scratchHintLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary, wrapping: true)
     private let starterChipsStack = NSStackView()
     private let scratchField = NSTextField()
@@ -780,6 +781,7 @@ final class HomeViewController: NSViewController {
             color: DevTypeTheme.textPrimary
         )
         title.translatesAutoresizingMaskIntoConstraints = false
+        scratchTitleLabel = title
 
         scratchHintLabel.stringValue = loc.s("home.try.hint")
         scratchHintLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -793,6 +795,8 @@ final class HomeViewController: NSViewController {
         scratchField.dtBindFont(style: .body, family: .monospaced)
         scratchField.translatesAutoresizingMaskIntoConstraints = false
         scratchField.focusRingType = .exterior
+        scratchField.setAccessibilityLabel(loc.s("home.try.title"))
+        scratchField.setAccessibilityTitleUIElement(title)
 
         let clearBtn = CapsuleButton(
             title: loc.s("common.clear"),
@@ -1630,6 +1634,9 @@ final class HomeViewController: NSViewController {
         if scratchField.isEnabled != liveListeningActive {
             scratchField.isEnabled = liveListeningActive
         }
+        let scratchTitle = loc.s("home.try.title")
+        scratchTitleLabel?.stringValue = scratchTitle
+        scratchField.setAccessibilityLabel(scratchTitle)
         scratchRecoveryBtn.title = loc.s("home.try.action.enableListening")
         scratchRecoveryBtn.isHidden = liveListeningActive && (starterChipFeedback?.showsRecovery != true)
 
@@ -1732,11 +1739,12 @@ final class HomeViewController: NSViewController {
 /// Reusable conflict warning banner container (`accessibilityRole = .group`) holding
 /// two sibling buttons: the primary banner action (opens Conflicts filter) and the Resolve
 /// capsule button (opens the conflict resolver sheet directly).
-final class HomeConflictBannerView: NSView {
+final class HomeConflictBannerView: NSView, ThemeReactive {
     let primaryButton: HomeConflictBannerPrimaryButton
     let resolveButton: CapsuleButton
 
     private var isPrimaryHovered = false { didSet { updateAppearance() } }
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
 
     init(
         tooltip: String,
@@ -1760,7 +1768,6 @@ final class HomeConflictBannerView: NSView {
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 8
-        layer?.borderWidth = 1
 
         dtSetAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -1786,7 +1793,7 @@ final class HomeConflictBannerView: NSView {
             resolveButton.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -6)
         ])
 
-        updateAppearance()
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
@@ -1797,6 +1804,11 @@ final class HomeConflictBannerView: NSView {
         setAccessibilityLabel(message)
     }
 
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        updateAppearance()
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         // statusOrange is a dynamic colour; re-resolve the layer colours for Light/Dark.
@@ -1804,12 +1816,23 @@ final class HomeConflictBannerView: NSView {
     }
 
     private func updateAppearance() {
-        layer?.backgroundColor = DevTypeTheme.statusOrange
-            .withAlphaComponent(isPrimaryHovered ? 0.20 : 0.12)
-            .cgColor
-        layer?.borderColor = DevTypeTheme.statusOrange
-            .withAlphaComponent(isPrimaryHovered ? 0.50 : 0.30)
-            .cgColor
+        let highContrast = lastSnapshot.increaseContrast
+        let backgroundAlpha: CGFloat
+        let borderAlpha: CGFloat
+        if highContrast {
+            backgroundAlpha = isPrimaryHovered ? 0.26 : 0.18
+            borderAlpha = isPrimaryHovered ? 0.85 : 0.70
+        } else {
+            backgroundAlpha = isPrimaryHovered ? 0.20 : 0.12
+            borderAlpha = isPrimaryHovered ? 0.50 : 0.30
+        }
+        // swiftlint:disable no_raw_layer_cgcolor
+        dtPerformWithEffectiveAppearance {
+            layer?.borderWidth = lastSnapshot.borderWidth
+            layer?.backgroundColor = DevTypeTheme.statusOrange.withAlphaComponent(backgroundAlpha).cgColor
+            layer?.borderColor = DevTypeTheme.statusOrange.withAlphaComponent(borderAlpha).cgColor
+        }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 }
 
@@ -2063,6 +2086,11 @@ final class HomeChecklistRowButton: NSButton, ThemeReactive {
             labelParts.append(actionBadgeTitle)
         }
         setAccessibilityLabel(labelParts.joined(separator: ", "))
+        setAccessibilityValue(
+            LocalizationManager.shared.s(
+                completed ? "home.checklist.state.completed" : "home.checklist.state.pending"
+            )
+        )
         ThemeEngine.shared.register(self)
         updateAppearance()
     }

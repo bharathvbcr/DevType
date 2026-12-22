@@ -86,14 +86,28 @@ final class SnippetThumbnailCache: ResourceGovernorParticipant {
     var countLimit: Int { cache.countLimit }
     var totalCostLimit: Int { cache.totalCostLimit }
 
-    private func key(_ path: String, edge: CGFloat) -> NSString {
-        "\(path)@\(Int(edge))" as NSString
+    private func key(_ path: String, directory: URL?, edge: CGFloat) -> NSString {
+        if let dirPath = directory?.standardizedFileURL.path {
+            return "\(dirPath)/\(path)@\(Int(edge))" as NSString
+        }
+        return "\(path)@\(Int(edge))" as NSString
+    }
+
+    private func inFlightKey(_ path: String, directory: URL?) -> String {
+        if let dirPath = directory?.standardizedFileURL.path {
+            return "\(dirPath)/\(path)"
+        }
+        return path
     }
 
     /// A cached thumbnail, if one is already decoded. Never touches the disk.
-    func cachedThumbnail(for path: String, edge: CGFloat = SnippetThumbnailCache.thumbnailEdge) -> NSImage? {
+    func cachedThumbnail(
+        for path: String,
+        in directory: URL? = nil,
+        edge: CGFloat = SnippetThumbnailCache.thumbnailEdge
+    ) -> NSImage? {
         guard !path.isEmpty else { return nil }
-        return cache.object(forKey: key(path, edge: edge))
+        return cache.object(forKey: key(path, directory: directory, edge: edge))
     }
 
     /// Cached thumbnail if present; otherwise decodes off the main thread and calls `completion`
@@ -103,40 +117,43 @@ final class SnippetThumbnailCache: ResourceGovernorParticipant {
     /// this path — the caller has already drawn its placeholder and has nothing to undo.
     func thumbnail(
         for path: String,
+        in directory: URL? = nil,
         edge: CGFloat = SnippetThumbnailCache.thumbnailEdge,
         completion: @escaping (NSImage) -> Void
     ) -> NSImage? {
         guard !path.isEmpty else { return nil }
-        if let hit = cache.object(forKey: key(path, edge: edge)) { return hit }
+        let cacheKey = key(path, directory: directory, edge: edge)
+        if let hit = cache.object(forKey: cacheKey) { return hit }
 
+        let flightKey = inFlightKey(path, directory: directory)
         lock.lock()
-        let alreadyRunning = !inFlight.insert(path).inserted
+        let alreadyRunning = !inFlight.insert(flightKey).inserted
         lock.unlock()
         guard !alreadyRunning else { return nil }
 
         queue.async { [weak self] in
             guard let self else { return }
-            let thumbnail = ImageAttachmentStore.shared.loadImage(path: path)
+            let thumbnail = ImageAttachmentStore.shared.loadImage(path: path, in: directory)
                 .flatMap { Self.scaled($0, toEdge: edge) }
 
             self.lock.lock()
-            self.inFlight.remove(path)
+            self.inFlight.remove(flightKey)
             self.lock.unlock()
 
             guard let thumbnail else { return }
-            self.store(thumbnail, forKey: self.key(path, edge: edge))
+            self.store(thumbnail, forKey: cacheKey)
             DispatchQueue.main.async { completion(thumbnail) }
         }
         return nil
     }
 
     /// Drops a path's thumbnails. Call when the underlying image is replaced or deleted.
-    func invalidate(path: String) {
+    func invalidate(path: String, in directory: URL? = nil) {
         guard !path.isEmpty else { return }
         // Only the sizes this app actually asks for; there is one.
         // The delegate drops the tracked entry; the lock is not held across NSCache calls,
         // which call back into `untrack(evicted:)` synchronously.
-        cache.removeObject(forKey: key(path, edge: Self.thumbnailEdge))
+        cache.removeObject(forKey: key(path, directory: directory, edge: Self.thumbnailEdge))
     }
 
     func removeAll() {
@@ -230,8 +247,8 @@ final class SnippetThumbnailCache: ResourceGovernorParticipant {
     }
 
     /// Test seam: seeds the cache without decoding a file.
-    func storeForTesting(_ image: NSImage, path: String, edge: CGFloat) {
-        store(image, forKey: key(path, edge: edge))
+    func storeForTesting(_ image: NSImage, path: String, in directory: URL? = nil, edge: CGFloat) {
+        store(image, forKey: key(path, directory: directory, edge: edge))
     }
 
     private static func estimatedBitmapBytes(for image: NSImage) -> Int {

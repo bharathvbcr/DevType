@@ -229,6 +229,9 @@ final class AIPreferencesCoverageTests: XCTestCase {
         XCTAssertEqual(AIModelAvailability.unavailable(.modelNotReady).localizationKey, "ai.availability.modelNotReady")
         XCTAssertEqual(AIModelAvailability.unavailable(.localServerUnreachable).localizationKey, "ai.availability.localServerUnreachable")
         XCTAssertEqual(AIModelAvailability.unavailable(.localEndpointInvalid).localizationKey, "ai.availability.localEndpointInvalid")
+        XCTAssertEqual(AIModelAvailability.unavailable(.cloudConsentRequired).localizationKey, "ai.availability.cloudConsentRequired")
+        XCTAssertEqual(AIModelAvailability.unavailable(.cloudAPIKeyMissing).localizationKey, "ai.availability.cloudAPIKeyMissing")
+        XCTAssertEqual(AIModelAvailability.unavailable(.cloudKeychainUnavailable).localizationKey, "ai.availability.cloudKeychainUnavailable")
 
         let errs: [AITransformError] = [
             .unavailable(.unsupportedOS), .busy, .concurrentRequests, .emptyInput,
@@ -237,7 +240,10 @@ final class AIPreferencesCoverageTests: XCTestCase {
             .unsupportedLanguageOrLocale, .assetsUnavailable, .decodingFailure,
             .refusal, .unsupportedGuide, .languageDrift, .unexpectedRewrite,
             .promptEcho, .discarded, .deferredBySystem, .localServerUnreachable,
-            .localEndpointInvalid, .localResponseTooLarge, .unknown("err")
+            .localEndpointInvalid, .localResponseTooLarge, .cloudConsentRequired,
+            .cloudAPIKeyMissing, .cloudKeychainUnavailable, .cloudAuthenticationFailed,
+            .cloudQuotaExhausted, .cloudRequestTimedOut, .cloudProviderUnreachable,
+            .cloudResponseTooLarge, .unknown("err")
         ]
         for err in errs {
             XCTAssertFalse(err.localizationKey.isEmpty)

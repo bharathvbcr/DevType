@@ -33,8 +33,9 @@ struct MarkdownEvalHarnessMain {
             commonMarkCases = try MarkdownEvalCorpus.loadBundledCommonMarkSpec()
             gfmFixtures = try MarkdownEvalCorpus.loadBundledGFMFixtures()
             mermaidFixtures = try MarkdownEvalCorpus.loadBundledMermaidFixtures()
-            if let docsPath = options.docsDirectoryPath {
-                docsFiles = try MarkdownEvalCorpus.discoverDocsFiles(in: URL(fileURLWithPath: docsPath))
+            if !options.docsDirectoryPaths.isEmpty {
+                let urls = options.docsDirectoryPaths.map { URL(fileURLWithPath: $0) }
+                docsFiles = try MarkdownEvalCorpus.discoverDocsFiles(in: urls)
             } else {
                 docsFiles = nil
             }
@@ -52,22 +53,49 @@ struct MarkdownEvalHarnessMain {
             return 2
         }
 
+        let webViewSession: MermaidWebViewEvaluator.Session?
         let mermaidWebViewSummary: MarkdownMermaidWebViewSummary?
         if options.verifyMermaidWebView {
-            mermaidWebViewSummary = MermaidWebViewEvaluator.evaluate(cases: mermaidFixtures.cases)
+            let session = MermaidWebViewEvaluator.Session()
+            webViewSession = session
+            mermaidWebViewSummary = session.evaluate(cases: mermaidFixtures.cases)
         } else {
+            webViewSession = nil
             mermaidWebViewSummary = nil
         }
+        defer {
+            webViewSession?.tearDown()
+        }
 
-        let scorecard = MarkdownEvalRunner.run(
-            commonMarkCases: commonMarkCases,
-            gfmCases: gfmFixtures.cases,
-            mermaidCases: mermaidFixtures.cases,
-            docsFiles: docsFiles,
-            baseline: baseline,
-            categoryFilter: options.categoryFilter,
-            mermaidWebView: mermaidWebViewSummary
-        )
+        let scorecard: MarkdownEvalScorecard
+        if let session = webViewSession {
+            scorecard = MarkdownEvalRunner.run(
+                commonMarkCases: commonMarkCases,
+                gfmCases: gfmFixtures.cases,
+                mermaidCases: mermaidFixtures.cases,
+                docsFiles: docsFiles,
+                baseline: baseline,
+                categoryFilter: options.categoryFilter,
+                mermaidWebView: mermaidWebViewSummary,
+                docsMermaidVerifier: { file, previewHTML, expectedBlockCount in
+                    session.verifyDocumentHTML(
+                        previewHTML,
+                        plainText: file.content,
+                        expectedBlockCount: expectedBlockCount
+                    )
+                }
+            )
+        } else {
+            scorecard = MarkdownEvalRunner.run(
+                commonMarkCases: commonMarkCases,
+                gfmCases: gfmFixtures.cases,
+                mermaidCases: mermaidFixtures.cases,
+                docsFiles: docsFiles,
+                baseline: baseline,
+                categoryFilter: options.categoryFilter,
+                mermaidWebView: nil
+            )
+        }
 
         let markdown = MarkdownEvalScorecardMarkdown.render(scorecard)
         print(markdown)

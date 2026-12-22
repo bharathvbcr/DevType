@@ -137,7 +137,8 @@ struct BulkFindReplacePlan: Equatable {
     static func make(
         snippets: [SnippetModel],
         query: RTFDBulkReplacer.Query,
-        rtfdStates: [String: BulkFindReplaceRTFDDocumentState]
+        rtfdStates: [String: BulkFindReplaceRTFDDocumentState],
+        includeUnchangedRows: Bool = true
     ) -> BulkFindReplacePlan {
         var regexError: String?
         if !query.find.isEmpty && query.useRegex {
@@ -190,7 +191,17 @@ struct BulkFindReplacePlan: Equatable {
                 continue
             }
 
-            if snippet.isRTFDFormatted {
+            if snippet.declaresRichTextDocument {
+                if snippet.rtfdPath.isEmpty {
+                    skippedCount += 1
+                    rows.append(BulkFindReplacePreviewRow(
+                        snippetID: snippet.id,
+                        title: snippet.displayTitle,
+                        isRTFD: true,
+                        state: .skipped(.unreadableRTFD)
+                    ))
+                    continue
+                }
                 let docState = rtfdStates[snippet.rtfdPath] ?? .loading
                 switch docState {
                 case .loading:
@@ -242,8 +253,8 @@ struct BulkFindReplacePlan: Equatable {
                             isRTFD: true,
                             state: .matched(
                                 matchCount: result.matchCount,
-                                beforeExcerpt: compactExcerpt(beforeText),
-                                afterExcerpt: compactExcerpt(result.plainTextFallback),
+                                beforeExcerpt: compactExcerpt(beforeText, around: result.firstChangeBeforeRange),
+                                afterExcerpt: compactExcerpt(result.plainTextFallback, around: result.firstChangeAfterRange),
                                 isRTFD: true
                             )
                         ))
@@ -278,8 +289,8 @@ struct BulkFindReplacePlan: Equatable {
                     isRTFD: false,
                     state: .matched(
                         matchCount: result.matchCount,
-                        beforeExcerpt: compactExcerpt(snippet.replacementText),
-                        afterExcerpt: compactExcerpt(result.text),
+                        beforeExcerpt: compactExcerpt(snippet.replacementText, around: result.firstChangeBeforeRange),
+                        afterExcerpt: compactExcerpt(result.text, around: result.firstChangeAfterRange),
                         isRTFD: false
                     )
                 ))
@@ -293,9 +304,24 @@ struct BulkFindReplacePlan: Equatable {
             }
         }
 
-        let canApply = regexError == nil && !query.find.isEmpty && matchedCount > 0
+        let visibleRows = includeUnchangedRows
+            ? rows
+            : rows.filter { $0.state != .unchanged }
+        let sortedRows = visibleRows
+            .enumerated()
+            .sorted { lhs, rhs in
+                let lhsPriority = rowSortPriority(lhs.element.state)
+                let rhsPriority = rowSortPriority(rhs.element.state)
+                if lhsPriority != rhsPriority {
+                    return lhsPriority < rhsPriority
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+
+        let canApply = regexError == nil && !query.find.isEmpty && matchedCount > 0 && loadingRTFDCount == 0
         return BulkFindReplacePlan(
-            rows: rows,
+            rows: sortedRows,
             matchedSnippets: matchedSnippets,
             matchedCount: matchedCount,
             totalReplacements: totalReplacements,
@@ -308,14 +334,89 @@ struct BulkFindReplacePlan: Equatable {
         )
     }
 
-    private static func compactExcerpt(_ raw: String, limit: Int = 48) -> String {
-        let singleLine = raw
+    private static func rowSortPriority(_ state: BulkFindReplacePreviewState) -> Int {
+        switch state {
+        case .matched:
+            return 0
+        case .loadingRTFD:
+            return 1
+        case .skipped:
+            return 2
+        case .unchanged:
+            return 3
+        }
+    }
+
+    private static func normalizeExcerptWhitespace(_ text: String) -> String {
+        text
             .replacingOccurrences(of: "\r\n", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\r", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard singleLine.count > limit else { return singleLine }
-        return String(singleLine.prefix(limit)) + "…"
+    }
+
+    private static func compactExcerpt(
+        _ raw: String,
+        around focusRange: NSRange? = nil,
+        limit: Int = 48
+    ) -> String {
+        guard limit > 0 else { return "" }
+        let normalizedFull = normalizeExcerptWhitespace(raw)
+        guard normalizedFull.count > limit else { return normalizedFull }
+        guard let focusRange else {
+            return String(normalizedFull.prefix(limit)) + "…"
+        }
+
+        let nsRaw = raw as NSString
+        let totalLength = nsRaw.length
+        guard totalLength > 0 else { return "" }
+
+        let focusStart = min(max(focusRange.location, 0), totalLength)
+        let focusEnd = min(max(focusRange.location + focusRange.length, focusStart), totalLength)
+        let focusLength = focusEnd - focusStart
+
+        var windowStart: Int
+        var windowEnd: Int
+        if focusLength >= limit {
+            windowStart = focusStart
+            windowEnd = min(totalLength, focusStart + limit)
+        } else {
+            let remaining = limit - focusLength
+            let leadingContext = remaining / 2
+            let trailingContext = remaining - leadingContext
+            let candidateStart = focusStart - leadingContext
+            let candidateEnd = focusEnd + trailingContext
+
+            if candidateStart < 0 {
+                windowStart = 0
+                windowEnd = min(totalLength, limit)
+            } else if candidateEnd > totalLength {
+                windowEnd = totalLength
+                windowStart = max(0, totalLength - limit)
+            } else {
+                windowStart = candidateStart
+                windowEnd = candidateEnd
+            }
+        }
+
+        if windowStart > 0 && windowStart < totalLength {
+            windowStart = nsRaw.rangeOfComposedCharacterSequence(at: windowStart).location
+        }
+        if windowEnd > 0 && windowEnd < totalLength {
+            let composed = nsRaw.rangeOfComposedCharacterSequence(at: windowEnd)
+            if composed.location < windowEnd {
+                windowEnd = min(totalLength, NSMaxRange(composed))
+            }
+        }
+        if windowEnd < windowStart {
+            windowEnd = windowStart
+        }
+
+        let slice = nsRaw.substring(with: NSRange(location: windowStart, length: windowEnd - windowStart))
+        let normalizedSlice = normalizeExcerptWhitespace(slice)
+        let leadingEllipsis = windowStart > 0 ? "…" : ""
+        let trailingEllipsis = windowEnd < totalLength ? "…" : ""
+        return "\(leadingEllipsis)\(normalizedSlice)\(trailingEllipsis)"
     }
 }
 
@@ -417,7 +518,7 @@ enum BulkFindReplaceExecutor {
         var stagedRTFDPaths: [String] = []
         do {
             try RTFDBulkReplacer.validate(query: batch.query)
-            for snippet in targetSnippets where snippet.isRTFDFormatted {
+            for snippet in targetSnippets where snippet.declaresRichTextDocument {
                 guard !snippet.isSecret, !snippet.isImageSnippet, !snippet.isAITransformSnippet else {
                     continue
                 }
@@ -459,7 +560,7 @@ enum BulkFindReplaceExecutor {
                         continue
                     }
 
-                    if snippet.isRTFDFormatted {
+                    if snippet.declaresRichTextDocument {
                         guard let staged = stagedBySnippetID[snippet.id] else { continue }
                         latest[gi].snippets[si].rtfdPath = staged.path
                         latest[gi].snippets[si].replacementText = staged.plainTextFallback
@@ -504,6 +605,13 @@ enum BulkFindReplaceExecutor {
             liveByID[expected.id] == [expected]
         }
     }
+}
+
+private extension SnippetModel {
+    /// Rich text by declared format, even when the package path is missing. `isRTFDFormatted`
+    /// is false for a missing path, which would let a replace rewrite the plain-text fallback
+    /// of a broken rich snippet as if it were ordinary text.
+    var declaresRichTextDocument: Bool { effectiveContentFormat == .rtfd }
 }
 
 // MARK: - Modal Sheet Entry Point
@@ -558,6 +666,7 @@ enum BulkFindReplaceSheet {
             initialFocus: { $0.focusFindField() },
             teardown: { controller in
                 controller.stopMaterializationObserver()
+                controller.footerNoticeStack.resetAnnouncementState()
                 controller.announcementCoordinator.reset()
             },
             completion: completion
@@ -567,23 +676,6 @@ enum BulkFindReplaceSheet {
     static func dismiss() {
         presenter.dismiss()
     }
-}
-
-// MARK: - Recessed preview container
-
-private final class BulkFindReplacePreviewWellView: ThemedSurfaceView {
-    override init(frame frameRect: NSRect) {
-        // ThemedSurfaceView re-resolves these providers on every appearance change.
-        super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = false
-        layer?.cornerRadius = DevTypeTheme.Radius.control
-        backgroundColorProvider = { DevTypeTheme.editorWellBackground }
-        borderColorProvider = { DevTypeTheme.subtleControlBorder }
-        borderWidthProvider = { 1 }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
 // MARK: - Preview row cell
@@ -749,7 +841,10 @@ private final class BulkFindReplacePreviewCellView: NSTableCellView {
             accessibilitySummary = "\(row.title): \(reasonText)"
         }
 
-        dtApplyRowAccessibility(RowAccessibilityDescriptor(role: .row, label: accessibilitySummary))
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(role: .row, label: accessibilitySummary),
+            visibleBadges: [formatBadge]
+        )
     }
 }
 
@@ -772,27 +867,18 @@ final class BulkFindReplaceController:
     let replaceField = GlassTextField()
     let caseSensitiveCheckbox: NSButton
     let regexCheckbox: NSButton
+    let showUnchangedCheckbox: NSButton
     let previewSummaryLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2,
         weight: .medium,
         color: DevTypeTheme.textSecondary
     )
-    let previewTableView = NSTableView()
-    let footerNoticeLabel = DevTypeTheme.makeLabel(
-        "",
-        style: .caption2,
-        weight: .medium,
-        color: DevTypeTheme.statusOrange,
-        wrapping: true
-    )
-    let rtfdUndoWarningLabel = DevTypeTheme.makeLabel(
-        "",
-        style: .caption2,
-        weight: .medium,
-        color: DevTypeTheme.statusOrange,
-        wrapping: true
-    )
+    let previewTableView: NSTableView
+    let previewWellView: ThemeReactiveTableWellView
+    let footerNoticeLabel: NSTextField
+    let rtfdUndoWarningLabel: NSTextField
+    let footerNoticeStack: AccessibleFooterNoticeStack
     let cancelButton: CapsuleButton
     let applyButton: CapsuleButton
 
@@ -811,7 +897,7 @@ final class BulkFindReplaceController:
         [
             [scopeControl],
             [findField, replaceField],
-            [caseSensitiveCheckbox, regexCheckbox],
+            [caseSensitiveCheckbox, regexCheckbox, showUnchangedCheckbox],
             [previewTableView],
             [cancelButton, applyButton]
         ]
@@ -866,6 +952,35 @@ final class BulkFindReplaceController:
             action: nil,
             style: .body
         )
+        self.showUnchangedCheckbox = DevTypeTheme.makeButton(
+            checkboxWithTitle: loc.s("manager.bulk.findReplace.showUnchanged"),
+            target: nil,
+            action: nil,
+            style: .body
+        )
+        let tableView = NSTableView()
+        self.previewTableView = tableView
+        self.previewWellView = ThemeReactiveTableWellView(tableView: tableView)
+        let noticeLabel = DevTypeTheme.makeLabel(
+            "",
+            style: .caption2,
+            weight: .medium,
+            color: DevTypeTheme.statusOrange,
+            wrapping: true
+        )
+        let undoWarningLabel = DevTypeTheme.makeLabel(
+            "",
+            style: .caption2,
+            weight: .medium,
+            color: DevTypeTheme.statusOrange,
+            wrapping: true
+        )
+        self.footerNoticeLabel = noticeLabel
+        self.rtfdUndoWarningLabel = undoWarningLabel
+        self.footerNoticeStack = AccessibleFooterNoticeStack(
+            labels: [noticeLabel, undoWarningLabel],
+            announcementCoordinator: announcementCoordinator
+        )
         self.cancelButton = CapsuleButton(title: loc.s("common.cancel"), style: .secondary)
         self.applyButton = CapsuleButton(title: loc.s("manager.bulk.findReplace.applyDisabled"), style: .primary)
         self.currentPlan = BulkFindReplacePlan.make(
@@ -889,28 +1004,14 @@ final class BulkFindReplaceController:
         applyButton.target = self
         applyButton.action = #selector(applyTapped)
 
-        footerNoticeLabel.translatesAutoresizingMaskIntoConstraints = false
-        footerNoticeLabel.maximumNumberOfLines = 2
-        footerNoticeLabel.preferredMaxLayoutWidth = BulkFindReplaceSheet.panelSize.width - 40
-        footerNoticeLabel.isHidden = true
-
-        rtfdUndoWarningLabel.translatesAutoresizingMaskIntoConstraints = false
-        rtfdUndoWarningLabel.maximumNumberOfLines = 2
-        rtfdUndoWarningLabel.preferredMaxLayoutWidth = BulkFindReplaceSheet.panelSize.width - 40
-        rtfdUndoWarningLabel.stringValue = loc.s("manager.bulk.findReplace.rtfdUndoWarning")
-        rtfdUndoWarningLabel.isHidden = true
-
-        let footerAccessoryStack = NSStackView(views: [footerNoticeLabel, rtfdUndoWarningLabel])
-        footerAccessoryStack.orientation = .vertical
-        footerAccessoryStack.alignment = .leading
-        footerAccessoryStack.spacing = 4
-        footerAccessoryStack.translatesAutoresizingMaskIntoConstraints = false
+        footerNoticeStack.setNotice(nil, on: footerNoticeLabel)
+        footerNoticeStack.setNotice(nil, on: rtfdUndoWarningLabel)
 
         let scaffold = FormModalSheetScaffold(
             panelSize: BulkFindReplaceSheet.panelSize,
             title: loc.s("manager.bulk.findReplace.title"),
             subtitle: loc.s("manager.bulk.findReplace.subtitle"),
-            footerAccessoryView: footerAccessoryStack,
+            footerAccessoryView: footerNoticeStack,
             cancelButton: cancelButton,
             primaryButton: applyButton
         )
@@ -971,7 +1072,12 @@ final class BulkFindReplaceController:
         regexCheckbox.target = self
         regexCheckbox.action = #selector(optionToggled)
 
-        let optionsRow = NSStackView(views: [caseSensitiveCheckbox, regexCheckbox])
+        showUnchangedCheckbox.translatesAutoresizingMaskIntoConstraints = false
+        showUnchangedCheckbox.state = .off
+        showUnchangedCheckbox.target = self
+        showUnchangedCheckbox.action = #selector(optionToggled)
+
+        let optionsRow = NSStackView(views: [caseSensitiveCheckbox, regexCheckbox, showUnchangedCheckbox])
         optionsRow.orientation = .horizontal
         optionsRow.alignment = .centerY
         optionsRow.spacing = 16
@@ -980,7 +1086,7 @@ final class BulkFindReplaceController:
         // Preview header + recessed scrollable list
         previewSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let previewWell = BulkFindReplacePreviewWellView()
+        let previewWell = previewWellView
         let scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.hasVerticalScroller = true
@@ -990,7 +1096,7 @@ final class BulkFindReplaceController:
 
         previewTableView.headerView = nil
         previewTableView.backgroundColor = .clear
-        previewTableView.selectionHighlightStyle = .none
+        previewTableView.selectionHighlightStyle = .regular
         previewTableView.intercellSpacing = .zero
         previewTableView.dtBindRowHeight(base: 42)
         previewTableView.dataSource = self
@@ -1075,6 +1181,7 @@ final class BulkFindReplaceController:
                   let path = notification.userInfo?["path"] as? String,
                   !path.isEmpty else { return }
             self.rtfdCache.removeValue(forKey: path)
+            self.refreshPreview(announce: false)
             self.scanRTFDForActiveScope()
         }
     }
@@ -1147,7 +1254,7 @@ final class BulkFindReplaceController:
                 for (path, state) in scanned {
                     self.rtfdCache[path] = state
                 }
-                self.refreshPreview(announce: false)
+                self.refreshPreview(announce: false, announceNoticeDeltas: true)
             }
         }
     }
@@ -1161,35 +1268,43 @@ final class BulkFindReplaceController:
         )
     }
 
-    func refreshPreview(announce: Bool = true) {
+    func refreshPreview(announce: Bool = true, announceNoticeDeltas: Bool? = nil) {
+        let query = currentQuery()
         let plan = BulkFindReplacePlan.make(
             snippets: scopeInput.snippets(for: activeScope),
-            query: currentQuery(),
-            rtfdStates: rtfdCache
+            query: query,
+            rtfdStates: rtfdCache,
+            includeUnchangedRows: query.find.isEmpty || showUnchangedCheckbox.state == .on
         )
         currentPlan = plan
 
+        var activeNotices: [AccessibleFooterNoticeStack.NoticeItem] = []
+
         if let regexError = plan.regexError {
             previewSummaryLabel.stringValue = loc.s("manager.bulk.findReplace.invalidRegex")
-            footerNoticeLabel.textColor = DevTypeTheme.redBright
-            footerNoticeLabel.stringValue = regexError
-            footerNoticeLabel.isHidden = false
+            footerNoticeStack.setNotice(regexError, on: footerNoticeLabel, color: DevTypeTheme.redBright)
+            activeNotices.append(.init(regexError, priority: .high))
         } else if plan.evictedRTFDCount > 0 {
-            footerNoticeLabel.textColor = DevTypeTheme.statusOrange
-            footerNoticeLabel.stringValue = loc.p(
+            let evictedText = loc.p(
                 "manager.bulk.findReplace.evictedNotice",
                 count: plan.evictedRTFDCount,
                 plan.evictedRTFDCount
             )
-            footerNoticeLabel.isHidden = false
+            footerNoticeStack.setNotice(evictedText, on: footerNoticeLabel, color: DevTypeTheme.statusOrange)
+            activeNotices.append(.init(evictedText, priority: .high))
             updateSummaryLabel(for: plan)
         } else {
-            footerNoticeLabel.stringValue = ""
-            footerNoticeLabel.isHidden = true
+            footerNoticeStack.setNotice(nil, on: footerNoticeLabel)
             updateSummaryLabel(for: plan)
         }
 
-        rtfdUndoWarningLabel.isHidden = plan.matchedRTFDCount == 0
+        if plan.matchedRTFDCount > 0 {
+            let warningText = loc.s("manager.bulk.findReplace.rtfdUndoWarning")
+            footerNoticeStack.setNotice(warningText, on: rtfdUndoWarningLabel, color: DevTypeTheme.statusOrange)
+            activeNotices.append(.init(warningText, priority: .high))
+        } else {
+            footerNoticeStack.setNotice(nil, on: rtfdUndoWarningLabel)
+        }
 
         if plan.canApply {
             applyButton.title = loc.p(
@@ -1197,14 +1312,26 @@ final class BulkFindReplaceController:
                 count: plan.matchedCount,
                 plan.matchedCount
             )
+        } else if plan.loadingRTFDCount > 0, plan.regexError == nil, !query.find.isEmpty {
+            applyButton.title = loc.s("manager.bulk.findReplace.loadingRTFD")
         } else {
             applyButton.title = loc.s("manager.bulk.findReplace.applyDisabled")
         }
         setControlEnabled(applyButton, isEnabled: plan.canApply)
         previewTableView.reloadData()
         rebuildKeyViewLoop()
-        if announce {
-            announcementCoordinator.announceCoalesced(previewSummaryLabel.stringValue)
+        let shouldAnnounceNoticeDeltas = announceNoticeDeltas ?? announce
+        if announce || shouldAnnounceNoticeDeltas {
+            footerNoticeStack.publishAnnouncements(
+                notices: activeNotices,
+                summary: previewSummaryLabel.stringValue,
+                announceSummary: announce
+            )
+        } else {
+            footerNoticeStack.recordBaseline(
+                notices: activeNotices,
+                summary: previewSummaryLabel.stringValue
+            )
         }
     }
 
@@ -1252,6 +1379,10 @@ final class BulkFindReplaceController:
 
     func numberOfRows(in tableView: NSTableView) -> Int {
         currentPlan.rows.count
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        RoundedSelectionRowView.dequeue(from: tableView, owner: self)
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

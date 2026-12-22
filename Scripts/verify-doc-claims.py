@@ -85,6 +85,22 @@ RETIRED_DOC_CLAIMS: list[tuple[re.Pattern[str], str]] = [
         re.compile(r"\bopt-in update check\b", re.IGNORECASE),
         "Contradicted by UpdatePreferences.swift: automatic update checks are on by default (opt-out)",
     ),
+    (
+        re.compile(
+            r"Inline\s+`?%key:`?\s+macros\s+are\s+refused\s+instead\s+of\s+pressed\s+at\s+the\s+end"
+            r"|Only\s+`?%key:`?\s+macros\s+at\s+the\s+very\s+end\s+of\s+a\s+snippet\s+are\s+pressed",
+            re.IGNORECASE,
+        ),
+        "Contradicted by TextInjectionPipeline and MACRO_REFERENCE.md: typed expansions run inline %key: macros in order; only secrets and secure clipboard paste refuse inline keys",
+    ),
+    (
+        re.compile(
+            r"moving\s+the\s+library\s+is\s+not\s+a\s+portable\s+secret\s+backup"
+            r"|Secret\s+keys\s+are\s+device-only;\s+moving\s+the\s+library",
+            re.IGNORECASE,
+        ),
+        "Contradicted by SecretSyncVault.swift and SnippetStore+Relocation.swift: opt-in passphrase-encrypted secrets.syncvault sync is supported and preserved when moving a .devtype package",
+    ),
 ]
 
 
@@ -729,6 +745,7 @@ def _verify_baseline_provenance(
     *,
     required_calibration_fields: tuple[str, ...] = (),
     forbid_provisional: bool = False,
+    forbid_provisional_suites: frozenset[str] = frozenset(),
 ) -> list[str]:
     baseline_path = repo_root / baseline_rel
     if not baseline_path.is_file():
@@ -770,7 +787,10 @@ def _verify_baseline_provenance(
         if not isinstance(entry, dict):
             errors.append(f"{baseline_rel}: metric '{metric_id}' must be a JSON object")
             continue
-        if forbid_provisional and entry.get("provisional") is True:
+        suite = entry.get("suite")
+        if entry.get("provisional") is True and (
+            forbid_provisional or (isinstance(suite, str) and suite in forbid_provisional_suites)
+        ):
             errors.append(
                 f"{baseline_rel}: metric '{metric_id}' must not be marked provisional in blocking "
                 f"mode (still marked provisional: true)"
@@ -788,8 +808,151 @@ def _verify_baseline_provenance(
     return errors
 
 
+def _extract_pr_suites_from_runner(run_benchmarks_path: Path) -> set[str]:
+    text = run_benchmarks_path.read_text(encoding="utf-8")
+    match = re.search(
+        r"^pr_suites\s*=\s*\{(?P<body>[^}]*)\}", text, flags=re.DOTALL | re.MULTILINE
+    )
+    if not match:
+        return set()
+    return set(re.findall(r'"([^"]+)"', match.group("body")))
+
+
+def _extract_routed_extended_suites(router_path: Path) -> set[str]:
+    text = router_path.read_text(encoding="utf-8")
+    match = re.search(
+        r"^EXTENDED_SUITES\s*(?::[^=]+)?=\s*\((?P<body>[^)]*)\)",
+        text,
+        flags=re.DOTALL | re.MULTILINE,
+    )
+    if not match:
+        return set()
+    return set(re.findall(r'"([^"]+)"', match.group("body")))
+
+
+def _verify_benchmark_doc_counts(
+    repo_root: Path, readme_text: str, ci_text: str
+) -> list[str]:
+    """Validate suite, metric, and provisional counts in docs/benchmarks/README.md and ci.yml."""
+    errors: list[str] = []
+    hosted_path = repo_root / "docs/benchmarks/hosted-macos-26-baseline.json"
+    if not hosted_path.is_file():
+        return errors
+    try:
+        hosted_doc = json.loads(hosted_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return errors
+    metrics = hosted_doc.get("metrics")
+    if not isinstance(metrics, dict) or not metrics:
+        return errors
+
+    actual_total_metrics = len(metrics)
+    actual_full_suites = {
+        str(entry.get("suite"))
+        for entry in metrics.values()
+        if isinstance(entry, dict) and entry.get("suite")
+    }
+    actual_full_suite_count = len(actual_full_suites)
+    actual_provisional_count = sum(
+        1 for entry in metrics.values() if isinstance(entry, dict) and entry.get("provisional") is True
+    )
+
+    run_benchmarks_path = repo_root / RUN_BENCHMARKS_REL
+    actual_pr_suites = (
+        _extract_pr_suites_from_runner(run_benchmarks_path)
+        if run_benchmarks_path.is_file()
+        else set()
+    )
+    actual_extended_suites = actual_full_suites - actual_pr_suites if actual_pr_suites else set()
+
+    if actual_pr_suites:
+        for match in re.finditer(
+            r"\b(\d+)\s+deterministic\s+hot-path\s+suites\b", readme_text, re.IGNORECASE
+        ):
+            claimed = int(match.group(1))
+            if claimed != len(actual_pr_suites):
+                errors.append(
+                    f"{BENCHMARK_README_REL} claims {claimed} deterministic hot-path suites, "
+                    f"but {RUN_BENCHMARKS_REL} defines {len(actual_pr_suites)} PR suites"
+                )
+        for match in re.finditer(
+            r"\b(\d+)\s+extended\s+(?:path-routed\s+)?suites\b", readme_text, re.IGNORECASE
+        ):
+            claimed = int(match.group(1))
+            if claimed != len(actual_extended_suites):
+                errors.append(
+                    f"{BENCHMARK_README_REL} claims {claimed} extended suites, "
+                    f"but hosted-macos-26-baseline.json has {len(actual_extended_suites)} full-only suites"
+                )
+
+    for match in re.finditer(
+        r"\ball\s+(\d+)\s+(?:benchmark\s+)?suites\b", readme_text, re.IGNORECASE
+    ):
+        claimed = int(match.group(1))
+        if claimed != actual_full_suite_count:
+            errors.append(
+                f"{BENCHMARK_README_REL} claims all {claimed} suites, "
+                f"but hosted-macos-26-baseline.json defines {actual_full_suite_count} suites"
+            )
+
+    for match in re.finditer(
+        r"\b(\d+)\s+metrics\s+total\b|\((\d+)\s+today\s+across\s+(\d+)\s+suites\)",
+        readme_text,
+        re.IGNORECASE,
+    ):
+        if match.group(1) is not None:
+            claimed_metrics = int(match.group(1))
+            if claimed_metrics != actual_total_metrics:
+                errors.append(
+                    f"{BENCHMARK_README_REL} claims {claimed_metrics} metrics total, "
+                    f"but hosted-macos-26-baseline.json defines {actual_total_metrics} metrics"
+                )
+        else:
+            claimed_metrics = int(match.group(2))
+            claimed_suites = int(match.group(3))
+            if claimed_metrics != actual_total_metrics:
+                errors.append(
+                    f"{BENCHMARK_README_REL} claims {claimed_metrics} metrics, "
+                    f"but hosted-macos-26-baseline.json defines {actual_total_metrics} metrics"
+                )
+            if claimed_suites != actual_full_suite_count:
+                errors.append(
+                    f"{BENCHMARK_README_REL} claims {claimed_suites} suites, "
+                    f"but hosted-macos-26-baseline.json defines {actual_full_suite_count} suites"
+                )
+
+    for match in re.finditer(r"\b(\d+)\s+provisional\s+rows\b", readme_text, re.IGNORECASE):
+        claimed_prov = int(match.group(1))
+        if claimed_prov != actual_provisional_count:
+            errors.append(
+                f"{BENCHMARK_README_REL} claims {claimed_prov} provisional rows, "
+                f"but hosted-macos-26-baseline.json has {actual_provisional_count} provisional rows"
+            )
+
+    for match in re.finditer(r"Full\s+(\d+)-suite\s+release\s+benchmark\s+gate", ci_text):
+        claimed_ci_suites = int(match.group(1))
+        if claimed_ci_suites != actual_full_suite_count:
+            errors.append(
+                f"{CI_WORKFLOW_REL} comment claims Full {claimed_ci_suites}-suite gate, "
+                f"but hosted-macos-26-baseline.json defines {actual_full_suite_count} suites"
+            )
+
+    router_path = repo_root / "Scripts/route-benchmark-suites.py"
+    if router_path.is_file() and actual_extended_suites:
+        routed_suites = _extract_routed_extended_suites(router_path)
+        if routed_suites != actual_extended_suites:
+            missing = sorted(actual_extended_suites - routed_suites)
+            extra = sorted(routed_suites - actual_extended_suites)
+            errors.append(
+                f"Scripts/route-benchmark-suites.py EXTENDED_SUITES drift vs full-only suites "
+                f"(missing={missing}, extra={extra})"
+            )
+
+    return errors
+
+
 def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
-    """Ensure docs/benchmarks/README.md blocking and paired-PR claims match
+    """Ensure docs/benchmarks/README.md blocking, paired-PR, path-router, and count claims match
     .github/workflows/ci.yml and that referenced baselines carry measured pure-release
     provenance (plus full calibration provenance and zero provisional rows when blocking)."""
     readme_path = repo_root / BENCHMARK_README_REL
@@ -826,6 +989,13 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
             re.IGNORECASE,
         )
     )
+    claims_routed_extended = bool(
+        re.search(
+            r"\bbenchmark-pr-extended\b|\bpath-routed\s+extended\s+PR\s+shard\b",
+            readme_text,
+            re.IGNORECASE,
+        )
+    )
 
     ci_text = ci_path.read_text(encoding="utf-8")
     jobs = _parse_workflow_jobs(ci_text)
@@ -844,10 +1014,18 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
     if not pr_is_blocking and full_is_advisory:
         referenced_advisory: set[str] = set()
         for job_name, info in sorted(benchmark_jobs.items()):
+            if job_name.endswith("-history") or job_name in ("benchmark-pr-filter", "benchmark-pr-extended-gate"):
+                continue
             has_continue_on_error = bool(
                 re.search(r"^\s*continue-on-error:\s*true\b", info["header"], re.MULTILINE)
             )
-            if not has_continue_on_error:
+            if job_name == "benchmark-markdown":
+                if has_continue_on_error:
+                    errors.append(
+                        f"{CI_WORKFLOW_REL} job '{job_name}' sets continue-on-error: true, "
+                        f"contradicting the enforced Markdown benchmark gate"
+                    )
+            elif not has_continue_on_error:
                 errors.append(
                     f"{CI_WORKFLOW_REL} job '{job_name}' lacks continue-on-error: true, "
                     f"contradicting the advisory status documented in {BENCHMARK_README_REL}"
@@ -864,7 +1042,11 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
     has_unlabeled_pr_job = False
     has_paired_pr_job = False
     has_full_main_and_release_job = False
+    has_extended_filter_job = False
+    has_extended_shard_job = False
+    has_extended_gate_job = False
     referenced_baselines: set[str] = set()
+    markdown_referenced_baselines: set[str] = set()
 
     for job_name, info in sorted(benchmark_jobs.items()):
         header = info["header"]
@@ -876,26 +1058,71 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
         gates_on_label = "labels" in if_cond or "run-benchmarks" in if_cond
         is_full_job = "refs/heads/main" in if_cond and "workflow_call" in if_cond
         uses_paired_base = "--compare-base-ref" in body
+        uses_suites_flag = bool(re.search(r"--suites[\s=]+", body))
         is_markdown_job = bool(re.search(r"--tier[\s=]+markdown\b", body))
+        is_history_job = job_name.endswith("-history")
 
-        if is_markdown_job:
-            # The Markdown tier has its own documented status, independent of the paired
-            # PR gate and the full main/release gate.
+        if is_history_job:
+            # Trend archiving is bookkeeping on main and must remain continue-on-error: true.
+            if not has_header_coe:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' lacks continue-on-error: true "
+                    f"(history archiving must not block main)"
+                )
+            continue
+
+        if job_name == "benchmark-pr-filter":
+            has_extended_filter_job = True
+            if "route-benchmark-suites.py" not in body:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' must invoke Scripts/route-benchmark-suites.py"
+                )
+            continue
+
+        if job_name == "benchmark-pr-extended-gate":
+            has_extended_gate_job = True
+            if "always()" not in if_cond:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' must use always() so skipped shards do not block merges"
+                )
+            continue
+
+        if job_name == "benchmark-pr-extended":
+            has_extended_shard_job = True
+            if has_coe:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' sets continue-on-error: true, "
+                    f"contradicting blocking enforcement in {BENCHMARK_README_REL}"
+                )
+            if not uses_paired_base:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' lacks --compare-base-ref, "
+                    f"contradicting paired PR shard enforcement in {BENCHMARK_README_REL}"
+                )
+            if not uses_suites_flag:
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' lacks --suites, "
+                    f"contradicting path-routed shard execution in {BENCHMARK_README_REL}"
+                )
+        elif is_markdown_job:
+            # The Markdown benchmark gate is enforced (blocking) without continue-on-error: true.
             if uses_paired_base:
                 errors.append(
                     f"{CI_WORKFLOW_REL} job '{job_name}' must not pass --compare-base-ref "
                     f"on the Markdown benchmark tier"
                 )
-            if markdown_is_advisory and not has_header_coe:
+            if markdown_is_advisory:
                 errors.append(
-                    f"{CI_WORKFLOW_REL} job '{job_name}' lacks continue-on-error: true, "
-                    f"contradicting the advisory Markdown gate documented in {BENCHMARK_README_REL}"
+                    f"{BENCHMARK_README_REL} documents the Markdown & Mermaid gate as advisory, "
+                    f"contradicting the enforced Markdown benchmark gate"
                 )
-            elif not markdown_is_advisory and has_coe:
+            if has_coe:
                 errors.append(
                     f"{CI_WORKFLOW_REL} job '{job_name}' sets continue-on-error: true, "
-                    f"contradicting blocking enforcement in {BENCHMARK_README_REL}"
+                    f"contradicting the enforced Markdown benchmark gate"
                 )
+            for match in re.finditer(r"--baseline\s+([^\s'\"\\]+)", body):
+                markdown_referenced_baselines.add(match.group(1))
         elif is_pr_job and not gates_on_label:
             has_unlabeled_pr_job = True
             if has_coe:
@@ -942,13 +1169,34 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
             f"{CI_WORKFLOW_REL} pull_request benchmark job lacks --compare-base-ref, "
             f"contradicting paired PR comparison documented in {BENCHMARK_README_REL}"
         )
+    if claims_routed_extended:
+        if not has_extended_filter_job:
+            errors.append(
+                f"{CI_WORKFLOW_REL} lacks benchmark-pr-filter job, contradicting {BENCHMARK_README_REL}"
+            )
+        if not has_extended_shard_job:
+            errors.append(
+                f"{CI_WORKFLOW_REL} lacks benchmark-pr-extended job, contradicting {BENCHMARK_README_REL}"
+            )
+        if not has_extended_gate_job:
+            errors.append(
+                f"{CI_WORKFLOW_REL} lacks benchmark-pr-extended-gate aggregator job, "
+                f"contradicting {BENCHMARK_README_REL}"
+            )
     if not has_full_main_and_release_job:
         errors.append(
             f"{CI_WORKFLOW_REL} has no full benchmark job covering main pushes and "
             f"workflow_call, contradicting {BENCHMARK_README_REL}"
         )
 
+    errors.extend(_verify_benchmark_doc_counts(repo_root, readme_text, ci_text))
+
     for baseline_rel in sorted(referenced_baselines):
+        forbid_suites = (
+            frozenset({"MarkdownCompilerBenchmarkTests"})
+            if baseline_rel in markdown_referenced_baselines
+            else frozenset()
+        )
         errors.extend(
             _verify_baseline_provenance(
                 repo_root,
@@ -957,6 +1205,7 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
                     REQUIRED_BLOCKING_HOSTED_CALIBRATION_FIELDS if full_is_blocking else ()
                 ),
                 forbid_provisional=full_is_blocking,
+                forbid_provisional_suites=forbid_suites,
             )
         )
 

@@ -78,6 +78,8 @@ echo "==> Property lists"
 plutil -lint Resources/Info.plist
 plutil -lint Resources/DevType.entitlements
 plutil -lint Resources/DevType.release.entitlements
+plutil -lint Resources/XPC/DevTypeLLMWorker-Info.plist
+plutil -lint Resources/XPC/DevTypeLLMWorker.entitlements
 for f in Resources/*.lproj/InfoPlist.strings; do
   plutil -lint "$f"
 done
@@ -95,6 +97,9 @@ else
   echo "==> Release documentation, capability manifest, and Homebrew Cask parity"
   ./Scripts/verify-release-docs.sh --check-cask-parity
 fi
+
+echo "==> Generated documentation parity"
+python3 "${ROOT}/Scripts/sync-docs-from-capabilities.py" --check
 
 echo "==> Localization table parity"
 # LocalizationParityTests is the real assertion. This fails the hygiene job

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!--
+      Strictly offline XPC worker entitlements for com.devtype.llm-worker.
+
+      Deliberately empty: this worker must never claim network entitlements
+      (com.apple.security.network.client / com.apple.security.network.server),
+      keychain entitlements, or code-signing escape hatches. It loads only
+      SHA-256 verified GGUF files from LocalModelStorageManager.
+    -->
+</dict>
+</plist>

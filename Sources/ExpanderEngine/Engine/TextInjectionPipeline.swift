@@ -439,7 +439,18 @@ public final class TextInjectionPipeline {
         let revision = ledger.claim(operation, consumingUndo: purpose.consumesUndo)
         let target: PasteboardBroker.PasteTarget
         switch purpose {
-        case .expansion: target = PasteboardBroker.PasteTarget.capture(focus: targetFocus, frontmostPID: environment.frontmostApp().processIdentifier)
+        case .expansion:
+            // `.live` is read through the same seam the entry gate re-reads, so the capture and
+            // the comparison cannot describe two different focus sources.
+            let captureFocus: FocusedElementSource
+            if case .live = targetFocus {
+                captureFocus = .resolved(environment.focusedElement())
+            } else {
+                captureFocus = targetFocus
+            }
+            target = PasteboardBroker.PasteTarget.capture(
+                focus: captureFocus, frontmostPID: environment.frontmostApp().processIdentifier
+            )
         case .undo(let attempt): target = attempt.target
         }
         injectQueue.async {
@@ -2880,7 +2891,10 @@ public final class TextInjectionPipeline {
 
         if context.snippet.isRTFDFormatted {
             context.trace?.beginRTFDLoad()
-            let loadedAttributed = richTextStore.loadAttributedString(path: context.snippet.rtfdPath)
+            let loadedAttributed = richTextStore.loadAttributedString(
+                path: context.snippet.rtfdPath,
+                in: context.snippet.mountOrigin?.richTextDirectory
+            )
             context.trace?.endRTFDLoad()
             guard let attributed = loadedAttributed else {
                 refuseInject(
@@ -3475,7 +3489,10 @@ public final class TextInjectionPipeline {
             return
         }
         context.trace?.beginImageLoad()
-        let loadedImage = imageStore.loadImage(path: context.snippet.imagePath)
+        let loadedImage = imageStore.loadImage(
+            path: context.snippet.imagePath,
+            in: context.snippet.mountOrigin?.imagesDirectory
+        )
         context.trace?.endImageLoad()
         guard let image = loadedImage else {
             refuseInject(
@@ -3540,6 +3557,7 @@ public final class TextInjectionPipeline {
                 self.clipboard.pasteImageViaClipboard(
                     image: image,
                     imagePath: context.snippet.imagePath,
+                    imagesDirectory: context.snippet.mountOrigin?.imagesDirectory,
                     bundleID: context.frontBundleID,
                     focus: focus,
                     publicationGate: context.request.publicationGate,
@@ -3721,7 +3739,10 @@ public final class TextInjectionPipeline {
         let cursorOffset: Int?
         let richRepresentations: [(NSPasteboard.PasteboardType, Data)]
         if snippet.isRTFDFormatted {
-            guard let attributed = richTextStore.loadAttributedString(path: snippet.rtfdPath) else {
+            guard let attributed = richTextStore.loadAttributedString(
+                path: snippet.rtfdPath,
+                in: snippet.mountOrigin?.richTextDirectory
+            ) else {
                 refuseInject(
                     "Rich-text attachment missing or unreadable",
                     path: "rtfdLoad",

@@ -6,7 +6,30 @@ import ExpanderEngine
 
 /// On-device AI transforms: enablement, backend provider, local LLM endpoint/model,
 /// palette shortcut, assistant behavior, per-action output modes, and the typed-path allowlist.
-final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFieldDelegate {
+final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFieldDelegate, ThemeReactive {
+
+    private enum EmbeddedModelAnnouncementPhase: Equatable {
+        case notDownloaded
+        case downloading
+        case verifying
+        case installed
+        case failed(String)
+
+        init(_ state: LocalModelDownloadState) {
+            switch state {
+            case .notDownloaded:
+                self = .notDownloaded
+            case .downloading:
+                self = .downloading
+            case .verifying:
+                self = .verifying
+            case .installed:
+                self = .installed
+            case .failed(let message):
+                self = .failed(message)
+            }
+        }
+    }
 
     enum OutputModeCategory: CaseIterable {
         case writing
@@ -51,7 +74,10 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private let featureAvailable: Bool
     private let showExperimentalLappi: Bool
     private let modelStorage: LocalModelStorageManager
+    private let styleMemoryStore: WritingStyleMemoryStore
+    private let routeLocalityProvider: (AIProviderMode) -> AIDataLocality
     private var modelObserverToken: UUID?
+    private var styleMemoryObserverToken: UUID?
 
     weak var hotkeyManager: HotkeyManager?
     private let aiEnabledSwitch = NSSwitch()
@@ -62,6 +88,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private let lappiAskSwitch = NSSwitch()
     private let lappiRecordSwitch = NSSwitch()
     private var providerPill: PillBadgeView?
+    private var privacyNoteLabel: NSTextField?
     private let providerPopup = DevTypeTheme.makePopUpButton()
     private let localLLMConfigContainer = NSStackView()
     private let localLLMEndpointField = NSTextField()
@@ -72,8 +99,21 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private let localLLMModelField = NSTextField()
     private var localLLMModelPickerRow: AdaptiveFlowRow?
 
+    private let cloudConfigContainer = NSStackView()
+    private let cloudProviderPopup = DevTypeTheme.makePopUpButton()
+    private let cloudModelField = NSTextField()
+    let cloudAPIKeyField = NSSecureTextField()
+    private var cloudKeyStatusPill: PillBadgeView?
+    private var cloudKeySaveButton: CapsuleButton?
+    private var cloudKeyDeleteButton: CapsuleButton?
+    private let cloudTextConsentSwitch = NSSwitch()
+    private var cloudKeyValidationLifecycle = GeminiKeyValidationLifecycle()
+    private var cloudKeyValidationTask: Task<Void, Never>?
+
     var localLLMEndpointRowForTesting: AdaptiveFlowRow? { localLLMEndpointRow }
     var localLLMModelPickerRowForTesting: AdaptiveFlowRow? { localLLMModelPickerRow }
+    var providerPillForTesting: PillBadgeView? { providerPill }
+    var privacyNoteLabelForTesting: NSTextField? { privacyNoteLabel }
     private var localModelScanRefresh = EndpointBoundRefreshLifecycle()
     private var localModelScanTask: Task<Void, Never>?
     private var availabilityRefreshTask: Task<Void, Never>?
@@ -86,10 +126,15 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     )
     private let idleUnloadPopup = DevTypeTheme.makePopUpButton()
     private let embeddedSectionStack = NSStackView()
-    private var modelStatusLabels: [String: NSTextField] = [:]
-    private var modelProgressBars: [String: NSProgressIndicator] = [:]
-    private var modelPrimaryButtons: [String: CapsuleButton] = [:]
-    private var modelDeleteButtons: [String: CapsuleButton] = [:]
+    let embeddedModelsTableView = NSTableView()
+    private let embeddedModelsScrollView = NonScrollingTableScrollView()
+    private var embeddedModelsTableHeightConstraint: NSLayoutConstraint?
+    private var lastEmbeddedModelsTableWidth: CGFloat = -1
+    private var lastAppliedTextScale: CGFloat = ThemeEngine.shared.snapshot.textScale
+    var embeddedModelAnnouncementCoordinator: VoiceOverAnnouncementCoordinator
+    private var hasCapturedInitialModelStates = false
+    private var lastModelPhases: [String: EmbeddedModelAnnouncementPhase] = [:]
+    private var lastActiveModelID: String?
     private var aiPaletteRecorder: ShortcutRecorderView?
     private var aiOutputModePopups: [AITransformKind: NSPopUpButton] = [:]
     private let outputModesSummaryLabel = DevTypeTheme.makeLabel(
@@ -98,10 +143,33 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         color: DevTypeTheme.textPrimary,
         wrapping: true
     )
+    private var outputModesSummaryRow: AdaptiveFlowRow?
+    var outputModesSummaryRowForTesting: AdaptiveFlowRow? { outputModesSummaryRow }
     var outputModesDisclosureButton: AccessibleDisclosureButton?
     private let outputModesListContainer = PreferenceRowView()
     var isOutputModesExpanded: Bool {
         outputModesDisclosureButton?.isExpanded ?? false
+    }
+    let writingMemorySwitch = NSSwitch()
+    private let writingMemorySummaryLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .footnote, weight: .medium,
+        color: DevTypeTheme.textPrimary,
+        wrapping: true
+    )
+    var writingMemoryDisclosureButton: AccessibleDisclosureButton?
+    private let writingMemoryListContainer = PreferenceRowView()
+    private let writingMemoryItemsStack = NSStackView()
+    private var writingMemoryResetButton: CapsuleButton?
+    private var writingMemoryEntries: [WritingStyleInspectorEntry] = []
+    var isWritingMemoryExpanded: Bool {
+        writingMemoryDisclosureButton?.isExpanded ?? false
+    }
+    var writingMemorySummaryText: String {
+        writingMemorySummaryLabel.stringValue
+    }
+    var writingMemoryDisplayedEntries: [WritingStyleInspectorEntry] {
+        writingMemoryEntries
     }
     let allowlistEditor: AppListEditorView
 
@@ -118,11 +186,19 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     init(
         featureAvailable: Bool = true,
         showExperimentalLappi: Bool = AIPreferencesViewController.shouldShowExperimentalLappi(),
-        modelStorage: LocalModelStorageManager = .shared
+        modelStorage: LocalModelStorageManager = .shared,
+        embeddedModelAnnouncementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
+        styleMemoryStore: WritingStyleMemoryStore = .shared,
+        routeLocalityProvider: @escaping (AIProviderMode) -> AIDataLocality = { mode in
+            AITransformRouter.shared.resolvedDataLocality(forMode: mode)
+        }
     ) {
         self.featureAvailable = featureAvailable
         self.showExperimentalLappi = showExperimentalLappi
         self.modelStorage = modelStorage
+        self.embeddedModelAnnouncementCoordinator = embeddedModelAnnouncementCoordinator
+        self.styleMemoryStore = styleMemoryStore
+        self.routeLocalityProvider = routeLocalityProvider
         allowlistEditor = Self.makeAllowlistEditor()
         super.init()
         allowlistEditor.onAdd = { [weak self] bundleIDs in
@@ -135,11 +211,16 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             AIPreferences.removeTypedPathApps(bundleIDs)
             self?.reload()
         }
-        modelObserverToken = modelStorage.addObserver { [weak self] _, _ in
+        modelObserverToken = modelStorage.addObserver { [weak self] modelID, state in
             DispatchQueue.main.async {
-                self?.refreshLocalModelsUI()
+                self?.handleObservedModelStateChange(modelID: modelID, state: state)
                 self?.applyAvailabilityPresentation(AITextTransformSupport.availability)
                 self?.refreshLiveAvailability()
+            }
+        }
+        styleMemoryObserverToken = styleMemoryStore.addListener { [weak self] in
+            DispatchQueue.main.async {
+                self?.refreshWritingMemoryUI()
             }
         }
     }
@@ -148,8 +229,12 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         if let token = modelObserverToken {
             modelStorage.removeObserver(token)
         }
+        if let token = styleMemoryObserverToken {
+            styleMemoryStore.removeListener(token)
+        }
         localModelScanTask?.cancel()
         availabilityRefreshTask?.cancel()
+        cloudKeyValidationTask?.cancel()
     }
 
     private static func makeAllowlistEditor() -> AppListEditorView {
@@ -241,6 +326,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         )
 
         configureLocalLLMConfiguration()
+        configureCloudConfiguration()
         buildEmbeddedModelSection()
 
         let privacyNote = DevTypeTheme.makeLabel(
@@ -250,6 +336,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             wrapping: true
         )
         privacyNote.translatesAutoresizingMaskIntoConstraints = false
+        privacyNoteLabel = privacyNote
 
         let typedTriggersDivider = DevTypeTheme.makeHairline()
         let typedTriggersRow = makeToggleRow(
@@ -274,6 +361,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
                 providerRow,
                 embeddedSectionStack,
                 localLLMConfigContainer,
+                cloudConfigContainer,
                 privacyNote,
                 typedTriggersDivider,
                 typedTriggersRow,
@@ -283,8 +371,12 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         )
         if let cardStack = typedTriggersDivider.superview {
             typedTriggersDivider.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
+            embeddedSectionStack.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
             localLLMConfigContainer.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
+            cloudConfigContainer.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
         }
+        lastAppliedTextScale = ThemeEngine.shared.snapshot.textScale
+        ThemeEngine.shared.register(self, applyImmediately: false)
 
         // Palette hotkey
         let hotkeyCard = makeHotkeyCard()
@@ -365,6 +457,9 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         }
         stackInCard(behaviorCard, views: behaviorRows)
 
+        // Writing memory (encrypted local style profile)
+        let writingMemoryCard = makeWritingMemoryCard()
+
         // Per-action output modes
         let modesCard = makeCard(title: loc.s("prefs.ai.outputModes"), symbol: "arrow.left.arrow.right")
         let modesHint = DevTypeTheme.makeLabel(
@@ -395,26 +490,12 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             action: #selector(aiOutputModeRestoreDefaultsClicked)
         )
 
-        let summaryActions = NSStackView(views: [disclosureButton, resetModesButton])
-        summaryActions.orientation = .horizontal
-        summaryActions.alignment = .centerY
-        summaryActions.spacing = 8
-        summaryActions.translatesAutoresizingMaskIntoConstraints = false
-
-        let summaryRow = PreferenceRowView()
-        summaryRow.translatesAutoresizingMaskIntoConstraints = false
-        summaryRow.addSubview(outputModesSummaryLabel)
-        summaryRow.addSubview(summaryActions)
-        NSLayoutConstraint.activate([
-            outputModesSummaryLabel.leadingAnchor.constraint(equalTo: summaryRow.leadingAnchor),
-            outputModesSummaryLabel.centerYAnchor.constraint(equalTo: summaryRow.centerYAnchor),
-            outputModesSummaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: summaryActions.leadingAnchor, constant: -12),
-            summaryActions.trailingAnchor.constraint(equalTo: summaryRow.trailingAnchor),
-            summaryActions.topAnchor.constraint(greaterThanOrEqualTo: summaryRow.topAnchor),
-            summaryActions.bottomAnchor.constraint(lessThanOrEqualTo: summaryRow.bottomAnchor),
-            summaryActions.centerYAnchor.constraint(equalTo: summaryRow.centerYAnchor),
-            summaryRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 26),
-        ])
+        let summaryRow = AdaptiveFlowRow(
+            views: [outputModesSummaryLabel, disclosureButton, resetModesButton],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        outputModesSummaryRow = summaryRow
 
         outputModesListContainer.translatesAutoresizingMaskIntoConstraints = false
 
@@ -483,7 +564,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
 
         stackInCard(allowCard, views: [allowHint, allowlistEditor])
 
-        let cards = [enableCard, hotkeyCard, behaviorCard, modesCard, allowCard]
+        let cards = [enableCard, hotkeyCard, behaviorCard, writingMemoryCard, modesCard, allowCard]
         for card in cards {
             stack.addArrangedSubview(card)
         }
@@ -512,10 +593,12 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         updateProviderPill(for: providerMode)
         embeddedSectionStack.isHidden = providerMode != .embeddedLocalLLM
         localLLMConfigContainer.isHidden = providerMode != .localLLM && providerMode != .automatic
+        cloudConfigContainer.isHidden = providerMode != .cloudProvider
         refreshIdleUnloadSelection()
         refreshLocalModelsUI()
         localLLMEndpointField.stringValue = VoicePreferences.localLLMEndpoint.absoluteString
         refreshLocalLLMModelsPopup()
+        refreshCloudConfigurationUI()
 
         // Show immediate availability, then probe the active backend asynchronously so
         // local loopback servers reflect live reachability without blocking the main thread.
@@ -528,8 +611,239 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             popup.selectItem(at: index)
         }
         refreshOutputModesSummary()
+        refreshWritingMemoryUI()
         allowlistEditor.setItems(AIPreferences.typedPathAllowlist)
         allowlistEditor.refreshQuickAction()
+    }
+
+    private func makeWritingMemoryCard() -> GlassCardView {
+        let card = makeCard(title: loc.s("prefs.ai.writingMemory.card"), symbol: "brain.head.profile")
+        let enableRow = makeToggleRow(
+            title: loc.s("prefs.ai.writingMemory.enable"),
+            toggle: writingMemorySwitch,
+            action: #selector(writingMemoryEnabledChanged)
+        )
+        let privacyHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.writingMemory.privacy"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        privacyHint.translatesAutoresizingMaskIntoConstraints = false
+
+        writingMemorySummaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        writingMemorySummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let inspectButton = AccessibleDisclosureButton(
+            collapsedTitle: loc.s("prefs.ai.writingMemory.inspect"),
+            expandedTitle: loc.s("prefs.ai.writingMemory.hide"),
+            targetContainer: writingMemoryListContainer,
+            isExpanded: false
+        )
+        writingMemoryDisclosureButton = inspectButton
+
+        let resetButton = CapsuleButton(
+            title: loc.s("prefs.ai.writingMemory.reset"),
+            symbol: "trash",
+            style: .destructive,
+            target: self,
+            action: #selector(resetWritingMemoryClicked)
+        )
+        writingMemoryResetButton = resetButton
+
+        let actionsStack = NSStackView(views: [inspectButton, resetButton])
+        actionsStack.orientation = .horizontal
+        actionsStack.alignment = .centerY
+        actionsStack.spacing = 8
+        actionsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let summaryRow = PreferenceRowView()
+        summaryRow.translatesAutoresizingMaskIntoConstraints = false
+        summaryRow.addSubview(writingMemorySummaryLabel)
+        summaryRow.addSubview(actionsStack)
+        NSLayoutConstraint.activate([
+            writingMemorySummaryLabel.leadingAnchor.constraint(equalTo: summaryRow.leadingAnchor),
+            writingMemorySummaryLabel.centerYAnchor.constraint(equalTo: summaryRow.centerYAnchor),
+            writingMemorySummaryLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: actionsStack.leadingAnchor,
+                constant: -12
+            ),
+            actionsStack.trailingAnchor.constraint(equalTo: summaryRow.trailingAnchor),
+            actionsStack.topAnchor.constraint(greaterThanOrEqualTo: summaryRow.topAnchor),
+            actionsStack.bottomAnchor.constraint(lessThanOrEqualTo: summaryRow.bottomAnchor),
+            actionsStack.centerYAnchor.constraint(equalTo: summaryRow.centerYAnchor),
+            summaryRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 26)
+        ])
+
+        writingMemoryListContainer.translatesAutoresizingMaskIntoConstraints = false
+        writingMemoryItemsStack.orientation = .vertical
+        writingMemoryItemsStack.alignment = .leading
+        writingMemoryItemsStack.spacing = 8
+        writingMemoryItemsStack.translatesAutoresizingMaskIntoConstraints = false
+        writingMemoryListContainer.addSubview(writingMemoryItemsStack)
+        NSLayoutConstraint.activate([
+            writingMemoryItemsStack.topAnchor.constraint(equalTo: writingMemoryListContainer.topAnchor, constant: 4),
+            writingMemoryItemsStack.leadingAnchor.constraint(equalTo: writingMemoryListContainer.leadingAnchor),
+            writingMemoryItemsStack.trailingAnchor.constraint(equalTo: writingMemoryListContainer.trailingAnchor),
+            writingMemoryItemsStack.bottomAnchor.constraint(equalTo: writingMemoryListContainer.bottomAnchor)
+        ])
+
+        stackInCard(card, views: [enableRow, privacyHint, summaryRow, writingMemoryListContainer])
+        refreshWritingMemoryUI()
+        return card
+    }
+
+    func refreshWritingMemoryUI() {
+        let isLearningActive = !styleMemoryStore.isPaused
+        writingMemorySwitch.state = isLearningActive ? .on : .off
+
+        let entries = styleMemoryStore.inspectEntries()
+        writingMemoryEntries = entries
+        let summaryKey = isLearningActive
+            ? "prefs.ai.writingMemory.summary.active"
+            : "prefs.ai.writingMemory.summary.paused"
+        writingMemorySummaryLabel.stringValue = loc.s(summaryKey, entries.count)
+        writingMemoryResetButton?.isEnabled = !entries.isEmpty || styleMemoryStore.isPaused
+
+        for subview in writingMemoryItemsStack.arrangedSubviews {
+            writingMemoryItemsStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+
+        let topHairline = DevTypeTheme.makeHairline()
+        writingMemoryItemsStack.addArrangedSubview(topHairline)
+        topHairline.widthAnchor.constraint(equalTo: writingMemoryItemsStack.widthAnchor).isActive = true
+
+        if entries.isEmpty {
+            let emptyLabel = DevTypeTheme.makeLabel(
+                loc.s("prefs.ai.writingMemory.empty"),
+                style: .caption,
+                color: DevTypeTheme.textTertiary,
+                wrapping: true
+            )
+            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+            writingMemoryItemsStack.addArrangedSubview(emptyLabel)
+            emptyLabel.widthAnchor.constraint(equalTo: writingMemoryItemsStack.widthAnchor).isActive = true
+            return
+        }
+
+        for entry in entries {
+            let row = makeWritingMemoryEntryRow(entry)
+            writingMemoryItemsStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: writingMemoryItemsStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func makeWritingMemoryEntryRow(_ entry: WritingStyleInspectorEntry) -> NSView {
+        let row = PreferenceRowView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let kindKey: String
+        let badgeTint: NSColor
+        switch entry.kind {
+        case .vocabulary:
+            kindKey = "prefs.ai.writingMemory.kind.vocabulary"
+            badgeTint = DevTypeTheme.accent
+        case .phrase:
+            kindKey = "prefs.ai.writingMemory.kind.phrase"
+            badgeTint = DevTypeTheme.statusGreen
+        case .appTone:
+            kindKey = "prefs.ai.writingMemory.kind.appTone"
+            badgeTint = DevTypeTheme.statusOrange
+        }
+        let kindBadge = PillBadgeView(text: loc.s(kindKey), tint: badgeTint, showsDot: false)
+        kindBadge.translatesAutoresizingMaskIntoConstraints = false
+        kindBadge.setContentHuggingPriority(.required, for: .horizontal)
+
+        let titleLabel = DevTypeTheme.makeLabel(
+            entry.title,
+            style: .footnote,
+            weight: .medium,
+            color: DevTypeTheme.textPrimary,
+            wrapping: true
+        )
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let detailLabel = DevTypeTheme.makeLabel(
+            entry.detail,
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let textStack = NSStackView(views: [titleLabel, detailLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let deleteButton = CapsuleButton(
+            title: loc.s("prefs.ai.writingMemory.delete"),
+            style: .secondary,
+            target: self,
+            action: #selector(deleteWritingMemoryEntryClicked(_:))
+        )
+        deleteButton.identifier = NSUserInterfaceItemIdentifier(entry.id)
+        deleteButton.setAccessibilityLabel(
+            loc.s("prefs.ai.writingMemory.delete.accessibility", entry.title)
+        )
+        deleteButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        row.addSubview(kindBadge)
+        row.addSubview(textStack)
+        row.addSubview(deleteButton)
+        NSLayoutConstraint.activate([
+            kindBadge.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            kindBadge.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            textStack.leadingAnchor.constraint(equalTo: kindBadge.trailingAnchor, constant: 8),
+            textStack.topAnchor.constraint(equalTo: row.topAnchor, constant: 2),
+            textStack.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -2),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: deleteButton.leadingAnchor, constant: -8),
+            deleteButton.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            deleteButton.centerYAnchor.constraint(equalTo: row.centerYAnchor)
+        ])
+        return row
+    }
+
+    @objc private func writingMemoryEnabledChanged() {
+        styleMemoryStore.setPaused(writingMemorySwitch.state != .on)
+        refreshWritingMemoryUI()
+    }
+
+    @objc private func deleteWritingMemoryEntryClicked(_ sender: NSButton) {
+        guard let entryID = sender.identifier?.rawValue, !entryID.isEmpty else { return }
+        deleteWritingMemoryEntry(id: entryID)
+    }
+
+    @discardableResult
+    func deleteWritingMemoryEntry(id: String) -> Bool {
+        let deleted = styleMemoryStore.deleteEntry(id: id)
+        refreshWritingMemoryUI()
+        return deleted
+    }
+
+    @objc private func resetWritingMemoryClicked() {
+        DevTypeAlert.confirm(
+            title: loc.s("prefs.ai.writingMemory.reset.title"),
+            message: loc.s("prefs.ai.writingMemory.reset.message"),
+            confirmTitle: loc.s("prefs.ai.writingMemory.reset.confirm"),
+            destructive: true,
+            window: view.window
+        ) { [weak self] in
+            self?.performWritingMemoryReset()
+        }
+    }
+
+    func performWritingMemoryReset() {
+        styleMemoryStore.reset()
+        refreshWritingMemoryUI()
+        statusAnnouncer.announce(
+            loc.s("prefs.ai.writingMemory.reset.done"),
+            priority: .medium,
+            deduplicate: false
+        )
     }
 
     private func makeHotkeyCard() -> GlassCardView {
@@ -598,6 +912,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
                 previewCount
             )
         }
+        outputModesSummaryRow?.invalidateLayout()
     }
 
     @objc private func aiEnabledChanged() {
@@ -702,91 +1017,171 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         embeddedSectionStack.addArrangedSubview(modelsHint)
         modelsHint.widthAnchor.constraint(equalTo: embeddedSectionStack.widthAnchor).isActive = true
 
-        modelStatusLabels.removeAll()
-        modelProgressBars.removeAll()
-        modelPrimaryButtons.removeAll()
-        modelDeleteButtons.removeAll()
+        embeddedModelsTableView.headerView = nil
+        embeddedModelsTableView.usesAutomaticRowHeights = true
+        embeddedModelsTableView.backgroundColor = .clear
+        embeddedModelsTableView.gridStyleMask = []
+        embeddedModelsTableView.usesAlternatingRowBackgroundColors = false
+        embeddedModelsTableView.allowsMultipleSelection = false
+        embeddedModelsTableView.allowsEmptySelection = true
+        embeddedModelsTableView.intercellSpacing = NSSize(width: 0, height: 4)
+        embeddedModelsTableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        embeddedModelsTableView.dataSource = self
+        embeddedModelsTableView.delegate = self
+        embeddedModelsTableView.identifier = NSUserInterfaceItemIdentifier("prefs.ai.embeddedModelsTable")
+        embeddedModelsTableView.setAccessibilityLabel(loc.s("prefs.ai.models.title"))
+        if embeddedModelsTableView.tableColumns.isEmpty {
+            let column = NSTableColumn(
+                identifier: NSUserInterfaceItemIdentifier("embeddedModel")
+            )
+            column.resizingMask = .autoresizingMask
+            embeddedModelsTableView.addTableColumn(column)
+        }
 
-        for model in modelStorage.catalog {
-            let row = buildModelRow(for: model)
-            embeddedSectionStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: embeddedSectionStack.widthAnchor).isActive = true
+        embeddedModelsScrollView.translatesAutoresizingMaskIntoConstraints = false
+        embeddedModelsScrollView.hasVerticalScroller = false
+        embeddedModelsScrollView.hasHorizontalScroller = false
+        embeddedModelsScrollView.verticalScrollElasticity = .none
+        embeddedModelsScrollView.horizontalScrollElasticity = .none
+        embeddedModelsScrollView.borderType = .noBorder
+        embeddedModelsScrollView.drawsBackground = false
+        embeddedModelsScrollView.documentView = embeddedModelsTableView
+
+        let tableArea = PreferenceTableAreaView(
+            background: { DevTypeTheme.contrastOverlay(0.035) },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: DevTypeTheme.Radius.control,
+            observesDisplayOptions: true
+        )
+        tableArea.translatesAutoresizingMaskIntoConstraints = false
+        tableArea.addSubview(embeddedModelsScrollView)
+
+        let heightConstraint = embeddedModelsScrollView.heightAnchor.constraint(equalToConstant: 0)
+        embeddedModelsTableHeightConstraint = heightConstraint
+        NSLayoutConstraint.activate([
+            embeddedModelsScrollView.topAnchor.constraint(equalTo: tableArea.topAnchor, constant: 4),
+            embeddedModelsScrollView.leadingAnchor.constraint(equalTo: tableArea.leadingAnchor, constant: 6),
+            embeddedModelsScrollView.trailingAnchor.constraint(equalTo: tableArea.trailingAnchor, constant: -6),
+            embeddedModelsScrollView.bottomAnchor.constraint(equalTo: tableArea.bottomAnchor, constant: -4),
+            heightConstraint
+        ])
+
+        embeddedSectionStack.addArrangedSubview(tableArea)
+        tableArea.widthAnchor.constraint(equalTo: embeddedSectionStack.widthAnchor).isActive = true
+        embeddedModelsTableView.reloadData()
+        updateEmbeddedModelsTableHeight()
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        guard featureAvailable, !embeddedSectionStack.isHidden else { return }
+        let width = embeddedModelsTableView.bounds.width
+        if width > 0, abs(width - lastEmbeddedModelsTableWidth) > 0.5 {
+            lastEmbeddedModelsTableWidth = width
+            invalidateEmbeddedModelsRowHeights(invalidateCells: true)
+            updateEmbeddedModelsTableHeight()
         }
     }
 
-    private func buildModelRow(for model: CuratedLocalModel) -> NSView {
-        let titleSuffix = model.isRecommended ? " · \(loc.s("prefs.ai.models.recommended"))" : ""
-        let nameLabel = DevTypeTheme.makeLabel(
-            "\(model.displayName) (\(model.quantization), \(model.formattedSize))\(titleSuffix)",
-            style: .footnote, weight: .medium,
-            color: DevTypeTheme.textPrimary,
-            wrapping: true
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        guard isViewLoaded, featureAvailable else { return }
+        if abs(snapshot.textScale - lastAppliedTextScale) > 0.001 {
+            lastAppliedTextScale = snapshot.textScale
+            invalidateEmbeddedModelsRowHeights(invalidateCells: true)
+            updateEmbeddedModelsTableHeight()
+        }
+        outputModesSummaryRow?.invalidateLayout()
+    }
+
+    override func numberOfRows(in tableView: NSTableView) -> Int {
+        if tableView === embeddedModelsTableView {
+            return modelStorage.catalog.count
+        }
+        return super.numberOfRows(in: tableView)
+    }
+
+    override func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard tableView === embeddedModelsTableView else {
+            return super.tableView(tableView, viewFor: tableColumn, row: row)
+        }
+        guard row >= 0, row < modelStorage.catalog.count else { return nil }
+
+        let model = modelStorage.catalog[row]
+        let cell: EmbeddedModelCellView
+        if let reused = tableView.makeView(
+            withIdentifier: EmbeddedModelCellView.cellIdentifier,
+            owner: self
+        ) as? EmbeddedModelCellView {
+            cell = reused
+        } else {
+            cell = EmbeddedModelCellView(frame: .zero)
+        }
+
+        let activeModelID = modelStorage.resolvedInstalledModel()?.id
+        cell.configure(
+            model: model,
+            state: modelStorage.state(for: model.id),
+            isActive: activeModelID == model.id,
+            localization: loc
         )
-        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+        cell.onPrimaryAction = { [weak self] in
+            self?.handleModelPrimaryAction(modelID: model.id)
+        }
+        cell.onDeleteAction = { [weak self] in
+            self?.handleModelDelete(modelID: model.id)
+        }
+        return cell
+    }
 
-        let statusLabel = DevTypeTheme.makeLabel(
-            "",
-            style: .micro,
-            color: DevTypeTheme.textSecondary,
-            wrapping: true
-        )
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        modelStatusLabels[model.id] = statusLabel
+    private func invalidateEmbeddedModelsRowHeights(
+        rows: IndexSet? = nil,
+        invalidateCells: Bool = false
+    ) {
+        let count = embeddedModelsTableView.numberOfRows
+        guard count > 0 else { return }
+        let targetRows = rows ?? IndexSet(integersIn: 0..<count)
+        if invalidateCells {
+            for row in targetRows {
+                if let cell = embeddedModelsTableView.view(
+                    atColumn: 0,
+                    row: row,
+                    makeIfNecessary: false
+                ) as? EmbeddedModelCellView {
+                    cell.invalidateFlowLayout()
+                }
+            }
+        }
+        embeddedModelsTableView.noteHeightOfRows(withIndexesChanged: targetRows)
+    }
 
-        let progressBar = NSProgressIndicator()
-        progressBar.style = .bar
-        progressBar.isIndeterminate = false
-        progressBar.isHidden = true
-        progressBar.translatesAutoresizingMaskIntoConstraints = false
-        modelProgressBars[model.id] = progressBar
-
-        let primaryButton = CapsuleButton(
-            title: loc.s("prefs.ai.models.action.download"),
-            symbol: "arrow.down.circle",
-            style: .secondary,
-            target: self,
-            action: #selector(modelPrimaryActionClicked(_:))
-        )
-        primaryButton.identifier = NSUserInterfaceItemIdentifier(model.id)
-        modelPrimaryButtons[model.id] = primaryButton
-
-        let deleteButton = CapsuleButton(
-            title: loc.s("prefs.ai.models.action.delete"),
-            symbol: "trash",
-            style: .secondary,
-            target: self,
-            action: #selector(modelDeleteClicked(_:))
-        )
-        deleteButton.identifier = NSUserInterfaceItemIdentifier(model.id)
-        deleteButton.isHidden = true
-        modelDeleteButtons[model.id] = deleteButton
-
-        let infoStack = NSStackView(views: [nameLabel, statusLabel, progressBar])
-        infoStack.orientation = .vertical
-        infoStack.alignment = .leading
-        infoStack.spacing = 3
-        infoStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let actionsStack = NSStackView(views: [primaryButton, deleteButton])
-        actionsStack.orientation = .horizontal
-        actionsStack.alignment = .centerY
-        actionsStack.spacing = 6
-        actionsStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let container = PreferenceRowView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(infoStack)
-        container.addSubview(actionsStack)
-        NSLayoutConstraint.activate([
-            infoStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            infoStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
-            infoStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -2),
-            infoStack.trailingAnchor.constraint(lessThanOrEqualTo: actionsStack.leadingAnchor, constant: -10),
-            progressBar.widthAnchor.constraint(lessThanOrEqualToConstant: 200),
-            actionsStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            actionsStack.centerYAnchor.constraint(equalTo: container.centerYAnchor)
-        ])
-        return container
+    private func updateEmbeddedModelsTableHeight() {
+        let rowCount = embeddedModelsTableView.numberOfRows
+        guard rowCount > 0 else {
+            embeddedModelsTableHeightConstraint?.constant = 0
+            return
+        }
+        embeddedModelsTableView.layoutSubtreeIfNeeded()
+        let spacing = embeddedModelsTableView.intercellSpacing.height
+        var totalHeight: CGFloat = 0
+        for row in 0..<rowCount {
+            let rowRect = embeddedModelsTableView.rect(ofRow: row)
+            if rowRect.height > 0 {
+                totalHeight += rowRect.height + spacing
+            } else if let cell = embeddedModelsTableView.view(
+                atColumn: 0,
+                row: row,
+                makeIfNecessary: false
+            ) {
+                totalHeight += max(cell.fittingSize.height, 44) + spacing
+            } else {
+                totalHeight += 48 + spacing
+            }
+        }
+        let resolvedHeight = ceil(max(totalHeight, embeddedModelsTableView.fittingSize.height))
+        if abs((embeddedModelsTableHeightConstraint?.constant ?? -1) - resolvedHeight) > 0.5 {
+            embeddedModelsTableHeightConstraint?.constant = resolvedHeight
+        }
     }
 
     private func refreshIdleUnloadSelection() {
@@ -798,71 +1193,134 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         }
     }
 
-    private func refreshLocalModelsUI() {
-        let activeModelID = modelStorage.resolvedInstalledModel()?.id
+    func handleObservedModelStateChange(modelID: String, state: LocalModelDownloadState) {
+        var statesByID: [String: LocalModelDownloadState] = [:]
         for model in modelStorage.catalog {
-            let state = modelStorage.state(for: model.id)
-            let statusLabel = modelStatusLabels[model.id]
-            let progressBar = modelProgressBars[model.id]
-            let primaryButton = modelPrimaryButtons[model.id]
-            let deleteButton = modelDeleteButtons[model.id]
+            statesByID[model.id] = modelStorage.state(for: model.id)
+        }
+        statesByID[modelID] = state
+        refreshLocalModelsUI(
+            statesByID: statesByID,
+            activeModelID: modelStorage.resolvedInstalledModel()?.id
+        )
+    }
 
-            switch state {
-            case .notDownloaded:
-                statusLabel?.stringValue = loc.s("prefs.ai.models.status.notDownloaded")
-                statusLabel?.textColor = DevTypeTheme.textSecondary
-                progressBar?.isHidden = true
-                primaryButton?.isHidden = false
-                primaryButton?.title = loc.s("prefs.ai.models.action.download")
-                primaryButton?.setSymbol("arrow.down.circle")
-                deleteButton?.isHidden = true
-
-            case .downloading(let progress):
-                let percent = Int((progress * 100).rounded())
-                statusLabel?.stringValue = loc.s("prefs.ai.models.status.downloading", percent)
-                statusLabel?.textColor = DevTypeTheme.accent
-                progressBar?.isIndeterminate = false
-                progressBar?.doubleValue = progress * 100
-                progressBar?.isHidden = false
-                primaryButton?.isHidden = false
-                primaryButton?.title = loc.s("prefs.ai.models.action.cancel")
-                primaryButton?.setSymbol("xmark.circle")
-                deleteButton?.isHidden = true
-
-            case .verifying:
-                statusLabel?.stringValue = loc.s("prefs.ai.models.status.verifying")
-                statusLabel?.textColor = DevTypeTheme.accent
-                progressBar?.isIndeterminate = true
-                progressBar?.startAnimation(nil)
-                progressBar?.isHidden = false
-                primaryButton?.isHidden = false
-                primaryButton?.title = loc.s("prefs.ai.models.action.cancel")
-                primaryButton?.setSymbol("xmark.circle")
-                deleteButton?.isHidden = true
-
-            case .installed:
-                let isActive = activeModelID == model.id
-                statusLabel?.stringValue = loc.s(
-                    isActive ? "prefs.ai.models.status.active" : "prefs.ai.models.status.installed"
-                )
-                statusLabel?.textColor = isActive ? DevTypeTheme.statusGreen : DevTypeTheme.textSecondary
-                progressBar?.stopAnimation(nil)
-                progressBar?.isHidden = true
-                primaryButton?.isHidden = isActive
-                primaryButton?.title = loc.s("prefs.ai.models.action.use")
-                primaryButton?.setSymbol("checkmark.circle")
-                deleteButton?.isHidden = false
-
-            case .failed(let message):
-                statusLabel?.stringValue = loc.s("prefs.ai.models.status.failed", message)
-                statusLabel?.textColor = DevTypeTheme.statusOrange
-                progressBar?.stopAnimation(nil)
-                progressBar?.isHidden = true
-                primaryButton?.isHidden = false
-                primaryButton?.title = loc.s("prefs.ai.models.action.download")
-                primaryButton?.setSymbol("arrow.down.circle")
-                deleteButton?.isHidden = true
+    func refreshLocalModelsUI(
+        statesByID: [String: LocalModelDownloadState]? = nil,
+        activeModelID: String? = nil
+    ) {
+        let resolvedActiveID = activeModelID ?? modelStorage.resolvedInstalledModel()?.id
+        let resolvedStates: [String: LocalModelDownloadState]
+        if let statesByID {
+            resolvedStates = statesByID
+        } else {
+            var current: [String: LocalModelDownloadState] = [:]
+            for model in modelStorage.catalog {
+                current[model.id] = modelStorage.state(for: model.id)
             }
+            resolvedStates = current
+        }
+
+        announceModelTransitions(statesByID: resolvedStates, activeModelID: resolvedActiveID)
+
+        if embeddedModelsTableView.numberOfRows != modelStorage.catalog.count {
+            embeddedModelsTableView.reloadData()
+        } else {
+            var rowsNeedingHeightUpdate = IndexSet()
+            for (row, model) in modelStorage.catalog.enumerated() {
+                guard let cell = embeddedModelsTableView.view(
+                    atColumn: 0,
+                    row: row,
+                    makeIfNecessary: false
+                ) as? EmbeddedModelCellView else { continue }
+                let state = resolvedStates[model.id] ?? .notDownloaded
+                let visibilityChanged = cell.configure(
+                    model: model,
+                    state: state,
+                    isActive: resolvedActiveID == model.id,
+                    localization: loc
+                )
+                if visibilityChanged {
+                    rowsNeedingHeightUpdate.insert(row)
+                }
+            }
+            if !rowsNeedingHeightUpdate.isEmpty {
+                invalidateEmbeddedModelsRowHeights(rows: rowsNeedingHeightUpdate)
+            }
+        }
+        updateEmbeddedModelsTableHeight()
+    }
+
+    private func announceModelTransitions(
+        statesByID: [String: LocalModelDownloadState],
+        activeModelID: String?
+    ) {
+        if !hasCapturedInitialModelStates {
+            for model in modelStorage.catalog {
+                let state = statesByID[model.id] ?? .notDownloaded
+                lastModelPhases[model.id] = EmbeddedModelAnnouncementPhase(state)
+            }
+            lastActiveModelID = activeModelID
+            hasCapturedInitialModelStates = true
+            return
+        }
+
+        var newlyInstalledIDs: Set<String> = []
+        for model in modelStorage.catalog {
+            let state = statesByID[model.id] ?? .notDownloaded
+            let newPhase = EmbeddedModelAnnouncementPhase(state)
+            let previousPhase = lastModelPhases[model.id] ?? .notDownloaded
+            lastModelPhases[model.id] = newPhase
+            guard newPhase != previousPhase else { continue }
+
+            switch newPhase {
+            case .downloading:
+                embeddedModelAnnouncementCoordinator.announceImmediate(
+                    loc.s("prefs.ai.models.announce.downloading", model.displayName),
+                    priority: .medium,
+                    deduplicate: false
+                )
+            case .verifying:
+                embeddedModelAnnouncementCoordinator.announceImmediate(
+                    loc.s("prefs.ai.models.announce.verifying", model.displayName),
+                    priority: .medium,
+                    deduplicate: false
+                )
+            case .installed:
+                newlyInstalledIDs.insert(model.id)
+                embeddedModelAnnouncementCoordinator.announceImmediate(
+                    loc.s("prefs.ai.models.announce.installed", model.displayName),
+                    priority: .medium,
+                    deduplicate: false
+                )
+            case .failed(let message):
+                embeddedModelAnnouncementCoordinator.announceImmediate(
+                    loc.s("prefs.ai.models.announce.failed", model.displayName, message),
+                    priority: .high,
+                    deduplicate: false
+                )
+            case .notDownloaded:
+                if previousPhase == .installed {
+                    embeddedModelAnnouncementCoordinator.announceImmediate(
+                        loc.s("prefs.ai.models.announce.deleted", model.displayName),
+                        priority: .medium,
+                        deduplicate: false
+                    )
+                }
+            }
+        }
+
+        let previousActiveID = lastActiveModelID
+        lastActiveModelID = activeModelID
+        if let activeModelID,
+           activeModelID != previousActiveID,
+           !newlyInstalledIDs.contains(activeModelID),
+           let activeModel = modelStorage.model(withID: activeModelID) {
+            embeddedModelAnnouncementCoordinator.announceImmediate(
+                loc.s("prefs.ai.models.announce.switched", activeModel.displayName),
+                priority: .medium,
+                deduplicate: false
+            )
         }
     }
 
@@ -871,8 +1329,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         AIPreferences.embeddedIdleUnloadSeconds = seconds
     }
 
-    @objc private func modelPrimaryActionClicked(_ sender: CapsuleButton) {
-        guard let modelID = sender.identifier?.rawValue else { return }
+    private func handleModelPrimaryAction(modelID: String) {
         switch modelStorage.state(for: modelID) {
         case .downloading, .verifying:
             modelStorage.cancelDownload(modelID: modelID)
@@ -888,8 +1345,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         }
     }
 
-    @objc private func modelDeleteClicked(_ sender: CapsuleButton) {
-        guard let modelID = sender.identifier?.rawValue else { return }
+    private func handleModelDelete(modelID: String) {
         try? modelStorage.deleteModel(id: modelID)
         Task {
             await AITransformRouter.shared.unloadEmbeddedWeights()
@@ -998,6 +1454,14 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     }
 
     private func updateProviderPill(for mode: AIProviderMode) {
+        let locality = routeLocalityProvider(mode)
+        if locality == .cloud {
+            providerPill?.update(text: loc.s("prefs.ai.pill.cloud"), tint: DevTypeTheme.statusOrange)
+            privacyNoteLabel?.stringValue = loc.s("prefs.ai.privacy.cloud")
+            return
+        }
+
+        privacyNoteLabel?.stringValue = loc.s("prefs.ai.privacy")
         switch mode {
         case .appleIntelligence:
             providerPill?.update(text: "Apple Intelligence", tint: DevTypeTheme.accent)
@@ -1005,6 +1469,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             providerPill?.update(text: loc.s("prefs.ai.backend.embedded"), tint: DevTypeTheme.accent)
         case .localLLM:
             providerPill?.update(text: loc.s("prefs.ai.pill.localLLM"), tint: DevTypeTheme.accent)
+        case .cloudProvider:
+            providerPill?.update(text: loc.s("prefs.ai.pill.cloudProvider"), tint: DevTypeTheme.statusOrange)
         case .automatic:
             providerPill?.update(text: loc.s("prefs.ai.pill.onDevice"), tint: DevTypeTheme.accent)
         }
@@ -1045,6 +1511,12 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         updateProviderPill(for: mode)
         embeddedSectionStack.isHidden = mode != .embeddedLocalLLM
         localLLMConfigContainer.isHidden = mode != .localLLM && mode != .automatic
+        cloudConfigContainer.isHidden = mode != .cloudProvider
+        if mode == .cloudProvider {
+            refreshCloudConfigurationUI()
+        } else {
+            invalidateCloudKeyValidation(resetPresentation: true)
+        }
         refreshLocalModelsUI()
         applyAvailabilityPresentation(AITextTransformSupport.availability)
         refreshLiveAvailability()
@@ -1235,12 +1707,320 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         localLLMModelPickerRow?.invalidateLayout()
     }
 
+    // MARK: - Cloud AI Configuration
+
+    private func configureCloudConfiguration() {
+        cloudConfigContainer.orientation = .vertical
+        cloudConfigContainer.alignment = .leading
+        cloudConfigContainer.spacing = 6
+        cloudConfigContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        cloudProviderPopup.translatesAutoresizingMaskIntoConstraints = false
+        cloudProviderPopup.removeAllItems()
+        for provider in CloudAIProvider.allCases {
+            cloudProviderPopup.addItem(withTitle: loc.s(provider.localizationKey))
+            cloudProviderPopup.lastItem?.representedObject = provider.rawValue
+        }
+        cloudProviderPopup.target = self
+        cloudProviderPopup.action = #selector(cloudProviderChanged(_:))
+        cloudProviderPopup.setAccessibilityLabel(loc.s("prefs.ai.cloud.provider"))
+        cloudProviderPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
+        let cloudProviderRow = makeLabeledControlRow(
+            title: loc.s("prefs.ai.cloud.provider"),
+            control: cloudProviderPopup
+        )
+
+        let modelLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.cloud.model"),
+            style: .caption, weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        cloudModelField.translatesAutoresizingMaskIntoConstraints = false
+        cloudModelField.dtBindFont(style: .footnote)
+        cloudModelField.placeholderString = AIPreferences.cloudProvider.defaultModel
+        cloudModelField.target = self
+        cloudModelField.action = #selector(cloudModelChanged)
+        cloudModelField.delegate = self
+        cloudModelField.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
+        cloudModelField.setAccessibilityLabel(loc.s("prefs.ai.cloud.model"))
+        cloudModelField.setAccessibilityTitleUIElement(modelLabel)
+
+        let selectedProvider = AIPreferences.cloudProvider
+        let initialState = ProviderAPIKeyStore.readState(
+            serviceName: selectedProvider.keychainServiceName,
+            accountName: selectedProvider.keychainAccountName
+        )
+        let initialCredential = GeminiCredentialDisplayState.resolve(initialState)
+
+        let keyLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.cloud.apiKey"),
+            style: .caption, weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        cloudAPIKeyField.translatesAutoresizingMaskIntoConstraints = false
+        cloudAPIKeyField.dtBindFont(style: .footnote)
+        cloudAPIKeyField.placeholderString = loc.s(initialCredential.placeholderKey)
+        cloudAPIKeyField.delegate = self
+        cloudAPIKeyField.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
+        cloudAPIKeyField.setAccessibilityLabel(loc.s("prefs.ai.cloud.apiKey"))
+        cloudAPIKeyField.setAccessibilityTitleUIElement(keyLabel)
+
+        let keyPill = PillBadgeView(
+            text: loc.s(initialCredential.statusKey),
+            tint: initialCredential.tint,
+            showsDot: true
+        )
+        keyPill.translatesAutoresizingMaskIntoConstraints = false
+        cloudKeyStatusPill = keyPill
+
+        let saveBtn = CapsuleButton(
+            title: loc.s("prefs.voice.gemini.saveValidate"),
+            symbol: "key.fill",
+            style: .primary,
+            target: self,
+            action: #selector(cloudKeySaveClicked)
+        )
+        cloudKeySaveButton = saveBtn
+
+        let deleteBtn = CapsuleButton(
+            title: loc.s("prefs.voice.gemini.delete"),
+            symbol: "trash",
+            style: .destructive,
+            target: self,
+            action: #selector(cloudKeyDeleteClicked)
+        )
+        cloudKeyDeleteButton = deleteBtn
+
+        let keyActionsRow = AdaptiveFlowRow(
+            views: [cloudAPIKeyField, keyPill, saveBtn, deleteBtn],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+
+        let cloudHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.cloud.hint"),
+            style: .tiny,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        let cloudDisclosure = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.cloud.disclosure"),
+            style: .micro,
+            color: DevTypeTheme.statusOrange,
+            wrapping: true
+        )
+        let consentRow = makeToggleRow(
+            title: loc.s("prefs.ai.cloud.consent"),
+            toggle: cloudTextConsentSwitch,
+            action: #selector(cloudTextConsentChanged)
+        )
+
+        cloudConfigContainer.addArrangedSubview(cloudProviderRow)
+        cloudConfigContainer.addArrangedSubview(modelLabel)
+        cloudConfigContainer.addArrangedSubview(cloudModelField)
+        cloudConfigContainer.addArrangedSubview(keyLabel)
+        cloudConfigContainer.addArrangedSubview(keyActionsRow)
+        cloudConfigContainer.addArrangedSubview(cloudHint)
+        cloudConfigContainer.addArrangedSubview(cloudDisclosure)
+        cloudConfigContainer.addArrangedSubview(consentRow)
+
+        NSLayoutConstraint.activate([
+            cloudProviderRow.widthAnchor.constraint(equalTo: cloudConfigContainer.widthAnchor),
+            cloudModelField.widthAnchor.constraint(equalTo: cloudConfigContainer.widthAnchor),
+            keyActionsRow.widthAnchor.constraint(equalTo: cloudConfigContainer.widthAnchor),
+            cloudHint.widthAnchor.constraint(equalTo: cloudConfigContainer.widthAnchor),
+            cloudDisclosure.widthAnchor.constraint(equalTo: cloudConfigContainer.widthAnchor),
+            consentRow.widthAnchor.constraint(equalTo: cloudConfigContainer.widthAnchor)
+        ])
+    }
+
+    private func refreshCloudConfigurationUI() {
+        let provider = AIPreferences.cloudProvider
+        if let idx = cloudProviderPopup.itemArray.firstIndex(where: {
+            ($0.representedObject as? String) == provider.rawValue
+        }) {
+            cloudProviderPopup.selectItem(at: idx)
+        }
+        cloudModelField.placeholderString = provider.defaultModel
+        cloudModelField.stringValue = AIPreferences.cloudModel ?? ""
+        cloudTextConsentSwitch.state = AIPreferences.hasCloudTextConsent ? .on : .off
+        refreshCloudCredentialPresentation(for: provider)
+    }
+
+    private func refreshCloudCredentialPresentation(
+        for provider: CloudAIProvider = AIPreferences.cloudProvider
+    ) {
+        guard !cloudKeyValidationLifecycle.isActive else { return }
+        let state = ProviderAPIKeyStore.readState(
+            serviceName: provider.keychainServiceName,
+            accountName: provider.keychainAccountName
+        )
+        let credential = GeminiCredentialDisplayState.resolve(state)
+        cloudKeyStatusPill?.update(
+            text: loc.s(credential.statusKey),
+            tint: credential.tint
+        )
+        if cloudAPIKeyField.stringValue.isEmpty {
+            cloudAPIKeyField.placeholderString = loc.s(credential.placeholderKey)
+        }
+    }
+
+    @objc private func cloudProviderChanged(_ sender: NSPopUpButton) {
+        guard let raw = sender.selectedItem?.representedObject as? String,
+              let provider = CloudAIProvider(rawValue: raw) else { return }
+        invalidateCloudKeyValidation(resetPresentation: true)
+        AIPreferences.cloudProvider = provider
+        AIPreferences.cloudModel = nil
+        cloudAPIKeyField.stringValue = ""
+        refreshCloudConfigurationUI()
+        applyAvailabilityPresentation(AITextTransformSupport.availability)
+        refreshLiveAvailability()
+    }
+
+    @objc private func cloudModelChanged() {
+        let text = cloudModelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        AIPreferences.cloudModel = text.isEmpty ? nil : text
+    }
+
+    @objc private func cloudTextConsentChanged() {
+        AIPreferences.hasCloudTextConsent = cloudTextConsentSwitch.state == .on
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        applyAvailabilityPresentation(AITextTransformSupport.availability)
+        refreshLiveAvailability()
+    }
+
+    @objc private func cloudKeySaveClicked() {
+        let key = cloudAPIKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        let provider = AIPreferences.cloudProvider
+
+        cloudKeyValidationTask?.cancel()
+        let request = cloudKeyValidationLifecycle.begin()
+        cloudKeySaveButton?.isEnabled = false
+        cloudKeySaveButton?.title = loc.s("prefs.voice.gemini.validating")
+        cloudKeyStatusPill?.update(
+            text: loc.s("prefs.voice.gemini.validatingKey"),
+            tint: DevTypeTheme.accent
+        )
+
+        cloudKeyValidationTask = Task { [weak self] in
+            let result = await CloudHTTPTransformBackend.shared.validateAPIKeyDetailed(key, for: provider)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self,
+                      self.cloudKeyValidationLifecycle.claim(
+                          request,
+                          draftMatches: self.cloudAPIKeyField.transientValue
+                              .trimmingCharacters(in: .whitespacesAndNewlines) == key
+                              && AIPreferences.cloudProvider == provider
+                      ) else { return }
+                self.cloudKeyValidationTask = nil
+
+                if result.isValid {
+                    do {
+                        try ProviderAPIKeyStore.save(
+                            key,
+                            serviceName: provider.keychainServiceName,
+                            accountName: provider.keychainAccountName
+                        )
+                        self.cloudAPIKeyField.stringValue = ""
+                        self.cloudAPIKeyField.placeholderString = self.loc.s("prefs.voice.gemini.placeholder.saved")
+                        let validation = GeminiValidationDisplayState.resolve(result)
+                        self.cloudKeyStatusPill?.update(
+                            text: self.loc.s(validation.localizationKey),
+                            tint: DevTypeTheme.statusGreen
+                        )
+                        self.applyAvailabilityPresentation(AITextTransformSupport.availability)
+                        self.refreshLiveAvailability()
+                    } catch {
+                        self.presentCloudKeychainFailure(action: .save, error: error)
+                        self.finishCloudKeyValidationControls()
+                        return
+                    }
+                } else {
+                    let validation = GeminiValidationDisplayState.resolve(result)
+                    self.cloudKeyStatusPill?.update(
+                        text: self.loc.s(validation.localizationKey),
+                        tint: DevTypeTheme.statusOrange
+                    )
+                }
+                self.finishCloudKeyValidationControls()
+            }
+        }
+    }
+
+    @objc private func cloudKeyDeleteClicked() {
+        invalidateCloudKeyValidation(resetPresentation: true)
+        let provider = AIPreferences.cloudProvider
+        do {
+            try ProviderAPIKeyStore.delete(
+                serviceName: provider.keychainServiceName,
+                accountName: provider.keychainAccountName
+            )
+            cloudAPIKeyField.stringValue = ""
+            cloudAPIKeyField.placeholderString = loc.s("prefs.voice.gemini.placeholder.paste")
+            refreshCloudCredentialPresentation(for: provider)
+            applyAvailabilityPresentation(AITextTransformSupport.availability)
+            refreshLiveAvailability()
+        } catch {
+            presentCloudKeychainFailure(action: .delete, error: error)
+        }
+    }
+
+    private func finishCloudKeyValidationControls() {
+        cloudKeySaveButton?.title = loc.s("prefs.voice.gemini.saveValidate")
+        cloudKeySaveButton?.isEnabled = true
+    }
+
+    private func invalidateCloudKeyValidation(resetPresentation: Bool) {
+        let wasValidating = cloudKeyValidationLifecycle.isActive
+        cloudKeyValidationTask?.cancel()
+        cloudKeyValidationTask = nil
+        cloudKeyValidationLifecycle.invalidate()
+        guard resetPresentation, wasValidating else { return }
+        finishCloudKeyValidationControls()
+        refreshCloudCredentialPresentation()
+    }
+
+    private enum CloudKeychainAction { case save, delete }
+
+    private func presentCloudKeychainFailure(action: CloudKeychainAction, error: Error) {
+        let nsError = error as NSError
+        let titleKey: String
+        let messageKey: String
+        let pillKey: String
+        switch action {
+        case .save:
+            titleKey = "prefs.voice.keychain.saveFailed.title"
+            messageKey = "prefs.voice.keychain.saveFailed.message"
+            pillKey = "prefs.voice.keychain.saveFailed.pill"
+        case .delete:
+            titleKey = "prefs.voice.keychain.deleteFailed.title"
+            messageKey = "prefs.voice.keychain.deleteFailed.message"
+            pillKey = "prefs.voice.keychain.deleteFailed.pill"
+        }
+        DevTypeLog.store.error(
+            "[AI] Cloud Keychain operation failed domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)"
+        )
+        cloudKeyStatusPill?.update(text: loc.s(pillKey), tint: DevTypeTheme.statusOrange)
+        DevTypeAlert.warn(title: loc.s(titleKey), message: loc.s(messageKey), window: view.window)
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField else { return }
+        if field === cloudAPIKeyField {
+            invalidateCloudKeyValidation(resetPresentation: true)
+        }
+    }
+
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
         if field === localLLMEndpointField {
             localLLMEndpointChanged()
         } else if field === localLLMModelField {
             localLLMModelChanged()
+        } else if field === cloudModelField {
+            cloudModelChanged()
         }
     }
 }

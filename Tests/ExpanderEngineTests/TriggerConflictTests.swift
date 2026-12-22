@@ -42,13 +42,22 @@ final class TriggerConflictTests: XCTestCase {
 
     // MARK: - Empty triggers
 
-    func testEmptyTriggersAreNotReportedAsConflicts() {
+    func testEmptyTriggersAreReportedOnceWithEverySnippetID() {
         let a = snippet("", title: "Draft A")
         let b = snippet("", title: "Draft B")
-        let groups = [group("General", [a, snippet(":ok"), b])]
+        let searchOnly = SnippetModel(
+            title: "Search Only",
+            triggerKeyword: "",
+            replacementText: "x",
+            invocationMode: .searchOnly
+        )
+        let groups = [group("General", [a, snippet(":ok"), b, searchOnly])]
 
         let conflicts = SnippetStore.triggerConflicts(in: groups)
-        XCTAssertTrue(conflicts.isEmpty)
+        let empties = conflicts.filter { $0.kind == .emptyTrigger }
+        XCTAssertEqual(empties.count, 1)
+        XCTAssertEqual(empties.first?.trigger, "")
+        XCTAssertEqual(Set(empties.first?.snippetIDs ?? []), Set([a.id, b.id]))
     }
 
     // MARK: - Duplicates
@@ -158,7 +167,7 @@ final class TriggerConflictTests: XCTestCase {
 
         let conflicts = store.triggerConflicts()
         XCTAssertTrue(conflicts.contains { $0.kind == .duplicateTrigger && $0.trigger == ":dup" })
-        XCTAssertFalse(conflicts.contains { $0.kind == .emptyTrigger })
+        XCTAssertTrue(conflicts.contains { $0.kind == .emptyTrigger })
     }
 
     // MARK: - Single-candidate detector
@@ -230,7 +239,8 @@ final class TriggerConflictTests: XCTestCase {
         let groups = [group("General", [short, dup, caseOther, long])]
 
         let emptyCandidate = snippet("")
-        XCTAssertNil(SnippetStore.triggerConflict(for: emptyCandidate, in: groups))
+        let emptyConflict = try XCTUnwrap(SnippetStore.triggerConflict(for: emptyCandidate, in: groups))
+        XCTAssertEqual(emptyConflict.kind, .emptyTrigger)
 
         let dupCandidate = snippet("`sig", caseSensitive: false)
         let dupConflict = try XCTUnwrap(SnippetStore.triggerConflict(for: dupCandidate, in: groups))
@@ -479,5 +489,15 @@ final class TriggerConflictTests: XCTestCase {
         XCTAssertNil(SnippetStore.triggerConflict(for: emptySearchOnly, in: groups))
         XCTAssertNil(SnippetStore.triggerConflict(for: collidingSearchOnly, in: groups))
         XCTAssertNil(SnippetStore.triggerConflict(for: active, excludingID: active.id, in: groups))
+    }
+
+    func testBlankTypedSnippetWithImpossibleAppScopeIsExcludedFromEmptyTriggerConflicts() {
+        var impossible = snippet("", title: "Impossible Scope")
+        impossible.includeApps = ["com.example.App"]
+        impossible.excludeApps = ["com.example.App"]
+        let groups = [group("General", [impossible])]
+
+        XCTAssertTrue(SnippetStore.triggerConflicts(in: groups).isEmpty)
+        XCTAssertNil(SnippetStore.triggerConflict(for: impossible, in: groups))
     }
 }

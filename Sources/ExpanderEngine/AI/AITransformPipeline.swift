@@ -1,10 +1,145 @@
 import Foundation
 
+/// Bounded surrounding writing context metadata (text immediately around the caret and/or
+/// sanitized active browser URL) passed into AI transform prompts without full-document reads.
+public struct AIWritingContext: Equatable, Sendable {
+    public static let maxPreCaretCharacters = SelectionReader.defaultCaretPreCharacters
+    public static let maxPostCaretCharacters = SelectionReader.defaultCaretPostCharacters
+    public static let maxBrowserURLCharacters = 256
+
+    public let preCaretText: String?
+    public let postCaretText: String?
+    public let browserURL: String?
+    public let appBundleID: String?
+
+    public init(
+        preCaretText: String? = nil,
+        postCaretText: String? = nil,
+        browserURL: String? = nil,
+        appBundleID: String? = nil
+    ) {
+        self.preCaretText = Self.boundedPreCaret(preCaretText)
+        self.postCaretText = Self.boundedPostCaret(postCaretText)
+        self.browserURL = Self.sanitizedBrowserURL(browserURL)
+        self.appBundleID = Self.normalizedIdentifier(appBundleID)
+    }
+
+    public init(
+        caretContext: SelectionReader.CaretContext?,
+        browserURL: String?
+    ) {
+        self.init(
+            preCaretText: caretContext?.preCaretText,
+            postCaretText: caretContext?.postCaretText,
+            browserURL: browserURL,
+            appBundleID: caretContext?.bundleID
+        )
+    }
+
+    public var isEmpty: Bool {
+        preCaretText == nil && postCaretText == nil && browserURL == nil && appBundleID == nil
+    }
+
+    /// Renders a bounded, sanitized metadata section for system instructions, or `nil` when empty.
+    public func formattedPromptSection() -> String? {
+        var lines: [String] = []
+        if let browserURL {
+            lines.append("Active page: \(browserURL)")
+        } else if let appBundleID {
+            lines.append("Active app: \(appBundleID)")
+        }
+        if let preCaretText {
+            lines.append("Text before cursor: \(preCaretText)")
+        }
+        if let postCaretText {
+            lines.append("Text after cursor: \(postCaretText)")
+        }
+        guard !lines.isEmpty else { return nil }
+        return "Context metadata (for reference only — do not echo this metadata in your response):\n"
+            + lines.joined(separator: "\n")
+    }
+
+    /// Strips credentials, query parameters, and fragments from a browser URL and bounds its length.
+    public static func sanitizedBrowserURL(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              var components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host,
+              !host.isEmpty else {
+            return nil
+        }
+        components.user = nil
+        components.password = nil
+        components.query = nil
+        components.fragment = nil
+        guard let sanitized = components.string, !sanitized.isEmpty else {
+            return nil
+        }
+        if sanitized.count > maxBrowserURLCharacters {
+            return String(sanitized.prefix(maxBrowserURLCharacters))
+        }
+        return sanitized
+    }
+
+    private static func boundedPreCaret(_ raw: String?) -> String? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        if raw.count > maxPreCaretCharacters {
+            return String(raw.suffix(maxPreCaretCharacters))
+        }
+        return raw
+    }
+
+    private static func boundedPostCaret(_ raw: String?) -> String? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        if raw.count > maxPostCaretCharacters {
+            return String(raw.prefix(maxPostCaretCharacters))
+        }
+        return raw
+    }
+
+    private static func normalizedIdentifier(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+}
+
 /// Shared macOS 14+ text transform pipeline reused across `EmbeddedLocalLLMBackend`
 /// and `LocalHTTPTransformBackend` so every backend shares the same prompt framing,
 /// token budgeting, paragraph/line chunking, echo/leak defense, refusal screening,
 /// and Markdown stripping guarantees as `AITextTransformer`.
 public enum AITransformPipeline {
+    /// Content-free execution metrics collected during a single `AITransformPipeline.execute` run.
+    public struct ExecutionMetrics: Equatable, Sendable {
+        public let timeToFirstTokenMilliseconds: Int?
+        public let generationCalls: Int
+        public let policyRetries: Int
+        public let chunkCount: Int
+        public let usedLineRepair: Bool
+
+        public init(
+            timeToFirstTokenMilliseconds: Int? = nil,
+            generationCalls: Int = 0,
+            policyRetries: Int = 0,
+            chunkCount: Int = 0,
+            usedLineRepair: Bool = false
+        ) {
+            self.timeToFirstTokenMilliseconds = timeToFirstTokenMilliseconds
+            self.generationCalls = max(0, generationCalls)
+            self.policyRetries = max(0, policyRetries)
+            self.chunkCount = max(0, chunkCount)
+            self.usedLineRepair = usedLineRepair
+        }
+    }
+
     /// Parameters passed to a concrete inference engine for a single generation call.
     public struct GenerationRequest: Sendable, Equatable {
         public let kind: AITransformKind
@@ -14,6 +149,7 @@ public enum AITransformPipeline {
         public let maxResponseTokens: Int
         public let attempt: Int
         public let streamPartials: Bool
+        public let intentContext: AppIntentContext?
 
         public init(
             kind: AITransformKind,
@@ -22,7 +158,8 @@ public enum AITransformPipeline {
             temperature: Double,
             maxResponseTokens: Int,
             attempt: Int,
-            streamPartials: Bool
+            streamPartials: Bool,
+            intentContext: AppIntentContext? = nil
         ) {
             self.kind = kind
             self.systemInstructions = systemInstructions
@@ -31,22 +168,61 @@ public enum AITransformPipeline {
             self.maxResponseTokens = maxResponseTokens
             self.attempt = attempt
             self.streamPartials = streamPartials
+            self.intentContext = intentContext
         }
     }
 
-    /// Resolves the canonical system instructions for a transform kind and optional custom prompt.
+    /// Resolves the canonical system instructions for a transform kind, optional app-intent
+    /// context, optional bounded local-only writing style summary, optional user custom prompt,
+    /// and optional bounded writing context metadata.
+    /// User `customInstructions` always stay after default intent steering.
     public static func resolvedInstructions(
         kind: AITransformKind,
-        customInstructions: String?
+        customInstructions: String?,
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
+        styleContext: String? = nil
     ) -> String {
-        guard let extra = AIActionSelection.normalized(customInstructions ?? "") else {
-            return kind.instructions
+        var resolved = kind.instructions
+        if kind.acceptsIntentSteering,
+           let steering = intentContext?.profile.aiSteeringPrompt,
+           !steering.isEmpty {
+            resolved += "\n\nContext: " + steering
         }
-        return kind.instructions + "\n\nAdditional instructions:\n" + extra
+        if let boundedStyle = boundedStyleInstructions(styleContext) {
+            resolved += "\n\nLocal writing style preferences:\n" + boundedStyle
+        }
+        if let extra = AIActionSelection.normalized(customInstructions ?? "") {
+            resolved += "\n\nAdditional instructions:\n" + extra
+        }
+        if let contextSection = writingContext?.formattedPromptSection() {
+            resolved += "\n\n" + contextSection
+        }
+        return resolved
     }
 
-    /// Formats a chat-style prompt for raw completion engines (such as `llama.cpp`) using
-    /// ChatML delimiters that Qwen2.5, Llama 3.2, and similar instruct GGUF models understand.
+    /// Caps any injected style summary to a fixed token and character budget so small local
+    /// models never truncate user text.
+    public static func boundedStyleInstructions(
+        _ rawStyleContext: String?,
+        maxTokens: Int = WritingStyleMemoryStore.defaultPromptTokenBudget,
+        maxCharacters: Int = WritingStyleMemoryStore.maximumPromptCharacters
+    ) -> String? {
+        guard let rawStyleContext else { return nil }
+        let trimmed = rawStyleContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, maxTokens > 0, maxCharacters > 0 else { return nil }
+        var candidate = trimmed.count > maxCharacters
+            ? String(trimmed.prefix(maxCharacters)).trimmingCharacters(in: .whitespacesAndNewlines)
+            : trimmed
+        while !candidate.isEmpty && AITokenBudget.estimateTokensHeuristic(candidate) > maxTokens {
+            let nextLength = max(0, candidate.count - 16)
+            candidate = String(candidate.prefix(nextLength)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return candidate.isEmpty ? nil : candidate
+    }
+
+    /// Formats a chat-style prompt for raw completion engines using ChatML delimiters
+    /// (Qwen 2.5 Instruct fallback when a GGUF file lacks embedded chat template metadata).
     public static func formatChatMLPrompt(
         systemInstructions: String,
         userPrompt: String
@@ -56,6 +232,19 @@ public enum AITransformPipeline {
             + "<|im_start|>assistant\n"
     }
 
+    /// Formats a chat-style prompt using Llama 3 / 3.2 Instruct header delimiters
+    /// as a fallback when a GGUF file lacks embedded chat template metadata.
+    public static func formatLlama3Prompt(
+        systemInstructions: String,
+        userPrompt: String
+    ) -> String {
+        "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n"
+            + "\(systemInstructions)<|eot_id|>"
+            + "<|start_header_id|>user<|end_header_id|>\n\n"
+            + "\(userPrompt)<|eot_id|>"
+            + "<|start_header_id|>assistant<|end_header_id|>\n\n"
+    }
+
     /// Executes a complete transform using a backend-supplied raw generator closure,
     /// applying `AITokenBudget`, `AIChunkPlanner`, `AIPromptLeakGuard`, `AIRefusalProse`,
     /// `AIMarkdownStripper`, and line/script/length guards.
@@ -63,15 +252,24 @@ public enum AITransformPipeline {
         kind: AITransformKind,
         input: String,
         customInstructions: String?,
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
+        styleContext: String? = nil,
         contextSize: Int,
         attempt: Int,
         streamPartials: Bool,
         onPartial: (@Sendable (String?) -> Void)?,
+        onMetrics: (@Sendable (ExecutionMetrics) -> Void)? = nil,
         generateRaw: @escaping @Sendable (
             GenerationRequest,
             @escaping @Sendable (String) -> Void
         ) async throws -> String
     ) async -> Result<String, AITransformError> {
+        let tracker = PipelineMetricsTracker()
+        defer {
+            onMetrics?(tracker.snapshot())
+        }
+
         if let local = AILocalTransform.run(kind: kind, input: input) {
             return local
         }
@@ -84,13 +282,22 @@ public enum AITransformPipeline {
             return .failure(.missingInstructions)
         }
 
-        let instructions = resolvedInstructions(kind: kind, customInstructions: customInstructions)
+        let instructions = resolvedInstructions(
+            kind: kind,
+            customInstructions: customInstructions,
+            writingContext: writingContext,
+            intentContext: intentContext,
+            styleContext: styleContext
+        )
         let markdownPolicy = AIMarkdownStripper.policy(
             for: kind,
             customInstructions: customInstructions,
             enabled: AIPreferences.removesMarkdown
         )
         let emitPartial: @Sendable (String?) -> Void = { text in
+            if text != nil {
+                tracker.recordFirstTokenIfNeeded()
+            }
             onPartial?(text)
         }
 
@@ -104,15 +311,18 @@ public enum AITransformPipeline {
                 input: trimmed,
                 contextSize: contextSize
             )
+            tracker.setChunkCount(1)
             let text = try await generateValidated(
                 kind: kind,
                 instructions: instructions,
                 input: trimmed,
+                intentContext: intentContext,
                 markdownPolicy: markdownPolicy,
                 maxResponseTokens: maxResponseTokens,
                 attempt: attempt,
                 streamPartials: streamPartials,
                 onPartial: emitPartial,
+                tracker: tracker,
                 generateRaw: generateRaw
             )
             if kind.preservesLineStructure,
@@ -122,6 +332,7 @@ public enum AITransformPipeline {
                 DevTypeLog.store.debug(
                     "[AI] line structure lost kind=\(kind.rawValue, privacy: .public) — repairing per line"
                 )
+                tracker.markUsedLineRepair()
                 chunkGranularity = .line
             } else {
                 AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
@@ -136,7 +347,7 @@ public enum AITransformPipeline {
         } catch is CancellationError {
             return .failure(.discarded)
         } catch {
-            return .failure(mapError(error, kind: kind, input: trimmed))
+            return .failure(mapError(error, kind: kind, input: trimmed, intentContext: intentContext))
         }
 
         // Chunked execution for chunk-safe transforms that exceed single-shot budget or lost line breaks.
@@ -156,6 +367,7 @@ public enum AITransformPipeline {
                 let estimated = AITokenBudget.estimateTokensHeuristic(trimmed)
                 return .failure(.inputTooLarge(estimatedTokens: estimated, contextSize: contextSize))
             }
+            tracker.setChunkCount(chunks.count)
 
             var pieces: [String] = []
             pieces.reserveCapacity(chunks.count)
@@ -166,11 +378,13 @@ public enum AITransformPipeline {
                     kind: kind,
                     instructions: instructions,
                     input: plan.segment.body,
+                    intentContext: intentContext,
                     markdownPolicy: markdownPolicy,
                     maxResponseTokens: plan.maxResponseTokens,
                     attempt: attempt,
                     streamPartials: false,
                     onPartial: { _ in },
+                    tracker: tracker,
                     generateRaw: generateRaw
                 )
                 pieces.append(piece)
@@ -202,7 +416,7 @@ public enum AITransformPipeline {
         } catch is CancellationError {
             return .failure(.discarded)
         } catch {
-            return .failure(mapError(error, kind: kind, input: trimmed))
+            return .failure(mapError(error, kind: kind, input: trimmed, intentContext: intentContext))
         }
     }
 
@@ -230,11 +444,13 @@ public enum AITransformPipeline {
         kind: AITransformKind,
         instructions: String,
         input: String,
+        intentContext: AppIntentContext?,
         markdownPolicy: AIMarkdownPolicy,
         maxResponseTokens: Int,
         attempt: Int,
         streamPartials: Bool,
         onPartial: @escaping @Sendable (String?) -> Void,
+        tracker: PipelineMetricsTracker,
         generateRaw: @escaping @Sendable (
             GenerationRequest,
             @escaping @Sendable (String) -> Void
@@ -248,6 +464,10 @@ public enum AITransformPipeline {
 
         for extraAttempt in 0...1 {
             try Task.checkCancellation()
+            if extraAttempt > 0 {
+                tracker.incrementPolicyRetries()
+            }
+            tracker.incrementGenerationCalls()
             let currentAttempt = attempt + extraAttempt
             let temperature = currentAttempt > 0
                 ? max(kind.temperature, 0.35)
@@ -259,7 +479,8 @@ public enum AITransformPipeline {
                 temperature: temperature,
                 maxResponseTokens: maxResponseTokens,
                 attempt: currentAttempt,
-                streamPartials: streamPartials
+                streamPartials: streamPartials,
+                intentContext: intentContext
             )
 
             let raw = try await generateRaw(request) { cumulative in
@@ -360,7 +581,8 @@ public enum AITransformPipeline {
     private static func mapError(
         _ error: Error,
         kind: AITransformKind,
-        input: String
+        input: String,
+        intentContext: AppIntentContext?
     ) -> AITransformError {
         if error is CancellationError {
             return .discarded
@@ -368,9 +590,13 @@ public enum AITransformPipeline {
         if let aiError = error as? AITransformError {
             return aiError
         }
+        var sources = [input, kind.framing, kind.instructions]
+        if let steering = intentContext?.profile.aiSteeringPrompt {
+            sources.append(steering)
+        }
         let redacted = AIPromptLeakGuard.redact(
             error.localizedDescription,
-            sources: [input, kind.framing, kind.instructions]
+            sources: sources
         )
         DevTypeLog.store.error(
             "[AI] local transform failed kind=\(kind.rawValue, privacy: .public) \(DevTypeLog.errorMetadata(error), privacy: .public)"
@@ -381,5 +607,57 @@ public enum AITransformPipeline {
             detail: redacted
         )
         return .unknown(redacted)
+    }
+}
+
+private final class PipelineMetricsTracker: @unchecked Sendable {
+    private let lock = UnfairLock()
+    private let startedAtNs = DispatchTime.now().uptimeNanoseconds
+    private var firstTokenNs: UInt64?
+    private var generationCalls = 0
+    private var policyRetries = 0
+    private var chunkCount = 0
+    private var usedLineRepair = false
+
+    func recordFirstTokenIfNeeded(now: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        lock.withLock {
+            if firstTokenNs == nil {
+                firstTokenNs = now
+            }
+        }
+    }
+
+    func incrementGenerationCalls() {
+        lock.withLock { generationCalls += 1 }
+    }
+
+    func incrementPolicyRetries() {
+        lock.withLock { policyRetries += 1 }
+    }
+
+    func setChunkCount(_ count: Int) {
+        lock.withLock { chunkCount = max(0, count) }
+    }
+
+    func markUsedLineRepair() {
+        lock.withLock { usedLineRepair = true }
+    }
+
+    func snapshot() -> AITransformPipeline.ExecutionMetrics {
+        lock.withLock {
+            let ttftMs: Int?
+            if let firstTokenNs, firstTokenNs >= startedAtNs {
+                ttftMs = Int((firstTokenNs - startedAtNs) / 1_000_000)
+            } else {
+                ttftMs = nil
+            }
+            return AITransformPipeline.ExecutionMetrics(
+                timeToFirstTokenMilliseconds: ttftMs,
+                generationCalls: generationCalls,
+                policyRetries: policyRetries,
+                chunkCount: chunkCount,
+                usedLineRepair: usedLineRepair
+            )
+        }
     }
 }

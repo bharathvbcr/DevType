@@ -1,14 +1,16 @@
+import AppKit
 import Foundation
 
 /// Imports snippet sets from Typinator (`.tyset`, `.typinator`, and `Sets/` folders)
 /// safely in memory, preserving set hierarchy, enabled state, trigger affixes,
-/// case rules, delimiter policies, RTF-to-Markdown conversion, macro adaptation,
-/// and per-set app inclusion/exclusion rules.
+/// case rules, delimiter policies, native `.rtfd` rich text, picture attachments,
+/// macro adaptation, and per-set app inclusion/exclusion rules.
 public enum TypinatorImporter {
 
     public struct ImportResult: Equatable {
         public var groups: [SnippetGroup]
         public var snippetCount: Int
+        public var imageCount: Int
         public var richTextCount: Int
         public var scriptCount: Int
         public var skippedEmptyAbbrev: Int
@@ -19,10 +21,13 @@ public enum TypinatorImporter {
         public var sourcePath: String
         public var diagnostics: [SnippetImporter.ImportDiagnostic]
         public var appRuleProposals: [SnippetImporter.AppRuleProposal]
+        var stagedAttachments: [SnippetImporter.StagedAttachment]
+        var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument]
 
         public init(
             groups: [SnippetGroup],
             snippetCount: Int,
+            imageCount: Int = 0,
             richTextCount: Int = 0,
             scriptCount: Int = 0,
             skippedEmptyAbbrev: Int = 0,
@@ -36,6 +41,7 @@ public enum TypinatorImporter {
         ) {
             self.groups = groups
             self.snippetCount = snippetCount
+            self.imageCount = imageCount
             self.richTextCount = richTextCount
             self.scriptCount = scriptCount
             self.skippedEmptyAbbrev = skippedEmptyAbbrev
@@ -46,6 +52,42 @@ public enum TypinatorImporter {
             self.sourcePath = sourcePath
             self.diagnostics = diagnostics
             self.appRuleProposals = appRuleProposals
+            self.stagedAttachments = []
+            self.stagedRichTextDocuments = []
+        }
+
+        init(
+            groups: [SnippetGroup],
+            snippetCount: Int,
+            imageCount: Int = 0,
+            richTextCount: Int = 0,
+            scriptCount: Int = 0,
+            skippedEmptyAbbrev: Int = 0,
+            disabledGroupCount: Int = 0,
+            wordBoundaryCount: Int = 0,
+            appScopedCount: Int = 0,
+            skippedOversized: Int = 0,
+            sourcePath: String,
+            diagnostics: [SnippetImporter.ImportDiagnostic] = [],
+            appRuleProposals: [SnippetImporter.AppRuleProposal] = [],
+            stagedAttachments: [SnippetImporter.StagedAttachment],
+            stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument]
+        ) {
+            self.groups = groups
+            self.snippetCount = snippetCount
+            self.imageCount = imageCount
+            self.richTextCount = richTextCount
+            self.scriptCount = scriptCount
+            self.skippedEmptyAbbrev = skippedEmptyAbbrev
+            self.disabledGroupCount = disabledGroupCount
+            self.wordBoundaryCount = wordBoundaryCount
+            self.appScopedCount = appScopedCount
+            self.skippedOversized = skippedOversized
+            self.sourcePath = sourcePath
+            self.diagnostics = diagnostics
+            self.appRuleProposals = appRuleProposals
+            self.stagedAttachments = stagedAttachments
+            self.stagedRichTextDocuments = stagedRichTextDocuments
         }
     }
 
@@ -57,9 +99,28 @@ public enum TypinatorImporter {
         case picture
     }
 
+    private struct ImportContext {
+        let imageStore: ImageAttachmentStore
+        let richTextStore: RichTextDocumentStore?
+        let stageRichTextDocuments: Bool
+        let budget: SnippetImporter.ResourceBudget
+    }
+
+    private struct BundleAttachments {
+        var rtf: [String: Data] = [:]
+        var rtfdPackages: [String: [String: Data]] = [:]
+        var images: [String: (data: Data, ext: String)] = [:]
+    }
+
+    private enum ResolvedRichTextSource {
+        case rtfdPackageEntries([String: Data])
+        case rawData(Data)
+    }
+
     private struct Accumulator {
         var groups: [SnippetGroup] = []
         var snippetCount = 0
+        var imageCount = 0
         var richTextCount = 0
         var scriptCount = 0
         var skippedEmptyAbbrev = 0
@@ -69,6 +130,8 @@ public enum TypinatorImporter {
         var skippedOversized = 0
         var diagnostics: [SnippetImporter.ImportDiagnostic] = []
         var appRuleProposals: [SnippetImporter.AppRuleProposal] = []
+        var stagedAttachments: [SnippetImporter.StagedAttachment] = []
+        var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument] = []
         var parsedSetCount = 0
         /// Zip-in-zip depth of the archive being read (0 outside any archive).
         var archiveDepth = 0
@@ -128,14 +191,29 @@ public enum TypinatorImporter {
 
     public static func importSource(
         _ url: URL,
-        limits: SnippetImporter.ResourceLimits = .production
+        imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore? = nil,
+        limits: SnippetImporter.ResourceLimits = .production,
+        stageAttachments: Bool = false,
+        stageRichTextDocuments: Bool = false
     ) throws -> ImportResult {
-        try importSource(url, budget: SnippetImporter.ResourceBudget(limits: limits))
+        try importSource(
+            url,
+            imageStore: imageStore,
+            richTextStore: richTextStore,
+            budget: SnippetImporter.ResourceBudget(limits: limits),
+            stageAttachments: stageAttachments,
+            stageRichTextDocuments: stageRichTextDocuments
+        )
     }
 
     static func importSource(
         _ url: URL,
-        budget: SnippetImporter.ResourceBudget
+        imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore? = nil,
+        budget: SnippetImporter.ResourceBudget,
+        stageAttachments: Bool = false,
+        stageRichTextDocuments: Bool = false
     ) throws -> ImportResult {
         let fm = FileManager.default
         var isDir: ObjCBool = false
@@ -143,6 +221,12 @@ public enum TypinatorImporter {
             throw SnippetImporter.ImportError.pathNotFound(url.path)
         }
 
+        let context = ImportContext(
+            imageStore: imageStore,
+            richTextStore: richTextStore,
+            stageRichTextDocuments: stageRichTextDocuments,
+            budget: budget
+        )
         var acc = Accumulator()
         if !isDir.boolValue {
             try budget.registerFile(url)
@@ -156,8 +240,8 @@ public enum TypinatorImporter {
                 fallbackName: fallbackName,
                 sourcePath: url.path,
                 parentID: nil,
-                rtfAttachments: [:],
-                budget: budget,
+                attachments: BundleAttachments(),
+                context: context,
                 accumulator: &acc
             )
         } else {
@@ -167,7 +251,7 @@ public enum TypinatorImporter {
                     at: url,
                     parentID: nil,
                     depth: 0,
-                    budget: budget,
+                    context: context,
                     accumulator: &acc
                 )
             } else {
@@ -175,7 +259,7 @@ public enum TypinatorImporter {
                     at: url,
                     parentID: nil,
                     depth: 0,
-                    budget: budget,
+                    context: context,
                     accumulator: &acc
                 )
             }
@@ -187,9 +271,20 @@ public enum TypinatorImporter {
             return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
         }
 
+        if !stageAttachments, !acc.stagedAttachments.isEmpty {
+            let promoted = try SnippetImporter.materializeAttachments(
+                in: acc.groups,
+                attachments: acc.stagedAttachments,
+                imageStore: imageStore
+            )
+            acc.groups = promoted.groups
+            acc.stagedAttachments = []
+        }
+
         return ImportResult(
             groups: acc.groups,
             snippetCount: acc.snippetCount,
+            imageCount: acc.imageCount,
             richTextCount: acc.richTextCount,
             scriptCount: acc.scriptCount,
             skippedEmptyAbbrev: acc.skippedEmptyAbbrev,
@@ -199,7 +294,9 @@ public enum TypinatorImporter {
             skippedOversized: acc.skippedOversized,
             sourcePath: url.path,
             diagnostics: acc.diagnostics,
-            appRuleProposals: acc.appRuleProposals
+            appRuleProposals: acc.appRuleProposals,
+            stagedAttachments: acc.stagedAttachments,
+            stagedRichTextDocuments: acc.stagedRichTextDocuments
         )
     }
 
@@ -209,7 +306,7 @@ public enum TypinatorImporter {
         at folderURL: URL,
         parentID: UUID?,
         depth: Int,
-        budget: SnippetImporter.ResourceBudget,
+        context: ImportContext,
         accumulator: inout Accumulator
     ) throws {
         guard depth <= maxDirectoryDepth else {
@@ -227,7 +324,7 @@ public enum TypinatorImporter {
 
         var children: [URL] = []
         for case let child as URL in enumerator {
-            try budget.registerFile(child)
+            try context.budget.registerFile(child)
             children.append(child)
         }
         children.sort { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
@@ -245,7 +342,7 @@ public enum TypinatorImporter {
                         at: child,
                         parentID: parentID,
                         depth: depth + 1,
-                        budget: budget,
+                        context: context,
                         accumulator: &accumulator
                     )
                 } else {
@@ -255,7 +352,7 @@ public enum TypinatorImporter {
                         at: child,
                         parentID: folderGroupID,
                         depth: depth + 1,
-                        budget: budget,
+                        context: context,
                         accumulator: &accumulator
                     )
                     if accumulator.groups.count > beforeCount {
@@ -281,14 +378,14 @@ public enum TypinatorImporter {
                     ))
                     continue
                 }
-                try budget.consumeBytes(data.count, from: child)
+                try context.budget.consumeBytes(data.count, from: child)
                 try parseFileData(
                     data,
                     fallbackName: defaultSetName(from: child),
                     sourcePath: child.path,
                     parentID: parentID,
-                    rtfAttachments: [:],
-                    budget: budget,
+                    attachments: BundleAttachments(),
+                    context: context,
                     accumulator: &accumulator
                 )
             }
@@ -299,7 +396,7 @@ public enum TypinatorImporter {
         at bundleURL: URL,
         parentID: UUID?,
         depth: Int,
-        budget: SnippetImporter.ResourceBudget,
+        context: ImportContext,
         accumulator: inout Accumulator
     ) throws {
         guard depth <= maxDirectoryDepth else {
@@ -315,22 +412,43 @@ public enum TypinatorImporter {
             throw SnippetImporter.ImportError.malformedSource(bundleURL.path)
         }
 
-        var rtfAttachments: [String: Data] = [:]
+        var attachments = BundleAttachments()
         var dataFiles: [URL] = []
         var subSetFiles: [URL] = []
 
         for case let child as URL in enumerator {
-            try budget.registerFile(child)
+            guard !isIgnoredResourceFork(child.lastPathComponent) else { continue }
+            try context.budget.registerFile(child)
             let values = try? child.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
             if values?.isSymbolicLink == true { continue }
-            guard values?.isRegularFile == true else { continue }
 
             let ext = child.pathExtension.lowercased()
-            if ext == "rtf" {
+            let baseName = child.lastPathComponent.lowercased()
+            let stem = child.deletingPathExtension().lastPathComponent.lowercased()
+
+            if values?.isDirectory == true {
+                if ext == "rtfd",
+                   let entries = try collectValidatedRTFDPackage(at: child, budget: context.budget) {
+                    attachments.rtfdPackages[baseName] = entries
+                    attachments.rtfdPackages[stem] = entries
+                }
+                continue
+            }
+
+            guard values?.isRegularFile == true else { continue }
+
+            if ext == "rtf" || ext == "rtfd" {
                 if let rtfData = try SnippetImporter.SnippetImportLimits.boundedSourceData(at: child) {
-                    try budget.consumeBytes(rtfData.count, from: child)
-                    rtfAttachments[child.lastPathComponent.lowercased()] = rtfData
-                    rtfAttachments[child.deletingPathExtension().lastPathComponent.lowercased()] = rtfData
+                    try context.budget.consumeBytes(rtfData.count, from: child)
+                    attachments.rtf[baseName] = rtfData
+                    attachments.rtf[stem] = rtfData
+                }
+            } else if ImageAttachmentStore.supportedExtensions.contains(ext) {
+                if let imageData = try SnippetImporter.SnippetImportLimits.boundedSourceData(at: child) {
+                    try context.budget.consumeBytes(imageData.count, from: child)
+                    let payload = (data: imageData, ext: ext)
+                    attachments.images[baseName] = payload
+                    attachments.images[stem] = payload
                 }
             } else if ext == "tyset" || ext == "typinator" {
                 subSetFiles.append(child)
@@ -349,18 +467,40 @@ public enum TypinatorImporter {
             guard let data = try SnippetImporter.SnippetImportLimits.boundedSourceData(at: fileURL) else {
                 throw SnippetImporter.ImportError.resourceLimitExceeded(.aggregateBytes)
             }
-            try budget.consumeBytes(data.count, from: fileURL)
+            try context.budget.consumeBytes(data.count, from: fileURL)
             let fileFallback = targets.count == 1 ? fallbackName : defaultSetName(from: fileURL)
             try parseFileData(
                 data,
                 fallbackName: fileFallback,
                 sourcePath: fileURL.path,
                 parentID: parentID,
-                rtfAttachments: rtfAttachments,
-                budget: budget,
+                attachments: attachments,
+                context: context,
                 accumulator: &accumulator
             )
         }
+    }
+
+    /// Reads and validates an `.rtfd` directory package via `RichTextDocumentStore` while charging
+    /// every member to `budget`. Validation failures return `nil` so referencing snippets fall back
+    /// cleanly without aborting valid siblings; budget errors propagate.
+    private static func collectValidatedRTFDPackage(
+        at packageURL: URL,
+        budget: SnippetImporter.ResourceBudget
+    ) throws -> [String: Data]? {
+        let entries: [String: Data]
+        do {
+            entries = try RichTextDocumentStore.readValidatedEntries(fromPackageAt: packageURL)
+        } catch {
+            return nil
+        }
+
+        for (name, data) in entries.sorted(by: { $0.key < $1.key }) {
+            let memberURL = packageURL.appendingPathComponent(name, isDirectory: false)
+            try budget.registerFile(memberURL)
+            try budget.consumeBytes(data.count, from: memberURL)
+        }
+        return entries
     }
 
     // MARK: - File & Archive Parsing
@@ -370,8 +510,8 @@ public enum TypinatorImporter {
         fallbackName: String,
         sourcePath: String,
         parentID: UUID?,
-        rtfAttachments: [String: Data],
-        budget: SnippetImporter.ResourceBudget,
+        attachments: BundleAttachments,
+        context: ImportContext,
         accumulator: inout Accumulator
     ) throws {
         guard !data.isEmpty else {
@@ -384,7 +524,7 @@ public enum TypinatorImporter {
                 fallbackName: fallbackName,
                 sourcePath: sourcePath,
                 parentID: parentID,
-                budget: budget,
+                context: context,
                 accumulator: &accumulator
             )
             return
@@ -400,8 +540,8 @@ public enum TypinatorImporter {
             fallbackName: fallbackName,
             sourcePath: sourcePath,
             parentID: parentID,
-            rtfAttachments: rtfAttachments,
-            budget: budget,
+            attachments: attachments,
+            context: context,
             accumulator: &accumulator
         )
         if accumulator.parsedSetCount == beforeSets {
@@ -414,7 +554,7 @@ public enum TypinatorImporter {
         fallbackName: String,
         sourcePath: String,
         parentID: UUID?,
-        budget: SnippetImporter.ResourceBudget,
+        context: ImportContext,
         accumulator: inout Accumulator
     ) throws {
         guard accumulator.archiveDepth < maxNestedArchiveDepth else {
@@ -425,30 +565,56 @@ public enum TypinatorImporter {
         let entries = try InMemoryZipReader.readEntries(
             from: archiveData,
             sourcePath: sourcePath,
-            budget: budget
+            budget: context.budget
         )
 
-        var rtfAttachments: [String: Data] = [:]
+        var attachments = BundleAttachments()
+        var rawRTFDPackages: [String: [String: Data]] = [:]
         var setEntries: [InMemoryZipReader.Entry] = []
 
         for entry in entries {
-            guard !isIgnoredResourceFork(entry.name) else { continue }
+            guard !isIgnoredResourceFork(entry.name), !entry.name.hasSuffix("/") else { continue }
+
+            let components = entry.name.split(separator: "/").map(String.init)
+            if let rtfdIndex = components.firstIndex(where: { $0.lowercased().hasSuffix(".rtfd") }),
+               rtfdIndex + 1 < components.count {
+                let packagePath = components[0...rtfdIndex].joined(separator: "/").lowercased()
+                let memberName = components[(rtfdIndex + 1)...].joined(separator: "/")
+                if !memberName.isEmpty {
+                    rawRTFDPackages[packagePath, default: [:]][memberName] = entry.data
+                }
+                continue
+            }
+
             let lowerName = entry.name.lowercased()
-            if lowerName.hasSuffix(".rtf") {
-                rtfAttachments[lowerName] = entry.data
-                let baseName = (entry.name as NSString).lastPathComponent.lowercased()
-                rtfAttachments[baseName] = entry.data
-                let stem = ((entry.name as NSString).lastPathComponent as NSString)
-                    .deletingPathExtension
-                    .lowercased()
-                rtfAttachments[stem] = entry.data
-            } else if lowerName.hasSuffix(".tyset")
-                || lowerName.hasSuffix(".typinator")
-                || lowerName.hasSuffix(".plist")
-                || lowerName.hasSuffix(".xml")
-                || lowerName.hasSuffix(".json") {
+            let baseName = (entry.name as NSString).lastPathComponent.lowercased()
+            let stem = (baseName as NSString).deletingPathExtension
+            let ext = (baseName as NSString).pathExtension
+
+            if ext == "rtf" || ext == "rtfd" {
+                attachments.rtf[lowerName] = entry.data
+                attachments.rtf[baseName] = entry.data
+                attachments.rtf[stem] = entry.data
+            } else if ImageAttachmentStore.supportedExtensions.contains(ext) {
+                let payload = (data: entry.data, ext: ext)
+                attachments.images[lowerName] = payload
+                attachments.images[baseName] = payload
+                attachments.images[stem] = payload
+            } else if ext == "tyset"
+                || ext == "typinator"
+                || ext == "plist"
+                || ext == "xml"
+                || ext == "json" {
                 setEntries.append(entry)
             }
+        }
+
+        for (packagePath, memberEntries) in rawRTFDPackages {
+            attachments.rtfdPackages[packagePath] = memberEntries
+            let baseName = (packagePath as NSString).lastPathComponent
+            attachments.rtfdPackages[baseName] = memberEntries
+            let stem = (baseName as NSString).deletingPathExtension
+            attachments.rtfdPackages[stem] = memberEntries
         }
 
         guard !setEntries.isEmpty else {
@@ -492,7 +658,7 @@ public enum TypinatorImporter {
                     fallbackName: entryFallback,
                     sourcePath: sourcePath,
                     parentID: entryParent,
-                    budget: budget,
+                    context: context,
                     accumulator: &accumulator
                 )
             } else if let object = parseStructuredObject(from: entry.data) {
@@ -501,8 +667,8 @@ public enum TypinatorImporter {
                     fallbackName: entryFallback,
                     sourcePath: sourcePath,
                     parentID: entryParent,
-                    rtfAttachments: rtfAttachments,
-                    budget: budget,
+                    attachments: attachments,
+                    context: context,
                     accumulator: &accumulator
                 )
             } else {
@@ -530,8 +696,8 @@ public enum TypinatorImporter {
         fallbackName: String,
         sourcePath: String,
         parentID: UUID?,
-        rtfAttachments: [String: Data],
-        budget: SnippetImporter.ResourceBudget,
+        attachments: BundleAttachments,
+        context: ImportContext,
         accumulator: inout Accumulator
     ) throws {
         if let dict = object as? [String: Any] {
@@ -540,7 +706,7 @@ public enum TypinatorImporter {
                 let containerName = firstNonEmptyString(in: dict, keys: setNameKeys)
                 let containerParent: UUID?
                 if let containerName, !containerName.isEmpty, nestedSets.count > 1 {
-                    try budget.registerVirtualEntry("typinator-group:\(UUID().uuidString)")
+                    try context.budget.registerVirtualEntry("typinator-group:\(UUID().uuidString)")
                     let folderID = UUID()
                     accumulator.groups.append(SnippetGroup(
                         id: folderID,
@@ -558,8 +724,8 @@ public enum TypinatorImporter {
                         setDict,
                         fallbackName: fallbackName,
                         parentID: containerParent,
-                        rtfAttachments: rtfAttachments,
-                        budget: budget,
+                        attachments: attachments,
+                        context: context,
                         accumulator: &accumulator
                     )
                 }
@@ -571,8 +737,8 @@ public enum TypinatorImporter {
                     dict,
                     fallbackName: fallbackName,
                     parentID: parentID,
-                    rtfAttachments: rtfAttachments,
-                    budget: budget,
+                    attachments: attachments,
+                    context: context,
                     accumulator: &accumulator
                 )
                 return
@@ -584,8 +750,8 @@ public enum TypinatorImporter {
                         setDict,
                         fallbackName: fallbackName,
                         parentID: parentID,
-                        rtfAttachments: rtfAttachments,
-                        budget: budget,
+                        attachments: attachments,
+                        context: context,
                         accumulator: &accumulator
                     )
                 }
@@ -601,8 +767,8 @@ public enum TypinatorImporter {
                     syntheticSet,
                     fallbackName: fallbackName,
                     parentID: parentID,
-                    rtfAttachments: rtfAttachments,
-                    budget: budget,
+                    attachments: attachments,
+                    context: context,
                     accumulator: &accumulator
                 )
                 return
@@ -618,14 +784,14 @@ public enum TypinatorImporter {
         _ dict: [String: Any],
         fallbackName: String,
         parentID: UUID?,
-        rtfAttachments: [String: Data],
-        budget: SnippetImporter.ResourceBudget,
+        attachments: BundleAttachments,
+        context: ImportContext,
         accumulator: inout Accumulator
     ) throws {
         accumulator.parsedSetCount += 1
         // Every set becomes a group: charge it like a file so a document of empty sets
         // cannot create unbounded groups.
-        try budget.registerVirtualEntry("typinator-set:\(UUID().uuidString)")
+        try context.budget.registerVirtualEntry("typinator-set:\(UUID().uuidString)")
 
         let resolvedName = firstNonEmptyString(in: dict, keys: setNameKeys)
             ?? (fallbackName.isEmpty ? "Typinator" : fallbackName)
@@ -639,6 +805,10 @@ public enum TypinatorImporter {
         let triggerSuffix = firstString(in: dict, keys: suffixKeys) ?? ""
 
         let setCase = resolveCaseSettings(in: dict, fallbackCaseSensitive: false, fallbackPropagateCase: false)
+        let groupCaseMode = CaseMatchingMode(
+            isCaseSensitive: setCase.isCaseSensitive,
+            propagateCase: setCase.propagateCase
+        )
         let setDelimiterMode = resolveDelimiterMode(in: dict) ?? .immediate
         let setDelimiterSet = resolveDelimiterSet(in: dict)
         let groupPolicy = ExpansionPolicy(
@@ -651,7 +821,7 @@ public enum TypinatorImporter {
         accumulator.appRuleProposals.append(contentsOf: appRules.proposals)
 
         let rawItems = arrayValue(in: dict, keys: itemsKeys) ?? []
-        try budget.consumeSnippets(rawItems.count)
+        try context.budget.consumeSnippets(rawItems.count)
 
         var snippets: [SnippetModel] = []
         snippets.reserveCapacity(rawItems.count)
@@ -672,16 +842,38 @@ public enum TypinatorImporter {
                 fallbackCaseSensitive: setCase.isCaseSensitive,
                 fallbackPropagateCase: setCase.propagateCase
             )
+            let itemCaseMode = CaseMatchingMode(
+                isCaseSensitive: itemCase.isCaseSensitive,
+                propagateCase: itemCase.propagateCase
+            )
+            let snippetCaseModeOverride: CaseMatchingMode? = itemCaseMode == groupCaseMode ? nil : itemCaseMode
             let snippetDelimiterOverride = resolveDelimiterMode(in: raw)
             let requireWordBoundary = snippetDelimiterOverride?.requiresDelimiter ?? setDelimiterMode.requiresDelimiter
             let created = (raw["creationDate"] as? Date) ?? (raw["createdAt"] as? Date) ?? Date()
             let modified = (raw["modificationDate"] as? Date) ?? (raw["updatedAt"] as? Date) ?? created
 
+            let initialTitle = label.isEmpty ? abbreviation : label
+
             let replacementText: String
-            let isPlainText: Bool
-            let contentFormat: SnippetModel.ContentFormat?
+            var isPlainText: Bool
+            var contentFormat: SnippetModel.ContentFormat?
+            var imagePath = ""
+            var rtfdPath = ""
+            var pendingPreparedRTFD: RichTextDocumentStore.PreparedDocument?
             var didDowngradeRichText = false
             var adaptedResult: DynamicPlaceholderAdapter.Result?
+
+            // Picture snippets with valid raw image bytes import as managed image attachments;
+            // picture items carrying RTFD/RTF data fall through to native RTFD handling below.
+            var preparedPicture: ImageAttachmentStore.PreparedImage?
+            if itemKind == .picture,
+               let payload = resolvePicturePayload(in: raw, attachments: attachments) {
+                preparedPicture = try? context.imageStore.prepareImage(
+                    data: payload.data,
+                    preferredExtension: payload.ext,
+                    sourceDescription: initialTitle.isEmpty ? "Typinator picture" : initialTitle
+                )
+            }
 
             switch itemKind {
             case .plainText:
@@ -691,14 +883,45 @@ public enum TypinatorImporter {
                 isPlainText = true
                 contentFormat = nil
 
-            case .richText:
-                let rtfData = resolveRTFData(in: raw, plainText: plainText, rtfAttachments: rtfAttachments)
-                if let rtfData, let markdown = MarkdownImportConverter.rtfToMarkdown(rtfData) {
+            case .picture where preparedPicture != nil:
+                let adapted = DynamicPlaceholderAdapter.adapt(plainText, dialect: .typinator)
+                replacementText = adapted.text
+                adaptedResult = adapted
+                isPlainText = true
+                contentFormat = nil
+
+            case .richText, .picture:
+                let richSource = resolveRichTextSource(
+                    in: raw,
+                    plainText: plainText,
+                    attachments: attachments
+                )
+                if let richSource,
+                   let preparedResult = decodeAndPrepareRTFD(from: richSource) {
+                    pendingPreparedRTFD = preparedResult.prepared
+                    if preparedResult.prepared.plainTextFallback.isEmpty,
+                       !plainText.isEmpty,
+                       !plainText.hasPrefix("{\\rtf") {
+                        let fallbackAdapted = DynamicPlaceholderAdapter.adapt(plainText, dialect: .typinator)
+                        replacementText = fallbackAdapted.text
+                        adaptedResult = preparedResult.adapted.nodes.isEmpty
+                            ? fallbackAdapted
+                            : preparedResult.adapted
+                    } else {
+                        replacementText = preparedResult.prepared.plainTextFallback
+                        adaptedResult = preparedResult.adapted
+                    }
+                    isPlainText = false
+                    contentFormat = .rtfd
+                } else if itemKind == .richText,
+                          let fallbackRTFData = rawRTFDataForMarkdownFallback(from: richSource),
+                          let markdown = MarkdownImportConverter.rtfToMarkdown(fallbackRTFData) {
                     let adapted = DynamicPlaceholderAdapter.adapt(markdown, dialect: .typinator)
                     replacementText = adapted.text
                     adaptedResult = adapted
                     isPlainText = false
                     contentFormat = .markdown
+                    didDowngradeRichText = true
                 } else {
                     let fallbackPlain = plainText.hasPrefix("{\\rtf") ? "" : plainText
                     let adapted = DynamicPlaceholderAdapter.adapt(fallbackPlain, dialect: .typinator)
@@ -708,14 +931,6 @@ public enum TypinatorImporter {
                     contentFormat = nil
                     didDowngradeRichText = true
                 }
-
-            case .picture:
-                let adapted = DynamicPlaceholderAdapter.adapt(plainText, dialect: .typinator)
-                replacementText = adapted.text
-                adaptedResult = adapted
-                isPlainText = true
-                contentFormat = nil
-                didDowngradeRichText = true
 
             case .script:
                 let scriptBody = firstString(in: raw, keys: ["script", "command", "expansion", "plainText", "text"]) ?? plainText
@@ -730,7 +945,10 @@ public enum TypinatorImporter {
                 contentFormat = nil
             }
 
-            if isSearchOnly && replacementText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let hasEmptyBody = replacementText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && preparedPicture == nil
+                && pendingPreparedRTFD == nil
+            if isSearchOnly && hasEmptyBody {
                 accumulator.skippedEmptyAbbrev += 1
                 accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
                     trigger: "",
@@ -761,7 +979,35 @@ public enum TypinatorImporter {
                 continue
             }
 
-            if requireWordBoundary {
+            if let preparedPicture {
+                let staged = SnippetImporter.StagedAttachment(
+                    token: "devtype-import-stage:\(UUID().uuidString)",
+                    image: preparedPicture
+                )
+                accumulator.stagedAttachments.append(staged)
+                imagePath = staged.token
+            } else if let prepared = pendingPreparedRTFD {
+                if context.stageRichTextDocuments {
+                    let token = "__staged_rtfd__\(UUID().uuidString)"
+                    accumulator.stagedRichTextDocuments.append(
+                        SnippetImporter.StagedRichTextDocument(token: token, document: prepared)
+                    )
+                    rtfdPath = token
+                } else {
+                    let targetStore = context.richTextStore ?? .shared
+                    do {
+                        rtfdPath = try targetStore.save(prepared: prepared)
+                    } catch {
+                        rtfdPath = ""
+                        isPlainText = true
+                        contentFormat = nil
+                        didDowngradeRichText = true
+                    }
+                }
+            }
+
+            // A search-only snippet has no typed trigger, so there is no word boundary to report.
+            if requireWordBoundary, !effectiveTrigger.isEmpty {
                 accumulator.wordBoundaryCount += 1
             }
 
@@ -770,19 +1016,28 @@ public enum TypinatorImporter {
                 label: label,
                 triggerKeyword: abbreviation,
                 replacementText: replacementText,
-                isCaseSensitive: itemCase.isCaseSensitive,
-                propagateCase: itemCase.isCaseSensitive ? false : itemCase.propagateCase,
+                isCaseSensitive: itemCaseMode.isCaseSensitive,
+                propagateCase: itemCaseMode.propagateCase,
+                caseModeOverride: snippetCaseModeOverride,
                 requireWordBoundary: requireWordBoundary,
                 delimiterModeOverride: snippetDelimiterOverride,
                 isPlainText: isPlainText,
                 contentFormat: contentFormat,
                 enabled: itemEnabled,
+                imagePath: imagePath,
+                rtfdPath: rtfdPath,
                 createdAt: created,
                 updatedAt: modified,
                 invocationMode: isSearchOnly ? .searchOnly : .typedAndSearch
             )
             snippets.append(snippet)
             accumulator.snippetCount += 1
+
+            if !imagePath.isEmpty {
+                accumulator.imageCount += 1
+            } else if contentFormat == .rtfd || didDowngradeRichText {
+                accumulator.richTextCount += 1
+            }
 
             if itemKind == .script || itemKind == .appleScript {
                 accumulator.scriptCount += 1
@@ -797,7 +1052,6 @@ public enum TypinatorImporter {
             }
 
             if didDowngradeRichText {
-                accumulator.richTextCount += 1
                 accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
                     trigger: effectiveTrigger,
                     title: title,
@@ -877,6 +1131,7 @@ public enum TypinatorImporter {
             includeApps: appRules.includeApps,
             excludeApps: appRules.excludeApps,
             expansionPolicy: groupPolicy,
+            caseMode: groupCaseMode,
             snippets: snippets,
             parentID: parentID,
             triggerPrefix: triggerPrefix,
@@ -895,8 +1150,8 @@ public enum TypinatorImporter {
                     subSet,
                     fallbackName: fallbackName,
                     parentID: groupID,
-                    rtfAttachments: rtfAttachments,
-                    budget: budget,
+                    attachments: attachments,
+                    context: context,
                     accumulator: &accumulator
                 )
             }
@@ -1048,8 +1303,26 @@ public enum TypinatorImporter {
             }
         }
 
-        if dict["rtfData"] != nil || dict["rtf"] != nil || dict["richText"] != nil || dict["rtfFile"] != nil {
+        if dict["rtfData"] != nil
+            || dict["rtf"] != nil
+            || dict["richText"] != nil
+            || dict["rtfFile"] != nil
+            || dict["rtfPath"] != nil
+            || dict["rtfdData"] != nil
+            || dict["rtfd"] != nil
+            || dict["rtfdFile"] != nil
+            || dict["rtfdPath"] != nil {
             return .richText
+        }
+        if dict["pictureData"] != nil
+            || dict["imageData"] != nil
+            || dict["imageFile"] != nil
+            || dict["imagePath"] != nil
+            || dict["pictureFile"] != nil
+            || dict["picturePath"] != nil
+            || dict["pngData"] != nil
+            || dict["tiffData"] != nil {
+            return .picture
         }
         if plainText.hasPrefix("{\\rtf") {
             return .richText
@@ -1057,36 +1330,166 @@ public enum TypinatorImporter {
         return .plainText
     }
 
-    private static func resolveRTFData(
+    private static let pictureKeys = [
+        "pictureData",
+        "imageData",
+        "picture",
+        "image",
+        "tiffData",
+        "pngData",
+        "imageFile",
+        "imagePath",
+        "pictureFile",
+        "picturePath",
+        "file",
+        "attachment",
+        "richText"
+    ]
+
+    private static func resolvePicturePayload(
         in dict: [String: Any],
-        plainText: String,
-        rtfAttachments: [String: Data]
-    ) -> Data? {
-        for key in ["rtfData", "rtf", "richText"] {
-            if let data = dict[key] as? Data, !data.isEmpty {
-                return data
+        attachments: BundleAttachments
+    ) -> (data: Data, ext: String)? {
+        for key in pictureKeys {
+            if let data = dict[key] as? Data, !data.isEmpty,
+               let ext = TEImporter.detectImageExtension(for: data) {
+                return (data, ext)
             }
-            if let str = dict[key] as? String, !str.isEmpty {
-                if let attachment = rtfAttachments[str.lowercased()] {
-                    return attachment
+            if let rawString = dict[key] as? String {
+                let trimmed = rawString.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                if let attachment = lookupAttachment(trimmed, in: attachments.images) {
+                    let ext = TEImporter.detectImageExtension(for: attachment.data) ?? attachment.ext
+                    return (attachment.data, ext)
                 }
-                return Data(str.utf8)
+                if let decoded = decodeBase64Image(trimmed),
+                   let ext = TEImporter.detectImageExtension(for: decoded) {
+                    return (decoded, ext)
+                }
             }
-        }
-        if let fileRef = firstNonEmptyString(in: dict, keys: ["rtfFile", "rtfPath"]) {
-            let lower = fileRef.lowercased()
-            if let attachment = rtfAttachments[lower] {
-                return attachment
-            }
-            let base = (fileRef as NSString).lastPathComponent.lowercased()
-            if let attachment = rtfAttachments[base] {
-                return attachment
-            }
-        }
-        if plainText.hasPrefix("{\\rtf") {
-            return Data(plainText.utf8)
         }
         return nil
+    }
+
+    private static func decodeBase64Image(_ encoded: String) -> Data? {
+        var payload = encoded
+        if payload.lowercased().hasPrefix("data:image/"),
+           let range = payload.range(of: ";base64,", options: .caseInsensitive) {
+            payload = String(payload[range.upperBound...])
+        }
+        guard let data = Data(base64Encoded: payload, options: .ignoreUnknownCharacters),
+              !data.isEmpty else {
+            return nil
+        }
+        return data
+    }
+
+    private static func resolveRichTextSource(
+        in dict: [String: Any],
+        plainText: String,
+        attachments: BundleAttachments
+    ) -> ResolvedRichTextSource? {
+        for key in ["rtfdData", "rtfd", "rtfdFile", "rtfdPath"] {
+            if let data = dict[key] as? Data, !data.isEmpty {
+                return .rawData(data)
+            }
+            if let str = dict[key] as? String {
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                if let entries = lookupAttachment(trimmed, in: attachments.rtfdPackages) {
+                    return .rtfdPackageEntries(entries)
+                }
+                if let data = lookupAttachment(trimmed, in: attachments.rtf) {
+                    return .rawData(data)
+                }
+            }
+        }
+
+        for key in ["rtfData", "rtf", "richText"] {
+            if let data = dict[key] as? Data, !data.isEmpty {
+                return .rawData(data)
+            }
+            if let str = dict[key] as? String, !str.isEmpty {
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let entries = lookupAttachment(trimmed, in: attachments.rtfdPackages) {
+                    return .rtfdPackageEntries(entries)
+                }
+                if let attachment = lookupAttachment(trimmed, in: attachments.rtf) {
+                    return .rawData(attachment)
+                }
+                return .rawData(Data(str.utf8))
+            }
+        }
+
+        if let fileRef = firstNonEmptyString(in: dict, keys: ["rtfFile", "rtfPath"]) {
+            if let entries = lookupAttachment(fileRef, in: attachments.rtfdPackages) {
+                return .rtfdPackageEntries(entries)
+            }
+            if let attachment = lookupAttachment(fileRef, in: attachments.rtf) {
+                return .rawData(attachment)
+            }
+        }
+
+        if plainText.hasPrefix("{\\rtf") {
+            return .rawData(Data(plainText.utf8))
+        }
+        return nil
+    }
+
+    private static func lookupAttachment<T>(_ reference: String, in map: [String: T]) -> T? {
+        let lower = reference.lowercased()
+        if let match = map[lower] {
+            return match
+        }
+        let base = (reference as NSString).lastPathComponent.lowercased()
+        if let match = map[base] {
+            return match
+        }
+        let stem = (base as NSString).deletingPathExtension
+        return map[stem]
+    }
+
+    private static func decodeAndPrepareRTFD(
+        from source: ResolvedRichTextSource
+    ) -> (prepared: RichTextDocumentStore.PreparedDocument, adapted: DynamicPlaceholderAdapter.Result)? {
+        let decodedAttributed: NSAttributedString?
+        switch source {
+        case .rtfdPackageEntries(let entries):
+            guard let validated = try? RichTextDocumentStore.prepareDocument(fromPackageEntries: entries) else {
+                return nil
+            }
+            decodedAttributed = RichTextDocumentStore.buildAttributedString(fromValidatedEntries: validated.entries)
+
+        case .rawData(let data):
+            if let rtfd = NSAttributedString(rtfd: data, documentAttributes: nil) {
+                decodedAttributed = rtfd
+            } else if let rtf = NSAttributedString(rtf: data, documentAttributes: nil) {
+                decodedAttributed = rtf
+            } else {
+                decodedAttributed = nil
+            }
+        }
+
+        guard let decodedAttributed else { return nil }
+        let (translatedAttributed, adapted) = DynamicPlaceholderAdapter.adapt(
+            decodedAttributed,
+            dialect: .typinator
+        )
+        guard let prepared = try? RichTextDocumentStore.prepareDocument(from: translatedAttributed) else {
+            return nil
+        }
+        return (prepared, adapted)
+    }
+
+    private static func rawRTFDataForMarkdownFallback(from source: ResolvedRichTextSource?) -> Data? {
+        switch source {
+        case .rawData(let data):
+            return data
+        case .rtfdPackageEntries(let entries):
+            return entries[RichTextDocumentStore.rtfBodyFileName]
+        case nil:
+            return nil
+        }
     }
 
     private static func resolveCaseSettings(
@@ -1239,8 +1642,8 @@ public enum TypinatorImporter {
 
     private static func isIgnoredResourceFork(_ path: String) -> Bool {
         let components = path.split(separator: "/")
-        if components.first == "__MACOSX" { return true }
-        if let last = components.last, last.hasPrefix("._") { return true }
+        if components.contains("__MACOSX") { return true }
+        if components.contains(where: { $0.hasPrefix("._") }) { return true }
         return false
     }
 

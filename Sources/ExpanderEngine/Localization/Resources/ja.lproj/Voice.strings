@@ -102,6 +102,7 @@
 "voice.error.synthesisInputTooLarge" = "テキストが長すぎるため読み上げできません";
 "voice.error.synthesisVoiceNotPermitted" = "許可されたオンデバイス Apple 音声が見つかりません";
 "voice.error.synthesisFailed" = "読み上げを開始できませんでした";
+"voice.error.localTTSUnavailable" = "ローカルニューラル音声サーバーに接続できません — 音声環境設定を確認するか、Apple 音声に切り替えてください";
 "voice.error.synthesisOutputInterrupted" = "オーディオ出力が変更されたため読み上げを停止しました";
 "voice.hud.announced.lockedHandsFree" = "ハンズフリーモードにロックしました";
 "voice.hud.announced.dictationCancelled" = "音声入力をキャンセルしました";
@@ -112,6 +113,12 @@
 "voice.speech.macro.selection" = "選択テキスト";
 "voice.speech.macro.uuid" = "UUID";
 "voice.speech.macro.random" = "ランダム値";
+"voice.speech.macro.url" = "URL";
+"voice.speech.macro.app" = "アプリケーション";
+"voice.speech.macro.appID" = "アプリケーション識別子";
+"voice.speech.macro.window" = "ウィンドウタイトル";
+"voice.speech.macro.user" = "ユーザー名";
+"voice.speech.macro.username" = "アカウント名";
 
 /* Dictation History Browser */
 "voice.history.title" = "ディクテーション履歴";

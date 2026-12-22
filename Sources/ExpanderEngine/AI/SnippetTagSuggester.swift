@@ -49,6 +49,9 @@ public enum SnippetTagSuggester {
     /// Long enough for `"meeting-notes"`, short enough that a leaked sentence is refused.
     public static let maximumTagLength = 24
 
+    /// Maximum words allowed in a single tag (prevents leaked sentences).
+    public static let maximumTagWords = 3
+
     /// Longest a single tag suggestion round trip may take before it is abandoned.
     public static let timeoutSeconds: Double = 8
 
@@ -142,6 +145,44 @@ public enum SnippetTagSuggester {
 
     // MARK: - Normalization (the trust boundary)
 
+    /// Structured reason a candidate tag was rejected by the normalization trust boundary.
+    public enum TagRejectionReason: Equatable, Sendable {
+        case empty
+        case tooLong
+        case forbiddenPunctuation
+        case tooManyWords
+    }
+
+    /// Outcome of validating a single candidate tag against DevType's storage and CSV rules.
+    public enum TagValidation: Equatable, Sendable {
+        case accept(String)
+        case duplicate
+        case invalid(TagRejectionReason)
+    }
+
+    /// Validates and normalizes a single candidate tag against `existing`, returning the
+    /// normalized tag, `.duplicate`, or the specific rule violation.
+    public static func validateTag(_ candidate: String, existing: [String] = []) -> TagValidation {
+        let collapsed = candidate
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#-_"))
+            .lowercased()
+        guard !collapsed.isEmpty else { return .invalid(.empty) }
+        guard collapsed.count <= maximumTagLength else { return .invalid(.tooLong) }
+        guard collapsed.rangeOfCharacter(from: forbiddenTagCharacters) == nil else {
+            return .invalid(.forbiddenPunctuation)
+        }
+        // A "tag" that is a sentence is the model ignoring the format, not a long tag.
+        guard collapsed.components(separatedBy: " ").count <= maximumTagWords else {
+            return .invalid(.tooManyWords)
+        }
+        let seen = Set(existing.map { $0.lowercased() })
+        guard !seen.contains(collapsed) else { return .duplicate }
+        return .accept(collapsed)
+    }
+
     /// Turns whatever the model returned into tags that are safe to store, or drops them.
     ///
     /// Lowercased because `SnippetStore`'s merge dedupes with a case-sensitive `contains`:
@@ -153,16 +194,7 @@ public enum SnippetTagSuggester {
         var result: [String] = []
         for candidate in raw {
             guard result.count < maximumTags else { break }
-            let collapsed = candidate
-                .components(separatedBy: .whitespacesAndNewlines)
-                .filter { !$0.isEmpty }
-                .joined(separator: " ")
-                .trimmingCharacters(in: CharacterSet(charactersIn: "#-_"))
-                .lowercased()
-            guard !collapsed.isEmpty, collapsed.count <= maximumTagLength else { continue }
-            guard collapsed.rangeOfCharacter(from: forbiddenTagCharacters) == nil else { continue }
-            // A "tag" that is a sentence is the model ignoring the format, not a long tag.
-            guard collapsed.components(separatedBy: " ").count <= 3 else { continue }
+            guard case .accept(let collapsed) = validateTag(candidate, existing: []) else { continue }
             guard !seen.contains(collapsed) else { continue }
             seen.insert(collapsed)
             result.append(collapsed)

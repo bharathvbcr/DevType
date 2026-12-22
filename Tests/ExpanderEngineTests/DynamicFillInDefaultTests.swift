@@ -153,10 +153,18 @@ final class DynamicFillInDefaultTests: XCTestCase {
         XCTAssertTrue(evaluated.hasSuffix("1 1"))
     }
 
+    func testEveryEscapedBareMacroIsReadAsTheFieldDefault() {
+        for macro in ["selection", "clipboard", "url", "url:host", "app", "app_id", "window", "user", "username"] {
+            let fields = MacroParser.fillFields(in: MacroParser.parse("%filltext:name=F:default=%%\(macro)%"))
+            XCTAssertEqual(fields.first?.rawDefaultValue, "%\(macro)", macro)
+        }
+    }
+
     func testReferencesSelectionDetectsSelectionInsideFillInDefaults() {
         XCTAssertTrue(MacroRenderer.referencesSelection("Quote: %filltext:name=Q:default={{selection}}%"))
         XCTAssertTrue(MacroRenderer.referencesSelection("Quote: %fillarea:name=Q:default=%%selection%"))
         XCTAssertFalse(MacroRenderer.referencesSelection("Due: %filltext:name=D:default={{date:iso}}%"))
+        XCTAssertTrue(MacroRenderer.referencesClipboard("Quote: %filltext:name=Q:default=%%clipboard%"))
     }
 
     func testTypinatorImportTranslatesSingleAndDoubleBracedDynamicDefaults() throws {

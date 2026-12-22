@@ -19,7 +19,8 @@ typedef enum local_llm_status {
     LOCAL_LLM_STATUS_LOAD_FAILED = 4,
     LOCAL_LLM_STATUS_NOT_LOADED = 5,
     LOCAL_LLM_STATUS_GENERATION_FAILED = 6,
-    LOCAL_LLM_STATUS_CANCELLED = 7
+    LOCAL_LLM_STATUS_CANCELLED = 7,
+    LOCAL_LLM_STATUS_TEMPLATE_UNAVAILABLE = 8
 } local_llm_status;
 
 typedef struct local_llm_gguf_info {
@@ -35,6 +36,22 @@ typedef struct local_llm_generation_params {
     int32_t threads;
 } local_llm_generation_params;
 
+typedef struct local_llm_resource_snapshot {
+    int32_t pid;
+    uint64_t rss_bytes;
+    uint64_t peak_rss_bytes;
+    int64_t last_load_ms;
+    int64_t last_decode_ms;
+    int32_t last_generated_tokens;
+    int32_t context_size;
+    bool is_loaded;
+} local_llm_resource_snapshot;
+
+typedef struct local_llm_chat_message {
+    const char *role;
+    const char *content;
+} local_llm_chat_message;
+
 /// Callback invoked for each decoded UTF-8 token piece.
 /// Return `true` to continue generation, or `false` to cancel cooperatively.
 typedef bool (*local_llm_token_callback)(const char *piece, size_t piece_length, void *user_data);
@@ -45,7 +62,7 @@ local_llm_status local_llm_inspect_gguf(
     local_llm_gguf_info *out_info
 );
 
-/// Returns true when an in-process llama.cpp shared library can be resolved on this host.
+/// Returns true when the in-process llama.cpp runtime is linked and available.
 bool local_llm_is_library_available(void);
 
 /// Creates a new runtime handle. Must be destroyed with `local_llm_destroy`.
@@ -71,14 +88,40 @@ bool local_llm_is_loaded(const local_llm_handle *handle);
 /// Returns the active context window size for the loaded model, or 0 if unloaded.
 int32_t local_llm_context_size(const local_llm_handle *handle);
 
+/// Formats structured chat messages using the loaded model's embedded GGUF chat template
+/// (`llama_model_chat_template` + `llama_chat_apply_template`).
+///
+/// Writes the required byte length (excluding the trailing NUL) into `out_length`.
+/// Callers may pass `out_buffer == NULL` and `out_buffer_size == 0` to query the required length.
+/// Returns `LOCAL_LLM_STATUS_TEMPLATE_UNAVAILABLE` if the loaded GGUF lacks chat template metadata
+/// or if the template could not be applied.
+local_llm_status local_llm_format_chat(
+    local_llm_handle *handle,
+    const local_llm_chat_message *messages,
+    size_t message_count,
+    bool add_generation_prompt,
+    char *out_buffer,
+    size_t out_buffer_size,
+    size_t *out_length
+);
+
 /// Runs in-process token generation for the formatted prompt, streaming UTF-8 pieces
-/// to `callback`. Stops cleanly when `callback` returns false or EOS is reached.
+/// to `callback`. Clears the KV cache before each generation and stops cleanly when
+/// `callback` returns false or EOS is reached.
 local_llm_status local_llm_generate(
     local_llm_handle *handle,
     const char *prompt,
     local_llm_generation_params params,
     local_llm_token_callback callback,
     void *user_data
+);
+
+/// Populates a process-scoped resource and timing snapshot (PID, RSS, peak RSS,
+/// last model load duration, last decode duration, and generated token count).
+/// `handle` may be NULL to query process-only memory counters.
+bool local_llm_get_resource_snapshot(
+    const local_llm_handle *handle,
+    local_llm_resource_snapshot *out_snapshot
 );
 
 #ifdef __cplusplus

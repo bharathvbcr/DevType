@@ -278,6 +278,10 @@
 "groupeditor.delimiterSet.help.allNonWord" = "Expands after any whitespace, punctuation, Return, or Tab.";
 "groupeditor.delimiterSet.help.whitespaceOnly" = "Ignores dots and slashes so method chains do not trigger expansion.";
 "groupeditor.delimiterSet.help.custom" = "Expands only when followed by one of the characters above.";
+"groupeditor.caseMode" = "Default Case Matching";
+"groupeditor.caseMode.caseSensitive" = "Case Sensitive";
+"groupeditor.caseMode.ignoreCase" = "Ignore Case";
+"groupeditor.caseMode.adaptToCase" = "Adapt to Case";
 "groupeditor.save" = "Save Group";
 "groupeditor.error.emptyName" = "Enter a name for this group.";
 "groupeditor.error.duplicate" = "A group named “%@” already exists.";
@@ -291,6 +295,9 @@
 "editor.delimiterMode" = "Delimiter Mode";
 "editor.delimiterMode.inherit" = "Group Default (%@)";
 "editor.delimiterMode.inherited" = "Inherited";
+"editor.caseMode" = "Case Matching";
+"editor.caseMode.inherit" = "Group Default (%@)";
+"editor.caseMode.inherited" = "Inherited";
 "editor.trigger.inherits" = "Inherits %@ from %@";
 "editor.trigger.inheritsWithSet" = "Inherits %@ (%@) from %@";
 "editor.stage.delimiter.space" = "Space";
@@ -425,6 +432,8 @@
 "appscope.automation.notDetermined" = "Not asked";
 "appscope.automation.notRunning" = "Not running";
 "appscope.automation.unsupported" = "Unsupported";
+"appscope.url.accessibility.ready" = "Browser URL matching uses Accessibility (Ready). No Automation permission required.";
+"appscope.url.accessibility.required" = "Browser URL matching uses Accessibility (Grant Accessibility in System Settings).";
 "editor.tags.add.placeholder" = "add tag";
 "editor.tags.existing.help" = "A tag on this snippet. Switch it off to remove it when you save.";
 "editor.tags.suggested.help" = "Suggested by the on-device model. Switch it on to add this tag when you save; nothing is added unless you do.";
@@ -528,6 +537,7 @@
 "library.save.title" = "Changes Were Not Saved";
 "library.save.blockedRemote" = "Another device (or another copy of DevType) changed the file first. Reload to pick up the newer version, then re-apply your edit.";
 "library.save.blockedSchema" = "The file on disk was written by a newer version of DevType. Update DevType before editing this library.";
+"library.save.blockedSchema.banner" = "Library is read-only — written by a newer version of DevType.";
 "library.save.failed" = "Writing the library failed: %@";
 "library.save.tooLarge" = "The library would be %1$@, over the %2$@ limit DevType can read back. Nothing was saved, and your library is unchanged. Remove snippets or shorten long text, then save again.";
 "library.save.banner" = "Last change was not saved.";
@@ -1012,6 +1022,7 @@
 "inspector.readonly.parameterizedTrigger" = "Parameterized triggers are read-only here. Open Advanced Editor to edit placeholders.";
 "inspector.readonly.executableScript" = "Executable script snippets require trust review in Advanced Editor.";
 "inspector.readonly.aiTransform" = "AI transform snippets are read-only here. Open Advanced Editor to change AI settings.";
+"inspector.readonly.rtfdLoadFailed" = "Rich text couldn't be loaded. Body is read-only to protect your formatting.";
 "inspector.error.scriptRequiresAdvanced" = "Shell and script macros must be authored and approved in Advanced Editor.";
 "inspector.error.fillInRequiresAdvanced" = "Fill-in macros must be authored in Advanced Editor.";
 "inspector.error.parameterizedRequiresAdvanced" = "Parameterized trigger placeholders must be configured in Advanced Editor.";
@@ -1047,6 +1058,7 @@
 "manager.bulk.findReplace.replacePlaceholder" = "e.g. newcorp.com";
 "manager.bulk.findReplace.caseSensitive" = "Match case";
 "manager.bulk.findReplace.useRegex" = "Regular expression";
+"manager.bulk.findReplace.showUnchanged" = "Show unchanged";
 "manager.bulk.findReplace.invalidRegex" = "Invalid regular expression";
 "manager.bulk.findReplace.previewSummary" = "Live preview (%1$d snippets, %2$d replacements)";
 "manager.bulk.findReplace.previewSummary.withSkipped" = "Live preview (%1$d snippets, %2$d replacements, %3$d skipped)";
@@ -1109,3 +1121,31 @@
 "editor.provider.socketVerified" = "%@ (owner-verified)";
 "editor.provider.socketUnavailable" = "%@ (not connected)";
 "editor.provider.socketOff" = "%@ (disabled in Preferences)";
+
+/* MARK: - Mounted Shared & Subscribed Folders */
+"manager.sidebar.section.mountedFolders" = "Shared & Subscribed";
+"mount.action.publishGroup" = "Publish Group to Shared Folder…";
+"mount.action.unmount" = "Unmount Folder";
+"mount.badge.readOnly.tooltip" = "Read-only subscribed folder: %@";
+"mount.error.readOnly" = "\"%@\" is mounted read-only. Switch it to Read-Write in Preferences to make changes.";
+"mount.error.secretsNotAllowed" = "Secrets cannot be stored in shared or subscribed folders. Keep secrets in your private library.";
+"mount.error.unavailable" = "The mounted folder \"%@\" is currently unavailable.";
+"mount.menu.readOnlyBadge" = "Read-Only Subscribed (%@)";
+"mount.publish.error.alreadyMounted" = "This group already belongs to a mounted folder.";
+"mount.publish.error.backupFailed" = "Could not create a safety backup before publishing: %@";
+"mount.publish.error.verifyFailed" = "The published folder could not be verified on disk.";
+"mount.publish.error.writeFailed" = "Could not write the shared folder: %@";
+"mount.publish.message" = "Choose a destination folder to export \"%@\" as a shared per-group library and mount it.";
+"mount.publish.prompt" = "Publish";
+"mount.publish.secretsOmitted.message" = "%d secret snippet(s) were omitted from \"%@\" and kept in your private library.";
+"mount.publish.secretsOmitted.title" = "Secrets Omitted";
+"mount.publish.title" = "Publish Group to Shared Folder";
+"mount.readOnly.title" = "Read-Only Subscribed Folder";
+"mount.status.conflicted" = "%d unresolved sync conflict(s)";
+"mount.status.disabled" = "Disabled";
+"mount.status.error" = "Error";
+"mount.status.live" = "Live";
+"mount.status.newerSchema" = "Saved by a newer version of DevType";
+"mount.status.offline" = "Offline";
+"mount.status.unavailable" = "Folder is offline or missing";
+"mount.unmount.title" = "Unmount Folder";

@@ -10,62 +10,49 @@ trap 'rm -rf "${TMP_ROOT}"' EXIT
 source "${ROOT}/Scripts/lib-shell-test-harness.sh"
 harness_subject "${ROOT}/Scripts/verify-release-docs.sh" "${TMP_ROOT}"
 
-# 1. Live repository must pass
-expect_ok "live repository passes release doc verification" "${ROOT}"
+# 1. Live repository must pass. A commit tagged for the release in flight is verified the way the
+# tag build verifies it: its manifest still names the previous published version until promotion.
+LIVE_NEXT="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("nextVersion") or "")' "${ROOT}/docs/capabilities.json")"
+if [[ -n "${LIVE_NEXT}" ]] && git -C "${ROOT}" tag --points-at HEAD 2>/dev/null | grep -Fxq "v${LIVE_NEXT}"; then
+  expect_ok "live repository passes release doc verification" --tag "v${LIVE_NEXT}" "${ROOT}"
+else
+  expect_ok "live repository passes release doc verification" "${ROOT}"
+fi
+
+# The fixtures track their own upcoming version, so bumping nextVersion for a release, or
+# promotion clearing it and moving publishedVersion, cannot invalidate these cases.
+PUBLISHED="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["publishedVersion"])' "${ROOT}/docs/capabilities.json")"
+NEXT="99.0.0"
+UNTRACKED="99.0.1"
+
+# shellcheck source=Scripts/lib-release-docs-fixture.sh
+source "${ROOT}/Scripts/lib-release-docs-fixture.sh"
 
 # Helper to seed a clean passing fixture repository
 seed_fixture() {
   local dest="$1"
-  rm -rf "${dest}"
-  mkdir -p "${dest}/Sources/DevTypeAppCore" \
-           "${dest}/Sources/ExpanderEngine/Sync" \
-           "${dest}/Sources/ExpanderEngine/Matching" \
-           "${dest}/Sources/ExpanderEngine/AI" \
-           "${dest}/Sources/ExpanderEngine/Updates" \
-           "${dest}/.github/workflows" \
-           "${dest}/docs/releases" \
-           "${dest}/docs/benchmarks"
-
-  cp "${ROOT}/docs/capabilities.json" "${dest}/docs/capabilities.json"
-  cp "${ROOT}/Sources/DevTypeAppCore/PreferencesWindowController.swift" \
-     "${dest}/Sources/DevTypeAppCore/PreferencesWindowController.swift"
-  cp "${ROOT}/Sources/DevTypeAppCore/ShortcutReferenceWindowController.swift" \
-     "${dest}/Sources/DevTypeAppCore/ShortcutReferenceWindowController.swift"
-  cp "${ROOT}/Sources/DevTypeAppCore/ShortcutRecorder.swift" \
-     "${dest}/Sources/DevTypeAppCore/ShortcutRecorder.swift"
-  cp "${ROOT}/Sources/DevTypeAppCore/PermissionOnboardingController.swift" \
-     "${dest}/Sources/DevTypeAppCore/PermissionOnboardingController.swift"
-  cp "${ROOT}/Sources/DevTypeAppCore/LibraryExporter.swift" \
-     "${dest}/Sources/DevTypeAppCore/LibraryExporter.swift"
-  cp "${ROOT}/Sources/ExpanderEngine/Sync/SnippetImporter.swift" \
-     "${dest}/Sources/ExpanderEngine/Sync/SnippetImporter.swift"
-  cp "${ROOT}/Sources/ExpanderEngine/Matching/ParameterizedTrigger.swift" \
-     "${dest}/Sources/ExpanderEngine/Matching/ParameterizedTrigger.swift"
-  cp "${ROOT}/Sources/ExpanderEngine/Updates/UpdatePreferences.swift" \
-     "${dest}/Sources/ExpanderEngine/Updates/UpdatePreferences.swift"
-  cp "${ROOT}/.github/workflows/release.yml" \
-     "${dest}/.github/workflows/release.yml"
-  cp "${ROOT}/README.md" "${dest}/README.md"
-  cp "${ROOT}/SECURITY.md" "${dest}/SECURITY.md"
-  cp "${ROOT}/SUPPORT.md" "${dest}/SUPPORT.md"
-  cp "${ROOT}/CHANGELOG.md" "${dest}/CHANGELOG.md"
-  cp "${ROOT}/docs/README.md" "${dest}/docs/README.md"
-  cp "${ROOT}/docs/USER_GUIDE.md" "${dest}/docs/USER_GUIDE.md"
-  cp "${ROOT}/docs/PERMISSIONS_GUIDE.md" "${dest}/docs/PERMISSIONS_GUIDE.md"
-  cp "${ROOT}/docs/MACRO_REFERENCE.md" "${dest}/docs/MACRO_REFERENCE.md"
-  cp "${ROOT}/docs/index.html" "${dest}/docs/index.html"
-  # release-preflight.sh also runs verify-doc-claims.py (#252) against the same tag.
-  cp "${ROOT}/docs/benchmarks/devtype-claims.json" "${dest}/docs/benchmarks/devtype-claims.json"
-  cp "${ROOT}/Sources/ExpanderEngine/AI/AITransformKind.swift" \
-     "${dest}/Sources/ExpanderEngine/AI/AITransformKind.swift"
+  seed_release_docs_fixture "${ROOT}" "${dest}"
+  python3 - "${dest}" "${NEXT}" <<'PY'
+import json, pathlib, sys
+root, version = pathlib.Path(sys.argv[1]), sys.argv[2]
+for rel in ("docs/capabilities.json", "docs/benchmarks/devtype-claims.json"):
+    path = root / rel
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["nextVersion"] = version
+    path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+with (root / "CHANGELOG.md").open("a", encoding="utf-8") as handle:
+    handle.write(f"\n## [{version}]\n")
+with (root / "docs/README.md").open("a", encoding="utf-8") as handle:
+    handle.write(f"\n- [{version} notes](releases/v{version}.md)\n")
+PY
 }
 
 FIXTURE="${TMP_ROOT}/fixture"
 seed_fixture "${FIXTURE}"
 expect_ok "clean fixture passes" "${FIXTURE}"
-expect_ok "matching published --tag passes" --tag v1.2.0 "${FIXTURE}"
-expect_ok "matching next --tag passes" --tag v1.6.1 "${FIXTURE}"
-expect_fail "mismatched --tag rejected" --tag v1.6.2 "${FIXTURE}"
+expect_ok "matching published --tag passes" --tag "v${PUBLISHED}" "${FIXTURE}"
+expect_ok "matching next --tag passes" --tag "v${NEXT}" "${FIXTURE}"
+expect_fail "mismatched --tag rejected" --tag "v${UNTRACKED}" "${FIXTURE}"
 
 # 1b. Split version validation and hard Cask/tag parity
 seed_fixture "${FIXTURE}"
@@ -73,10 +60,13 @@ mkdir -p "${FIXTURE}/Casks"
 cp "${ROOT}/Casks/devtype.rb" "${FIXTURE}/Casks/devtype.rb"
 expect_ok "fixture with matching Casks/devtype.rb passes --check-cask-parity" --check-cask-parity "${FIXTURE}"
 
-python3 - "${FIXTURE}/Casks/devtype.rb" <<'PY'
+python3 - "${FIXTURE}/Casks/devtype.rb" "${PUBLISHED}" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
-p.write_text(p.read_text(encoding="utf-8").replace('version "1.2.0"', 'version "1.1.0"'), encoding="utf-8")
+p.write_text(
+    p.read_text(encoding="utf-8").replace(f'version "{sys.argv[2]}"', 'version "0.0.1"'),
+    encoding="utf-8",
+)
 PY
 expect_fail "divergent Casks/devtype.rb fails even without --check-cask-parity" "${FIXTURE}"
 expect_fail "divergent Casks/devtype.rb fails with --check-cask-parity" --check-cask-parity "${FIXTURE}"
@@ -243,11 +233,11 @@ expect_fail "docs/USER_GUIDE.md parameterized trigger cap drift rejected" "${FIX
 
 # 7i. Drift: docs/README.md omits manifest release notes link
 seed_fixture "${FIXTURE}"
-python3 - "${FIXTURE}/docs/README.md" <<'PY'
+python3 - "${FIXTURE}/docs/README.md" "${NEXT}" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 p.write_text(
-    p.read_text(encoding="utf-8").replace("releases/v1.6.1.md", "releases/v1.5.0.md"),
+    p.read_text(encoding="utf-8").replace(f"releases/v{sys.argv[2]}.md", "releases/removed.md"),
     encoding="utf-8",
 )
 PY
@@ -374,6 +364,42 @@ p.write_text(p.read_text(encoding="utf-8").replace("<li>Espanso Folder</li>", ""
 PY
 expect_fail "docs/index.html omitting exporter rejected" "${FIXTURE}"
 
+# 7w. Drift: new AppMuteFilterMode case missing from manifest
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/Sources/ExpanderEngine/Models/AppMuteStore.swift" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(
+    p.read_text(encoding="utf-8").replace("    case allowlist\n", "    case allowlist\n    case custom\n"),
+    encoding="utf-8",
+)
+PY
+expect_fail "undeclared AppMuteFilterMode case rejected" "${FIXTURE}"
+
+# 7x. Drift: new SnippetModel.InvocationMode case missing from manifest
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/Sources/ExpanderEngine/Models/SnippetModel.swift" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(
+    p.read_text(encoding="utf-8").replace("        case searchOnly\n", "        case searchOnly\n        case hotkeyOnly\n"),
+    encoding="utf-8",
+)
+PY
+expect_fail "undeclared SnippetModel.InvocationMode case rejected" "${FIXTURE}"
+
+# 7y. Drift: SecretSyncVault.containerFormat changed in Swift source
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/Sources/ExpanderEngine/Models/SecretSyncVault.swift" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(
+    p.read_text(encoding="utf-8").replace("devtype-secret-sync-vault", "devtype-secret-sync-v2"),
+    encoding="utf-8",
+)
+PY
+expect_fail "SecretSyncVault.containerFormat drift rejected" "${FIXTURE}"
+
 # 8. End-to-end release-preflight.sh integration check
 harness_subject "${ROOT}/Scripts/release-preflight.sh" "${TMP_ROOT}"
 GIT_FIXTURE="${TMP_ROOT}/git-fixture"
@@ -384,7 +410,7 @@ git -C "${GIT_FIXTURE}" init -q
 git -C "${GIT_FIXTURE}" config user.email test@example.com
 git -C "${GIT_FIXTURE}" config user.name "DevType Release Test"
 git -C "${GIT_FIXTURE}" add .
-git -C "${GIT_FIXTURE}" commit -q -m 'test: v1.2.0 published base'
+git -C "${GIT_FIXTURE}" commit -q -m 'test: published base'
 # Release preflight requires a committed release benchmark report whose provenance names a
 # commit reachable from the tag with no later code edits (#435). Record one for the base
 # commit and keep the adapted claims for the drift checks below to restore.
@@ -426,29 +452,29 @@ saved.write_text(text, encoding="utf-8")
 PY
 git -C "${GIT_FIXTURE}" add docs/benchmarks
 git -C "${GIT_FIXTURE}" commit -q -m 'test: record release benchmark report for the base commit'
-git -C "${GIT_FIXTURE}" tag v1.2.0
-printf '%s\n' '# DevType v1.6.1' > "${GIT_FIXTURE}/docs/releases/v1.6.1.md"
-git -C "${GIT_FIXTURE}" add docs/releases/v1.6.1.md
-git -C "${GIT_FIXTURE}" commit -q -m 'test: v1.6.1 passing preflight fixture'
-git -C "${GIT_FIXTURE}" tag v1.6.1
-expect_ok "release-preflight.sh passes with synced docs, cask, and enums" v1.6.1 "${GIT_FIXTURE}"
+git -C "${GIT_FIXTURE}" tag "v${PUBLISHED}"
+printf '# DevType v%s\n' "${NEXT}" > "${GIT_FIXTURE}/docs/releases/v${NEXT}.md"
+git -C "${GIT_FIXTURE}" add "docs/releases/v${NEXT}.md"
+git -C "${GIT_FIXTURE}" commit -q -m 'test: passing preflight fixture'
+git -C "${GIT_FIXTURE}" tag "v${NEXT}"
+expect_ok "release-preflight.sh passes with synced docs, cask, and enums" "v${NEXT}" "${GIT_FIXTURE}"
 
 # Both version manifests are checked against each other and the tag; one drifting must fail the release.
 python3 - "${GIT_FIXTURE}/docs/benchmarks/devtype-claims.json" <<'PY'
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
 doc = json.loads(p.read_text(encoding="utf-8"))
-doc["publishedVersion"], doc["tag"] = "1.1.0", "v1.1.0"
+doc["publishedVersion"], doc["tag"] = "0.0.1", "v0.0.1"
 p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 PY
 git -C "${GIT_FIXTURE}" add docs/benchmarks/devtype-claims.json
 git -C "${GIT_FIXTURE}" commit -q --amend --no-edit
-git -C "${GIT_FIXTURE}" tag -f v1.6.1 >/dev/null 2>&1
-expect_fail "release-preflight.sh rejects claims that disagree with docs/capabilities.json" v1.6.1 "${GIT_FIXTURE}"
+git -C "${GIT_FIXTURE}" tag -f "v${NEXT}" >/dev/null 2>&1
+expect_fail "release-preflight.sh rejects claims that disagree with docs/capabilities.json" "v${NEXT}" "${GIT_FIXTURE}"
 cp "${FIXTURE_CLAIMS}" "${GIT_FIXTURE}/docs/benchmarks/devtype-claims.json"
 git -C "${GIT_FIXTURE}" add docs/benchmarks/devtype-claims.json
 git -C "${GIT_FIXTURE}" commit -q --amend --no-edit
-git -C "${GIT_FIXTURE}" tag -f v1.6.1 >/dev/null 2>&1
+git -C "${GIT_FIXTURE}" tag -f "v${NEXT}" >/dev/null 2>&1
 
 python3 - "${GIT_FIXTURE}/Sources/ExpanderEngine/Sync/SnippetImporter.swift" <<'PY'
 import pathlib, sys
@@ -461,7 +487,7 @@ p.write_text(
 PY
 git -C "${GIT_FIXTURE}" add Sources/ExpanderEngine/Sync/SnippetImporter.swift
 git -C "${GIT_FIXTURE}" commit -q --amend --no-edit
-git -C "${GIT_FIXTURE}" tag -f v1.6.1 >/dev/null 2>&1
-expect_fail "release-preflight.sh rejects undeclared SnippetImporter.SourceKind case" v1.6.1 "${GIT_FIXTURE}"
+git -C "${GIT_FIXTURE}" tag -f "v${NEXT}" >/dev/null 2>&1
+expect_fail "release-preflight.sh rejects undeclared SnippetImporter.SourceKind case" "v${NEXT}" "${GIT_FIXTURE}"
 
 harness_summary "verify release docs"

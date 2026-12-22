@@ -113,6 +113,8 @@ public enum MacroCommandRunner {
                 return valid
             }
         }
+        // Deliberate lossy fallback: output that is not valid UTF-8 is still shown, with U+FFFD.
+        // swiftlint:disable:next optional_data_string_conversion
         return String(decoding: data, as: UTF8.self)
     }
 }

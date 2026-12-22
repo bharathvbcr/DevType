@@ -147,13 +147,15 @@ jobs:
 
       - name: Run mandatory full-tier release benchmarks
         # Mandatory on every tagged release without continue-on-error fallback:
-        # fails before signing or uploading if any suite fails or omits metrics.
+        # fails before signing or uploading if any suite fails, omits metrics, or
+        # regresses any Markdown metric (provisional Markdown baselines are forbidden).
         run: >-
           python3 ./Scripts/run-benchmark-gate.py
           --tier full
           --baseline docs/benchmarks/hosted-macos-26-baseline.json
           --output .build/benchmark-report.json
           --strict-new
+          --forbid-provisional-suites MarkdownCompilerBenchmarkTests
           --max-retries 1
           --markdown-summary "${GITHUB_STEP_SUMMARY}"
 

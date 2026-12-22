@@ -4,6 +4,46 @@ import Carbon
 import CoreGraphics
 import Foundation
 
+/// Pure policy governing when `EventTapEngine` refreshes `FrontmostContext.browserURL`
+/// and which `BrowserURLBridge.ResolutionMode` it uses.
+public struct BrowserURLResolutionPolicy: Equatable, Sendable {
+    public enum Decision: Equatable, Sendable {
+        case skip
+        case resolve(BrowserURLBridge.ResolutionMode)
+    }
+
+    public init() {}
+
+    /// Resolves whether the active browser tab URL should be refreshed for `bundleID`.
+    ///
+    /// - Returns `.skip` when the app is muted, Secure Event Input is active, or `bundleID` is
+    ///   not a supported browser / installed web app.
+    /// - Returns `.resolve(.snippetScoped)` when `snapshot.requiresBrowserURLResolution(for:)` is true.
+    /// - Returns `.resolve(.nonPromptingAI)` when AI is enabled with zero URL-scoped snippets, so
+    ///   web apps (Gmail, Slack Web, ChatGPT, Claude.ai, etc.) populate `FrontmostContext.browserURL`
+    ///   without triggering an unsolicited macOS Automation prompt.
+    public func decision(
+        bundleID: String?,
+        snapshot: SnippetMatchSnapshot,
+        isAIEnabled: Bool,
+        isMuted: Bool = false,
+        isSecureInputActive: Bool = false
+    ) -> Decision {
+        guard !isMuted, !isSecureInputActive else { return .skip }
+        guard let bundleID,
+              BrowserURLBridge.resolutionStrategy(for: bundleID) != .unsupported else {
+            return .skip
+        }
+        if snapshot.requiresBrowserURLResolution(for: bundleID) {
+            return .resolve(.snippetScoped)
+        }
+        if isAIEnabled {
+            return .resolve(.nonPromptingAI)
+        }
+        return .skip
+    }
+}
+
 /// Cached frontmost context maintenance and observers.
 extension EventTapEngine {
     // MARK: - §2.3 cached-context maintenance
@@ -21,7 +61,8 @@ extension EventTapEngine {
         updateFrontmostContext(
             bundleID: app?.bundleIdentifier,
             processID: app?.processIdentifier,
-            executablePath: app?.executableURL?.path
+            executablePath: app?.executableURL?.path,
+            appName: app?.localizedName
         )
         // Enable Chromium/Electron manual accessibility for the already-frontmost app at startup
         // so the very first expansion does not wait for an app switch.
@@ -37,7 +78,8 @@ extension EventTapEngine {
     func updateFrontmostContext(
         bundleID: String?,
         processID: pid_t?,
-        executablePath: String? = nil
+        executablePath: String? = nil,
+        appName: String? = nil
     ) {
         // Pure lookups behind `AppRuleStore`'s lock — no AppKit, so the tap thread never repeats them.
         let muted = bundleID.map { AppRuleStore.shared.isBlocked($0) } ?? false
@@ -51,8 +93,10 @@ extension EventTapEngine {
         let retainedTitle = sameApp ? _frontmostContext.windowTitle : nil
         let retainedURL = sameApp ? _frontmostContext.browserURL : nil
         let resolvedExecutablePath = executablePath ?? (sameApp ? _frontmostContext.executablePath : nil)
+        let resolvedAppName = appName ?? (sameApp ? _frontmostContext.appName : nil)
         let updated = FrontmostContext(
             bundleID: bundleID,
+            appName: resolvedAppName,
             canonicalBundleID: canonical,
             processID: processID,
             executablePath: resolvedExecutablePath,
@@ -66,22 +110,35 @@ extension EventTapEngine {
         contextLock.unlock()
         if muted != previousMuted {
             notifyMutedContextChanged(muted)
+            if muted {
+                clearProactiveContextBuffer(reason: .muted)
+            }
         }
         if !sameApp {
+            clearProactiveContextBuffer(reason: .focusChanged)
             if let previousPID, previousPID > 0 {
                 browserURLBridge.invalidate(processID: previousPID)
             }
             if let processID, processID > 0, processID != previousPID {
                 browserURLBridge.invalidate(processID: processID)
             }
+            if !isDevTypeFrontmost() {
+                resumeFromAppSwitchIfNeeded(newBundleID: bundleID, newPID: processID)
+            }
         }
 
         installAXWindowObserver(for: processID)
         scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot)
+        if !sameApp {
+            dispatchFocusPrewarmOffMain(isMuted: muted)
+        }
     }
 
     /// Test seam for seeding cached frontmost context without live `NSWorkspace` / `AXObserver`.
+    /// Detaches both, so an app activated on the desktop mid-test cannot replace the seed.
     func setFrontmostContextForTesting(_ context: FrontmostContext) {
+        removeAppSwitchObserver()
+        removeAXWindowObserver()
         contextLock.lock()
         _frontmostContext = context
         contextLock.unlock()
@@ -135,16 +192,28 @@ extension EventTapEngine {
     }
 
     /// Refreshes the active browser tab URL asynchronously on `BrowserURLBridge`'s background queue
-    /// if and only if `snapshot` contains at least one enabled URL-scoped snippet applicable to
-    /// `context.bundleID` and the browser is supported & not denied.
+    /// according to `browserURLResolutionPolicy`: either when `snapshot` has an enabled URL-scoped
+    /// snippet for `context.bundleID` (`.snippetScoped`) or when AI is enabled and requires web-app
+    /// context (`.nonPromptingAI`, which never triggers an unsolicited Automation prompt).
     func scheduleBrowserURLRefreshIfNeeded(
         for context: FrontmostContext,
         snapshot: SnippetMatchSnapshot
     ) {
         guard let key = context.urlCacheKey,
-              let bundleID = context.bundleID,
-              snapshot.requiresBrowserURLResolution(for: bundleID),
-              browserURLBridge.canResolveURL(for: bundleID)
+              let bundleID = context.bundleID
+        else {
+            return
+        }
+
+        let decision = browserURLResolutionPolicy.decision(
+            bundleID: bundleID,
+            snapshot: snapshot,
+            isAIEnabled: isAIContextEnabledProvider(),
+            isMuted: context.isMuted,
+            isSecureInputActive: isSecureInputActiveProvider()
+        )
+        guard case .resolve(let mode) = decision,
+              browserURLBridge.canResolveURL(for: bundleID, mode: mode)
         else {
             return
         }
@@ -158,7 +227,7 @@ extension EventTapEngine {
             return
         }
 
-        browserURLBridge.refreshAsync(key: key, bundleID: bundleID) { [weak self] result in
+        browserURLBridge.refreshAsync(key: key, bundleID: bundleID, mode: mode) { [weak self] result in
             guard let self else { return }
             let resolvedURL = result.resolvedURL
             self.contextLock.lock()
@@ -188,6 +257,18 @@ extension EventTapEngine {
         let updated = _frontmostContext
         contextLock.unlock()
         scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot)
+        dispatchFocusPrewarmOffMain(isMuted: updated.isMuted)
+    }
+
+    func dispatchFocusPrewarmOffMain(isMuted: Bool) {
+        let isSecure = lock.withLock { _isSecureInputActive } || liveSecureInputProbe()
+        guard claimProactivePrewarmSlotIfEligible(isSecureInput: isSecure, isMuted: isMuted) else {
+            return
+        }
+        let prewarmHandler = proactivePrewarmHandler
+        Task.detached(priority: .utility) {
+            await prewarmHandler("focusChange")
+        }
     }
 
     private func handleAXWindowNotification(element: AXUIElement, notification: String) {
@@ -409,7 +490,8 @@ extension EventTapEngine {
                 self.updateFrontmostContext(
                     bundleID: app.bundleIdentifier,
                     processID: app.processIdentifier,
-                    executablePath: app.executableURL?.path
+                    executablePath: app.executableURL?.path,
+                    appName: app.localizedName
                 )
                 // Ask a Chromium app to publish its accessibility tree now, on the switch,
                 // rather than while a trigger is mid-expansion. Without the tree there is no

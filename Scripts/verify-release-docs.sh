@@ -209,6 +209,50 @@ if not isinstance(param_min_prefix, int) or isinstance(param_min_prefix, bool) o
 if not isinstance(param_slot_kinds, list) or not param_slot_kinds or not all(isinstance(k, str) for k in param_slot_kinds):
     fail(f"docs/capabilities.json: invalid parameterizedTriggers.slotKinds ({param_slot_kinds!r})")
 
+app_filter_cfg = manifest.get("appFilterModes", {})
+app_filter_modes = app_filter_cfg.get("modes", [])
+app_filter_count = app_filter_cfg.get("count")
+if app_filter_count != len(app_filter_modes) or not app_filter_modes:
+    fail(
+        f"docs/capabilities.json: appFilterModes.count ({app_filter_count}) != "
+        f"len(modes) ({len(app_filter_modes)})"
+    )
+
+per_app_rules_cfg = manifest.get("perAppRules")
+if not isinstance(per_app_rules_cfg, dict):
+    fail("docs/capabilities.json: missing 'perAppRules' object")
+    per_app_rules_cfg = {}
+else:
+    if not isinstance(per_app_rules_cfg.get("fileName"), str) or not per_app_rules_cfg["fileName"].strip():
+        fail("docs/capabilities.json: perAppRules.fileName must be a non-empty string")
+    rules_schema = per_app_rules_cfg.get("schemaVersion")
+    if not isinstance(rules_schema, int) or isinstance(rules_schema, bool) or rules_schema <= 0:
+        fail(f"docs/capabilities.json: invalid perAppRules.schemaVersion ({rules_schema!r})")
+    for key in ("supportsEnablement", "supportsTriggerOverrides", "supportsDeliveryOverrides"):
+        if not isinstance(per_app_rules_cfg.get(key), bool):
+            fail(f"docs/capabilities.json: perAppRules.{key} must be a boolean")
+
+invocation_cfg = manifest.get("invocationModes", {})
+invocation_modes = invocation_cfg.get("modes", [])
+invocation_count = invocation_cfg.get("count")
+if invocation_count != len(invocation_modes) or not invocation_modes:
+    fail(
+        f"docs/capabilities.json: invocationModes.count ({invocation_count}) != "
+        f"len(modes) ({len(invocation_modes)})"
+    )
+
+secret_sync_cfg = manifest.get("secretSync")
+if not isinstance(secret_sync_cfg, dict):
+    fail("docs/capabilities.json: missing 'secretSync' object")
+    secret_sync_cfg = {}
+else:
+    for key in ("fileName", "containerFormat"):
+        if not isinstance(secret_sync_cfg.get(key), str) or not secret_sync_cfg[key].strip():
+            fail(f"docs/capabilities.json: secretSync.{key} must be a non-empty string")
+    for key in ("optIn", "preservedOnRelocation", "includedInFullPackageExportByDefault"):
+        if not isinstance(secret_sync_cfg.get(key), bool):
+            fail(f"docs/capabilities.json: secretSync.{key} must be a boolean")
+
 updates_cfg = manifest.get("updates")
 if not isinstance(updates_cfg, dict):
     fail("docs/capabilities.json: missing 'updates' object")
@@ -380,6 +424,81 @@ if param_src is not None:
                 "ParameterizedSlotKind mismatch: Swift source has "
                 f"{src_slot_kinds} ({len(src_slot_kinds)}), docs/capabilities.json has {param_slot_kinds} ({len(param_slot_kinds)})"
             )
+
+app_mute_src = read_text("Sources/ExpanderEngine/Models/AppMuteStore.swift")
+if app_mute_src is not None:
+    body = extract_enum_body(app_mute_src, "AppMuteFilterMode")
+    if body is not None:
+        src_filter_modes: list[str] = []
+        for line in top_level_lines(body):
+            m = re.match(r"^\s*case\s+([A-Za-z_][A-Za-z0-9_]*)\b", line)
+            if m:
+                src_filter_modes.append(m.group(1))
+        manifest_filter_modes = [m["id"] for m in app_filter_modes]
+        if src_filter_modes != manifest_filter_modes:
+            fail(
+                "AppMuteFilterMode mismatch: Swift source has "
+                f"{src_filter_modes} ({len(src_filter_modes)}), docs/capabilities.json has {manifest_filter_modes} ({len(manifest_filter_modes)})"
+            )
+
+app_rule_src = read_text("Sources/ExpanderEngine/Models/AppRuleStore.swift")
+if app_rule_src is not None:
+    body = extract_enum_body(app_rule_src, "AppFilterMode")
+    if body is not None:
+        src_rule_modes: list[str] = []
+        for line in top_level_lines(body):
+            m = re.match(r"^\s*case\s+([A-Za-z_][A-Za-z0-9_]*)\b", line)
+            if m:
+                src_rule_modes.append(m.group(1))
+        manifest_rule_modes = [m["ruleStoreId"] for m in app_filter_modes]
+        if src_rule_modes != manifest_rule_modes:
+            fail(
+                "AppFilterMode mismatch: Swift source has "
+                f"{src_rule_modes} ({len(src_rule_modes)}), docs/capabilities.json has {manifest_rule_modes} ({len(manifest_rule_modes)})"
+            )
+    schema_match = re.search(r"\bstatic\s+let\s+persistenceSchemaVersion\s*=\s*(\d+)", app_rule_src)
+    if not schema_match:
+        fail("could not locate 'static let persistenceSchemaVersion' in AppRuleStore.swift")
+    elif per_app_rules_cfg.get("schemaVersion") != int(schema_match.group(1)):
+        fail(
+            "AppRuleStore.persistenceSchemaVersion mismatch: Swift source has "
+            f"{schema_match.group(1)}, docs/capabilities.json has {per_app_rules_cfg.get('schemaVersion')}"
+        )
+
+snippet_model_src = read_text("Sources/ExpanderEngine/Models/SnippetModel.swift")
+if snippet_model_src is not None:
+    body = extract_enum_body(snippet_model_src, "InvocationMode")
+    if body is not None:
+        src_invocations: list[str] = []
+        for line in top_level_lines(body):
+            m = re.match(r"^\s*case\s+([A-Za-z_][A-Za-z0-9_]*)\b", line)
+            if m:
+                src_invocations.append(m.group(1))
+        manifest_invocations = [m["id"] for m in invocation_modes]
+        if src_invocations != manifest_invocations:
+            fail(
+                "SnippetModel.InvocationMode mismatch: Swift source has "
+                f"{src_invocations} ({len(src_invocations)}), docs/capabilities.json has {manifest_invocations} ({len(manifest_invocations)})"
+            )
+
+secret_sync_src = read_text("Sources/ExpanderEngine/Models/SecretSyncVault.swift")
+if secret_sync_src is not None and secret_sync_cfg:
+    fmt_match = re.search(r'\bstatic\s+let\s+containerFormat\s*=\s*"([^"]+)"', secret_sync_src)
+    if not fmt_match:
+        fail("could not locate 'static let containerFormat' in SecretSyncVault.swift")
+    elif fmt_match.group(1) != secret_sync_cfg.get("containerFormat"):
+        fail(
+            "SecretSyncVault.containerFormat mismatch: Swift source has "
+            f"{fmt_match.group(1)!r}, docs/capabilities.json has {secret_sync_cfg.get('containerFormat')!r}"
+        )
+
+relocation_src = read_text("Sources/ExpanderEngine/Models/SnippetStore+Relocation.swift")
+if relocation_src is not None and secret_sync_cfg.get("preservedOnRelocation"):
+    vault_name = secret_sync_cfg.get("fileName", "secrets.syncvault")
+    if vault_name not in relocation_src:
+        fail(
+            f"SnippetStore+Relocation.swift omits '{vault_name}' declared in docs/capabilities.json secretSync"
+        )
 
 update_prefs_src = read_text("Sources/ExpanderEngine/Updates/UpdatePreferences.swift")
 if update_prefs_src is not None and isinstance(updates_cfg.get("automaticCheckDefault"), bool):

@@ -619,6 +619,76 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
     }
 
     @MainActor
+    func testHotkeysResetAndClearButtonsHaveDistinctLocalizedLabels() {
+        _ = NSApplication.shared
+        let savedLanguage = LocalizationManager.shared.language
+        defer { LocalizationManager.shared.language = savedLanguage }
+
+        let resetShortcutKeys = [
+            "prefs.hotkeys.inlineSearch",
+            "prefs.hotkeys.speakSelection"
+        ]
+        let clearShortcutKeys = [
+            "prefs.hotkeys.pauseResumeSpeech",
+            "prefs.hotkeys.toggleExpansion",
+            "prefs.hotkeys.toggleMuteFrontmostApp",
+            "prefs.hotkeys.newSnippetFromSelection",
+            "prefs.hotkeys.newSnippetFromClipboard",
+            "prefs.hotkeys.editLastExpandedSnippet",
+            "prefs.hotkeys.cancelActiveTask",
+            "prefs.hotkeys.focusActivityHUD"
+        ]
+
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            let loc = LocalizationManager.shared
+            let hotkeys = HotkeysPreferencesViewController()
+
+            let buttons = descendants(of: hotkeys.view).compactMap { $0 as? CapsuleButton }
+            let resetTitle = loc.s("prefs.hotkeys.reset")
+            let clearTitle = loc.s("shortcut.clear")
+
+            let resetButtons = buttons.filter { $0.title == resetTitle }
+            let clearButtons = buttons.filter { $0.title == clearTitle }
+
+            XCTAssertEqual(
+                resetButtons.count,
+                resetShortcutKeys.count,
+                "\(language.rawValue): expected 2 Reset buttons in HotkeysPreferencesViewController"
+            )
+            XCTAssertEqual(
+                clearButtons.count,
+                clearShortcutKeys.count,
+                "\(language.rawValue): expected 8 Clear buttons in HotkeysPreferencesViewController"
+            )
+
+            let expectedResetLabels = resetShortcutKeys.map { loc.s("ax.hotkeys.reset", loc.s($0)) }
+            let expectedClearLabels = clearShortcutKeys.map { loc.s("ax.hotkeys.clear", loc.s($0)) }
+
+            let resetLabels = resetButtons.compactMap { $0.accessibilityLabel() }.filter { !$0.isEmpty }
+            let clearLabels = clearButtons.compactMap { $0.accessibilityLabel() }.filter { !$0.isEmpty }
+
+            XCTAssertEqual(
+                resetLabels,
+                expectedResetLabels,
+                "\(language.rawValue): Reset buttons must expose shortcut-specific accessibility labels"
+            )
+            XCTAssertEqual(
+                clearLabels,
+                expectedClearLabels,
+                "\(language.rawValue): Clear buttons must expose shortcut-specific accessibility labels"
+            )
+
+            let allLabels = resetLabels + clearLabels
+            XCTAssertEqual(
+                Set(allLabels).count,
+                10,
+                "\(language.rawValue): all 10 Reset and Clear buttons must expose distinct accessibility labels"
+            )
+        }
+    }
+
+    @MainActor
     private func makeKeyPanel() -> FormKeyablePanel {
         let panel = FormKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: 520, height: 220),

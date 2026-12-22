@@ -392,7 +392,7 @@ public struct MacroProviderClient: Sendable {
 
     private static func readLine(fd: Int32, cap: Int, deadline: UInt64) -> Result<Data, ExchangeFailure> {
         var buffer = Data()
-        let chunkSize = 16 * 1024
+        let chunkSize = 16 * 1_024
         var chunk = [UInt8](repeating: 0, count: chunkSize)
         while true {
             if case .failure(let failure) = wait(fd: fd, events: Int16(POLLIN), deadline: deadline) {

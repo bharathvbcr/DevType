@@ -425,8 +425,12 @@ class DocClaimsTests(unittest.TestCase):
         self.assertEqual(
             VERIFY.parse_expected_benchmark_suites(ROOT / "Scripts/run-benchmarks.sh"),
             {
+                "AppRulePacingBenchmarkTests",
                 "AuditBenchmarkTests",
+                "BrowserAXURLBenchmarkTests",
+                "DeadKeyTapBenchmarkTests",
                 "ExpansionHotPathBenchmarkTests",
+                "FillInMacroBenchmarkTests",
                 "FollowThroughBenchmarkTests",
                 "LibraryDirectoryBenchmarkTests",
                 "LocalAITransformBenchmarkTests",
@@ -442,6 +446,7 @@ class DocClaimsTests(unittest.TestCase):
                 "TriggerConflictTests",
                 "VoiceDictationFinishBenchmarkTests",
                 "VoiceStreamingBenchmarkTests",
+                "VoiceSynthesisBenchmarkTests",
             },
         )
 
@@ -764,7 +769,7 @@ class DocClaimsTests(unittest.TestCase):
             bad_full_paired,
         )
 
-    def test_paired_blocking_pr_accepts_advisory_markdown_job_only_when_documented(self):
+    def test_paired_blocking_pr_enforces_blocking_markdown_job_and_allows_history_job(self):
         self.emit_fixture("v1.2.0")
         markdown_job = (
             "  benchmark-markdown:\n"
@@ -779,13 +784,30 @@ class DocClaimsTests(unittest.TestCase):
             "          python3 ./Scripts/run-benchmark-gate.py\n"
             "          --tier markdown\n"
             "          --baseline docs/benchmarks/hosted-macos-26-baseline.json\n"
+            "          --forbid-provisional\n"
         )
-        markdown_bullet = (
+        history_job = (
+            "  benchmark-markdown-history:\n"
+            "    needs: [benchmark-markdown]\n"
+            "    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n"
+            "    runs-on: ubuntu-latest\n"
+            "{hist_coe}"
+            "    steps:\n"
+            "      - run: python3 ./Scripts/publish-markdown-benchmark-history.py\n"
+        )
+        advisory_markdown_bullet = (
             "- **Markdown & Mermaid gate (advisory, every `pull_request`)**: "
             "`benchmark-markdown` keeps `continue-on-error: true`.\n"
         )
 
-        def write(*, coe: bool, documented_advisory: bool) -> list[str]:
+        def write(
+            *,
+            coe: bool,
+            documented_advisory: bool = False,
+            include_history: bool = True,
+            history_coe: bool = True,
+            provisional_markdown_metric: bool = False,
+        ) -> list[str]:
             self._write_benchmark_parity_fixture(
                 paired_pr_readme=True,
                 pr_uses_compare_base=True,
@@ -794,32 +816,91 @@ class DocClaimsTests(unittest.TestCase):
             readme_path = self.repo / "docs/benchmarks/README.md"
             if documented_advisory:
                 readme_path.write_text(
-                    readme_path.read_text(encoding="utf-8") + markdown_bullet, encoding="utf-8"
+                    readme_path.read_text(encoding="utf-8") + advisory_markdown_bullet,
+                    encoding="utf-8",
                 )
             ci_path = self.repo / ".github/workflows/ci.yml"
+            extra_jobs = markdown_job.format(coe="    continue-on-error: true\n" if coe else "")
+            if include_history:
+                extra_jobs += history_job.format(
+                    hist_coe="    continue-on-error: true\n" if history_coe else ""
+                )
             ci_path.write_text(
-                ci_path.read_text(encoding="utf-8")
-                + markdown_job.format(coe="    continue-on-error: true\n" if coe else ""),
+                ci_path.read_text(encoding="utf-8") + extra_jobs,
                 encoding="utf-8",
             )
+            if provisional_markdown_metric:
+                baseline_path = self.repo / "docs/benchmarks/hosted-macos-26-baseline.json"
+                doc = json.loads(baseline_path.read_text(encoding="utf-8"))
+                doc["metrics"]["markdown.large_doc_preview_html"] = {
+                    "suite": "MarkdownCompilerBenchmarkTests",
+                    "baseline_ms": 35.0,
+                    "ceiling_ms": 250.0,
+                    "noise_floor_ms": 1.0,
+                    "provenance": "Measured 2026-12-20 on macos-26 in pure release mode",
+                    "provisional": True,
+                }
+                baseline_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
             return VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
 
-        self.assertEqual(write(coe=True, documented_advisory=True), [])
+        # Blocking benchmark-markdown + continue-on-error history archiving passes.
+        self.assertEqual(write(coe=False), [])
 
-        undocumented = write(coe=True, documented_advisory=False)
+        # Re-adding continue-on-error: true to benchmark-markdown must fail.
+        readded_coe = write(coe=True)
         self.assertTrue(
-            any("'benchmark-markdown' sets continue-on-error: true" in e for e in undocumented),
-            undocumented,
+            any("'benchmark-markdown' sets continue-on-error: true" in e for e in readded_coe),
+            readded_coe,
         )
 
-        missing_coe = write(coe=False, documented_advisory=True)
+        # Documenting the Markdown gate as advisory must fail.
+        advisory_doc = write(coe=False, documented_advisory=True)
         self.assertTrue(
-            any(
-                "'benchmark-markdown' lacks continue-on-error: true" in e
-                and "advisory Markdown gate" in e
-                for e in missing_coe
-            ),
-            missing_coe,
+            any("documents the Markdown & Mermaid gate as advisory" in e for e in advisory_doc),
+            advisory_doc,
+        )
+
+        # Marking a Markdown metric provisional in the baseline referenced by benchmark-markdown must fail.
+        prov_md = write(coe=False, provisional_markdown_metric=True)
+        self.assertTrue(
+            any("markdown.large_doc_preview_html" in e and "provisional" in e for e in prov_md),
+            prov_md,
+        )
+
+        # History job without continue-on-error: true must fail.
+        blocking_hist = write(coe=False, history_coe=False)
+        self.assertTrue(
+            any("'benchmark-markdown-history' lacks continue-on-error: true" in e for e in blocking_hist),
+            blocking_hist,
+        )
+
+    def test_advisory_benchmark_docs_enforce_blocking_benchmark_markdown_job(self):
+        self.emit_fixture("v1.2.0")
+        self._write_benchmark_parity_fixture(advisory_readme=True, continue_on_error=True)
+        ci_path = self.repo / ".github/workflows/ci.yml"
+        base_ci = ci_path.read_text(encoding="utf-8").replace(
+            "  benchmark:\n    runs-on: macos-26\n",
+            "  benchmark:\n    runs-on: macos-26\n    continue-on-error: true\n",
+        )
+        blocking_md = (
+            "  benchmark-markdown:\n"
+            "    runs-on: macos-26\n"
+            "    if: github.event_name == 'pull_request'\n"
+            "    steps:\n"
+            "      - run: python3 ./Scripts/run-benchmark-gate.py --tier markdown --baseline docs/benchmarks/hosted-macos-26-baseline.json\n"
+        )
+        ci_path.write_text(base_ci + blocking_md, encoding="utf-8")
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+        advisory_md = blocking_md.replace(
+            "    runs-on: macos-26\n",
+            "    runs-on: macos-26\n    continue-on-error: true\n",
+        )
+        ci_path.write_text(base_ci + advisory_md, encoding="utf-8")
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(
+            any("'benchmark-markdown' sets continue-on-error: true" in e for e in errors),
+            errors,
         )
 
     def test_full_blocking_benchmark_requires_full_calibration_provenance_and_zero_provisional_rows(self):
@@ -1030,8 +1111,121 @@ class DocClaimsTests(unittest.TestCase):
         self.assertIn("unmeasured-zero-latency", retired_ids)
         self.assertIn("unmeasured-realtime-dictation", retired_ids)
 
+    def test_retired_inline_key_and_secret_backup_claims_are_rejected(self):
+        self.emit_fixture("v1.2.0")
+        (self.repo / "CHANGELOG.md").write_text(
+            "- **Inline `%key:` macros are refused instead of pressed at the end.**\n",
+            encoding="utf-8",
+        )
+        (self.repo / "docs/index.html").write_text(
+            "<p>Secret keys are device-only; moving the library is not a portable secret backup.</p>\n",
+            encoding="utf-8",
+        )
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("CHANGELOG.md" in e and "inline" in e.lower() for e in errors), errors)
+        self.assertTrue(any("docs/index.html" in e and "secret" in e.lower() for e in errors), errors)
+
+    def test_routed_extended_shard_and_count_parity_rejects_drift(self):
+        self.emit_fixture("v1.2.0")
+        self._write_benchmark_parity_fixture(
+            paired_pr_readme=True,
+            pr_uses_compare_base=True,
+            full_continue_on_error=True,
+            full_calibration=False,
+            provisional_metric=True,
+        )
+        readme_path = self.repo / "docs/benchmarks/README.md"
+        readme_path.write_text(
+            "# Benchmarks\n\n"
+            "- **Fast PR gate (blocking, paired base-vs-head on every `pull_request`)**: "
+            "uses `--compare-base-ref` across the 1 deterministic hot-path suites.\n"
+            "- **Path-routed extended PR shard (blocking, paired base-vs-head)**: "
+            "`benchmark-pr-filter` routes the 1 extended suites to `benchmark-pr-extended` "
+            "and `benchmark-pr-extended-gate`.\n"
+            "- **Full `main` & release gate (advisory until calibrated)**: all 2 benchmark suites, "
+            "2 metrics total, clearing 1 provisional rows.\n",
+            encoding="utf-8",
+        )
+        (self.repo / "Scripts").mkdir(parents=True, exist_ok=True)
+        (self.repo / "Scripts/run-benchmarks.sh").write_text(
+            'pr_suites = {"AuditBenchmarkTests"}\n'
+            'full_suites = {"AuditBenchmarkTests"}\n',
+            encoding="utf-8",
+        )
+        (self.repo / "Scripts/route-benchmark-suites.py").write_text(
+            'EXTENDED_SUITES = ("VoiceStreamingBenchmarkTests",)\n',
+            encoding="utf-8",
+        )
+        hosted_path = self.repo / "docs/benchmarks/hosted-macos-26-baseline.json"
+        hosted_doc = json.loads(hosted_path.read_text(encoding="utf-8"))
+        hosted_doc["metrics"]["voice.streaming_partial"] = {
+            "suite": "VoiceStreamingBenchmarkTests",
+            "baseline_ms": 1.0,
+            "ceiling_ms": 10.0,
+            "noise_floor_ms": 0.1,
+            "provenance": "Measured 2026-12-15 on macos-26 in pure release mode",
+        }
+        hosted_path.write_text(json.dumps(hosted_doc, indent=2) + "\n", encoding="utf-8")
+
+        # Missing router/extended/gate jobs must fail.
+        missing_jobs = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("benchmark-pr-filter" in e for e in missing_jobs), missing_jobs)
+        self.assertTrue(any("benchmark-pr-extended" in e for e in missing_jobs), missing_jobs)
+        self.assertTrue(any("benchmark-pr-extended-gate" in e for e in missing_jobs), missing_jobs)
+
+        # Adding complete router + blocking paired extended shard + aggregator passes.
+        ci_path = self.repo / ".github/workflows/ci.yml"
+        ci_path.write_text(
+            ci_path.read_text(encoding="utf-8")
+            + "  benchmark-pr-filter:\n"
+            + "    if: github.event_name == 'pull_request'\n"
+            + "    runs-on: ubuntu-latest\n"
+            + "    steps:\n"
+            + "      - run: python3 ./Scripts/route-benchmark-suites.py\n"
+            + "  benchmark-pr-extended:\n"
+            + "    needs: [benchmark-pr-filter]\n"
+            + "    runs-on: macos-26\n"
+            + "    if: github.event_name == 'pull_request'\n"
+            + "    steps:\n"
+            + "      - run: python3 ./Scripts/run-benchmark-gate.py --tier full --suites \"${ROUTED}\" --baseline docs/benchmarks/hosted-macos-26-baseline.json --compare-base-ref base\n"
+            + "  benchmark-pr-extended-gate:\n"
+            + "    needs: [benchmark-pr-filter, benchmark-pr-extended]\n"
+            + "    if: always() && github.event_name == 'pull_request'\n"
+            + "    runs-on: ubuntu-latest\n"
+            + "    steps:\n"
+            + "      - run: echo ok\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+        # Stale counts in README.md and ci.yml must fail.
+        readme_path.write_text(
+            readme_path.read_text(encoding="utf-8")
+            .replace("all 2 benchmark suites", "all 9 benchmark suites")
+            .replace("2 metrics total", "99 metrics total")
+            .replace("1 provisional rows", "7 provisional rows"),
+            encoding="utf-8",
+        )
+        ci_path.write_text(
+            ci_path.read_text(encoding="utf-8") + "    # Full 11-suite release benchmark gate\n",
+            encoding="utf-8",
+        )
+        drift_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("claims all 9 suites" in e for e in drift_errors), drift_errors)
+        self.assertTrue(any("claims 99 metrics total" in e for e in drift_errors), drift_errors)
+        self.assertTrue(any("claims 7 provisional rows" in e for e in drift_errors), drift_errors)
+        self.assertTrue(any("Full 11-suite gate" in e for e in drift_errors), drift_errors)
+
     def test_live_repository_passes_verification(self):
-        self.assertEqual(VERIFY.verify_repo(ROOT), [])
+        # A tag at HEAD that names nextVersion is the release being built, not a published
+        # one, so verify it the way ci-hygiene.sh and release-preflight.sh do.
+        manifest = json.loads((ROOT / "docs/capabilities.json").read_text(encoding="utf-8"))
+        at_head = subprocess.run(
+            ["git", "tag", "--points-at", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout.split()
+        in_flight = f"v{manifest.get('nextVersion')}"
+        release_tag = in_flight if in_flight in at_head else None
+        self.assertEqual(VERIFY.verify_repo(ROOT, release_tag=release_tag), [])
 
 
 if __name__ == "__main__":

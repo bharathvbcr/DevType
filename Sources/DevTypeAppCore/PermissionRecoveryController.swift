@@ -68,21 +68,25 @@ final class PermissionRecoveryController: NSViewController {
 
     private let permissionSnapshotProvider: () -> PermissionSnapshot
     private let bundlePathProvider: () -> String
+    /// Other running DevType copies, which the guidance asks the user to quit.
+    private let siblingPathsProvider: () -> [String]
     private let requestHandler: ((PermissionKind) -> Void)?
+    private let relaunchHandler: (() -> Bool)?
     private let requestSettleInterval: TimeInterval
     private let onStatusChanged: () -> Void
     private let refreshCoordinatorStatus: (_ presentTapFailureAlert: Bool) -> PermissionCoordinator.Status
     private let latestCoordinatorStatusProvider: () -> PermissionCoordinator.Status?
     private let engineStateProvider: () -> EngineState
 
-    private let livePreflightLabel = NSTextField(wrappingLabelWithString: "")
-    private let duplicateWarningLabel = NSTextField(wrappingLabelWithString: "")
-    private let summaryLabel = NSTextField(wrappingLabelWithString: "")
-    private let guidanceLabel = NSTextField(wrappingLabelWithString: "")
-    private let settingsFallbackLabel = NSTextField(wrappingLabelWithString: "")
-    private let extendedGuidanceLabel = NSTextField(wrappingLabelWithString: "")
-    private var extendedGuidanceToggle: CapsuleButton?
+    private let livePreflightLabel = AutoWrappingLabel()
+    private let duplicateWarningLabel = AutoWrappingLabel()
+    private let summaryLabel = AutoWrappingLabel()
+    private let guidanceLabel = AutoWrappingLabel()
+    private let settingsFallbackLabel = AutoWrappingLabel()
+    private let extendedGuidanceLabel = AutoWrappingLabel()
+    private var extendedGuidanceToggle: ThemedDisclosureButton?
     private var relaunchButton: CapsuleButton?
+    private var actionBar: AdaptiveButtonBar?
 
     private let accessibilityStatusLabel = NSTextField(labelWithString: "")
     private let inputMonitoringStatusLabel = NSTextField(labelWithString: "")
@@ -134,6 +138,7 @@ final class PermissionRecoveryController: NSViewController {
     init(
         permissionSnapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
         bundlePathProvider: @escaping () -> String = { ProcessIdentity.shared.bundlePath },
+        siblingPathsProvider: @escaping () -> [String] = { ProcessIdentity.shared.siblingPaths() },
         requestHandler: ((PermissionKind) -> Void)? = nil,
         dragCompanion: PermissionDragCompanionController? = nil,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
@@ -149,11 +154,14 @@ final class PermissionRecoveryController: NSViewController {
         engineStateProvider: @escaping () -> EngineState = {
             EngineState.live()
         },
-        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator()
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
+        relaunchHandler: (() -> Bool)? = nil
     ) {
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.bundlePathProvider = bundlePathProvider
+        self.siblingPathsProvider = siblingPathsProvider
         self.requestHandler = requestHandler
+        self.relaunchHandler = relaunchHandler
         // The default helper reads the same snapshot seam as this window, not live TCC.
         let resolvedCompanion = dragCompanion ?? PermissionDragCompanionController(probe: permissionSnapshotProvider)
         self.presentationCoordinator = PermissionRequestPresentationCoordinator(
@@ -320,21 +328,13 @@ final class PermissionRecoveryController: NSViewController {
         // MARK: Status card
         livePreflightLabel.dtBindFont(style: .caption2, weight: .semibold, family: .monospaced)
         livePreflightLabel.textColor = DevTypeTheme.accentBright
-        livePreflightLabel.preferredMaxLayoutWidth = 540
         summaryLabel.dtBindFont(style: .footnote, weight: .bold)
-        summaryLabel.preferredMaxLayoutWidth = 540
         guidanceLabel.dtBindFont(style: .caption2)
-        guidanceLabel.preferredMaxLayoutWidth = 540
         guidanceLabel.textColor = DevTypeTheme.textSecondary
         duplicateWarningLabel.dtBindFont(style: .caption2, weight: .semibold)
         duplicateWarningLabel.textColor = DevTypeTheme.statusOrange
-        // Identity/path warnings are the longest copy on this screen. Size their intrinsic
-        // height against the narrowest supported rendered card, then let wider windows use the
-        // same safe height; the status pane scrolls, so correctness wins over shaving one line.
-        duplicateWarningLabel.preferredMaxLayoutWidth = 340
         duplicateWarningLabel.isHidden = true
         settingsFallbackLabel.dtBindFont(style: .caption2)
-        settingsFallbackLabel.preferredMaxLayoutWidth = 340
         settingsFallbackLabel.textColor = DevTypeTheme.statusOrange
         settingsFallbackLabel.isHidden = true
         for label in [
@@ -423,26 +423,32 @@ final class PermissionRecoveryController: NSViewController {
             target: self,
             action: #selector(runTestExpansion)
         )
-        let actionRow = NSStackView(views: [relaunchBtn, refreshBtn, testExpandBtn])
-        actionRow.orientation = .horizontal
-        actionRow.spacing = 10
-        actionRow.distribution = .fillEqually
-        actionRow.translatesAutoresizingMaskIntoConstraints = false
+        let actionRow = AdaptiveButtonBar(
+            buttons: [relaunchBtn, refreshBtn, testExpandBtn],
+            horizontalSpacing: 10,
+            rowSpacing: 8
+        )
+        actionBar = actionRow
 
         // MARK: Long-tail troubleshooting, collapsed by default
-        let toggle = CapsuleButton(
-            title: loc.s("recovery.more"),
-            symbol: "chevron.down",
+        let toggle = ThemedDisclosureButton(
+            collapsedTitle: { [weak self] in
+                (self?.loc ?? LocalizationManager.shared).s("recovery.more")
+            },
+            expandedTitle: { [weak self] in
+                (self?.loc ?? LocalizationManager.shared).s("recovery.less")
+            },
+            collapsedSymbol: "chevron.right",
+            expandedSymbol: "chevron.down",
             style: .secondary,
-            target: self,
-            action: #selector(toggleExtendedGuidance)
+            targetView: extendedGuidanceLabel,
+            isExpanded: false
         )
         toggle.translatesAutoresizingMaskIntoConstraints = false
         toggle.isHidden = true
         extendedGuidanceToggle = toggle
         extendedGuidanceLabel.dtBindFont(style: .caption2)
         extendedGuidanceLabel.textColor = DevTypeTheme.textSecondary
-        extendedGuidanceLabel.preferredMaxLayoutWidth = 560
         extendedGuidanceLabel.isHidden = true
 
         pane.addArrangedSubview(statusCard)
@@ -457,6 +463,7 @@ final class PermissionRecoveryController: NSViewController {
         for card in [statusCard, accessCard, inputCard, postCard] {
             card.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
         }
+        settingsFallbackLabel.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
         actionRow.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
         extendedGuidanceLabel.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
     }
@@ -534,6 +541,8 @@ final class PermissionRecoveryController: NSViewController {
         }
         tabControl?.setLabel(loc.s("recovery.tab.status"), forSegment: Tab.status.rawValue)
         tabControl?.setLabel(loc.s("recovery.tab.diagnostics"), forSegment: Tab.diagnostics.rawValue)
+        extendedGuidanceToggle?.refreshPresentation()
+        actionBar?.invalidateLayout()
         presentationCoordinator.refreshLocalization()
         lastRenderedSignature = nil
         refreshPermissions(presentTapFailureAlert: false)
@@ -564,13 +573,6 @@ final class PermissionRecoveryController: NSViewController {
         applyTab(.diagnostics)
     }
 
-    @objc private func toggleExtendedGuidance() {
-        let showing = !extendedGuidanceLabel.isHidden
-        extendedGuidanceLabel.isHidden = showing
-        extendedGuidanceToggle?.title = showing ? loc.s("recovery.more") : loc.s("recovery.less")
-        extendedGuidanceToggle?.setSymbol(showing ? "chevron.down" : "chevron.up")
-    }
-
     private func createPermissionRow(
         symbol: String,
         title: String,
@@ -591,12 +593,9 @@ final class PermissionRecoveryController: NSViewController {
         textStack.spacing = 2
 
         let titleField = DevTypeTheme.makeLabel(title, style: .body, weight: .bold, color: DevTypeTheme.textPrimary)
-        let descField = NSTextField(wrappingLabelWithString: description)
+        let descField = AutoWrappingLabel(wrappingText: description)
         descField.dtBindFont(style: .caption2)
         descField.textColor = DevTypeTheme.textSecondary
-        descField.lineBreakMode = .byWordWrapping
-        descField.setContentCompressionResistancePriority(.required, for: .vertical)
-        descField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         textStack.addArrangedSubview(titleField)
         textStack.addArrangedSubview(descField)
@@ -696,7 +695,7 @@ final class PermissionRecoveryController: NSViewController {
         let resolvedCDHash = cdHash ?? identity.cachedCodeDirectoryHash
         let designatedRequirement = identity.cachedDesignatedRequirementString
 
-        let siblings = identity.siblingPaths()
+        let siblings = siblingPathsProvider()
         let appsExists = FileManager.default.fileExists(atPath: ProcessIdentity.preferredInstalledAppPath)
         // Include on-disk `.build/DevType.app` even when that copy is not running. Read from the
         // async cache — resolving it inline would spawn `mdfind` on the main thread on every
@@ -830,6 +829,7 @@ final class PermissionRecoveryController: NSViewController {
                 ? .primary
                 : .secondary
             relaunchButton.setSymbol("arrow.clockwise")
+            actionBar?.invalidateLayout()
         }
 
         updateSummaryAndGuidance(
@@ -961,9 +961,9 @@ final class PermissionRecoveryController: NSViewController {
         let hasContent = !text.isEmpty
         extendedGuidanceToggle?.isHidden = !hasContent
         if !hasContent {
-            extendedGuidanceLabel.isHidden = true
-            extendedGuidanceToggle?.title = loc.s("recovery.more")
-            extendedGuidanceToggle?.setSymbol("chevron.down")
+            extendedGuidanceToggle?.isExpanded = false
+        } else {
+            extendedGuidanceToggle?.refreshPresentation()
         }
     }
 
@@ -1097,7 +1097,7 @@ final class PermissionRecoveryController: NSViewController {
         didRequest: Bool
     ) {
         let identity = ProcessIdentity.shared
-        let siblings = identity.siblingPaths()
+        let siblings = siblingPathsProvider()
 
         if !result.didOpen {
             DevTypeLog.permission.error(
@@ -1205,7 +1205,7 @@ final class PermissionRecoveryController: NSViewController {
             for: kind,
             bundleID: identity.bundleIdentifier,
             appPath: identity.bundlePath,
-            siblingPaths: identity.siblingPaths(),
+            siblingPaths: siblingPathsProvider(),
             binaryPath: identity.executablePath
         )
         settingsFallbackLabel.isHidden = false
@@ -1227,6 +1227,7 @@ final class PermissionRecoveryController: NSViewController {
             settingsFallbackTargetKind = kind
             settingsFallbackLabel.stringValue += "\n" + stillMissingHint
             settingsFallbackLabel.isHidden = false
+            announcementCoordinator.announceImmediate(stillMissingHint, priority: .high)
         case .granted:
             break
         }
@@ -1291,9 +1292,12 @@ final class PermissionRecoveryController: NSViewController {
     @objc private func relaunchApp() {
         DevTypeLog.app.info("[App] relaunch from Permission Recovery")
         // A failed spawn must not become an unrequested quit — say so and stay running.
-        guard AppRelauncher.relaunch() else {
-            guidanceLabel.stringValue = loc.s("recovery.relaunchFailed")
+        let didRelaunch = relaunchHandler?() ?? AppRelauncher.relaunch()
+        guard didRelaunch else {
+            let message = loc.s("recovery.relaunchFailed")
+            guidanceLabel.stringValue = message
             guidanceLabel.textColor = DevTypeTheme.redBright
+            announcementCoordinator.announceImmediate(message, priority: .high)
             return
         }
     }
@@ -1315,6 +1319,11 @@ final class PermissionRecoveryController: NSViewController {
     var inputMonitoringRequestButtonForTesting: CapsuleButton? { inputMonitoringRequestButton }
     var postEventRequestButtonForTesting: CapsuleButton? { postEventRequestButton }
     var relaunchButtonForTesting: CapsuleButton? { relaunchButton }
+    var actionRowForTesting: AdaptiveButtonBar? { actionBar }
+    var summaryLabelForTesting: AutoWrappingLabel { summaryLabel }
+    var livePreflightLabelForTesting: AutoWrappingLabel { livePreflightLabel }
+    var guidanceLabelForTesting: AutoWrappingLabel { guidanceLabel }
+    var extendedGuidanceLabelForTesting: AutoWrappingLabel { extendedGuidanceLabel }
     var summaryTextForTesting: String { summaryLabel.stringValue }
     var guidanceTextForTesting: String { guidanceLabel.stringValue }
     var guidanceTextColorForTesting: NSColor? { guidanceLabel.textColor }
@@ -1346,6 +1355,14 @@ final class PermissionRecoveryController: NSViewController {
         didRequest: Bool = false
     ) {
         presentOpenResult(result, kind: kind, didRequest: didRequest)
+    }
+
+    func handleRequestSettleOutcomeForTesting(
+        _ outcome: PermissionRequestPresentationCoordinator.SettleOutcome,
+        logLabel: String = "Accessibility",
+        stillMissingHint: String = LocalizationManager.shared.s("recovery.stillMissing")
+    ) {
+        handleRequestSettleOutcome(outcome, logLabel: logLabel, stillMissingHint: stillMissingHint)
     }
 
     var requestInFlightForTesting: Bool { presentationCoordinator.isRequestInFlight }

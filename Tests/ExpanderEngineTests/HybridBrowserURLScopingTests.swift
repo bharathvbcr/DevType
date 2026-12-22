@@ -245,13 +245,18 @@ final class HybridBrowserURLScopingTests: XCTestCase {
     // MARK: - BrowserURLBridge Cache, Timeout, Denial & Unsupported Browser
 
     func testBrowserURLBridgeCachesByPIDAndWindowTitle() {
+        var appleEventCount = 0
         var queryCount = 0
         let bridge = BrowserURLBridge(
-            queryExecutor: { browser in
-                queryCount += 1
-                return .url("https://example.com/\(browser.rawValue)/\(queryCount)")
+            queryExecutor: { _ in
+                appleEventCount += 1
+                return .url("https://unexpected-ae.example.com")
             },
-            permissionProbe: { _ in .authorized }
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { pid, _ in
+                queryCount += 1
+                return .url("https://example.com/\(pid)/\(queryCount)")
+            }
         )
 
         let keyA = BrowserURLCacheKey(processID: 100, windowTitle: "Tab A")
@@ -261,10 +266,12 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         let second = bridge.resolveBlocking(key: keyA, bundleID: "com.apple.Safari", timeout: 0.2)
         XCTAssertEqual(first, second)
         XCTAssertEqual(queryCount, 1, "Cache hit for same (pid, windowTitle) must not re-query")
+        XCTAssertEqual(appleEventCount, 0, "Safari must resolve via AX without Apple Events")
 
         let third = bridge.resolveBlocking(key: keyB, bundleID: "com.apple.Safari", timeout: 0.2)
         XCTAssertNotEqual(first, third)
         XCTAssertEqual(queryCount, 2, "Different windowTitle must miss cache and query again")
+        XCTAssertEqual(appleEventCount, 0)
 
         bridge.invalidate(processID: 100)
         XCTAssertNil(bridge.cachedURL(for: keyA))
@@ -272,12 +279,17 @@ final class HybridBrowserURLScopingTests: XCTestCase {
     }
 
     func testBrowserURLBridgeEnforcesStrictTimeoutForStalledBrowser() {
+        var appleEventCount = 0
         let bridge = BrowserURLBridge(
             queryExecutor: { _ in
+                appleEventCount += 1
+                return .url("https://unexpected-ae.example.com")
+            },
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { _, _ in
                 Thread.sleep(forTimeInterval: 0.5)
                 return .url("https://slow.example.com")
-            },
-            permissionProbe: { _ in .authorized }
+            }
         )
 
         let start = Date()
@@ -289,20 +301,28 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         let elapsed = Date().timeIntervalSince(start)
 
         XCTAssertEqual(result, .timedOut)
+        XCTAssertEqual(appleEventCount, 0)
         XCTAssertLessThan(elapsed, 0.3, "Strict timeout must prevent stalled browser from blocking")
     }
 
     func testBrowserURLBridgeDegradesCleanlyOnPermissionDenialAndUnsupportedApp() {
         var appleEventCount = 0
+        var permissionProbeCount = 0
         var axFallbackCount = 0
         let bridge = BrowserURLBridge(
             queryExecutor: { _ in
                 appleEventCount += 1
                 return .permissionDenied
             },
-            permissionProbe: { _ in .denied },
+            permissionProbe: { _ in
+                permissionProbeCount += 1
+                return .denied
+            },
             axURLResolver: { pid, _ in
                 axFallbackCount += 1
+                if pid == 301 {
+                    return .permissionDenied
+                }
                 return .url("https://mozilla.org/tab/\(pid)")
             }
         )
@@ -329,39 +349,114 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         XCTAssertEqual(appleEventCount, 0)
         XCTAssertEqual(axFallbackCount, 1)
 
-        // Denied Apple Events browser stops querying after first denial.
+        // Safari also resolves via AX fallback and fails closed when Accessibility is denied.
         XCTAssertTrue(bridge.canResolveURL(for: "com.apple.Safari"))
-        let first = bridge.resolveBlocking(
+        let deniedResult = bridge.resolveBlocking(
             key: BrowserURLCacheKey(processID: 301, windowTitle: "Docs"),
             bundleID: "com.apple.Safari",
             timeout: 0.1
         )
-        XCTAssertEqual(first, .permissionDenied)
-        XCTAssertFalse(bridge.canResolveURL(for: "com.apple.Safari"))
+        XCTAssertEqual(deniedResult, .permissionDenied)
+        XCTAssertNil(deniedResult.resolvedURL)
+        XCTAssertEqual(appleEventCount, 0)
+        XCTAssertEqual(permissionProbeCount, 0)
+        XCTAssertEqual(axFallbackCount, 2)
+    }
 
-        let second = bridge.resolveBlocking(
-            key: BrowserURLCacheKey(processID: 301, windowTitle: "Other Tab"),
-            bundleID: "com.apple.Safari",
-            timeout: 0.1
+    func testAllTenSupportedBrowsersRouteThroughAccessibilityResolverWithoutAppleEvents() {
+        var appleEventCount = 0
+        var permissionProbeCount = 0
+        var resolvedPIDs: [pid_t] = []
+
+        let bridge = BrowserURLBridge(
+            queryExecutor: { _ in
+                appleEventCount += 1
+                return .url("https://unexpected-ae.example.com")
+            },
+            permissionProbe: { _ in
+                permissionProbeCount += 1
+                return .authorized
+            },
+            axURLResolver: { pid, _ in
+                resolvedPIDs.append(pid)
+                return .url("https://github.com/org/repo/pull/\(pid)")
+            }
         )
-        XCTAssertEqual(second, .permissionDenied)
-        XCTAssertEqual(appleEventCount, 1, "Subsequent queries after denial must short-circuit")
+
+        for (index, browser) in BrowserURLBridge.SupportedBrowser.allCases.enumerated() {
+            XCTAssertEqual(
+                BrowserURLBridge.resolutionStrategy(for: browser.bundleID),
+                .accessibilityFallback(browser),
+                "\(browser.displayName) must use .accessibilityFallback"
+            )
+            let pid = pid_t(1_100 + index)
+            let key = BrowserURLCacheKey(processID: pid, windowTitle: browser.displayName)
+            let result = bridge.resolveBlocking(key: key, bundleID: browser.bundleID, timeout: 0.2)
+            XCTAssertEqual(result, .url("https://github.com/org/repo/pull/\(pid)"))
+        }
+
+        // Verify refreshAsync also routes via axURLResolver without Apple Events.
+        let asyncExpectation = expectation(description: "refreshAsync resolves via AX")
+        let asyncKey = BrowserURLCacheKey(processID: 1_250, windowTitle: "Async Tab")
+        bridge.refreshAsync(key: asyncKey, bundleID: "com.google.Chrome", timeout: 0.2) { result in
+            XCTAssertEqual(result, .url("https://github.com/org/repo/pull/1250"))
+            asyncExpectation.fulfill()
+        }
+        wait(for: [asyncExpectation], timeout: 1.0)
+
+        XCTAssertEqual(appleEventCount, 0)
+        XCTAssertEqual(permissionProbeCount, 0)
+        XCTAssertEqual(resolvedPIDs.count, BrowserURLBridge.SupportedBrowser.allCases.count + 1)
+    }
+
+    func testAXAddressBarAndRolePruningHelpersCoverWebKitAndChromium() {
+        XCTAssertTrue(BrowserURLBridge.isAddressBarIdentifierOrLabel("WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"))
+        XCTAssertTrue(BrowserURLBridge.isAddressBarIdentifierOrLabel("Address and search bar"))
+        XCTAssertTrue(BrowserURLBridge.isAddressBarIdentifierOrLabel("OmniboxViewViews"))
+        XCTAssertTrue(BrowserURLBridge.isAddressBarIdentifierOrLabel("urlbar-input"))
+        XCTAssertTrue(BrowserURLBridge.isAddressBarIdentifierOrLabel("Location"))
+        XCTAssertFalse(BrowserURLBridge.isAddressBarIdentifierOrLabel("Comment body"))
+        XCTAssertFalse(BrowserURLBridge.isAddressBarIdentifierOrLabel(""))
+        XCTAssertFalse(BrowserURLBridge.isAddressBarIdentifierOrLabel(nil))
+
+        // Container roles should be traversed during BFS.
+        XCTAssertTrue(BrowserURLBridge.shouldDescendIntoAXRole("AXWindow"))
+        XCTAssertTrue(BrowserURLBridge.shouldDescendIntoAXRole("AXGroup"))
+        XCTAssertTrue(BrowserURLBridge.shouldDescendIntoAXRole("AXSplitGroup"))
+        XCTAssertTrue(BrowserURLBridge.shouldDescendIntoAXRole("AXTabGroup"))
+        XCTAssertTrue(BrowserURLBridge.shouldDescendIntoAXRole("AXScrollArea"))
+        XCTAssertTrue(BrowserURLBridge.shouldDescendIntoAXRole("AXToolbar"))
+        XCTAssertTrue(BrowserURLBridge.shouldDescendIntoAXRole(nil))
+
+        // Leaf / chrome-noise roles should be pruned so tab strips do not exhaust node caps.
+        XCTAssertFalse(BrowserURLBridge.shouldDescendIntoAXRole("AXWebArea"))
+        XCTAssertFalse(BrowserURLBridge.shouldDescendIntoAXRole("AXButton"))
+        XCTAssertFalse(BrowserURLBridge.shouldDescendIntoAXRole("AXTab"))
+        XCTAssertFalse(BrowserURLBridge.shouldDescendIntoAXRole("AXRadioGroup"))
+        XCTAssertFalse(BrowserURLBridge.shouldDescendIntoAXRole("AXLink"))
+        XCTAssertFalse(BrowserURLBridge.shouldDescendIntoAXRole("AXStaticText"))
     }
 
     // MARK: - EventTapEngine Conditional Refresh & Deferred Cold-Miss Verification
 
     func testNoAppleEventsRunWhenSnapshotHasNoURLScopedSnippets() {
-        var queryCount = 0
+        var appleEventCount = 0
+        var axQueryCount = 0
         let bridge = BrowserURLBridge(
             queryExecutor: { _ in
-                queryCount += 1
+                appleEventCount += 1
                 return .url("https://github.com/org/repo")
             },
-            permissionProbe: { _ in .authorized }
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { _, _ in
+                axQueryCount += 1
+                return .url("https://github.com/org/repo")
+            }
         )
 
         let engine = EventTapEngine()
         engine.browserURLBridge = bridge
+        engine.isAIContextEnabledProvider = { false }
         engine.setFrontmostContextForTesting(
             EventTapEngine.FrontmostContext(bundleID: "com.apple.Safari", processID: 500)
         )
@@ -374,20 +469,26 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { settle.fulfill() }
         wait(for: [settle], timeout: 1.0)
 
-        XCTAssertEqual(queryCount, 0, "Apple Events must never run without enabled URL-scoped snippets")
+        XCTAssertEqual(appleEventCount, 0, "Apple Events must never run")
+        XCTAssertEqual(axQueryCount, 0, "AX URL queries must never run without enabled URL-scoped snippets")
     }
 
     func testWindowTitleUpdateRefreshesBrowserURLWhenURLScopedSnippetApplies() {
         // Assigning URL-scoped snippets refreshes once for the untitled window and the title
-        // update refreshes again, so the executor legitimately runs more than once.
+        // update refreshes again, so the resolver legitimately runs more than once.
         let queried = expectation(description: "queried")
         queried.assertForOverFulfill = false
+        var appleEventCount = 0
         let bridge = BrowserURLBridge(
             queryExecutor: { _ in
+                appleEventCount += 1
+                return .url("https://unexpected-ae.example.com")
+            },
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { _, _ in
                 queried.fulfill()
                 return .url("https://github.com/bharathvbcr/DevType/pull/1")
-            },
-            permissionProbe: { _ in .authorized }
+            }
         )
 
         let engine = EventTapEngine()
@@ -408,6 +509,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.01))
         }
 
+        XCTAssertEqual(appleEventCount, 0)
         XCTAssertEqual(
             engine.frontmostContext.browserURL,
             "https://github.com/bharathvbcr/DevType/pull/1"
@@ -415,9 +517,14 @@ final class HybridBrowserURLScopingTests: XCTestCase {
     }
 
     func testColdMissURLMismatchRefusesBeforeEraseAndReinjectsSwallowedKey() {
+        var appleEventCount = 0
         let bridge = BrowserURLBridge(
-            queryExecutor: { _ in .url("https://news.ycombinator.com") },
-            permissionProbe: { _ in .authorized }
+            queryExecutor: { _ in
+                appleEventCount += 1
+                return .url("https://unexpected-ae.example.com")
+            },
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { _, _ in .url("https://news.ycombinator.com") }
         )
 
         let engine = EventTapEngine()
@@ -465,9 +572,38 @@ final class HybridBrowserURLScopingTests: XCTestCase {
             pendingURLContext: context
         )
 
+        XCTAssertEqual(appleEventCount, 0)
         XCTAssertEqual(engine.matchDropCounters.urlScopeMismatch, 1)
         XCTAssertFalse(engine.isExpanding)
         XCTAssertEqual(engine.frontmostContext.browserURL, "https://news.ycombinator.com")
+    }
+
+    func testURLScopedSnippetFailsClosedWhenAXQueryTimesOutOrHasNoActiveTab() {
+        var snippet = SnippetModel(title: "GH", triggerKeyword: ":gh", replacementText: "GitHub")
+        snippet.includeURLs = ["github.com"]
+
+        for failure in [BrowserURLBridge.QueryResult.noActiveTab, .timedOut, .permissionDenied] {
+            let bridge = BrowserURLBridge(
+                queryExecutor: { _ in .url("https://github.com/org/repo") },
+                permissionProbe: { _ in .authorized },
+                axURLResolver: { _, _ in failure }
+            )
+            let resolved = bridge.resolveBlocking(
+                key: BrowserURLCacheKey(processID: 710, windowTitle: "GitHub"),
+                bundleID: "com.google.Chrome",
+                timeout: 0.1
+            )
+            XCTAssertEqual(resolved, failure)
+            XCTAssertNil(resolved.resolvedURL)
+            XCTAssertFalse(
+                snippet.appliesTo(
+                    bundleID: "com.google.Chrome",
+                    windowTitle: "GitHub",
+                    browserURL: resolved.resolvedURL
+                ),
+                "URL-scoped snippet must fail closed for \(failure)"
+            )
+        }
     }
 
     // MARK: - Scope-Aware Conflicts & TriggerPrefixIndex
@@ -562,7 +698,9 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         var maxRunning = 0
         var invocations = 0
         let bridge = BrowserURLBridge(
-            queryExecutor: { _ in
+            queryExecutor: { _ in .timedOut },
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { _, _ in
                 counterLock.lock()
                 running += 1
                 invocations += 1
@@ -573,8 +711,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
                 running -= 1
                 counterLock.unlock()
                 return .timedOut
-            },
-            permissionProbe: { _ in .authorized }
+            }
         )
 
         let callers = 6
@@ -587,7 +724,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         }
         for _ in 0..<callers { gate.signal() }
 
-        let drained = expectation(description: "scripts drained")
+        let drained = expectation(description: "AX queries drained")
         DispatchQueue.global().async {
             let deadline = Date().addingTimeInterval(2)
             while Date() < deadline {
@@ -603,7 +740,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
 
         counterLock.lock()
         defer { counterLock.unlock() }
-        XCTAssertEqual(maxRunning, 1, "AppleScript must never run concurrently")
+        XCTAssertEqual(maxRunning, 1, "AX URL lookup must never run concurrently")
         XCTAssertLessThanOrEqual(invocations, BrowserURLBridge.maxOutstandingScripts)
     }
 
@@ -688,11 +825,12 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         var now = Date(timeIntervalSinceReferenceDate: 1_000.0)
         var queryCount = 0
         let bridge = BrowserURLBridge(
-            queryExecutor: { _ in
+            queryExecutor: { _ in .url("https://unexpected-ae.example.com") },
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { _, _ in
                 queryCount += 1
                 return .url("https://app.example.com/route/\(queryCount)")
             },
-            permissionProbe: { _ in .authorized },
             cacheTTL: 2.0,
             now: { now }
         )

@@ -136,6 +136,7 @@ enum SnippetEditorSheet {
                 // §2: a macro palette or fill-in builder left open would outlive its host sheet.
                 MacroPalettePanel.dismiss()
                 FillInBuilderSheet.dismiss()
+                controller?.dismissPillInspector()
                 controller?.stopAuditionSpeechIfNeeded()
                 controller?.tearDownMarkdownPreview()
                 controller?.clearRichTextSessionSnapshot()
@@ -164,6 +165,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let enabled: Bool
         let isCaseSensitive: Bool
         let propagateCase: Bool
+        let caseModeOverride: CaseMatchingMode?
         let isRegexTrigger: Bool
         let ignoreGroupAffixes: Bool
         let invocationMode: SnippetModel.InvocationMode
@@ -203,15 +205,19 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     let aiTransformPopup = DevTypeTheme.makePopUpButton()
     let delimiterModePopup = DevTypeTheme.makePopUpButton()
     let delimiterInheritedBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
+    let caseModePopup = DevTypeTheme.makePopUpButton()
+    let caseModeInheritedBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     let scriptStatusBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange, showsDot: true)
     let replacementView = FormMultilineTextView()
-    var activePillPopover: NSPopover?
+    let pillInspectorPresenter = ModalSheetPresenter(context: "FillInPillInspector")
+    var fillInTokenBarContainer: NSView!
+    var fillInTokenBarTopConstraint: NSLayoutConstraint?
+    var fillInTokenBarCollapsedHeightConstraint: NSLayoutConstraint?
+    var fillInTokenBarRow: AdaptiveFlowRow?
+    var fillInTokenMatches: [FillInTokenCodec.TokenMatch] = []
+    var fillInTokenButtons: [CapsuleButton] = []
     let stage = ExpansionStageView()
     var enabledChip: ToggleChip!
-    var caseChip: ToggleChip!
-    /// Enhancement plan 1.4. Shown only while Case Sensitive is off: a case-sensitive trigger
-    /// matches one spelling, so how it was typed carries no request for the output.
-    var propagateCaseChip: ToggleChip!
     var regexChip: ToggleChip!
     var ignoreGroupAffixesChip: ToggleChip!
     var searchOnlyChip: ToggleChip!
@@ -249,6 +255,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     var isMarkdownPreviewActive = false
     let errorLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
     let bodyErrorLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
+    let tagErrorLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
     let charCountLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
     weak var replacementCaption: NSTextField?
     var editorContainer: NSView!
@@ -259,6 +266,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     var bodyErrorStrip: NSView?
     var bodyErrorHeightConstraint: NSLayoutConstraint?
     var bodyErrorTopConstraint: NSLayoutConstraint?
+    var tagErrorStrip: NSView?
+    var tagErrorHeightConstraint: NSLayoutConstraint?
+    var tagErrorTopConstraint: NSLayoutConstraint?
     var scriptTrustCard: NSView?
     var scriptTrustHeightConstraint: NSLayoutConstraint?
     var scriptTrustTopConstraint: NSLayoutConstraint?
@@ -293,6 +303,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     let scriptApprovalHandler: ScriptApprovalHandler
     /// The option-chip row, held so suggestion chips can be appended to and removed from it.
     weak var chipsRow: NSStackView?
+    weak var chipsScrollView: NSScrollView?
     private var chipsRowHeightConstraint: NSLayoutConstraint?
     private var chipsScrollHeightConstraint: NSLayoutConstraint?
     var macroButton: NSButton!
@@ -305,6 +316,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     private var auditionHandleObserverToken: UUID?
     var isAuditioningSpeech: Bool { auditionHandle?.isActive ?? false }
     private var speechEnabledObserver: NSObjectProtocol?
+    private var undoObservers: [NSObjectProtocol] = []
     private var imageMaterializationObserver: NSObjectProtocol?
     private var rtfdMaterializationObserver: NSObjectProtocol?
     /// RTFD bytes of the document as loaded from `existing.rtfdPath`; an unchanged body reuses
@@ -461,6 +473,15 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         // remembered across launches.
         self.guideVisible = (existing == nil) && !SnippetEditorGuideView.isDismissed
         super.init()
+        // Undo and redo of a programmatic body edit restore the text without posting
+        // `textDidChange`, which would leave the counter and fill-in token bar stale.
+        self.undoObservers = [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
+                guard let self, self.isViewLoaded,
+                      (note.object as? UndoManager) === self.replacementView.undoManager else { return }
+                self.syncEditorMetadata()
+            }
+        }
         self.speechEnabledObserver = NotificationCenter.default.addObserver(
             forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
             object: nil,
@@ -482,13 +503,14 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     required init?(coder: NSCoder) { nil }
 
     deinit {
-        activePillPopover?.close()
+        pillInspectorPresenter.dismiss()
         if let handle = auditionHandle {
             if let token = auditionHandleObserverToken {
                 handle.removeStateObserver(token)
             }
             handle.stop()
         }
+        undoObservers.forEach(NotificationCenter.default.removeObserver)
         if let speechEnabledObserver {
             NotificationCenter.default.removeObserver(speechEnabledObserver)
         }
@@ -620,15 +642,16 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         triggerRuleLabel.setAccessibilityLabel(loc.s("ax.editor.triggerStatus"))
         root.addSubview(triggerCaption)
         root.addSubview(triggerStatusLabel)
-        let switchButton = NSButton(
+        let switchButton = DevTypeTheme.makeButton(
             title: loc.s("editor.searchOnly.switchAction"),
             target: self,
-            action: #selector(switchToSearchOnlyTapped)
+            action: #selector(switchToSearchOnlyTapped),
+            style: .tiny,
+            weight: .semibold
         )
         switchButton.translatesAutoresizingMaskIntoConstraints = false
         switchButton.isBordered = false
         switchButton.bezelStyle = .inline
-        switchButton.dtBindFont(style: .tiny, weight: .semibold)
         switchButton.contentTintColor = DevTypeTheme.accentBright
         switchButton.isHidden = true
         switchButton.setAccessibilityLabel(loc.s("editor.searchOnly.switchAction"))
@@ -678,6 +701,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         self.replacementCaption = replacementCaption
         let editorContainer = makeEditorContainer()
         self.editorContainer = editorContainer
+        let fillInTokenBar = makeFillInTokenBarContainer()
+        self.fillInTokenBarContainer = fillInTokenBar
         let bodyErrorStrip = makeBodyErrorStrip()
         self.bodyErrorStrip = bodyErrorStrip
         let scriptTrustCard = makeScriptTrustCard()
@@ -688,6 +713,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         self.aiTransformBanner = aiBanner
         root.addSubview(replacementCaption)
         root.addSubview(editorContainer)
+        root.addSubview(fillInTokenBar)
         root.addSubview(bodyErrorStrip)
         root.addSubview(scriptTrustCard)
         root.addSubview(imageBar)
@@ -714,6 +740,20 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         delimiterModeRow.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(delimiterModeRow)
 
+        // Case Matching row (group-inherited default or explicit per-snippet override)
+        let caseModeCaption = caption(loc.s("editor.caseMode"))
+        caseModeCaption.setContentCompressionResistancePriority(.required, for: .horizontal)
+        configureCaseModePopup(selectedOverride: seed?.caseModeOverride)
+        caseModeInheritedBadge.update(text: loc.s("editor.caseMode.inherited"), tint: DevTypeTheme.statusBlue)
+        caseModeInheritedBadge.translatesAutoresizingMaskIntoConstraints = false
+        caseModeInheritedBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let caseModeRow = NSStackView(views: [caseModeCaption, caseModePopup, caseModeInheritedBadge])
+        caseModeRow.orientation = .horizontal
+        caseModeRow.alignment = .centerY
+        caseModeRow.spacing = 8
+        caseModeRow.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(caseModeRow)
+
         // Behavior toggle chips
         let behaviorCaption = caption(loc.s("editor.behavior"))
         root.addSubview(behaviorCaption)
@@ -724,21 +764,6 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             help: loc.s("editor.enabled.help"),
             target: self, action: #selector(chipTapped(_:))
         )
-        caseChip = ToggleChip(
-            title: loc.s("editor.caseSensitive"), symbol: "textformat",
-            // §5: default ON for new snippets — ":Hi" silently swallowing ":hi"
-            // was the most confusing matching behaviour a new user could hit.
-            isOn: seed?.isCaseSensitive ?? true,
-            help: loc.s("editor.caseSensitive.help"),
-            target: self, action: #selector(chipTapped(_:))
-        )
-        propagateCaseChip = ToggleChip(
-            title: loc.s("editor.propagateCase"), symbol: "textformat.size",
-            isOn: seed?.propagateCase ?? false,
-            help: loc.s("editor.propagateCase.help"),
-            target: self, action: #selector(chipTapped(_:))
-        )
-        propagateCaseChip.isHidden = caseChip.isOn
         regexChip = ToggleChip(
             title: loc.s("editor.regex"), symbol: "asterisk",
             isOn: seed?.isRegexTrigger ?? false,
@@ -773,7 +798,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             target: self, action: #selector(chipTapped(_:))
         )
         let chipsRow = NSStackView(views: [
-            enabledChip, searchOnlyChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip
+            enabledChip, searchOnlyChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip
         ])
         // Suggestion chips are appended to this same row rather than given a row of their own:
         // the panel is a fixed 690pt and this one already scrolls horizontally when it overflows.
@@ -832,7 +857,12 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             right: 0
         )
         chipsScroll.documentView = chipsRow
+        self.chipsScrollView = chipsScroll
         root.addSubview(chipsScroll)
+
+        let tagErrorStrip = makeTagErrorStrip()
+        self.tagErrorStrip = tagErrorStrip
+        root.addSubview(tagErrorStrip)
 
         let chipsRowHeight = chipsRow.heightAnchor.constraint(equalToConstant: SnippetEditorSheet.chipRowHeight)
         chipsRowHeightConstraint = chipsRowHeight
@@ -950,10 +980,16 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         )
         guideHeightConstraint = guideHeight
 
+        // Fill-in token bar collapses to zero height and zero top gap when no fill-in macros exist.
+        let fillInTokenBarTop = fillInTokenBar.topAnchor.constraint(equalTo: editorContainer.bottomAnchor, constant: 0)
+        fillInTokenBarTopConstraint = fillInTokenBarTop
+        let fillInTokenBarCollapsedHeight = fillInTokenBar.heightAnchor.constraint(equalToConstant: 0)
+        fillInTokenBarCollapsedHeightConstraint = fillInTokenBarCollapsedHeight
+
         // Body validation strip collapses to zero height and zero top gap until needed.
         let bodyErrorHeight = bodyErrorStrip.heightAnchor.constraint(equalToConstant: 0)
         bodyErrorHeightConstraint = bodyErrorHeight
-        let bodyErrorTop = bodyErrorStrip.topAnchor.constraint(equalTo: editorContainer.bottomAnchor, constant: 0)
+        let bodyErrorTop = bodyErrorStrip.topAnchor.constraint(equalTo: fillInTokenBar.bottomAnchor, constant: 0)
         bodyErrorTopConstraint = bodyErrorTop
 
         // Inline Trust Review card collapses to zero height for non-executable snippets.
@@ -962,11 +998,17 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let scriptTrustTop = scriptTrustCard.topAnchor.constraint(equalTo: bodyErrorStrip.bottomAnchor, constant: 0)
         scriptTrustTopConstraint = scriptTrustTop
 
+        // Tag validation strip collapses to zero height and zero top gap until needed.
+        let tagErrorHeight = tagErrorStrip.heightAnchor.constraint(equalToConstant: 0)
+        tagErrorHeightConstraint = tagErrorHeight
+        let tagErrorTop = tagErrorStrip.topAnchor.constraint(equalTo: chipsScroll.bottomAnchor, constant: 0)
+        tagErrorTopConstraint = tagErrorTop
+
         // The footer transaction error takes no space until there is something to say.
         errorLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 40
         let errorHeight = errorLabel.heightAnchor.constraint(equalToConstant: 0)
         errorHeightConstraint = errorHeight
-        let chipsToError = chipsScroll.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -4)
+        let chipsToError = tagErrorStrip.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -4)
         chipsToErrorConstraint = chipsToError
         let errorBottom = errorLabel.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: 0)
         errorBottomConstraint = errorBottom
@@ -1022,8 +1064,12 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         NSLayoutConstraint.activate(extraConstraints)
         NSLayoutConstraint.activate([
             editorMinHeight,
+            fillInTokenBarTop,
+            fillInTokenBarCollapsedHeight,
             bodyErrorHeight,
             bodyErrorTop,
+            tagErrorHeight,
+            tagErrorTop,
             scriptTrustHeight,
             scriptTrustTop,
             errorHeight,
@@ -1100,6 +1146,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             aiBanner.trailingAnchor.constraint(equalTo: editorContainer.trailingAnchor),
             aiBanner.heightAnchor.constraint(equalTo: editorContainer.heightAnchor),
 
+            fillInTokenBar.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            fillInTokenBar.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
+
             bodyErrorStrip.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             bodyErrorStrip.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
 
@@ -1111,7 +1160,10 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             scriptTrustCard.bottomAnchor.constraint(equalTo: delimiterModeRow.topAnchor, constant: -8),
             delimiterModeRow.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             delimiterModeRow.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
-            delimiterModeRow.bottomAnchor.constraint(equalTo: behaviorCaption.topAnchor, constant: -8),
+            delimiterModeRow.bottomAnchor.constraint(equalTo: caseModeRow.topAnchor, constant: -6),
+            caseModeRow.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            caseModeRow.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
+            caseModeRow.bottomAnchor.constraint(equalTo: behaviorCaption.topAnchor, constant: -8),
             behaviorCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
             behaviorCaption.bottomAnchor.constraint(equalTo: chipsScroll.topAnchor, constant: -6),
             chipsScroll.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
@@ -1119,6 +1171,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             // where the panel ends, so it overflowed instead of scrolling.
             chipsScroll.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
             chipsScrollHeight,
+
+            tagErrorStrip.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            tagErrorStrip.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
 
             // §3: anchored UP from the divider rather than DOWN from the chips.
             // Top-anchored, a two-line error grew straight through the hairline
@@ -1151,6 +1206,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         updateRichTextModeUI()
         loadInitialRTFDIfNeeded()
         updateMarkdownBarVisibility()
+        syncFillInTokenBar()
         refreshScriptTrustState()
         rebuildKeyViewLoop()
         view = glass
@@ -1171,6 +1227,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         updateRichTextStyleControlSymbols(for: snapshot)
         if isRTFDBodyLocked {
             rtfdLoadBannerHeightConstraint?.constant = measuredRTFDLoadBannerHeight(snapshot: snapshot)
+        }
+        if tagErrorStrip?.isHidden == false, !tagErrorLabel.stringValue.isEmpty {
+            applyTagError(tagErrorLabel.stringValue)
         }
         if !isRichTextMode && !(plainChip?.isOn ?? true) && isMarkdownPreviewActive {
             markdownPreviewController.updateAppearance(
@@ -1226,11 +1285,12 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         if let imageButton { composerSection.append(imageButton) }
         if let listenButton { composerSection.append(listenButton) }
         if let removeImageButton { composerSection.append(removeImageButton) }
+        composerSection.append(contentsOf: fillInTokenButtons)
         if let scriptTrustActionButton { composerSection.append(scriptTrustActionButton) }
 
-        let delimiterSection: [NSView] = [delimiterModePopup]
+        let delimiterSection: [NSView] = [delimiterModePopup, caseModePopup]
         let chipsSection: [NSView] = chipsRow?.arrangedSubviews ?? [
-            enabledChip, searchOnlyChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip, tagTokenField
+            enabledChip, searchOnlyChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip, tagTokenField
         ].compactMap { $0 }
         let footerSection: [NSView] = [cancelButton, saveButton].compactMap { $0 }
 
@@ -1337,6 +1397,10 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         }
         if notification.object as? NSTokenField === aliasTokenField {
             syncAliasTokensChange()
+            return
+        }
+        if notification.object as? NSTokenField === tagTokenField {
+            syncTagFieldTextChange()
         }
     }
 
@@ -1349,10 +1413,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     func control(_ control: NSControl, textShouldEndEditing fieldEditor: NSText) -> Bool {
-        if control === tagTokenField {
-            return validateUncommittedTags(in: fieldEditor.string)
-        }
-        return true
+        true
     }
     // MARK: Actions
 
@@ -1469,7 +1530,6 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     private func completeChipToggle(_ sender: ToggleChip) {
         let wasRichText = isRichTextMode
         sender.isOn.toggle()
-        if sender === caseChip { setViewVisibility(propagateCaseChip, isHidden: caseChip.isOn) }
         if sender === plainChip {
             if plainChip.isOn, richTextChip?.isOn == true {
                 if wasRichText {
@@ -1507,9 +1567,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             updateMarkdownBarVisibility()
             refreshPreview()
         }
-        // Case sensitivity, regex mode, group affix opt-out, search-only mode, and enabled state
-        // change validation and conflicts — re-run live. The delimiter mode popup re-runs it through its own action.
-        if sender === caseChip || sender === enabledChip || sender === regexChip
+        // Regex mode, group affix opt-out, search-only mode, and enabled state change validation
+        // and conflicts — re-run live. Delimiter and case mode popups re-run through their own actions.
+        if sender === enabledChip || sender === regexChip
             || sender === ignoreGroupAffixesChip || sender === searchOnlyChip {
             triggerDidChange()
         }
@@ -1528,6 +1588,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             enabled: previous.enabled,
             isCaseSensitive: previous.isCaseSensitive,
             propagateCase: previous.propagateCase,
+            caseModeOverride: previous.caseModeOverride,
             isRegexTrigger: previous.isRegexTrigger,
             ignoreGroupAffixes: previous.ignoreGroupAffixes,
             invocationMode: previous.invocationMode,
@@ -1559,7 +1620,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     private func currentSnapshot() -> DraftSnapshot {
-        DraftSnapshot(
+        let effectiveCaseMode = effectiveCaseModeForDraft()
+        return DraftSnapshot(
             title: titleField.stringValue,
             trigger: triggerField.stringValue,
             triggerAliases: currentTriggerAliases,
@@ -1567,8 +1629,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             groupID: selectedGroupID,
             body: replacementView.string,
             enabled: enabledChip.isOn,
-            isCaseSensitive: caseChip.isOn,
-            propagateCase: !caseChip.isOn && propagateCaseChip.isOn,
+            isCaseSensitive: effectiveCaseMode.isCaseSensitive,
+            propagateCase: effectiveCaseMode.propagateCase,
+            caseModeOverride: selectedCaseModeOverride,
             isRegexTrigger: regexChip.isOn,
             ignoreGroupAffixes: ignoreGroupAffixesChip.isOn,
             invocationMode: currentInvocationMode,
@@ -1594,7 +1657,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     }
 
     @objc func cancelTapped() {
-        activePillPopover?.close()
+        dismissPillInspector()
         guard !isSaving else { return }
         if let onRequestCancel {
             onRequestCancel()

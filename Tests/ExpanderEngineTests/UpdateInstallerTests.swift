@@ -53,6 +53,7 @@ final class UpdateInstallerTests: XCTestCase {
 
     private func mockProcessRunner(
         codesignSucceeds: @escaping @Sendable (String) -> Bool = { _ in true },
+        signedByTeam: Bool = true,
         spctlExitCode: Int32 = 0,
         designatedRequirement: @escaping @Sendable (String) -> String? = { _ in nil }
     ) -> UpdateInstaller.ProcessRunner {
@@ -65,6 +66,10 @@ final class UpdateInstallerTests: XCTestCase {
             }
             if executablePath == "/usr/bin/codesign" {
                 let targetPath = arguments.last ?? ""
+                if arguments.contains("-R") {
+                    XCTAssertTrue(arguments.contains("=\(UpdateInstaller.developerRequirement)"))
+                    return UpdateProcessResult(exitCode: signedByTeam ? 0 : 3)
+                }
                 if arguments.contains("--verify") {
                     return UpdateProcessResult(exitCode: codesignSucceeds(targetPath) ? 0 : 1)
                 }
@@ -280,7 +285,8 @@ final class UpdateInstallerTests: XCTestCase {
     /// Installs 1.6.1 over 1.6.0 while "running" from `runningApp` with the given requirements.
     private func installWithRequirements(
         running: String?,
-        candidate: String?
+        candidate: String?,
+        candidateSignedByTeam: Bool = true
     ) async throws -> (target: URL, error: UpdateInstallError?) {
         let runningApp = tempRoot.appendingPathComponent("Running/DevType.app", isDirectory: true)
         let targetApp = tempRoot.appendingPathComponent("Applications/DevType.app", isDirectory: true)
@@ -292,7 +298,7 @@ final class UpdateInstallerTests: XCTestCase {
 
         let runningPath = runningApp.path
         let installer = UpdateInstaller(
-            processRunner: mockProcessRunner(designatedRequirement: { path in
+            processRunner: mockProcessRunner(signedByTeam: candidateSignedByTeam, designatedRequirement: { path in
                 path == runningPath ? running : candidate
             }),
             runningAppURL: runningApp
@@ -331,12 +337,42 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertEqual(installedVersion(result.target), "1.6.1")
     }
 
-    func testAdHocSignedAppSkipsTheSigningIdentityMatch() async throws {
-        // An ad-hoc build's requirement pins its own CDHash, which no other build can match;
-        // there the mandatory unnotarized confirmation is the guard, not this check.
-        let result = try await installWithRequirements(running: "cdhash H\"0123456789abcdef\"", candidate: Self.otherTeamRequirement)
-        XCTAssertNil(result.error)
-        XCTAssertEqual(installedVersion(result.target), "1.6.1")
+    func testAdHocSignedAppAcceptsOnlyAnUpdateFromTheDevTypeTeam() async throws {
+        let adHoc = "cdhash H\"0123456789abcdef\""
+        let refused = try await installWithRequirements(
+            running: adHoc, candidate: Self.otherTeamRequirement, candidateSignedByTeam: false
+        )
+        XCTAssertEqual(refused.error, .signingIdentityMismatch)
+        XCTAssertEqual(installedVersion(refused.target), "1.6.0", "the installed bundle must not be touched")
+
+        try FileManager.default.removeItem(at: tempRoot.appendingPathComponent("Applications"))
+        try FileManager.default.removeItem(at: tempRoot.appendingPathComponent("Running"))
+        try FileManager.default.removeItem(at: tempRoot.appendingPathComponent("StagedSource"))
+        let accepted = try await installWithRequirements(running: adHoc, candidate: Self.developerIDRequirement)
+        XCTAssertNil(accepted.error)
+        XCTAssertEqual(installedVersion(accepted.target), "1.6.1")
+    }
+
+    /// Runs the real `codesign`: a well-formed, intact bundle that nobody at DevType signed.
+    func testRealCodesignRefusesAnIntactBundleSignedByNobody() async throws {
+        let app = tempRoot.appendingPathComponent("AdHoc/DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: app, version: "1.6.1")
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", "--identifier", UpdateInstaller.expectedBundleIdentifier, app.path]
+        sign.standardError = FileHandle.nullDevice
+        try sign.run()
+        sign.waitUntilExit()
+        XCTAssertEqual(sign.terminationStatus, 0)
+
+        let installer = UpdateInstaller(runningAppURL: nil)
+        try await installer.validateAppBundle(at: app, expectedVersion: AppVersion("1.6.1"))
+        do {
+            try await installer.verifyDeveloperSignature(app)
+            XCTFail("An ad-hoc signed bundle must be refused")
+        } catch let error as UpdateInstallError {
+            XCTAssertEqual(error, .signingIdentityMismatch)
+        }
     }
 
     // MARK: - Relaunch helper
@@ -492,6 +528,45 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertTrue(recorded.contains("version=1.6.1"), recorded)
     }
 
+    /// A new build that starts, is seen by the watchdog's `ps`, and only then crashes. A fixed
+    /// lifetime raced that `ps`: on a loaded machine the build was gone before it was looked for,
+    /// which the helper can only report as `startup_timeout`.
+    ///
+    /// Returns the flag the `ps` shim creates and the `PATH` directory holding the shim. The shim
+    /// runs the real `ps`, slowly, so the helper's own detection is what sees the build.
+    private func makeBuildThatCrashesOnceSeen(executable: URL) throws -> (seen: URL, shimDirectory: URL) {
+        let seen = tempRoot.appendingPathComponent("seen-\(UUID().uuidString)")
+        let shimDirectory = tempRoot.appendingPathComponent("bin-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: shimDirectory, withIntermediateDirectories: true)
+        let shim = shimDirectory.appendingPathComponent("ps")
+        try Data("""
+        #!/bin/sh
+        sleep 0.2
+        listing="$(/bin/ps "$@")"
+        case "$listing" in *"$TARGET_EXEC"*) : > '\(seen.path)' ;; esac
+        printf '%s\\n' "$listing"
+        """.utf8).write(to: shim)
+        // The loop is bounded so a helper that never looks cannot leave the process behind.
+        try Data("""
+        #!/bin/sh
+        i=0
+        while [ ! -f '\(seen.path)' ] && [ "$i" -lt 3000 ]; do sleep 0.01; i=$((i + 1)); done
+        exit 1
+        """.utf8).write(to: executable)
+        for script in [shim, executable] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        }
+        return (seen, shimDirectory)
+    }
+
+    /// Runs `spawn` with `directory` first on `PATH`, which the spawned helper inherits.
+    private func withPathPrefix<T>(_ directory: URL, _ spawn: () throws -> T) rethrows -> T {
+        let original = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
+        setenv("PATH", "\(directory.path):\(original)", 1)
+        defer { setenv("PATH", original, 1) }
+        return try spawn()
+    }
+
     func testRelaunchHelperRestoresBackupWhenNewBuildCrashesAfterStarting() throws {
         let app = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
         let rollbackDir = tempRoot.appendingPathComponent("Rollback", isDirectory: true)
@@ -500,8 +575,7 @@ final class UpdateInstallerTests: XCTestCase {
         try makeFakeAppBundle(at: previous, version: "1.6.0")
 
         let exeURL = app.appendingPathComponent("Contents/MacOS/\(UpdateInstaller.expectedExecutableName)")
-        try Data("#!/bin/sh\nsleep 0.08\nexit 1\n".utf8).write(to: exeURL)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exeURL.path)
+        let build = try makeBuildThatCrashesOnceSeen(executable: exeURL)
 
         XCTAssertTrue(UpdateInstaller.writePendingCleanLaunchMarker(version: "1.6.1", in: rollbackDir))
         let marker = UpdateInstaller.pendingCleanLaunchMarkerURL(in: rollbackDir)
@@ -515,16 +589,19 @@ final class UpdateInstallerTests: XCTestCase {
         exit 0
         """
 
-        _ = try runRelaunchHelper(
-            pid: try exitedPID(),
-            app: app,
-            previous: previous,
-            cleanLaunchMarkerURL: marker,
-            rollbackCompletedMarkerURL: rollbackMarker,
-            watchdogMaxPolls: 25,
-            openerBody: openerBody
-        )
+        _ = try withPathPrefix(build.shimDirectory) {
+            try runRelaunchHelper(
+                pid: try exitedPID(),
+                app: app,
+                previous: previous,
+                cleanLaunchMarkerURL: marker,
+                rollbackCompletedMarkerURL: rollbackMarker,
+                watchdogMaxPolls: 100,
+                openerBody: openerBody
+            )
+        }
 
+        XCTAssertTrue(FileManager.default.fileExists(atPath: build.seen.path), "the watchdog saw the build running")
         let opened = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
         XCTAssertEqual(opened, [app.path, app.path])
         XCTAssertEqual(installedVersion(app), "1.6.0")
@@ -740,8 +817,7 @@ final class UpdateInstallerTests: XCTestCase {
         try makeFakeAppBundle(at: previous, version: "1.6.0")
 
         let exeURL = app.appendingPathComponent("Contents/MacOS/\(UpdateInstaller.expectedExecutableName)")
-        try Data("#!/bin/sh\nsleep 0.08\nexit 1\n".utf8).write(to: exeURL)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exeURL.path)
+        let build = try makeBuildThatCrashesOnceSeen(executable: exeURL)
 
         XCTAssertTrue(UpdateInstaller.writePendingCleanLaunchMarker(version: "1.6.1", in: rollbackDir))
         let marker = UpdateInstaller.pendingCleanLaunchMarkerURL(in: rollbackDir)
@@ -770,15 +846,17 @@ final class UpdateInstallerTests: XCTestCase {
             }
         }
 
-        let helperProcess = try UpdateInstaller.spawnRelaunchHelperProcess(
-            appURL: app,
-            previousBackupURL: previous,
-            currentPID: outgoingProcess.processIdentifier,
-            pollInterval: "0.02",
-            maxPolls: 100,
-            opener: opener.path,
-            watchdogMaxPolls: 25
-        )
+        let helperProcess = try withPathPrefix(build.shimDirectory) {
+            try UpdateInstaller.spawnRelaunchHelperProcess(
+                appURL: app,
+                previousBackupURL: previous,
+                currentPID: outgoingProcess.processIdentifier,
+                pollInterval: "0.02",
+                maxPolls: 100,
+                opener: opener.path,
+                watchdogMaxPolls: 100
+            )
+        }
         defer {
             if helperProcess.isRunning {
                 helperProcess.terminate()
@@ -795,6 +873,7 @@ final class UpdateInstallerTests: XCTestCase {
         helperProcess.waitUntilExit()
 
         XCTAssertEqual(helperProcess.terminationStatus, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: build.seen.path), "the watchdog saw the build running")
         let opened = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
         XCTAssertEqual(opened, [app.path, app.path])
         XCTAssertEqual(installedVersion(app), "1.6.0")

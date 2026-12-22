@@ -378,15 +378,17 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
                 $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
             }
         )
-        let copyBtn = try XCTUnwrap(
-            sheetViews.compactMap { $0 as? NSButton }.first {
-                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.copy")
+        let moreActionsBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSPopUpButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.moreActions")
             }
         )
-        let resetBtn = try XCTUnwrap(
-            sheetViews.compactMap { $0 as? NSButton }.first {
-                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset")
-            }
+        let moreMenu = try XCTUnwrap(moreActionsBtn.menu)
+        let copyItem = try XCTUnwrap(
+            moreMenu.items.first { $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.copy") }
+        )
+        let resetItem = try XCTUnwrap(
+            moreMenu.items.first { $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset") }
         )
         let doneBtn = try XCTUnwrap(
             sheetViews.compactMap { $0 as? NSButton }.first {
@@ -398,13 +400,13 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         sheet.editorTextView.string = "   \n\t  "
         sheet.updateActionStates()
         XCTAssertFalse(transformBtn.isEnabled)
-        XCTAssertFalse(copyBtn.isEnabled)
+        XCTAssertFalse(copyItem.isEnabled)
 
         // Reset Sample restores home.try.aiSample and re-enables actions.
-        resetBtn.performClick(nil)
+        moreMenu.performActionForItem(at: moreMenu.index(of: resetItem))
         XCTAssertEqual(sheet.editorTextView.string, LocalizationManager.shared.s("home.try.aiSample"))
         XCTAssertTrue(transformBtn.isEnabled)
-        XCTAssertTrue(copyBtn.isEnabled)
+        XCTAssertTrue(copyItem.isEnabled)
 
         // Canceling a transform keeps the sheet open and does not mark the milestone complete.
         transformBtn.performClick(nil)
@@ -423,7 +425,7 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(checklistStore.isAITransformCompleted)
         XCTAssertTrue(sheet.editorTextView.string.hasPrefix("Edited: "))
 
-        copyBtn.performClick(nil)
+        moreMenu.performActionForItem(at: moreMenu.index(of: copyItem))
         XCTAssertEqual(copiedValues, [sheet.editorTextView.string])
 
         // Done dismisses the sheet.
@@ -476,10 +478,14 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
                     $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
                 }
             )
-            let resetBtn = try XCTUnwrap(
-                sheetViews.compactMap { $0 as? NSButton }.first {
-                    $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset")
+            let moreActionsBtn = try XCTUnwrap(
+                sheetViews.compactMap { $0 as? NSPopUpButton }.first {
+                    $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.moreActions")
                 }
+            )
+            let moreMenu = try XCTUnwrap(moreActionsBtn.menu)
+            let resetItem = try XCTUnwrap(
+                moreMenu.items.first { $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset") }
             )
 
             // Cancelling clears active transform session and restores focus to editorTextView.
@@ -496,15 +502,126 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
                 "\(language.rawValue): expected transform completion announcement, got \(announcements)"
             )
 
+            // Undoing a transform announces the localized undo status.
+            announcements.removeAll()
+            sheet.undoLastTransformFromMenu()
+            XCTAssertTrue(
+                announcements.contains(loc.s("ai.undo.restored")),
+                "\(language.rawValue): expected undo announcement, got \(announcements)"
+            )
+
             // Resetting the sample announces the localized reset status.
             announcements.removeAll()
-            resetBtn.performClick(nil)
+            moreMenu.performActionForItem(at: moreMenu.index(of: resetItem))
             XCTAssertTrue(
                 announcements.contains(loc.s("home.aiSandbox.status.reset")),
                 "\(language.rawValue): expected sample reset announcement, got \(announcements)"
             )
 
             AISandboxSheet.dismiss()
+        }
+    }
+
+    func testAISandboxSheetFooterHoldsThreeControlsAt15xAndReportsLiveRegionStatus() throws {
+        _ = NSApplication.shared
+        let savedTextScale = DevTypeAccessibility.textScaleOverride
+        var announcements: [String] = []
+        var postedNotifications: [(Any, NSAccessibility.Notification)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, _ in
+            announcements.append(message)
+        }
+        DevTypeAccessibility.accessibilityNotificationObserverForTesting = { element, notification in
+            postedNotifications.append((element, notification))
+        }
+        defer {
+            DevTypeAccessibility.announcementObserverForTesting = nil
+            DevTypeAccessibility.accessibilityNotificationObserverForTesting = nil
+            AISandboxSheet.dismiss()
+            DevTypeAccessibility.textScaleOverride = savedTextScale
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: savedTextScale ?? 1.0))
+        }
+
+        DevTypeAccessibility.textScaleOverride = 1.5
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+
+        let loc = LocalizationManager.shared
+        AISandboxSheet.present(
+            from: nil,
+            initialText: "Initial sandbox text",
+            readinessText: "Ready",
+            loc: loc,
+            clipboardWriter: { _ in true },
+            launchTransform: { input, _, onComplete, _ in
+                onComplete("Transformed: \(input)")
+            }
+        )
+
+        let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        sheet.view.layoutSubtreeIfNeeded()
+        let sheetViews = descendants(of: sheet.view)
+
+        let actionBar = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSStackView }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.actionBar")
+            }
+        )
+        let footerControls = descendants(of: actionBar).compactMap { $0 as? NSControl }
+        XCTAssertEqual(footerControls.count, 3, "AISandboxSheet footer must hold at most three controls")
+
+        let moreActionsBtn = try XCTUnwrap(
+            footerControls.compactMap { $0 as? NSPopUpButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.moreActions")
+            }
+        )
+        let doneBtn = try XCTUnwrap(
+            footerControls.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.done")
+            }
+        )
+        let transformBtn = try XCTUnwrap(
+            footerControls.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
+            }
+        )
+        let rootBounds = sheet.view.bounds
+        for control in [moreActionsBtn, doneBtn, transformBtn] as [NSControl] {
+            let rectInRoot = control.convert(control.bounds, to: sheet.view)
+            XCTAssertTrue(
+                rootBounds.insetBy(dx: -1, dy: -1).contains(rectInRoot),
+                "Footer control \(control.identifier?.rawValue ?? "") must not clip at 1.5x text scale"
+            )
+        }
+
+        let statusLabel = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSTextField }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.status")
+            }
+        )
+        let moreMenu = try XCTUnwrap(moreActionsBtn.menu)
+        let copyItem = try XCTUnwrap(
+            moreMenu.items.first { $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.copy") }
+        )
+        let resetItem = try XCTUnwrap(
+            moreMenu.items.first { $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset") }
+        )
+
+        // Transform, undo, copy, and reset all update the unified status banner and emit live-region AX updates.
+        let transitions: [(String, () -> Void)] = [
+            (loc.s("home.aiSandbox.status.transformed"), { transformBtn.performClick(nil) }),
+            (loc.s("ai.undo.restored"), { sheet.undoLastTransformFromMenu() }),
+            (loc.s("home.aiSandbox.status.copied"), { moreMenu.performActionForItem(at: moreMenu.index(of: copyItem)) }),
+            (loc.s("home.aiSandbox.status.reset"), { moreMenu.performActionForItem(at: moreMenu.index(of: resetItem)) })
+        ]
+        for (expectedStatus, trigger) in transitions {
+            announcements.removeAll()
+            postedNotifications.removeAll()
+            trigger()
+            XCTAssertEqual(statusLabel.stringValue, expectedStatus)
+            XCTAssertTrue(announcements.contains(expectedStatus))
+            XCTAssertTrue(
+                postedNotifications.contains { $0.1 == DevTypeAccessibility.liveRegionChangedNotification },
+                "Expected AXLiveRegionChanged notification for status '\(expectedStatus)'"
+            )
         }
     }
 
@@ -631,15 +748,17 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
                 $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
             }
         )
-        let copyBtn = try XCTUnwrap(
-            sheetViews.compactMap { $0 as? NSButton }.first {
-                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.copy")
+        let moreActionsBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSPopUpButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.moreActions")
             }
         )
-        let resetBtn = try XCTUnwrap(
-            sheetViews.compactMap { $0 as? NSButton }.first {
-                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset")
-            }
+        let moreMenu = try XCTUnwrap(moreActionsBtn.menu)
+        let copyItem = try XCTUnwrap(
+            moreMenu.items.first { $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.copy") }
+        )
+        let resetItem = try XCTUnwrap(
+            moreMenu.items.first { $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset") }
         )
         let doneBtn = try XCTUnwrap(
             sheetViews.compactMap { $0 as? NSButton }.first {
@@ -654,14 +773,15 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
 
         XCTAssertFalse(transformBtn.isEnabled)
         XCTAssertTrue(sheet.editorTextView.isEditable)
-        XCTAssertTrue(copyBtn.isEnabled)
-        XCTAssertTrue(resetBtn.isEnabled)
+        XCTAssertTrue(moreActionsBtn.isEnabled)
+        XCTAssertTrue(copyItem.isEnabled)
+        XCTAssertTrue(resetItem.isEnabled)
         XCTAssertTrue(doneBtn.isEnabled)
         XCTAssertFalse(openPrefsBtn.isHidden)
         XCTAssertTrue(openPrefsBtn.isEnabled)
         XCTAssertNotNil(openPrefsBtn.nextKeyView)
 
-        resetBtn.performClick(nil)
+        moreMenu.performActionForItem(at: moreMenu.index(of: resetItem))
         XCTAssertFalse(transformBtn.isEnabled)
 
         sheet.tryTransformTapped()
@@ -2286,6 +2406,170 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         dismissButton.performClick(nil)
         XCTAssertTrue(checklistStore.isDismissed)
         XCTAssertEqual(dismissButton.superview?.superview?.superview?.isHidden, true)
+    }
+
+    func testHomeChecklistRowsExposeDistinctCompletionAccessibilityValues() throws {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        let previousLanguage = loc.language
+        defer { loc.language = previousLanguage }
+        loc.language = .en
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-checklist-a11y-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeChecklist.a11y.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        // Custom snippet completion sets both subtitle and actionBadgeTitle to nil.
+        checklistStore.markCustomSnippetCreated()
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: EventTapEngine(),
+            resumeTap: {}
+        )
+        let rows = descendants(of: controller.view).compactMap { $0 as? HomeChecklistRowButton }
+        XCTAssertEqual(rows.count, OnboardingChecklistStore.totalMilestoneCount)
+
+        let completedRow = try XCTUnwrap(
+            rows.first { $0.accessibilityLabel() == loc.s("home.checklist.step.createSnippet") }
+        )
+        let pendingRow = try XCTUnwrap(
+            rows.first { $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.searchPalette") }
+        )
+
+        let completedValue = try XCTUnwrap(completedRow.accessibilityValue() as? String)
+        let pendingValue = try XCTUnwrap(pendingRow.accessibilityValue() as? String)
+        XCTAssertEqual(completedValue, loc.s("home.checklist.state.completed"))
+        XCTAssertEqual(pendingValue, loc.s("home.checklist.state.pending"))
+        XCTAssertNotEqual(completedValue, pendingValue)
+
+        // Switching language and refreshing updates checklist accessibility values.
+        loc.language = .ja
+        controller.refresh()
+        let japaneseRows = descendants(of: controller.view).compactMap { $0 as? HomeChecklistRowButton }
+        let japaneseCompletedRow = try XCTUnwrap(
+            japaneseRows.first { $0.accessibilityLabel() == loc.s("home.checklist.step.createSnippet") }
+        )
+        let japanesePendingRow = try XCTUnwrap(
+            japaneseRows.first { $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.searchPalette") }
+        )
+        XCTAssertEqual(japaneseCompletedRow.accessibilityValue() as? String, loc.s("home.checklist.state.completed"))
+        XCTAssertEqual(japanesePendingRow.accessibilityValue() as? String, loc.s("home.checklist.state.pending"))
+    }
+
+    func testHomeScratchFieldRetainsAccessibilityLabelWhenPopulatedAndAcrossLanguageSwitches() throws {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        let previousLanguage = loc.language
+        defer { loc.language = previousLanguage }
+        loc.language = .en
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-scratch-a11y-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let controller = HomeViewController(
+            store: store,
+            engine: try makeListeningEngine(),
+            resumeTap: {},
+            permissionSnapshotProvider: { PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true) },
+            isTapRunningProvider: { true }
+        )
+
+        let scratchField = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSTextField }.first(where: \.isEditable)
+        )
+        let titleElement = try XCTUnwrap(scratchField.accessibilityTitleUIElement() as? NSTextField)
+        XCTAssertEqual(titleElement.stringValue, loc.s("home.try.title"))
+        XCTAssertEqual(scratchField.accessibilityLabel(), loc.s("home.try.title"))
+
+        // Typing into the field clears the visible placeholder; VoiceOver must keep the label.
+        scratchField.stringValue = "Expanded sample text"
+        XCTAssertEqual(scratchField.accessibilityLabel(), loc.s("home.try.title"))
+
+        // Switching language while Home is open refreshes both heading and accessibility label.
+        loc.language = .ko
+        controller.refresh()
+        XCTAssertEqual(titleElement.stringValue, loc.s("home.try.title"))
+        XCTAssertEqual(scratchField.accessibilityLabel(), loc.s("home.try.title"))
+    }
+
+    func testHomeConflictBannerStrengthensBorderAndAlphaUnderIncreaseContrast() throws {
+        _ = NSApplication.shared
+        // `refreshFromSystem` republishes a simulated snapshot left by another test, which would
+        // ignore the override this test sets.
+        ThemeEngine.shared.resetSimulation()
+        let previousIncreaseContrast = DevTypeAccessibility.increaseContrastOverride
+        defer {
+            DevTypeAccessibility.increaseContrastOverride = previousIncreaseContrast
+            ThemeEngine.shared.refreshFromSystem()
+        }
+
+        DevTypeAccessibility.increaseContrastOverride = false
+        ThemeEngine.shared.refreshFromSystem()
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-conflict-contrast-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        let first = SnippetModel(title: "One", triggerKeyword: ":dup", replacementText: "One")
+        let second = SnippetModel(title: "Two", triggerKeyword: ":dup", replacementText: "Two")
+        store.saveSnippets([first, second])
+
+        let controller = HomeViewController(store: store)
+        controller.refresh()
+
+        let banner = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? HomeConflictBannerView }.first
+        )
+        XCTAssertFalse(banner.isHidden)
+
+        func alphaComponent(of cgColor: CGColor?) throws -> CGFloat {
+            let color = try XCTUnwrap(cgColor)
+            let nsColor = try XCTUnwrap(NSColor(cgColor: color))
+            let srgb = try XCTUnwrap(nsColor.usingColorSpace(.sRGB))
+            return srgb.alphaComponent
+        }
+
+        let standardBorderWidth = try XCTUnwrap(banner.layer?.borderWidth)
+        let standardBorderAlpha = try alphaComponent(of: banner.layer?.borderColor)
+        let standardBackgroundAlpha = try alphaComponent(of: banner.layer?.backgroundColor)
+
+        banner.primaryButton.onHoverChanged?(true)
+        let standardHoveredBorderAlpha = try alphaComponent(of: banner.layer?.borderColor)
+        let standardHoveredBackgroundAlpha = try alphaComponent(of: banner.layer?.backgroundColor)
+        XCTAssertGreaterThan(standardHoveredBorderAlpha, standardBorderAlpha)
+        XCTAssertGreaterThan(standardHoveredBackgroundAlpha, standardBackgroundAlpha)
+        banner.primaryButton.onHoverChanged?(false)
+
+        DevTypeAccessibility.increaseContrastOverride = true
+        ThemeEngine.shared.refreshFromSystem()
+
+        let highContrastBorderWidth = try XCTUnwrap(banner.layer?.borderWidth)
+        let highContrastBorderAlpha = try alphaComponent(of: banner.layer?.borderColor)
+        let highContrastBackgroundAlpha = try alphaComponent(of: banner.layer?.backgroundColor)
+
+        XCTAssertGreaterThan(highContrastBorderWidth, standardBorderWidth)
+        XCTAssertGreaterThan(highContrastBorderAlpha, standardBorderAlpha)
+        XCTAssertGreaterThan(highContrastBackgroundAlpha, standardBackgroundAlpha)
+
+        banner.primaryButton.onHoverChanged?(true)
+        let highContrastHoveredBorderAlpha = try alphaComponent(of: banner.layer?.borderColor)
+        let highContrastHoveredBackgroundAlpha = try alphaComponent(of: banner.layer?.backgroundColor)
+        XCTAssertGreaterThan(highContrastHoveredBorderAlpha, highContrastBorderAlpha)
+        XCTAssertGreaterThan(highContrastHoveredBorderAlpha, standardHoveredBorderAlpha)
+        XCTAssertGreaterThan(highContrastHoveredBackgroundAlpha, highContrastBackgroundAlpha)
     }
 
     private func drainMainQueue() {

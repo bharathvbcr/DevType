@@ -132,16 +132,24 @@ final class CoreUXRegressionTests: XCTestCase {
         })
         let localization = LocalizationManager.shared
 
-        XCTAssertTrue(buttons.allSatisfy { $0.accessibilityRole() == .button })
+        // The binary header toggles are checkboxes with a stable label and a 0/1 value; every
+        // other control stays a button.
+        let toggles = VoiceAccessibilityAudit.headerToggleIdentifiers
+        for button in buttons {
+            let isToggle = toggles.contains(button.identifier?.rawValue ?? "")
+            XCTAssertEqual(button.accessibilityRole(), isToggle ? .checkBox : .button)
+        }
         XCTAssertEqual(compact.toolTip, localization.s("voice.hud.compact"))
         XCTAssertEqual(compact.accessibilityLabel(), localization.s("voice.hud.compact"))
+        XCTAssertEqual(compact.accessibilityValue() as? Int, 0)
 
         compact.performClick(nil)
 
         let expandTitle = localization.s("voice.hud.expand")
         XCTAssertNotEqual(expandTitle, "voice.hud.expand", "The inverse compact action must be localized")
         XCTAssertEqual(compact.toolTip, expandTitle)
-        XCTAssertEqual(compact.accessibilityLabel(), expandTitle)
+        XCTAssertEqual(compact.accessibilityLabel(), localization.s("voice.hud.compact"))
+        XCTAssertEqual(compact.accessibilityValue() as? Int, 1)
     }
 
     func testPinningCancelsAnAlreadyScheduledTerminalDismiss() throws {

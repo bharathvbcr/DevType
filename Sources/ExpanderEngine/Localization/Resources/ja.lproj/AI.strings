@@ -13,6 +13,9 @@
 "ai.availability.localServerUnreachable" = "ローカル LLM サーバーに接続できません — localhost で Ollama または LM Studio を起動してください";
 "ai.availability.localServerStillChecking" = "ローカル LLM サーバーを確認しています — しばらくしてからもう一度お試しください";
 "ai.availability.localEndpointInvalid" = "ローカル LLM エンドポイントは localhost、127.0.0.1、または [::1] の HTTP/HTTPS である必要があります";
+"ai.availability.cloudConsentRequired" = "クラウド AI を使うには、環境設定 → AI でクラウドテキスト送信の同意を有効にしてください";
+"ai.availability.cloudAPIKeyMissing" = "環境設定 → AI で選択したクラウドプロバイダの API キーを保存・検証してください";
+"ai.availability.cloudKeychainUnavailable" = "macOS キーチェーンがロックされているか利用できません — クラウド API キーを読み取るにはロックを解除してください";
 "ai.alert.disabled.title" = "AI はオフです";
 "ai.alert.disabled.message" = "環境設定 → AI でオンデバイス AI 変換をオンにしてください。";
 "ai.alert.unavailable.title" = "AI を利用できません";
@@ -126,6 +129,14 @@
 "ai.error.localServerUnreachable" = "ローカル LLM サーバーに接続できませんでした。localhost で Ollama または LM Studio が実行されているか確認して再試行してください。";
 "ai.error.localEndpointInvalid" = "ローカル LLM エンドポイントが無効です。localhost、127.0.0.1、または [::1] の HTTP または HTTPS URL を使用してください。";
 "ai.error.localResponseTooLarge" = "ローカル LLM の応答が DevType のサイズ上限を超えたため停止しました。";
+"ai.error.cloudConsentRequired" = "クラウドテキスト送信の同意がオフになっています。環境設定 → AI で有効にしてください。";
+"ai.error.cloudAPIKeyMissing" = "選択したクラウドプロバイダの API キーが保存されていません。環境設定 → AI で追加してください。";
+"ai.error.cloudKeychainUnavailable" = "macOS キーチェーンからクラウド API キーを読み取れませんでした。キーチェーンのロックを解除して再試行してください。";
+"ai.error.cloudAuthenticationFailed" = "クラウドプロバイダが API キーを拒否しました。環境設定 → AI でキーを確認してください。";
+"ai.error.cloudQuotaExhausted" = "クラウドプロバイダの利用枠またはクレジットが不足しています。";
+"ai.error.cloudRequestTimedOut" = "クラウド AI リクエストがタイムアウトしました。しばらくしてから再試行してください。";
+"ai.error.cloudProviderUnreachable" = "クラウド AI プロバイダに接続できませんでした。インターネット接続を確認して再試行してください。";
+"ai.error.cloudResponseTooLarge" = "クラウド AI の応答が DevType の 2 MiB サイズ上限を超えたため停止しました。";
 "ai.error.unknown" = "AI 変換に失敗しました: %@";
 
 /* AI Panel & Preview */
@@ -177,3 +188,18 @@
 "ai.panel.customPromptLabel" = "カスタムAI指示";
 "ai.undo.restored" = "元のテキストを復元しました";
 "ai.undo.empty" = "元に戻す項目はありません";
+"ai.preview.expand" = "拡大";
+"ai.preview.compact" = "縮小";
+"ai.preview.announce.expanded" = "AIプレビューを拡大しました";
+"ai.preview.announce.compact" = "AIプレビューを縮小しました";
+"ai.ghost.tabHint" = "Tab";
+"ai.inlineBar.expand" = "拡大";
+"ai.error.egressBlocked.recentTouchIDSecret" = "最近コピーした Touch ID シークレットが含まれているため、クラウド AI への送信をブロックしました。";
+"ai.error.egressBlocked.privateKey" = "秘密鍵が含まれているため、クラウド AI への送信をブロックしました。";
+"ai.error.egressBlocked.highEntropyCredential" = "API キー、トークン、または認証情報が含まれている可能性があるため、クラウド AI への送信をブロックしました。";
+"ai.error.egressBlocked.appPolicyLocalOnly" = "アプリルールによりこのアプリではクラウド AI がブロックされており、利用可能なオンデバイス代替モデルがありません。";
+"ai.error.egressBlocked.appPolicyBlocked" = "アプリルールによりこのアプリでは AI 変換がブロックされています。";
+"ai.route.local" = "ローカル";
+"ai.route.cloud" = "クラウド";
+"ai.preview.redactedCount" = "%d 件をマスク済み";
+"ai.preview.placeholderWarning" = "マスクされた値の一部を自動復元できませんでした。置換前に出力を確認してください。";

@@ -99,6 +99,7 @@ public final class MacroRenderContext {
     public let clipboardText: String
     public let selectedText: String
     public let captures: [String: String]
+    public let contextSnapshot: ExpansionContextSnapshot
     public let environment: MacroEnvironment
     private let compileLock = NSLock()
     private var compiled: (source: String, tokens: Result<[MacroToken], MacroRenderFailure>)?
@@ -108,7 +109,8 @@ public final class MacroRenderContext {
         selectedText: String = "",
         now: Date = Date(),
         environment: MacroEnvironment = .default,
-        captures: [String: String] = [:]
+        captures: [String: String] = [:],
+        contextSnapshot: ExpansionContextSnapshot? = nil
     ) {
         let id = UUID()
         operationID = id
@@ -117,10 +119,13 @@ public final class MacroRenderContext {
         self.selectedText = selectedText
         let resolvedCaptures = captures.isEmpty ? environment.regexCaptures : captures
         self.captures = resolvedCaptures
+        let resolvedContextSnapshot = contextSnapshot ?? environment.contextSnapshot
+        self.contextSnapshot = resolvedContextSnapshot
         var scoped = environment
         scoped.memoSalt = id.uuidString
         scoped.volatileValues = MacroVolatileStore()
         scoped.regexCaptures = resolvedCaptures
+        scoped.contextSnapshot = resolvedContextSnapshot
         self.environment = scoped
     }
     private init(sharingOperationOf parent: MacroRenderContext) {
@@ -129,6 +134,7 @@ public final class MacroRenderContext {
         clipboardText = parent.clipboardText
         selectedText = parent.selectedText
         captures = parent.captures
+        contextSnapshot = parent.contextSnapshot
         environment = parent.environment
     }
 
@@ -198,7 +204,7 @@ public enum MacroRenderer {
         inResolvedContent resolved: String,
         captures: [String: String] = [:]
     ) -> Bool {
-        if MacroParser.parse(resolved).contains(.selection) {
+        if containsToken(.selection, in: resolved) {
             return true
         }
         guard resolved.contains("{{") else { return false }
@@ -218,6 +224,19 @@ public enum MacroRenderer {
         return false
     }
 
+    /// `token` in the template itself or in a `%filltext:` / `%fillarea:` default
+    /// (`default=%%selection%`), which is evaluated before the panel opens.
+    private static func containsToken(_ token: MacroToken, in text: String) -> Bool {
+        MacroParser.parse(text).contains { candidate in
+            switch candidate {
+            case .fillText(_, let defaultValue, _), .fillArea(_, let defaultValue, _):
+                return MacroParser.parse(defaultValue).contains(token)
+            default:
+                return candidate == token
+            }
+        }
+    }
+
     /// Returns `true` when `content` (after resolving nested snippets) contains a `%clipboard`
     /// TextExpander token or a `{{clipboard}}` Mustache tag.
     public static func referencesClipboard(
@@ -234,7 +253,7 @@ public enum MacroRenderer {
         inResolvedContent resolved: String,
         captures: [String: String] = [:]
     ) -> Bool {
-        if MacroParser.parse(resolved).contains(.clipboard) {
+        if containsToken(.clipboard, in: resolved) {
             return true
         }
         guard resolved.contains("{{") else { return false }
@@ -248,6 +267,73 @@ public enum MacroRenderer {
             let bodyRange = NSRange(location: op.range.location + 2, length: op.range.length - 4)
             let body = ns.substring(with: bodyRange)
             if MustacheTagParser.parse(body: body, bodyRange: bodyRange, captureNames: captureNames) == .clipboard {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns `true` when `content` (after resolving nested snippets) contains a `%url%` /
+    /// `%url:...%` token or a `{{url}}` / `{{url:...}}` Mustache tag (including inside fill-in defaults).
+    public static func referencesBrowserURL(
+        _ content: String,
+        lookup: (String) -> String? = { _ in nil },
+        captures: [String: String] = [:]
+    ) -> Bool {
+        let resolved = NestedSnippetResolver.resolve(content, lookup: lookup)
+        return referencesBrowserURL(inResolvedContent: resolved, captures: captures)
+    }
+
+    /// Returns `true` when already-nested-resolved template content contains a browser URL macro.
+    public static func referencesBrowserURL(
+        inResolvedContent resolved: String,
+        captures: [String: String] = [:]
+    ) -> Bool {
+        let tokens = MacroParser.parse(resolved)
+        for token in tokens {
+            switch token {
+            case .url:
+                return true
+            case .fillText(_, let defaultValue, _), .fillArea(_, let defaultValue, _):
+                if !defaultValue.isEmpty,
+                   referencesBrowserURLInRawText(defaultValue, captures: captures) {
+                    return true
+                }
+            default:
+                continue
+            }
+        }
+        return containsMustacheBrowserURL(in: resolved, captures: captures)
+    }
+
+    private static func referencesBrowserURLInRawText(
+        _ text: String,
+        captures: [String: String]
+    ) -> Bool {
+        if MacroParser.parse(text).contains(where: {
+            if case .url = $0 { return true }
+            return false
+        }) {
+            return true
+        }
+        return containsMustacheBrowserURL(in: text, captures: captures)
+    }
+
+    private static func containsMustacheBrowserURL(
+        in text: String,
+        captures: [String: String]
+    ) -> Bool {
+        guard text.contains("{{") else { return false }
+        let captureNames = Set(captures.keys)
+        var doc = MacroDocument(text)
+        doc.compileMustacheTags()
+        guard doc.failure == nil else { return false }
+        let ns = doc.text as NSString
+        for op in doc.operations {
+            guard case .tag = op.kind, op.range.length >= 4 else { continue }
+            let bodyRange = NSRange(location: op.range.location + 2, length: op.range.length - 4)
+            let body = ns.substring(with: bodyRange)
+            if case .url = MustacheTagParser.parse(body: body, bodyRange: bodyRange, captureNames: captureNames) {
                 return true
             }
         }
@@ -329,22 +415,34 @@ public enum MacroRenderer {
         case .failure(let reason):
             return MacroExpansionResult(text: "", cursorOffset: nil, trailingKeys: [], fillFields: [], needsFillIn: false, failure: reason)
         }
-        let fields = MacroParser.fillFields(in: tokens)
+        let fields = evaluateFillFields(
+            MacroParser.fillFields(in: tokens),
+            context: context,
+            templateEngine: templateEngine
+        )
         let needsFillIn = MacroParser.hasFillIns(tokens)
 
         if needsFillIn && fillValues.isEmpty {
+            let document = renderFillInDocument(
+                content: content,
+                lookup: lookup,
+                templateEngine: templateEngine,
+                context: context
+            )
             return MacroExpansionResult(
                 text: "",
                 cursorOffset: nil,
                 trailingKeys: [],
                 fillFields: fields,
-                needsFillIn: true
+                needsFillIn: true,
+                fillInDocument: FillInDocument(segments: document.segments, fields: fields)
             )
         }
 
         let teResult = MacroParser.renderDocument(
             tokens: tokens,
             fillValues: fillValues,
+            evaluatedDefaults: evaluatedDefaultValues(fields),
             clipboard: clipboardSnapshot,
             selectedText: selectionSnapshot,
             now: now,
@@ -416,6 +514,10 @@ public enum MacroRenderer {
         templateEngine: DynamicTemplateEngine,
         environment: MacroEnvironment
     ) -> [FillInSegment] {
+        var environment = environment
+        environment.peekCounters = true
+        environment.scriptResolver = nil
+        environment.rendersScriptPlaceholders = true
         let rawSegments = MacroParser.renderFillInSegments(
             tokens: tokens,
             clipboard: clipboard,
@@ -487,7 +589,8 @@ public enum MacroRenderer {
             let tokens = MacroParser.parse(rawDefault)
             for token in tokens {
                 switch token {
-                case .clipboard, .selection, .date, .uuid, .random, .counter, .caseStart:
+                case .clipboard, .selection, .date, .uuid, .random, .counter, .caseStart,
+                     .url, .app, .appID, .window, .user, .username:
                     return true
                 default:
                     continue
@@ -505,7 +608,8 @@ public enum MacroRenderer {
             let bodyRange = NSRange(location: op.range.location + 2, length: op.range.length - 4)
             let body = ns.substring(with: bodyRange)
             switch MustacheTagParser.parse(body: body, bodyRange: bodyRange, captureNames: captureNames) {
-            case .clipboard, .selection, .date, .time, .calc, .uuid, .random, .counter, .transform, .capture:
+            case .clipboard, .selection, .date, .time, .calc, .uuid, .random, .counter, .transform,
+                 .transformChain, .capture, .url, .app, .appID, .window, .user, .username:
                 return true
             case .cursor, .shell, .script, .snippet, .unknown:
                 continue
@@ -565,6 +669,8 @@ public enum MacroRenderer {
                     ),
                     literal: true
                 )
+            case .textExpanderDateToken(let token, _):
+                out.append(token, literal: true)
             case .uuid(let spec):
                 out.append(
                     safeEnvironment.uuidValue(spec: spec, syntax: "te-default", occurrence: volatileOccurrence),
@@ -579,6 +685,18 @@ public enum MacroRenderer {
                 volatileOccurrence += 1
             case .counter(let name, let step):
                 out.append(safeEnvironment.counterValue(name: name, step: step), literal: true)
+            case .url(let spec):
+                out.append(context.contextSnapshot.urlValue(spec: spec), literal: true)
+            case .app:
+                out.append(context.contextSnapshot.appName ?? "", literal: true)
+            case .appID:
+                out.append(context.contextSnapshot.appBundleID ?? "", literal: true)
+            case .window:
+                out.append(context.contextSnapshot.windowTitle ?? "", literal: true)
+            case .user:
+                out.append(context.contextSnapshot.userFullName ?? "", literal: true)
+            case .username:
+                out.append(context.contextSnapshot.userShortName ?? "", literal: true)
             case .caseStart(let transform):
                 caseStack.append((transform: transform, start: out.length))
             case .caseEnd:
@@ -586,6 +704,7 @@ public enum MacroRenderer {
                     out.addCase(open.transform, from: open.start)
                 }
             case .shell, .script, .snippet, .key, .cursor,
+                 .dateOffset, .caseChainStart,
                  .fillText, .fillArea, .fillPopup,
                  .fillPartStart, .fillPartEnd,
                  .fillCondStart, .fillBranch, .fillCondEnd:
@@ -646,7 +765,8 @@ public enum MacroRenderer {
                     kind: field.kind,
                     defaultValue: evaluated,
                     rawDefaultValue: field.rawDefaultValue,
-                    visibilityPaths: field.visibilityPaths
+                    visibilityPaths: field.visibilityPaths,
+                    rememberLastValue: field.rememberLastValue
                 )
             case .popup, .part, .conditional:
                 return field
@@ -654,136 +774,14 @@ public enum MacroRenderer {
         }
     }
 
-    /// Expands snippet content through TextExpander macros and DevType mustache templates.
-    ///
-    /// - Parameters:
-    ///   - content: Raw snippet replacement text.
-    ///   - fillValues: User-provided fill-in values keyed by `FillField.id`.
-    ///   - lookup: Resolves nested snippet triggers to replacement text.
-    ///   - clipboardText: Pre-snapshot clipboard; when nil, reads pasteboard once at call time.
-    ///   - selectedText: Captured selection text substituted for `{{selection}}` and `%selection`.
-    ///   - now: Date used for `%date:` and mustache date tags.
-    ///   - caseShape: the typed trigger's case (enhancement plan 1.4), applied to template text
-    ///     only — see `MacroDocument.propagatingCase`.
-  public static func expand(
-        content: String,
-        fillValues: [Int: String] = [:],
-        lookup: @escaping (String) -> String? = { _ in nil },
-        clipboardText: String? = nil,
-        selectedText: String = "",
-        now: Date = Date(),
-        templateEngine: DynamicTemplateEngine = .shared,
-        context: MacroRenderContext? = nil,
-        caseShape: TriggerCaseShape = .asWritten,
-        captures: [String: String] = [:]
-    ) -> MacroExpansionResult {
-        expand(
-            content: content,
-            fillValues: fillValues,
-            lookup: lookup,
-            clipboardText: clipboardText,
-            selectedText: selectedText,
-            now: now,
-            templateEngine: templateEngine,
-            environment: .default,
-            context: context,
-            caseShape: caseShape,
-            captures: captures
-        )
+    private static func evaluatedDefaultValues(_ fields: [FillField]) -> [Int: String] {
+        var values: [Int: String] = [:]
+        for field in fields where field.kind == .text || field.kind == .area {
+            values[field.id] = field.defaultValue
+        }
+        return values
     }
 
-    /// An omitted context starts a new operation, even when content and timing match another
-    /// expansion. Repeated preparation explicitly passes the original context.
-  public static func expand(
-        content: String,
-        fillValues: [Int: String] = [:],
-        lookup: @escaping (String) -> String? = { _ in nil },
-        clipboardText: String? = nil,
-        selectedText: String = "",
-        now: Date = Date(),
-        templateEngine: DynamicTemplateEngine = .shared,
-        environment: MacroEnvironment,
-        context: MacroRenderContext? = nil,
-        caseShape: TriggerCaseShape = .asWritten,
-        captures: [String: String] = [:]
-    ) -> MacroExpansionResult {
-        guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
-            return MacroExpansionResult(text: "", cursorOffset: nil, trailingKeys: [], fillFields: [], needsFillIn: false, failure: .sizeLimit)
-        }
-        let context = context ?? MacroRenderContext(
-            clipboardText: clipboardText ?? (NSPasteboard.general.string(forType: .string) ?? ""),
-            selectedText: selectedText,
-            now: now,
-            environment: environment,
-            captures: captures
-        )
-        let clipboardSnapshot = context.clipboardText
-        let selectionSnapshot = context.selectedText
-        let now = context.now
-        let environment = context.environment
-
-        let tokens: [MacroToken]
-        switch context.tokens(for: content, lookup: lookup) {
-        case .success(let compiled): tokens = compiled
-        case .failure(let reason):
-            return MacroExpansionResult(text: "", cursorOffset: nil, trailingKeys: [], fillFields: [], needsFillIn: false, failure: reason)
-        }
-        let rawFields = MacroParser.fillFields(in: tokens)
-        let fields = evaluateFillFields(rawFields, context: context, templateEngine: templateEngine)
-        let needsFillIn = MacroParser.hasFillIns(tokens)
-
-        if needsFillIn && fillValues.isEmpty {
-            return MacroExpansionResult(
-                text: "",
-                cursorOffset: nil,
-                trailingKeys: [],
-                fillFields: fields,
-                needsFillIn: true
-            )
-        }
-
-        let evaluatedDefaults = Dictionary(
-            uniqueKeysWithValues: fields.compactMap { field -> (Int, String)? in
-                guard field.kind == .text || field.kind == .area else { return nil }
-                return (field.id, field.defaultValue)
-            }
-        )
-
-        let teResult = MacroParser.renderDocument(
-            tokens: tokens,
-            fillValues: fillValues,
-            evaluatedDefaults: evaluatedDefaults,
-            clipboard: clipboardSnapshot,
-            selectedText: selectionSnapshot,
-            now: now,
-            environment: environment
-        )
-        let document = templateEngine.render(
-            teResult.document,
-            currentDate: now,
-            clipboardText: clipboardSnapshot,
-            selectedText: selectionSnapshot,
-            environment: environment
-        ).propagatingCase(caseShape, locale: environment.locale)
-        let mustacheResult = templateEngine.result(document)
-
-        return MacroExpansionResult(
-            text: mustacheResult.text,
-            cursorOffset: mustacheResult.cursorOffset,
-            trailingKeys: document.failure == nil ? document.orderedKeyNames() : [],
-            fillFields: fields,
-            needsFillIn: needsFillIn,
-            failure: mustacheResult.failure,
-            literalRanges: document.failure == nil ? document.literals : [],
-            segments: document.failure == nil ? document.segments() : [],
-            hasInlineKey: document.failure == nil ? teResult.hasInlineKey : false
-        )
-    }
-
-    /// Side-effect-free live preview for an in-progress fill-in expansion.
-    ///
-    /// Reuses `context`'s frozen date, clipboard snapshot, compiled tokens, and volatile memo
-    /// while peeking `%counter:%` / `{{counter:}}` values instead of incrementing them.
     public static func preview(
         content: String,
         fillValues: [Int: String] = [:],
@@ -846,9 +844,15 @@ public enum MacroRenderer {
         previewEnvironment.scriptResolver = nil
         previewEnvironment.rendersScriptPlaceholders = true
 
+        let fields = evaluateFillFields(
+            MacroParser.fillFields(in: tokens),
+            context: context,
+            templateEngine: templateEngine
+        )
         let teResult = MacroParser.renderDocument(
             tokens: tokens,
             fillValues: fillValues,
+            evaluatedDefaults: evaluatedDefaultValues(fields),
             clipboard: context.clipboardText,
             selectedText: context.selectedText,
             now: context.now,

@@ -54,6 +54,7 @@ extension SnippetEditorController {
         groupSuggestionChip?.isOn = false
         groupSelectionBeforeSuggestion = nil
         refreshDelimiterModePopup()
+        refreshCaseModePopup()
         triggerDidChange()
     }
 
@@ -182,6 +183,100 @@ extension SnippetEditorController {
             return loc.s("groupeditor.delimiterSet.whitespaceOnly")
         case .custom:
             return loc.s("groupeditor.delimiterSet.custom")
+        }
+    }
+
+    func configureCaseModePopup(selectedOverride: CaseMatchingMode?) {
+        caseModePopup.translatesAutoresizingMaskIntoConstraints = false
+        caseModePopup.pullsDown = false
+        caseModePopup.controlSize = .small
+        caseModePopup.dtBindFont(style: .footnote, weight: .medium)
+        caseModePopup.lineBreakMode = .byTruncatingTail
+        caseModePopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        caseModePopup.setAccessibilityLabel(loc.s("ax.editor.caseMode"))
+        caseModePopup.target = self
+        caseModePopup.action = #selector(caseModePopupChanged)
+
+        rebuildCaseModeMenu(selecting: selectedOverride)
+        refreshCaseModeInheritedBadge()
+    }
+
+    func refreshCaseModePopup() {
+        rebuildCaseModeMenu(selecting: selectedCaseModeOverride)
+        refreshCaseModeInheritedBadge()
+    }
+
+    private func rebuildCaseModeMenu(selecting override: CaseMatchingMode?) {
+        let inheritedLabel = localizedCaseModeName(inheritedGroupCaseMode())
+        let menu = NSMenu()
+
+        let inheritItem = NSMenuItem(
+            title: loc.s("editor.caseMode.inherit", inheritedLabel),
+            action: nil,
+            keyEquivalent: ""
+        )
+        inheritItem.representedObject = ""
+        menu.addItem(inheritItem)
+
+        let modes: [CaseMatchingMode] = [.caseSensitive, .ignoreCase, .adaptToCase]
+        for mode in modes {
+            let item = NSMenuItem(
+                title: localizedCaseModeName(mode),
+                action: nil,
+                keyEquivalent: ""
+            )
+            item.representedObject = mode.rawValue
+            menu.addItem(item)
+        }
+        caseModePopup.menu = menu
+
+        if let override, let index = modes.firstIndex(of: override) {
+            caseModePopup.selectItem(at: index + 1)
+        } else {
+            caseModePopup.selectItem(at: 0)
+        }
+    }
+
+    @objc private func caseModePopupChanged() {
+        refreshCaseModeInheritedBadge()
+        triggerDidChange()
+    }
+
+    func refreshCaseModeInheritedBadge() {
+        caseModeInheritedBadge.isHidden = selectedCaseModeOverride != nil
+    }
+
+    var selectedCaseModeOverride: CaseMatchingMode? {
+        guard let raw = caseModePopup.selectedItem?.representedObject as? String,
+              !raw.isEmpty else {
+            return nil
+        }
+        return CaseMatchingMode(rawValue: raw)
+    }
+
+    func inheritedGroupCaseMode() -> CaseMatchingMode {
+        if let group = selectedGroup, let groupMode = group.caseMode {
+            return groupMode
+        }
+        if let seed {
+            return seed.legacyCaseMode
+        }
+        // §5: default Case Sensitive for new snippets in groups without a group case mode.
+        return .caseSensitive
+    }
+
+    func effectiveCaseModeForDraft() -> CaseMatchingMode {
+        selectedCaseModeOverride ?? inheritedGroupCaseMode()
+    }
+
+    func localizedCaseModeName(_ mode: CaseMatchingMode) -> String {
+        switch mode {
+        case .caseSensitive:
+            return loc.s("groupeditor.caseMode.caseSensitive")
+        case .ignoreCase:
+            return loc.s("groupeditor.caseMode.ignoreCase")
+        case .adaptToCase:
+            return loc.s("groupeditor.caseMode.adaptToCase")
         }
     }
 
@@ -340,6 +435,7 @@ extension SnippetEditorController {
         if let macroButton { setViewVisibility(macroButton, isHidden: !showEditor) }
         if let fillInButton { setViewVisibility(fillInButton, isHidden: !showEditor) }
         if let imageButton { setViewVisibility(imageButton, isHidden: !showEditor || isCustomAITransform || isRichTextMode) }
+        syncFillInTokenBar()
     }
 
     var selectedGroupID: UUID? {
@@ -752,6 +848,56 @@ extension SnippetEditorController {
             bodyErrorLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
             bodyErrorLabel.trailingAnchor.constraint(equalTo: strip.trailingAnchor, constant: -9),
             bodyErrorLabel.centerYAnchor.constraint(equalTo: strip.centerYAnchor)
+        ])
+        return strip
+    }
+
+    /// Inline collapsing validation strip attached directly beneath `chipsScroll` for
+    /// custom tag rule errors.
+    func makeTagErrorStrip() -> NSView {
+        let strip = ThemedSurfaceView(
+            background: { DevTypeTheme.accent.withAlphaComponent(0.10) },
+            border: { DevTypeTheme.accent.withAlphaComponent(0.28) },
+            borderWidth: 1,
+            cornerRadius: 8,
+            observesDisplayOptions: true
+        )
+        strip.translatesAutoresizingMaskIntoConstraints = false
+        strip.isHidden = true
+
+        let icon = NSImageView()
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.image = DevTypeTheme.tintedSymbol(
+            "exclamationmark.circle",
+            size: 12,
+            weight: .semibold,
+            color: DevTypeTheme.accentBright
+        )
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.dtSetAccessibilityElement(false)
+
+        tagErrorLabel.translatesAutoresizingMaskIntoConstraints = false
+        tagErrorLabel.maximumNumberOfLines = 2
+        tagErrorLabel.lineBreakMode = .byWordWrapping
+        tagErrorLabel.cell?.wraps = true
+        tagErrorLabel.cell?.isScrollable = false
+        tagErrorLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 40 - 34
+        tagErrorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tagErrorLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
+        tagErrorLabel.setAccessibilityLabel(loc.s("ax.editor.tagError"))
+
+        strip.addSubview(icon)
+        strip.addSubview(tagErrorLabel)
+
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: strip.leadingAnchor, constant: 9),
+            icon.centerYAnchor.constraint(equalTo: strip.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 13),
+            icon.heightAnchor.constraint(equalToConstant: 13),
+
+            tagErrorLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            tagErrorLabel.trailingAnchor.constraint(equalTo: strip.trailingAnchor, constant: -9),
+            tagErrorLabel.centerYAnchor.constraint(equalTo: strip.centerYAnchor)
         ])
         return strip
     }

@@ -1,10 +1,21 @@
 import AppKit
 import ExpanderEngine
 
+extension PasteShortcut {
+    init?(shortcut: DevTypeShortcut) {
+        guard !shortcut.isModifierOnly, shortcut.hasModifier else { return nil }
+        self.init(keyCode: shortcut.keyCode, carbonModifiers: shortcut.carbonModifiers)
+    }
+
+    var devTypeShortcut: DevTypeShortcut {
+        DevTypeShortcut(keyCode: keyCode, carbonModifiers: carbonModifiers)
+    }
+}
+
 /// Native AppKit editor consolidating global app filter mode (`allExcept` vs. `onlyListed`),
 /// global delivery defaults, and per-app rules (enablement, optional trigger/delimiter override,
 /// optional delivery policy, and optional post-paste settle delay) in a single preferences card.
-final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelegate, ThemeReactive {
 
     private let ruleStore: AppRuleStore
     private let legacyPolicyStore: AppInjectionPolicyStore?
@@ -40,6 +51,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
     private(set) var appResetShortcutButton: CapsuleButton!
     let appPostPasteActionsPopup = DevTypeTheme.makePopUpButton()
     let appForcePlainTextPopup = DevTypeTheme.makePopUpButton()
+    let appAIEgressPolicyPopup = DevTypeTheme.makePopUpButton()
     let appSettleDelayField = NSTextField()
     private(set) var quickActionButton: CapsuleButton!
     private(set) var chooseAppButton: CapsuleButton!
@@ -61,10 +73,25 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         wrapping: true
     )
 
-    private var appDelimiterRow: NSStackView?
+    private var appDelimiterRow: AdaptiveFlowRow?
+    private var appPickerFlowRow: AdaptiveFlowRow?
+    private var flowRows: [AdaptiveFlowRow] = []
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
+    private var tableHeightConstraint: NSLayoutConstraint?
+    private var settleDelayWidthConstraint: NSLayoutConstraint?
     private var rules: [(bundleID: String, rule: AppRule)] = []
+    /// Bundle ID of the stored rule whose values the form is showing, if any.
+    private var formRuleBundleID: String?
     private var trackerToken: UUID?
     private var keyWindowObserver: NSObjectProtocol?
+
+    var tableContainerForTesting: NSView { tableContainer }
+    var feedbackBannerForTesting: NSView { feedbackBanner }
+    var feedbackLabelForTesting: NSTextField { feedbackLabel }
+    var tableHeightConstraintForTesting: NSLayoutConstraint? { tableHeightConstraint }
+    var settleDelayWidthConstraintForTesting: NSLayoutConstraint? { settleDelayWidthConstraint }
+    var flowRowsForTesting: [AdaptiveFlowRow] { flowRows }
+    var appDelimiterRowForTesting: AdaptiveFlowRow? { appDelimiterRow }
 
     var validationFeedback: String? {
         feedbackBanner.isHidden ? nil : feedbackLabel.stringValue
@@ -99,6 +126,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         setupUI()
+        ThemeEngine.shared.register(self)
         trackerToken = tracker.addObserver { [weak self] in
             if Thread.isMainThread {
                 self?.refreshQuickAction()
@@ -144,6 +172,19 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyDynamicLayerColors()
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        tableContainer.layer?.borderWidth = snapshot.borderWidth
+        feedbackBanner.layer?.borderWidth = snapshot.borderWidth
+        tableHeightConstraint?.constant = snapshot.scaled(120)
+        settleDelayWidthConstraint?.constant = snapshot.scaled(110)
+        applyDynamicLayerColors()
+        for row in flowRows {
+            row.invalidateLayout()
+        }
+        needsLayout = true
     }
 
     // MARK: - Store Bridging
@@ -194,6 +235,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             quickActionButton.title = loc.s("applist.noRecentApp")
             quickActionButton.isEnabled = false
         }
+        appPickerFlowRow?.invalidateLayout()
     }
 
     func clearFeedback() {
@@ -256,17 +298,17 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             color: DevTypeTheme.textSecondary
         )
 
-        let globalControlsRow = NSStackView(views: [
-            globalBackendLabel,
-            globalBackendPopup,
-            globalShortcutLabel,
-            globalShortcutRecorder,
-            globalResetShortcutButton
-        ])
-        globalControlsRow.orientation = .horizontal
-        globalControlsRow.alignment = .centerY
-        globalControlsRow.spacing = 8
-        globalControlsRow.translatesAutoresizingMaskIntoConstraints = false
+        let globalControlsRow = AdaptiveFlowRow(
+            views: [
+                globalBackendLabel,
+                globalBackendPopup,
+                globalShortcutLabel,
+                globalShortcutRecorder,
+                globalResetShortcutButton
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
 
         configurePostPasteActionsPopup(
             globalPostPasteActionsPopup,
@@ -326,6 +368,12 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         )
         postPasteHint.translatesAutoresizingMaskIntoConstraints = false
 
+        // A wrapping label otherwise asks for its single-line width, which stretches the whole
+        // pane and leaves the rows below with no reason to wrap.
+        for label in [filterModeHintLabel, unicodeHint, postPasteHint, feedbackLabel] {
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+
         let perAppSectionLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.general.appRules.perAppSection"),
             style: .footnote,
@@ -361,11 +409,12 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         )
         quickActionButton.isEnabled = false
 
-        let appPickerRow = NSStackView(views: [bundleIDField, chooseAppButton, quickActionButton])
-        appPickerRow.orientation = .horizontal
-        appPickerRow.alignment = .centerY
-        appPickerRow.spacing = 8
-        appPickerRow.translatesAutoresizingMaskIntoConstraints = false
+        let appPickerRow = AdaptiveFlowRow(
+            views: [bundleIDField, chooseAppButton, quickActionButton],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        appPickerFlowRow = appPickerRow
 
         configureAppStatusPopup()
         configureAppTriggerModePopup()
@@ -379,16 +428,16 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             style: .caption,
             color: DevTypeTheme.textSecondary
         )
-        let appBehaviorRow = NSStackView(views: [
-            appStatusLabel,
-            appStatusPopup,
-            appTriggerModeLabel,
-            appTriggerModePopup
-        ])
-        appBehaviorRow.orientation = .horizontal
-        appBehaviorRow.alignment = .centerY
-        appBehaviorRow.spacing = 8
-        appBehaviorRow.translatesAutoresizingMaskIntoConstraints = false
+        let appBehaviorRow = AdaptiveFlowRow(
+            views: [
+                appStatusLabel,
+                appStatusPopup,
+                appTriggerModeLabel,
+                appTriggerModePopup
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
 
         configureAppDelimiterSetPopup()
         appCustomDelimitersField.translatesAutoresizingMaskIntoConstraints = false
@@ -404,15 +453,15 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             style: .caption,
             color: DevTypeTheme.textSecondary
         )
-        let delimiterRow = NSStackView(views: [
-            appDelimiterSetLabel,
-            appDelimiterSetPopup,
-            appCustomDelimitersField
-        ])
-        delimiterRow.orientation = .horizontal
-        delimiterRow.alignment = .centerY
-        delimiterRow.spacing = 8
-        delimiterRow.translatesAutoresizingMaskIntoConstraints = false
+        let delimiterRow = AdaptiveFlowRow(
+            views: [
+                appDelimiterSetLabel,
+                appDelimiterSetPopup,
+                appCustomDelimitersField
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
         appDelimiterRow = delimiterRow
 
         configureBackendPopup(
@@ -434,15 +483,15 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         )
         appResetShortcutButton.isEnabled = false
 
-        let appRuleControlsRow = NSStackView(views: [
-            appBackendPopup,
-            appShortcutRecorder,
-            appResetShortcutButton
-        ])
-        appRuleControlsRow.orientation = .horizontal
-        appRuleControlsRow.alignment = .centerY
-        appRuleControlsRow.spacing = 8
-        appRuleControlsRow.translatesAutoresizingMaskIntoConstraints = false
+        let appRuleControlsRow = AdaptiveFlowRow(
+            views: [
+                appBackendPopup,
+                appShortcutRecorder,
+                appResetShortcutButton
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
 
         configurePostPasteActionsPopup(
             appPostPasteActionsPopup,
@@ -471,18 +520,28 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         appSettleDelayField.setAccessibilityHelp(loc.s("prefs.general.deliveryRules.settleDelay.help"))
         appSettleDelayField.target = self
         appSettleDelayField.action = #selector(saveRuleTapped)
-        appSettleDelayField.widthAnchor.constraint(equalToConstant: 110).isActive = true
+        let settleDelayWidth = appSettleDelayField.widthAnchor.constraint(equalToConstant: lastSnapshot.scaled(110))
+        settleDelayWidth.isActive = true
+        settleDelayWidthConstraint = settleDelayWidth
 
-        let appPostPasteRow = NSStackView(views: [
-            appPostPasteLabel,
-            appPostPasteActionsPopup,
-            appSettleDelayLabel,
-            appSettleDelayField
-        ])
-        appPostPasteRow.orientation = .horizontal
-        appPostPasteRow.alignment = .centerY
-        appPostPasteRow.spacing = 8
-        appPostPasteRow.translatesAutoresizingMaskIntoConstraints = false
+        let appPostPasteRow = AdaptiveFlowRow(
+            views: [
+                appPostPasteLabel,
+                appPostPasteActionsPopup,
+                appSettleDelayLabel,
+                appSettleDelayField
+            ],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
+        flowRows = [
+            globalControlsRow,
+            appPickerRow,
+            appBehaviorRow,
+            delimiterRow,
+            appRuleControlsRow,
+            appPostPasteRow
+        ]
 
         configureForcePlainTextPopup(
             appForcePlainTextPopup,
@@ -506,6 +565,21 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         appForcePlainTextRow.alignment = .centerY
         appForcePlainTextRow.spacing = 8
         appForcePlainTextRow.translatesAutoresizingMaskIntoConstraints = false
+
+        configureAppAIEgressPolicyPopup()
+        let appAIEgressPolicyLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.appRules.aiEgress"),
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+        let appAIEgressPolicyRow = NSStackView(views: [
+            appAIEgressPolicyLabel,
+            appAIEgressPolicyPopup
+        ])
+        appAIEgressPolicyRow.orientation = .horizontal
+        appAIEgressPolicyRow.alignment = .centerY
+        appAIEgressPolicyRow.spacing = 8
+        appAIEgressPolicyRow.translatesAutoresizingMaskIntoConstraints = false
 
         saveRuleButton = CapsuleButton(
             title: loc.s("prefs.general.appRules.saveRule"),
@@ -532,7 +606,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         feedbackBanner.translatesAutoresizingMaskIntoConstraints = false
         feedbackBanner.wantsLayer = true
         feedbackBanner.layer?.cornerRadius = DevTypeTheme.Radius.control
-        feedbackBanner.layer?.borderWidth = 1
+        feedbackBanner.layer?.borderWidth = lastSnapshot.borderWidth
         feedbackBanner.isHidden = true
 
         feedbackLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -561,6 +635,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             appRuleControlsRow,
             appPostPasteRow,
             appForcePlainTextRow,
+            appAIEgressPolicyRow,
             actionRow,
             feedbackBanner
         ])
@@ -577,10 +652,15 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
             rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
             filterModeHintLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            globalControlsRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             unicodeHint.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             postPasteHint.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             tableContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             appPickerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            appBehaviorRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            delimiterRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            appRuleControlsRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            appPostPasteRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             feedbackBanner.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
         ])
 
@@ -612,7 +692,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         tableContainer.translatesAutoresizingMaskIntoConstraints = false
         tableContainer.wantsLayer = true
         tableContainer.layer?.cornerRadius = DevTypeTheme.Radius.control
-        tableContainer.layer?.borderWidth = 1
+        tableContainer.layer?.borderWidth = lastSnapshot.borderWidth
 
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyLabel.alignment = .center
@@ -621,8 +701,11 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         tableContainer.addSubview(scroll)
         tableContainer.addSubview(emptyLabel)
 
+        let tableHeight = tableContainer.heightAnchor.constraint(equalToConstant: lastSnapshot.scaled(120))
+        tableHeightConstraint = tableHeight
+
         NSLayoutConstraint.activate([
-            tableContainer.heightAnchor.constraint(equalToConstant: 120),
+            tableHeight,
             scroll.topAnchor.constraint(equalTo: tableContainer.topAnchor, constant: 4),
             scroll.leadingAnchor.constraint(equalTo: tableContainer.leadingAnchor, constant: 6),
             scroll.trailingAnchor.constraint(equalTo: tableContainer.trailingAnchor, constant: -6),
@@ -795,6 +878,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         appDelimiterRow?.isHidden = !showDelimiterRow
         let showCustomField = showDelimiterRow && selectedDelimiterSetChoice() == .custom
         appCustomDelimitersField.isHidden = !showCustomField
+        appDelimiterRow?.invalidateLayout()
     }
 
     private func configureBackendPopup(
@@ -949,6 +1033,44 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             : loc.s("prefs.general.deliveryRules.forcePlainText.off")
     }
 
+    private func configureAppAIEgressPolicyPopup() {
+        appAIEgressPolicyPopup.translatesAutoresizingMaskIntoConstraints = false
+        appAIEgressPolicyPopup.removeAllItems()
+        for policy in AIEgressPolicy.allCases {
+            appAIEgressPolicyPopup.addItem(withTitle: aiEgressPolicyTitle(for: policy))
+            appAIEgressPolicyPopup.lastItem?.representedObject = policy.rawValue
+        }
+        appAIEgressPolicyPopup.setAccessibilityLabel(loc.s("prefs.general.appRules.aiEgress"))
+        appAIEgressPolicyPopup.setAccessibilityHelp(loc.s("prefs.general.appRules.aiEgress.help"))
+        selectAppAIEgressPolicy(nil)
+    }
+
+    private func selectAppAIEgressPolicy(_ policy: AIEgressPolicy?) {
+        let target = policy ?? .inherit
+        for (index, item) in AIEgressPolicy.allCases.enumerated() where item == target {
+            appAIEgressPolicyPopup.selectItem(at: index)
+            return
+        }
+    }
+
+    private func selectedAppAIEgressPolicy() -> AIEgressPolicy? {
+        guard let raw = appAIEgressPolicyPopup.selectedItem?.representedObject as? String,
+              let policy = AIEgressPolicy(rawValue: raw),
+              policy != .inherit else {
+            return nil
+        }
+        return policy
+    }
+
+    private func aiEgressPolicyTitle(for policy: AIEgressPolicy) -> String {
+        switch policy {
+        case .inherit: return loc.s("prefs.general.appRules.aiEgress.inherit")
+        case .allowCloud: return loc.s("prefs.general.appRules.aiEgress.allowCloud")
+        case .localOnly: return loc.s("prefs.general.appRules.aiEgress.localOnly")
+        case .blockAI: return loc.s("prefs.general.appRules.aiEgress.blockAI")
+        }
+    }
+
     private func parseSettleDelayInput() -> (valid: Bool, seconds: TimeInterval?) {
         let trimmed = appSettleDelayField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -978,7 +1100,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         feedbackLabel.stringValue = message
         feedbackLabel.textColor = DevTypeTheme.statusOrange
         feedbackLabel.setAccessibilityLabel(message)
-        feedbackLabel.setAccessibilityHelp(message)
+        feedbackLabel.setAccessibilityHelp(nil)
         feedbackBanner.isHidden = false
         feedbackSound()
         announcement(message)
@@ -1058,16 +1180,34 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
 
     @objc private func quickActionTapped() {
         guard let bundleID = tracker.lastExternalApp?.bundleIdentifier else { return }
-        bundleIDField.stringValue = bundleID
-        clearFeedback()
+        fillBundleID(bundleID)
     }
 
     @objc private func chooseAppTapped() {
         AppBundlePicker.present(from: window, prompt: loc.s("appscope.chooseApp")) { [weak self] bundleIDs in
             guard let first = bundleIDs.first else { return }
-            self?.bundleIDField.stringValue = first
-            self?.clearFeedback()
+            self?.fillBundleID(first)
         }
+    }
+
+    /// Puts a picked app in the form, along with its stored rule when it has one.
+    func fillBundleID(_ bundleID: String) {
+        bundleIDField.stringValue = bundleID
+        clearFeedback()
+        if let row = ruleRow(for: bundleID) {
+            showStoredRule(at: row)
+        }
+    }
+
+    private func ruleRow(for bundleID: String) -> Int? {
+        guard let canonical = AppRuleStore.normalizeBundleID(bundleID) else { return nil }
+        return rules.firstIndex { $0.bundleID.caseInsensitiveCompare(canonical) == .orderedSame }
+    }
+
+    /// Selects the row too, so Remove acts on the rule the form shows.
+    private func showStoredRule(at row: Int) {
+        rulesTableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        loadRuleIntoForm(rules[row])
     }
 
     @objc func saveRuleTapped() {
@@ -1080,6 +1220,14 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
            !selfID.isEmpty,
            canonical.caseInsensitiveCompare(selfID) == .orderedSame {
             showFeedback(loc.s("applist.error.selfExcluded"))
+            return
+        }
+        // A typed or picked app may already have a rule the form never loaded, and saving would
+        // replace it (AI policy included) with the form's values. Show the stored rule instead.
+        if formRuleBundleID?.caseInsensitiveCompare(canonical) != .orderedSame,
+           let row = ruleRow(for: canonical) {
+            showStoredRule(at: row)
+            showFeedback(loc.s("prefs.general.appRules.error.existingRuleLoaded", rules[row].bundleID))
             return
         }
 
@@ -1124,7 +1272,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         }
 
         // This editor has no keystroke/backspace delay fields: keep whatever pacing the rule already
-        // carries (set by the Delivery Rules editor or migrated from injection-policies.json).
+        // carries (migrated from injection-policies.json or persisted on the rule).
         let existingDelivery = ruleStore.injectionPolicy(for: canonical)
         let candidateDelivery = AppInjectionPolicy(
             backend: selectedBackend(in: appBackendPopup),
@@ -1136,11 +1284,12 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         )
         let deliveryPolicy: AppInjectionPolicy? = candidateDelivery == .default ? nil : candidateDelivery
 
-        let rule = AppRule(
-            enabled: selectedAppEnabled(),
-            expansionPolicy: expansionPolicy,
-            injectionPolicy: deliveryPolicy
-        )
+        // Start from the stored rule: it carries AI and writing-style settings this form never shows.
+        var rule = ruleStore.rule(for: canonical) ?? AppRule()
+        rule.enabled = selectedAppEnabled()
+        rule.expansionPolicy = expansionPolicy
+        rule.injectionPolicy = deliveryPolicy
+        rule.aiEgressPolicy = selectedAppAIEgressPolicy()
         ruleStore.setRule(rule, for: canonical)
         if let legacyPolicyStore {
             if let deliveryPolicy {
@@ -1156,9 +1305,11 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         clearFeedback()
         resetForm()
         reload()
+        announcement(loc.s("prefs.general.appRules.announced.saved", canonical))
     }
 
     private func resetForm() {
+        formRuleBundleID = nil
         bundleIDField.stringValue = ""
         selectAppEnabled(true)
         selectAppTriggerMode(nil)
@@ -1168,6 +1319,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         appResetShortcutButton.isEnabled = false
         selectAppPostPasteActionMode(nil)
         selectAppForcePlainText(nil)
+        selectAppAIEgressPolicy(nil)
         appSettleDelayField.stringValue = ""
         updateDelimiterControlsVisibility()
     }
@@ -1181,6 +1333,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         timingStore.setPostPasteSettleProfile(nil, forBundleID: bundleID)
         clearFeedback()
         reload()
+        announcement(loc.s("prefs.general.appRules.announced.removed", bundleID))
     }
 
     // MARK: - NSTableViewDataSource / NSTableViewDelegate
@@ -1213,6 +1366,9 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             if let forcePlainText = delivery.forcePlainText {
                 parts.append(forcePlainTextTitle(for: forcePlainText))
             }
+        }
+        if let aiEgressPolicy = entry.rule.aiEgressPolicy, aiEgressPolicy != .inherit {
+            parts.append(aiEgressPolicyTitle(for: aiEgressPolicy))
         }
         if let settleSeconds = timingStore.persistedPostPasteSettleProfile(forBundleID: entry.bundleID) {
             let settleMs = Int((settleSeconds * 1_000).rounded())
@@ -1247,7 +1403,11 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         refreshRemoveButton()
         let row = rulesTableView.selectedRow
         guard row >= 0, row < rules.count else { return }
-        let entry = rules[row]
+        loadRuleIntoForm(rules[row])
+    }
+
+    private func loadRuleIntoForm(_ entry: (bundleID: String, rule: AppRule)) {
+        formRuleBundleID = entry.bundleID
         bundleIDField.stringValue = entry.bundleID
         selectAppEnabled(entry.rule.enabled)
         if let expansion = entry.rule.expansionPolicy {
@@ -1263,6 +1423,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         appResetShortcutButton.isEnabled = delivery.pasteShortcut != nil
         selectAppPostPasteActionMode(delivery.postPasteActions)
         selectAppForcePlainText(delivery.forcePlainText)
+        selectAppAIEgressPolicy(entry.rule.aiEgressPolicy)
         if let settleSeconds = timingStore.persistedPostPasteSettleProfile(forBundleID: entry.bundleID) {
             appSettleDelayField.stringValue = "\(Int((settleSeconds * 1_000).rounded()))"
         } else {

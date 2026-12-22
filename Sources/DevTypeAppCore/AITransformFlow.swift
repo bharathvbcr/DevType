@@ -11,6 +11,121 @@ enum AITransformFlow {
     /// trigger's own keystrokes already replaced).
     typealias Inject = (_ text: String, _ sourceApp: NSRunningApplication?, _ replacing: SelectionReplacement?) -> Void
 
+    /// Builds bounded writing context metadata from an optional on-demand caret context and the
+    /// frontmost browser URL, failing closed on browser URL when the frontmost app is muted or
+    /// macOS Secure Input is active.
+    static func currentWritingContext(
+        caretContext: SelectionReader.CaretContext? = nil,
+        frontmostContext: EventTapEngine.FrontmostContext = EventTapEngine.shared.frontmostContext,
+        isSecureInputActive: Bool = AXContextChecker.isSecureEventInputEnabledLive()
+    ) -> AIWritingContext? {
+        let allowedBrowserURL: String? = (frontmostContext.isMuted || isSecureInputActive)
+            ? nil
+            : frontmostContext.browserURL
+        let context = AIWritingContext(
+            caretContext: caretContext,
+            browserURL: allowedBrowserURL
+        )
+        return context.isEmpty ? nil : context
+    }
+
+    /// Resolves `AppIntentContext` synchronously when no browser URL IPC lookup is needed
+    /// (nil app, explicit `AppRuleStore` or legacy voice override, non-browser app, or warm
+    /// `BrowserURLBridge` cache hit). Returns `nil` only when a supported browser has a cold
+    /// URL cache and needs a bounded off-main lookup.
+    static func resolveIntentContextSyncIfPossible(
+        for sourceApp: NSRunningApplication?,
+        browserURLBridge: BrowserURLBridge = .shared,
+        appRuleStore: AppRuleStore = .shared,
+        legacyToneOverrides: [String: String] = VoicePreferences.perAppToneOverrides
+    ) -> AppIntentContext? {
+        guard let sourceApp else { return .neutral }
+        let normalizedBundleID = sourceApp.bundleIdentifier?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !normalizedBundleID.isEmpty else { return .neutral }
+
+        if appRuleStore.aiIntentProfile(for: normalizedBundleID) != nil
+            || legacyToneOverrides[normalizedBundleID] != nil
+            || !browserURLBridge.canResolveURL(for: normalizedBundleID) {
+            return AppIntentClassifier.classify(
+                bundleID: normalizedBundleID,
+                browserURL: nil,
+                appRuleStore: appRuleStore,
+                legacyToneOverrides: legacyToneOverrides
+            )
+        }
+
+        if let cachedURL = browserURLBridge.cachedURL(forProcessID: sourceApp.processIdentifier) {
+            return AppIntentClassifier.classify(
+                bundleID: normalizedBundleID,
+                browserURL: cachedURL,
+                appRuleStore: appRuleStore,
+                legacyToneOverrides: legacyToneOverrides
+            )
+        }
+        return nil
+    }
+
+    /// Resolves `AppIntentContext` for `sourceApp`, running a bounded off-main
+    /// `BrowserURLBridge` lookup only when a supported browser has a cold URL cache.
+    static func resolveIntentContext(
+        for sourceApp: NSRunningApplication?,
+        browserURLBridge: BrowserURLBridge = .shared,
+        appRuleStore: AppRuleStore = .shared,
+        legacyToneOverrides: [String: String] = VoicePreferences.perAppToneOverrides
+    ) async -> AppIntentContext {
+        if let sync = resolveIntentContextSyncIfPossible(
+            for: sourceApp,
+            browserURLBridge: browserURLBridge,
+            appRuleStore: appRuleStore,
+            legacyToneOverrides: legacyToneOverrides
+        ) {
+            return sync
+        }
+        guard let sourceApp, let bundleID = sourceApp.bundleIdentifier else {
+            return .neutral
+        }
+        let cacheKey = BrowserURLCacheKey(
+            processID: sourceApp.processIdentifier,
+            windowTitle: ""
+        )
+        let resolvedURL: String? = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let url = browserURLBridge.resolveBlocking(
+                    key: cacheKey,
+                    bundleID: bundleID,
+                    timeout: BrowserURLBridge.defaultQueryTimeout
+                )
+                continuation.resume(returning: url.resolvedURL)
+            }
+        }
+        return AppIntentClassifier.classify(
+            bundleID: bundleID,
+            browserURL: resolvedURL,
+            appRuleStore: appRuleStore,
+            legacyToneOverrides: legacyToneOverrides
+        )
+    }
+
+    private static func withIntentContext(
+        for sourceApp: NSRunningApplication?,
+        provided: AppIntentContext?,
+        then body: @escaping (AppIntentContext) -> Void
+    ) {
+        if let provided {
+            body(provided)
+            return
+        }
+        if let sync = resolveIntentContextSyncIfPossible(for: sourceApp) {
+            body(sync)
+            return
+        }
+        Task { @MainActor in
+            let resolved = await resolveIntentContext(for: sourceApp)
+            body(resolved)
+        }
+    }
+
     /// Hotkey path: gate on prefs / OS / selection, then show the action picker.
     static func presentFromHotkey(
         loc: LocalizationManager = .shared,
@@ -33,7 +148,8 @@ enum AITransformFlow {
         // all would be offered.
         hotkeyReadGeneration &+= 1
         let generation = hotkeyReadGeneration
-        if SourceAppDelivery.entryUnavailability(sourceApp: NSWorkspace.shared.frontmostApplication)
+        let frontmostApp = NSWorkspace.shared.frontmostApplication
+        if SourceAppDelivery.entryUnavailability(sourceApp: frontmostApp)
             == .ownProcess {
             softAlert(
                 title: SelectionReader.Failure.noSourceSelection.title(loc: loc),
@@ -43,32 +159,14 @@ enum AITransformFlow {
             return
         }
 
-        // Typed outcome, not `Result?`: the reason decides the message. "Select text first" is
-        // actively misleading when the real cause is a revoked AX grant or Secure Input.
-        //
-        // Clipboard fallback on: this is the one explicit-gesture path where a brokered ⌘C as a
-        // last resort is right — the captured text is shown in the action panel before anything
-        // is written back, so a bad capture is visible and cancellable.
-        //
-        // The read runs off main and can take its whole budget. Blocking main used to serialize
-        // presses for free; now only the latest press may act on its result, so a second press
-        // during the read cannot stack a second picker (or a stale alert) behind the first.
-        SelectionReader.readSelectionForExplicitAIAction { outcome in
-            guard generation == hotkeyReadGeneration else { return }
-            let selection: SelectionReader.Result
-            switch outcome {
-            case .selection(let resolved):
-                selection = resolved
-            case .failure(let failure):
-                softAlert(
-                    title: failure.title(loc: loc),
-                    message: failure.message(loc: loc),
-                    loc: loc
-                )
-                return
-            }
-
-            let presentPicker: @MainActor (AIModelAvailability) -> Void = { availability in
+        let presentWithContext: (
+            _ inputText: String,
+            _ source: SelectionReader.Source,
+            _ replacing: SelectionReplacement?,
+            _ writingContext: AIWritingContext?,
+            _ sourceBundleID: String?
+        ) -> Void = { inputText, source, replacing, writingContext, sourceBundleID in
+            let presentPicker: @MainActor (AIModelAvailability, AppIntentContext) -> Void = { availability, intentContext in
                 guard generation == hotkeyReadGeneration else { return }
                 let modelUnavailable: AIModelAvailability.Reason?
                 switch availability {
@@ -87,21 +185,26 @@ enum AITransformFlow {
                 }
 
                 AIActionPanel.present(
-                    input: selection.text,
-                    source: selection.source,
+                    input: inputText,
+                    source: source,
+                    sourceAppBundleID: sourceBundleID,
                     loc: loc,
-                    modelUnavailable: modelUnavailable
+                    modelUnavailable: modelUnavailable,
+                    intentContext: intentContext
                 ) { picked, sourceApp in
                     // `picked.customInstructions` is the whole contract of a `.custom` pick — the
                     // kind's own prompt is a wrapper with no direction in it. Dropping it here (this
                     // argument was hard-coded `nil`) ran the model on nothing.
                     resolvePromptAndRun(
-                        input: selection.text,
+                        input: inputText,
                         picked: picked,
                         sourceApp: sourceApp,
+                        sourceAppBundleID: sourceBundleID ?? sourceApp?.bundleIdentifier,
                         forcePreview: picked.requiresPreview,
-                        replacing: selection.replacement,
+                        replacing: replacing,
+                        writingContext: writingContext,
                         modelAvailable: modelUnavailable == nil,
+                        intentContext: intentContext,
                         nestedSnippetLookup: nestedSnippetLookup(),
                         loc: loc,
                         checklistStore: checklistStore,
@@ -112,17 +215,81 @@ enum AITransformFlow {
             }
 
             let syncAvailability = AITextTransformSupport.availability
-            if case .available = syncAvailability {
+            let syncIntent = resolveIntentContextSyncIfPossible(for: frontmostApp)
+            if case .available = syncAvailability, let syncIntent {
                 MainActor.assumeIsolated {
-                    presentPicker(.available)
+                    presentPicker(.available, syncIntent)
                 }
                 return
             }
             Task { @MainActor in
-                let liveAvailability = await AITransformRouter.shared.refreshedAvailability(
-                    interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
+                let liveAvailability: AIModelAvailability
+                if case .available = syncAvailability {
+                    liveAvailability = .available
+                } else {
+                    liveAvailability = await AITransformRouter.shared.refreshedAvailability(
+                        interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
+                    )
+                }
+                let intentContext: AppIntentContext
+                if let syncIntent {
+                    intentContext = syncIntent
+                } else {
+                    intentContext = await resolveIntentContext(for: frontmostApp)
+                }
+                presentPicker(liveAvailability, intentContext)
+            }
+        }
+
+        // Typed outcome, not `Result?`: the reason decides the message. "Select text first" is
+        // actively misleading when the real cause is a revoked AX grant or Secure Input.
+        //
+        // Clipboard fallback on: this is the one explicit-gesture path where a brokered ⌘C as a
+        // last resort is right — the captured text is shown in the action panel before anything
+        // is written back, so a bad capture is visible and cancellable.
+        //
+        // The read runs off main and can take its whole budget. Blocking main used to serialize
+        // presses for free; now only the latest press may act on its result, so a second press
+        // during the read cannot stack a second picker (or a stale alert) behind the first.
+        SelectionReader.readSelectionForExplicitAIAction { outcome in
+            guard generation == hotkeyReadGeneration else { return }
+            switch outcome {
+            case .selection(let resolved):
+                presentWithContext(
+                    resolved.text,
+                    resolved.source,
+                    resolved.replacement,
+                    currentWritingContext(caretContext: nil),
+                    resolved.bundleID ?? frontmostApp?.bundleIdentifier
                 )
-                presentPicker(liveAvailability)
+            case .failure(.emptySelection):
+                // Collapsed caret with no highlighted selection: attempt an on-demand bounded
+                // caret-context read off the main thread. Never overwrites a selection
+                // (`replacing: nil`).
+                SelectionReader.readCaretContext { caretContext in
+                    guard generation == hotkeyReadGeneration else { return }
+                    guard let caretContext, !caretContext.isEmpty else {
+                        softAlert(
+                            title: SelectionReader.Failure.emptySelection.title(loc: loc),
+                            message: SelectionReader.Failure.emptySelection.message(loc: loc),
+                            loc: loc
+                        )
+                        return
+                    }
+                    presentWithContext(
+                        caretContext.combinedContextText,
+                        .live,
+                        nil,
+                        currentWritingContext(caretContext: caretContext),
+                        frontmostApp?.bundleIdentifier
+                    )
+                }
+            case .failure(let failure):
+                softAlert(
+                    title: failure.title(loc: loc),
+                    message: failure.message(loc: loc),
+                    loc: loc
+                )
             }
         }
     }
@@ -209,20 +376,26 @@ enum AITransformFlow {
                     return
                 }
 
-                resolvePromptAndRun(
-                    input: selection.text,
-                    picked: picked,
-                    sourceApp: frontmostApp,
-                    forcePreview: picked.requiresPreview,
-                    replacing: selection.replacement,
-                    modelAvailable: modelAvailable ?? (availability == .available),
-                    nestedSnippetLookup: nestedSnippetLookup(),
-                    loc: loc,
-                    checklistStore: checklistStore,
-                    onSnippetUsed: onSnippetUsed,
-                    runStep: runStep,
-                    onInject: onInject
-                )
+                withIntentContext(for: frontmostApp, provided: nil) { intentContext in
+                    guard generation == hotkeyReadGeneration else { return }
+                    resolvePromptAndRun(
+                        input: selection.text,
+                        picked: picked,
+                        sourceApp: frontmostApp,
+                        sourceAppBundleID: selection.bundleID ?? frontmostApp?.bundleIdentifier,
+                        forcePreview: picked.requiresPreview,
+                        replacing: selection.replacement,
+                        writingContext: currentWritingContext(caretContext: nil),
+                        modelAvailable: modelAvailable ?? (availability == .available),
+                        intentContext: intentContext,
+                        nestedSnippetLookup: nestedSnippetLookup(),
+                        loc: loc,
+                        checklistStore: checklistStore,
+                        onSnippetUsed: onSnippetUsed,
+                        runStep: runStep,
+                        onInject: onInject
+                    )
+                }
             }
         }
 
@@ -257,10 +430,13 @@ enum AITransformFlow {
         input: String,
         picked: AIActionSelection,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String? = nil,
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
+        writingContext: AIWritingContext? = nil,
         modelAvailable: Bool? = nil,
+        intentContext: AppIntentContext? = nil,
         nestedSnippetLookup: @escaping (String) -> String?,
         clipboardText: @autoclosure () -> String? = GuardedClipboardReader.readString(),
         loc: LocalizationManager = .shared,
@@ -272,6 +448,7 @@ enum AITransformFlow {
         onCancel: (() -> Void)? = nil,
         onInject: @escaping Inject
     ) {
+        let resolvedBundleID = sourceAppBundleID ?? sourceApp?.bundleIdentifier
         let shouldForcePreview = forcePreview || picked.requiresPreview
         let deliver: Inject = { text, app, replacement in
             if let snippetID = picked.snippetID {
@@ -288,10 +465,13 @@ enum AITransformFlow {
                 input: input,
                 kind: picked.kind,
                 sourceApp: sourceApp,
+                sourceAppBundleID: resolvedBundleID,
                 customInstructions: instructions,
+                intentContext: intentContext,
                 forcePreview: shouldForcePreview,
                 restoreOnCancel: restoreOnCancel,
                 replacing: replacing,
+                writingContext: writingContext,
                 modelAvailable: modelAvailable,
                 loc: loc,
                 checklistStore: checklistStore,
@@ -523,19 +703,25 @@ enum AITransformFlow {
             }
 
             let execute: (SelectionReader.Result, NSRunningApplication?) -> Void = { resolved, targetApp in
-                resolvePromptAndRun(
-                    input: resolved.text,
-                    picked: picked,
-                    sourceApp: targetApp,
-                    forcePreview: picked.requiresPreview,
-                    replacing: resolved.replacement,
-                    modelAvailable: availability == .available,
-                    nestedSnippetLookup: nestedSnippetLookup(),
-                    loc: loc,
-                    checklistStore: checklistStore,
-                    runStep: runStep,
-                    onInject: onInject
-                )
+                withIntentContext(for: targetApp, provided: nil) { intentContext in
+                    guard snippetReadGeneration == generation else { return }
+                    resolvePromptAndRun(
+                        input: resolved.text,
+                        picked: picked,
+                        sourceApp: targetApp,
+                        sourceAppBundleID: resolved.bundleID ?? targetApp?.bundleIdentifier,
+                        forcePreview: picked.requiresPreview,
+                        replacing: resolved.replacement,
+                        writingContext: currentWritingContext(caretContext: nil),
+                        modelAvailable: availability == .available,
+                        intentContext: intentContext,
+                        nestedSnippetLookup: nestedSnippetLookup(),
+                        loc: loc,
+                        checklistStore: checklistStore,
+                        runStep: runStep,
+                        onInject: onInject
+                    )
+                }
             }
 
             switch selectionSource {
@@ -662,6 +848,7 @@ enum AITransformFlow {
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
         customInstructions: String? = nil,
+        intentContext: AppIntentContext? = nil,
         restoreOnCancel: String? = nil,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
@@ -670,18 +857,22 @@ enum AITransformFlow {
         // `replacing: nil` on purpose: typing the trigger already replaced the selection, and the
         // erase removed the trigger, so the result is an insert at the caret — there is no
         // selection left for it to overwrite.
-        run(
-            input: input,
-            kind: kind,
-            sourceApp: sourceApp,
-            customInstructions: customInstructions,
-            forcePreview: true,
-            restoreOnCancel: restoreOnCancel,
-            replacing: nil,
-            loc: loc,
-            checklistStore: checklistStore,
-            onInject: onInject
-        )
+        withIntentContext(for: sourceApp, provided: intentContext) { resolvedContext in
+            run(
+                input: input,
+                kind: kind,
+                sourceApp: sourceApp,
+                customInstructions: customInstructions,
+                intentContext: resolvedContext,
+                forcePreview: true,
+                restoreOnCancel: restoreOnCancel,
+                replacing: nil,
+                writingContext: currentWritingContext(caretContext: nil),
+                loc: loc,
+                checklistStore: checklistStore,
+                onInject: onInject
+            )
+        }
     }
 
     /// Home AI sandbox path: opens `AIActionPanel` directly on `input` without the
@@ -735,6 +926,7 @@ enum AITransformFlow {
                 source: .live,
                 loc: loc,
                 modelUnavailable: modelUnavailable,
+                intentContext: .neutral,
                 aboveWindow: aboveWindow,
                 onPick: { picked, _ in
                     resolvePromptAndRun(
@@ -744,6 +936,7 @@ enum AITransformFlow {
                         forcePreview: true,
                         replacing: nil,
                         modelAvailable: modelUnavailable == nil,
+                        intentContext: .neutral,
                         nestedSnippetLookup: defaultNestedSnippetLookup(),
                         loc: loc,
                         checklistStore: checklistStore,
@@ -783,10 +976,13 @@ enum AITransformFlow {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String? = nil,
         customInstructions: String?,
+        intentContext: AppIntentContext? = nil,
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
+        writingContext: AIWritingContext? = nil,
         modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
@@ -795,40 +991,73 @@ enum AITransformFlow {
         onCancel: (() -> Void)? = nil,
         onInject: @escaping Inject
     ) {
+        let resolvedBundleID = sourceAppBundleID ?? sourceApp?.bundleIdentifier
         let mode: AIOutputMode = forcePreview
             ? .preview
             : AIPreferences.outputMode(for: kind)
 
-        switch mode {
-        case .preview:
-            AIPreviewPanel.present(
-                input: input,
-                kind: kind,
-                sourceApp: sourceApp,
-                customInstructions: customInstructions,
-                restoreOnCancel: restoreOnCancel,
-                modelAvailable: modelAvailable,
-                loc: loc,
-                aboveWindow: aboveWindow,
-                deliveryContext: deliveryContext ?? .externalApp(sourceApp),
-                onReplace: { text, app in
-                    checklistStore.markAITransformCompleted()
-                    onInject(text, app, replacing)
-                },
-                onCancel: onCancel
-            )
-        case .direct:
-            runDirect(
-                input: input,
-                kind: kind,
-                sourceApp: sourceApp,
-                customInstructions: customInstructions,
-                loc: loc,
-                onInject: { text, app in
-                    checklistStore.markAITransformCompleted()
-                    onInject(text, app, replacing)
+        withIntentContext(for: sourceApp, provided: intentContext) { resolvedContext in
+            switch mode {
+            case .preview:
+                if InlineRewriteBarPanel.shouldUseCompactBar(
+                    input: input,
+                    kind: kind,
+                    aboveWindow: aboveWindow
+                ) {
+                    InlineRewriteBarPanel.present(
+                        input: input,
+                        kind: kind,
+                        sourceApp: sourceApp,
+                        sourceAppBundleID: resolvedBundleID,
+                        customInstructions: customInstructions,
+                        restoreOnCancel: restoreOnCancel,
+                        modelAvailable: modelAvailable,
+                        preferredElement: replacing?.capturedElement,
+                        loc: loc,
+                        deliveryContext: deliveryContext ?? .externalApp(sourceApp),
+                        onReplace: { text, app in
+                            checklistStore.markAITransformCompleted()
+                            onInject(text, app, replacing)
+                        },
+                        onCancel: onCancel
+                    )
+                } else {
+                    AIPreviewPanel.present(
+                        input: input,
+                        kind: kind,
+                        sourceApp: sourceApp,
+                        sourceAppBundleID: resolvedBundleID,
+                        customInstructions: customInstructions,
+                        writingContext: writingContext,
+                        intentContext: resolvedContext,
+                        restoreOnCancel: restoreOnCancel,
+                        modelAvailable: modelAvailable,
+                        loc: loc,
+                        aboveWindow: aboveWindow,
+                        deliveryContext: deliveryContext ?? .externalApp(sourceApp),
+                        onReplace: { text, app in
+                            checklistStore.markAITransformCompleted()
+                            onInject(text, app, replacing)
+                        },
+                        onCancel: onCancel
+                    )
                 }
-            )
+            case .direct:
+                runDirect(
+                    input: input,
+                    kind: kind,
+                    sourceApp: sourceApp,
+                    sourceAppBundleID: resolvedBundleID,
+                    customInstructions: customInstructions,
+                    writingContext: writingContext,
+                    intentContext: resolvedContext,
+                    loc: loc,
+                    onInject: { text, app in
+                        checklistStore.markAITransformCompleted()
+                        onInject(text, app, replacing)
+                    }
+                )
+            }
         }
     }
 
@@ -836,7 +1065,10 @@ enum AITransformFlow {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String?,
         customInstructions: String?,
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
         loc: LocalizationManager,
         onInject: @escaping (String, NSRunningApplication?) -> Void
     ) {
@@ -883,10 +1115,16 @@ enum AITransformFlow {
             loc: loc,
             operationCenter: .shared,
             startTransform: { completion in
-                AITransformRouter.shared.transform(
+                AITransformRouter.shared.transformStreaming(
                     kind: kind,
                     input: input,
                     customInstructions: customInstructions,
+                    writingContext: writingContext,
+                    intentContext: intentContext,
+                    bundleID: sourceAppBundleID ?? sourceApp?.bundleIdentifier,
+                    sourceAppBundleID: sourceAppBundleID ?? sourceApp?.bundleIdentifier,
+                    after: nil,
+                    onPartial: nil,
                     completionQueue: .main,
                     completion: completion
                 )
@@ -986,6 +1224,10 @@ enum AITransformFlow {
                     return
                 }
                 AIUndoStore.stash(input, transformedText: text, sourcePID: sourceApp?.processIdentifier)
+                WritingStyleMemoryStore.shared.recordAcceptedTransform(
+                    output: text,
+                    bundleID: sourceApp?.bundleIdentifier
+                )
                 onInject(text, sourceApp)
             case .failure(let error):
                 if case .discarded = error { return }

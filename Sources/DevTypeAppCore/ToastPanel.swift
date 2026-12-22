@@ -523,10 +523,14 @@ enum ToastPanel {
         return NSPoint(x: x, y: y)
     }
 
+    /// Pins "the screen with the pointer" in tests, which otherwise depends on where the real
+    /// mouse happens to be on a multi-display Mac.
+    static var pointerLocationForTesting: NSPoint?
+
     private static func position(_ panel: NSPanel) {
         // Under the menu bar on the screen with the pointer — the toast follows the click that
         // caused it, which on a multi-display setup is not necessarily the main screen.
-        let mouse = NSEvent.mouseLocation
+        let mouse = pointerLocationForTesting ?? NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
             ?? NSScreen.main
             ?? NSScreen.screens.first

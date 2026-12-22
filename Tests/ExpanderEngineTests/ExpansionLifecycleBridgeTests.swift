@@ -16,6 +16,10 @@ final class ExpansionLifecycleBridgeTests: XCTestCase {
         XCTAssertEqual(EventTapEngine.MatchDropReason.inlineKeyRefused.refusalReason, .inlineKeyRefused)
         XCTAssertEqual(EventTapEngine.MatchDropReason.userInputAfterArm.refusalReason, .userInputAfterArm)
         XCTAssertEqual(EventTapEngine.MatchDropReason.fillInAborted.refusalReason, .fillInAborted)
+        XCTAssertEqual(
+            EventTapEngine.MatchDropReason.conflictPickerCancelled.refusalReason,
+            .conflictPickerCancelled
+        )
         XCTAssertNil(EventTapEngine.MatchDropReason.expansionInFlight.refusalReason)
     }
 

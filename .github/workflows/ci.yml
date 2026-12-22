@@ -194,13 +194,130 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  benchmark-pr-filter:
+    name: Route extended PR benchmark suites
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.route.outputs.should_run }}
+      suites: ${{ steps.route.outputs.suites }}
+      suite_count: ${{ steps.route.outputs.suite_count }}
+      reason: ${{ steps.route.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Route changed paths to extended benchmark suites
+        id: route
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HAS_BENCH_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-benchmarks') }}
+        run: |
+          set -euo pipefail
+          if [[ "${HAS_BENCH_LABEL}" == "true" ]]; then
+            python3 ./Scripts/route-benchmark-suites.py \
+              --all-suites \
+              --github-output "${GITHUB_OUTPUT}"
+          else
+            python3 ./Scripts/route-benchmark-suites.py \
+              --base-ref "${BASE_SHA}" \
+              --head-ref "${HEAD_SHA}" \
+              --github-output "${GITHUB_OUTPUT}"
+          fi
+
+  benchmark-pr-extended:
+    name: Release benchmarks (macOS 26, PR extended shard)
+    needs: [benchmark-pr-filter]
+    runs-on: macos-26
+    timeout-minutes: 25
+    # Blocking paired base-versus-head release gate for path-routed extended suites
+    # (the 8 full-only suites excluded from benchmark-pr). Runs whenever a PR modifies
+    # a mapped subsystem, a shared core module, or carries the run-benchmarks label.
+    if: >-
+      github.event_name == 'pull_request' &&
+      needs.benchmark-pr-filter.result == 'success' &&
+      needs.benchmark-pr-filter.outputs.should_run == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Toolchain and build cache
+        uses: ./.github/actions/swift-build-cache
+        with:
+          runner: macos-26
+
+      - name: Run paired PR extended release benchmark shard
+        env:
+          ROUTED_SUITES: ${{ needs.benchmark-pr-filter.outputs.suites }}
+        run: >-
+          python3 ./Scripts/run-benchmark-gate.py
+          --tier full
+          --suites "${ROUTED_SUITES}"
+          --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --compare-base-ref "${{ github.event.pull_request.base.sha }}"
+          --output .build/benchmark-report-pr-extended.json
+          --strict-new
+          --max-retries 1
+          --markdown-summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload PR extended benchmark report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-report-macos-26-pr-extended
+          path: .build/benchmark-report-pr-extended.json
+          retention-days: 30
+          if-no-files-found: warn
+
+  benchmark-pr-extended-gate:
+    name: Release benchmarks (PR extended gate)
+    needs: [benchmark-pr-filter, benchmark-pr-extended]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Branch-protection aggregator check so skipped path-routed shards do not block
+    # unrelated pull requests while failures in routing or extended benchmarks fail closed.
+    steps:
+      - name: Verify extended benchmark shard status
+        env:
+          FILTER_RESULT: ${{ needs.benchmark-pr-filter.result }}
+          SHOULD_RUN: ${{ needs.benchmark-pr-filter.outputs.should_run }}
+          ROUTED_SUITES: ${{ needs.benchmark-pr-filter.outputs.suites }}
+          ROUTE_REASON: ${{ needs.benchmark-pr-filter.outputs.reason }}
+          EXTENDED_RESULT: ${{ needs.benchmark-pr-extended.result }}
+        run: |
+          set -euo pipefail
+          if [[ "${FILTER_RESULT}" != "success" ]]; then
+            echo "error: benchmark-pr-filter finished with result '${FILTER_RESULT}'" >&2
+            exit 1
+          fi
+          if [[ "${SHOULD_RUN}" == "true" ]]; then
+            if [[ "${EXTENDED_RESULT}" != "success" ]]; then
+              echo "error: benchmark-pr-extended failed or was cancelled (result=${EXTENDED_RESULT}, suites=${ROUTED_SUITES})" >&2
+              exit 1
+            fi
+            echo "Extended paired PR benchmark shard passed (${ROUTED_SUITES}; reason=${ROUTE_REASON})."
+          else
+            if [[ "${EXTENDED_RESULT}" != "skipped" && "${EXTENDED_RESULT}" != "success" ]]; then
+              echo "error: unexpected benchmark-pr-extended result '${EXTENDED_RESULT}' when should_run=false" >&2
+              exit 1
+            fi
+            echo "Skipped extended paired PR benchmark shard (reason=${ROUTE_REASON})."
+          fi
+
   benchmark:
     name: Release benchmarks (macOS 26, full gate)
     runs-on: macos-26
     timeout-minutes: 30
-    # Full 11-suite release benchmark gate on main pushes, release workflow_call, manual
-    # dispatch, and pull requests carrying the run-benchmarks label. Advisory (like
-    # benchmark-pr) until calibrate-benchmarks.yml has landed recorded hosted measurements;
+    # Full 23-suite release benchmark gate on main pushes, release workflow_call, manual
+    # dispatch, and pull requests carrying the run-benchmarks label. Advisory until
+    # calibrate-benchmarks.yml has landed recorded hosted measurements;
     # release.yml calls this workflow, so failing here would also hold releases. The blocking
     # gate meanwhile is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh against release-baseline.json.
     continue-on-error: true
@@ -260,33 +377,18 @@ jobs:
         run: |
           BIN="$(swift build -c debug --show-bin-path)/MarkdownEvalHarness"
           "${BIN}" \
-            --baseline Eval/markdown-baseline.json \
-            --docs-dir docs \
-            --json-out .build/markdown-eval-scorecard.json \
-            --markdown-out .build/markdown-eval-scorecard.md
-
-      # The headless WKWebView Mermaid stage has not yet run green on a hosted runner, so it
-      # reports in its own step and cannot turn the blocking conformance gate above red.
-      - name: Verify Mermaid rendering in headless WKWebView (advisory)
-        continue-on-error: true
-        run: |
-          BIN="$(swift build -c debug --show-bin-path)/MarkdownEvalHarness"
-          "${BIN}" \
             --verify-mermaid-webview \
             --baseline Eval/markdown-baseline.json \
             --docs-dir docs \
-            --json-out .build/markdown-eval-mermaid-webview.json \
-            --markdown-out .build/markdown-eval-mermaid-webview.md
+            --docs-dir Eval/external-docs \
+            --json-out .build/markdown-eval-scorecard.json \
+            --markdown-out .build/markdown-eval-scorecard.md
 
       - name: Publish scorecard to step summary
         if: always()
         run: |
           if [[ -f .build/markdown-eval-scorecard.md ]]; then
             cat .build/markdown-eval-scorecard.md >> "${GITHUB_STEP_SUMMARY}"
-          fi
-          if [[ -f .build/markdown-eval-mermaid-webview.md ]]; then
-            printf '\n## Mermaid WKWebView verification (advisory)\n\n' >> "${GITHUB_STEP_SUMMARY}"
-            cat .build/markdown-eval-mermaid-webview.md >> "${GITHUB_STEP_SUMMARY}"
           fi
 
       - name: Upload Markdown conformance scorecard
@@ -297,19 +399,17 @@ jobs:
           path: |
             .build/markdown-eval-scorecard.json
             .build/markdown-eval-scorecard.md
-            .build/markdown-eval-mermaid-webview.json
-            .build/markdown-eval-mermaid-webview.md
           retention-days: 30
           if-no-files-found: warn
 
   markdown-eval-history:
     name: Archive Markdown eval history
     needs: [markdown-eval]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # Archiving is bookkeeping: a push failure to eval-history must not turn main red.
-    continue-on-error: true
     permissions:
       contents: write
     steps:
@@ -324,6 +424,7 @@ jobs:
           path: .build/scorecard
 
       - name: Checkout eval-history branch
+        id: checkout_history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         continue-on-error: true
         with:
@@ -335,14 +436,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          CHECKOUT_HISTORY_OUTCOME: ${{ steps.checkout_history.outcome }}
         run: |
           set -euo pipefail
           HIST_DIR=".build/eval-history"
-          # First run: the branch does not exist yet, so checkout left no credentials behind.
-          # Pass the token as a per-command http.extraheader rather than embedding it in the
-          # remote URL, so it is never written to .git/config.
+          # First run: the branch does not exist yet, so checkout failed (possibly leaving a
+          # partial .git directory behind). Reset and initialize an orphan eval-history repo,
+          # passing the token via per-command http.extraheader so it is never written to .git/config.
           PUSH_AUTH=()
-          if [[ ! -d "${HIST_DIR}/.git" ]]; then
+          if [[ "${CHECKOUT_HISTORY_OUTCOME}" != "success" || ! -d "${HIST_DIR}/.git" ]]; then
+            rm -rf "${HIST_DIR}"
             mkdir -p "${HIST_DIR}"
             git -C "${HIST_DIR}" init -b eval-history
             git -C "${HIST_DIR}" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
@@ -353,7 +456,8 @@ jobs:
           python3 ./Scripts/publish-markdown-eval-history.py \
             --scorecard .build/scorecard/markdown-eval-scorecard.json \
             --history-dir "${HIST_DIR}" \
-            --summary-out "${GITHUB_STEP_SUMMARY}"
+            --summary-out "${GITHUB_STEP_SUMMARY}" \
+            --require-mermaid-webview
           git -C "${HIST_DIR}" config user.name "github-actions[bot]"
           git -C "${HIST_DIR}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git -C "${HIST_DIR}" add history.json snapshots/
@@ -367,12 +471,10 @@ jobs:
     name: Release benchmarks (macOS 26, Markdown gate)
     runs-on: macos-26
     timeout-minutes: 15
-    # Advisory pure-release Markdown benchmark gate on pull requests, main pushes,
+    # Blocking pure-release Markdown benchmark gate on pull requests, main pushes,
     # release workflow_call, and manual dispatch, decoupled from the non-Markdown metrics in
-    # benchmark-pr and benchmark. Like those jobs it stays continue-on-error until
-    # calibrate-benchmarks.yml records hosted measurements for its provisional baselines, so a
-    # failure reports in the step summary without failing CI or the release's ci call.
-    continue-on-error: true
+    # benchmark-pr and benchmark. Enforces calibrated non-provisional baselines via
+    # --forbid-provisional with a bounded single retry (--max-retries 1) for runner jitter.
     if: >-
       github.event_name == 'pull_request' ||
       github.event_name == 'workflow_call' ||
@@ -396,6 +498,7 @@ jobs:
           --baseline docs/benchmarks/hosted-macos-26-baseline.json
           --output .build/benchmark-report-markdown.json
           --strict-new
+          --forbid-provisional
           --max-retries 1
           --markdown-summary "${GITHUB_STEP_SUMMARY}"
 
@@ -407,6 +510,67 @@ jobs:
           path: .build/benchmark-report-markdown.json
           retention-days: 30
           if-no-files-found: warn
+
+  benchmark-markdown-history:
+    name: Archive Markdown benchmark history
+    needs: [benchmark-markdown]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Archiving is bookkeeping: a push failure to benchmark-history must not turn main red.
+    continue-on-error: true
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download Markdown benchmark report
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: benchmark-report-macos-26-markdown
+          path: .build/markdown-benchmark
+
+      - name: Checkout benchmark-history branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          ref: benchmark-history
+          path: .build/benchmark-history
+          persist-credentials: true
+
+      - name: Append benchmark snapshot and publish latency trend summary
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          HIST_DIR=".build/benchmark-history"
+          # First run: the branch does not exist yet, so checkout left no credentials behind.
+          # Pass the token as a per-command http.extraheader rather than embedding it in the
+          # remote URL, so it is never written to .git/config.
+          PUSH_AUTH=()
+          if [[ ! -d "${HIST_DIR}/.git" ]]; then
+            mkdir -p "${HIST_DIR}"
+            git -C "${HIST_DIR}" init -b benchmark-history
+            git -C "${HIST_DIR}" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+            BASIC_AUTH="$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 | tr -d '\n')"
+            echo "::add-mask::${BASIC_AUTH}"
+            PUSH_AUTH=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${BASIC_AUTH}")
+          fi
+          python3 ./Scripts/publish-markdown-benchmark-history.py \
+            --report .build/markdown-benchmark/benchmark-report-markdown.json \
+            --history-dir "${HIST_DIR}" \
+            --summary-out "${GITHUB_STEP_SUMMARY}"
+          git -C "${HIST_DIR}" config user.name "github-actions[bot]"
+          git -C "${HIST_DIR}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "${HIST_DIR}" add history.json snapshots/
+          if ! git -C "${HIST_DIR}" diff --cached --quiet; then
+            SHORT_SHA="${GITHUB_SHA:0:7}"
+            git -C "${HIST_DIR}" commit -m "chore(benchmarks): record markdown benchmark report (${SHORT_SHA})"
+            git ${PUSH_AUTH[@]+"${PUSH_AUTH[@]}"} -C "${HIST_DIR}" push origin HEAD:refs/heads/benchmark-history
+          fi
 
   resource-metrics-filter:
     name: Detect runtime paths for XCTMetric

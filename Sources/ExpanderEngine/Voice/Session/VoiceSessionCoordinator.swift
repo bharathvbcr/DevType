@@ -135,7 +135,7 @@ public actor VoiceSessionCoordinator {
     /// the identity makes the barrier loop until the latest cleanup has completed.
     private var captureCleanupID: UUID?
     private let captureCleanupPreparation: (@Sendable () async -> Void)?
-    private let cancelActiveSynthesisHandler: @Sendable () async -> Void
+    private let speechOutputPreemptionHandler: @Sendable () async -> Void
 
     /// Bounds every phase after capture ends. See `SessionWatchdog`.
     private let watchdog = SessionWatchdog()
@@ -161,8 +161,8 @@ public actor VoiceSessionCoordinator {
         captureWatchdogArmPreparation = nil
         startStatePreparation = nil
         captureCleanupPreparation = nil
-        cancelActiveSynthesisHandler = {
-            await VoiceSynthesisCoordinator.shared.cancelActiveSynthesis()
+        speechOutputPreemptionHandler = {
+            await SpeechOutputCoordinator.shared.preemptForDictation()
         }
     }
 
@@ -180,9 +180,9 @@ public actor VoiceSessionCoordinator {
         captureWatchdogArmPreparation: (@Sendable () async -> Void)? = nil,
         startStatePreparation: (@Sendable (SessionGeneration) async -> Void)? = nil,
         captureCleanupPreparation: (@Sendable () async -> Void)? = nil,
-        cancelActiveSynthesisHandler: @escaping @Sendable () async -> Void = {
-            await VoiceSynthesisCoordinator.shared.cancelActiveSynthesis()
-        }
+        speechOutputCoordinator: SpeechOutputCoordinator? = nil,
+        speechOutputPreemptionHandler: (@Sendable () async -> Void)? = nil,
+        cancelActiveSynthesisHandler: (@Sendable () async -> Void)? = nil
     ) {
         self.capture = capture
         self.audioArbitrator = audioArbitrator ?? VoiceAudioArbitrator.makeTestingInstance()
@@ -195,7 +195,19 @@ public actor VoiceSessionCoordinator {
         self.captureWatchdogArmPreparation = captureWatchdogArmPreparation
         self.startStatePreparation = startStatePreparation
         self.captureCleanupPreparation = captureCleanupPreparation
-        self.cancelActiveSynthesisHandler = cancelActiveSynthesisHandler
+        if let speechOutputPreemptionHandler {
+            self.speechOutputPreemptionHandler = speechOutputPreemptionHandler
+        } else if let cancelActiveSynthesisHandler {
+            self.speechOutputPreemptionHandler = cancelActiveSynthesisHandler
+        } else if let speechOutputCoordinator {
+            self.speechOutputPreemptionHandler = {
+                await speechOutputCoordinator.preemptForDictation()
+            }
+        } else {
+            self.speechOutputPreemptionHandler = {
+                await SpeechOutputCoordinator.shared.preemptForDictation()
+            }
+        }
     }
 
     /// Test seam: install a bag so `performStartAudioCapture` has a generation to compare against.
@@ -633,9 +645,11 @@ public actor VoiceSessionCoordinator {
         let admissionID = UUID()
         startAdmissionID = admissionID
 
-        // Exclusive audio lifecycle: starting dictation immediately cancels any in-flight
-        // speech synthesis HTTP request and stops local playback before opening the mic.
-        await cancelActiveSynthesisHandler()
+        // Exclusive audio lifecycle: starting dictation immediately preempts all active speech
+        // output (local neural TTS and on-device AVSpeechSynthesizer) and its arbitrator lease
+        // before opening the microphone.
+        await speechOutputPreemptionHandler()
+        await audioArbitrator.preemptActiveOutput(reason: "dictation")
         try requireStartAdmission(admissionID)
 
         // A terminal command from the prior generation may have scheduled capture teardown just

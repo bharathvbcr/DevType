@@ -1475,6 +1475,13 @@ final class PermissionDragCompanionTests: XCTestCase {
         )
         _ = controller.view
         defer { controller.viewDidDisappear() }
+        // Loading the view starts two off-main identity lookups, and each re-renders when it lands.
+        // Let both land first, so every status refresh counted below comes from the request flow.
+        let identityLoaded = expectation(description: "Identity lookups finished")
+        identityLoaded.expectedFulfillmentCount = 2
+        ProcessIdentity.shared.refreshCDHashAsync { _ in identityLoaded.fulfill() }
+        ProcessIdentity.shared.refreshDevelopmentBundlePresenceAsync { _ in identityLoaded.fulfill() }
+        wait(for: [identityLoaded], timeout: 30)
         tapAlertFlags.removeAll()
 
         // Single-flight Request while DevType loses focus to macOS prompt.

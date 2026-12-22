@@ -256,3 +256,185 @@ devtype_verify_whisper_framework() {
   fi
   return 0
 }
+
+# --- Embedded XPC service (com.devtype.llm-worker.xpc) ---------------------------------------
+
+devtype_xpc_service_path() {
+  printf '%s\n' "$1/Contents/XPCServices/com.devtype.llm-worker.xpc"
+}
+
+# The worker is its own process, so dyld resolves its @rpath frameworks from the worker's own
+# load commands, not the app's. Package.swift links this rpath into DevTypeLLMWorker.
+devtype_xpc_frameworks_rpath() {
+  printf '%s\n' '@executable_path/../../../../Frameworks'
+}
+
+# 0 when the worker links no embedded framework, or carries the rpath that finds them.
+devtype_xpc_worker_resolves_frameworks() {
+  local worker="$1"
+  local rpaths
+  if ! devtype_binary_links_llama_framework "${worker}" \
+    && ! devtype_binary_links_whisper_framework "${worker}"; then
+    return 0
+  fi
+  rpaths="$(otool -l "${worker}" 2>/dev/null | awk '
+    $1 == "cmd" { rpath = ($2 == "LC_RPATH") }
+    rpath && $1 == "path" { print $2 }')"
+  grep -Fxq -- "$(devtype_xpc_frameworks_rpath)" <<<"${rpaths}"
+}
+
+# Content fingerprint of the XPC worker inputs (binary + staged Info.plist + entitlements).
+devtype_xpc_service_inputs_hash() {
+  local worker_bin="$1"
+  local info_plist="$2"
+  local entitlements="$3"
+  {
+    printf 'bin %s\n' "$(shasum -a 256 "${worker_bin}" | awk '{print $1}')"
+    printf 'plist %s\n' "$(shasum -a 256 "${info_plist}" | awk '{print $1}')"
+    printf 'ent %s\n' "$(devtype_entitlements_hash "${entitlements}")"
+  } | shasum -a 256 | awk '{print $1}'
+}
+
+# Signs the nested XPC service before the outer app bundle (no --deep), with the bundle's
+# Hardened Runtime policy and strictly offline entitlements.
+devtype_sign_xpc_service() {
+  local sign_arg="$1"
+  local hardened="$2"
+  local xpc_bundle="$3"
+  local entitlements="$4"
+  local extra=(--entitlements "${entitlements}")
+  if [[ "${hardened}" == "1" ]]; then
+    extra+=(--options runtime --timestamp)
+  fi
+  codesign --force --sign "${sign_arg}" --identifier "com.devtype.llm-worker" \
+    ${extra[@]+"${extra[@]}"} "${xpc_bundle}" >/dev/null
+}
+
+# Packaged-bundle check: com.devtype.llm-worker.xpc must be a real directory with valid
+# XPC! Info.plist metadata, executable binary, strict codesign verification, matching
+# Hardened Runtime state, and zero network entitlements.
+devtype_verify_xpc_service() {
+  local app="$1"
+  local required="${2:-0}"
+  local hardened="${3:-}"
+  local xpc_bundle xpc_plist xpc_exec xpc_id xpc_pkg xpc_ent_tmp
+  xpc_bundle="$(devtype_xpc_service_path "${app}")"
+
+  if [[ ! -e "${xpc_bundle}" && ! -L "${xpc_bundle}" ]]; then
+    if [[ "${required}" == "1" ]]; then
+      echo "error: ${app} is missing required Contents/XPCServices/com.devtype.llm-worker.xpc" >&2
+      return 1
+    fi
+    return 0
+  fi
+  if [[ -L "${xpc_bundle}" || ! -d "${xpc_bundle}" ]]; then
+    echo "error: ${xpc_bundle} must be a regular directory inside the bundle" >&2
+    return 1
+  fi
+
+  xpc_plist="${xpc_bundle}/Contents/Info.plist"
+  xpc_exec="${xpc_bundle}/Contents/MacOS/DevTypeLLMWorker"
+  if [[ ! -f "${xpc_plist}" || ! -x "${xpc_exec}" ]]; then
+    echo "error: ${xpc_bundle} is missing Contents/Info.plist or executable Contents/MacOS/DevTypeLLMWorker" >&2
+    return 1
+  fi
+
+  xpc_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${xpc_plist}" 2>/dev/null || true)"
+  xpc_pkg="$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "${xpc_plist}" 2>/dev/null || true)"
+  if [[ "${xpc_id}" != "com.devtype.llm-worker" ]]; then
+    echo "error: ${xpc_plist} CFBundleIdentifier must be com.devtype.llm-worker (got '${xpc_id}')" >&2
+    return 1
+  fi
+  if [[ "${xpc_pkg}" != "XPC!" ]]; then
+    echo "error: ${xpc_plist} CFBundlePackageType must be XPC! (got '${xpc_pkg}')" >&2
+    return 1
+  fi
+
+  if ! devtype_xpc_worker_resolves_frameworks "${xpc_exec}"; then
+    echo "error: ${xpc_exec} links an embedded framework it cannot load (missing rpath $(devtype_xpc_frameworks_rpath))" >&2
+    return 1
+  fi
+
+  if ! codesign --verify --strict "${xpc_bundle}" >/dev/null 2>&1; then
+    echo "error: ${xpc_bundle} failed codesign --verify --strict" >&2
+    return 1
+  fi
+  if [[ -n "${hardened}" ]]; then
+    if ! devtype_bundle_hardened_runtime_matches "${xpc_bundle}" "${hardened}"; then
+      echo "error: ${xpc_bundle} Hardened Runtime state does not match ${hardened}" >&2
+      return 1
+    fi
+  fi
+
+  # Offline guardrail: the XPC worker must never carry network entitlements.
+  xpc_ent_tmp="$(mktemp -t devtype-xpc-entitlements)" || return 1
+  if codesign -d --xml --entitlements - "${xpc_bundle}" >"${xpc_ent_tmp}" 2>/dev/null && [[ -s "${xpc_ent_tmp}" ]]; then
+    local forbidden_key
+    for forbidden_key in \
+      com.apple.security.network.client \
+      com.apple.security.network.server; do
+      if plutil -extract "${forbidden_key}" raw -o /dev/null "${xpc_ent_tmp}" >/dev/null 2>&1; then
+        rm -f "${xpc_ent_tmp}"
+        echo "error: ${xpc_bundle} must not claim network entitlement ${forbidden_key}" >&2
+        return 1
+      fi
+    done
+  fi
+  rm -f "${xpc_ent_tmp}"
+}
+
+# --- Embedded llama.framework (SwiftPM binary target in Packages/LocalLLMRuntime) --------------
+
+devtype_llama_framework_path() {
+  printf '%s\n' "$1/Contents/Frameworks/llama.framework"
+}
+
+# 0 when the Mach-O links llama.framework (so the packaged app dies in dyld without it).
+devtype_binary_links_llama_framework() {
+  local binary="$1"
+  otool -L "${binary}" 2>/dev/null | grep -q 'llama\.framework/'
+}
+
+# Content fingerprint of llama.framework (relative paths + file bytes, symlink targets).
+devtype_llama_framework_hash() {
+  devtype_whisper_framework_hash "$1"
+}
+
+# Signs the nested llama.framework before the bundle (no --deep), with the bundle's runtime policy.
+devtype_sign_llama_framework() {
+  devtype_sign_whisper_framework "$@"
+}
+
+# Packaged-bundle check: llama.framework must be a real directory (never a symlink out of the
+# bundle), pass a strict signature check, and match the bundle's Hardened Runtime state.
+# required=1 (the executable links it) turns absence into a failure.
+devtype_verify_llama_framework() {
+  local app="$1"
+  local required="${2:-0}"
+  local hardened="${3:-}"
+  local framework
+  framework="$(devtype_llama_framework_path "${app}")"
+
+  if [[ ! -e "${framework}" && ! -L "${framework}" ]]; then
+    if [[ "${required}" == "1" ]]; then
+      echo "error: ${app} links llama.framework but Contents/Frameworks/llama.framework is missing" >&2
+      return 1
+    fi
+    return 0
+  fi
+  if [[ -L "${framework}" || ! -d "${framework}" ]]; then
+    echo "error: ${framework} must be a regular directory inside the bundle" >&2
+    return 1
+  fi
+  if ! codesign --verify --strict "${framework}" >/dev/null 2>&1; then
+    echo "error: ${framework} failed codesign --verify --strict" >&2
+    return 1
+  fi
+  if [[ -n "${hardened}" ]]; then
+    if ! devtype_bundle_hardened_runtime_matches "${framework}" "${hardened}"; then
+      echo "error: ${framework} Hardened Runtime state does not match ${hardened}" >&2
+      return 1
+    fi
+  fi
+  return 0
+}

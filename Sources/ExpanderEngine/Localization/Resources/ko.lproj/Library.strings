@@ -277,6 +277,10 @@
 "groupeditor.delimiterSet.help.allNonWord" = "공백, 문장 부호, Return 또는 Tab 뒤에 확장합니다.";
 "groupeditor.delimiterSet.help.whitespaceOnly" = "마침표와 슬래시를 무시하여 메서드 체인에서 잘못 확장되지 않습니다.";
 "groupeditor.delimiterSet.help.custom" = "위에 지정한 문자 중 하나가 뒤따를 때만 확장합니다.";
+"groupeditor.caseMode" = "기본 대소문자 일치";
+"groupeditor.caseMode.caseSensitive" = "대소문자 구분";
+"groupeditor.caseMode.ignoreCase" = "대소문자 무시";
+"groupeditor.caseMode.adaptToCase" = "트리거에 맞추기";
 "groupeditor.save" = "그룹 저장";
 "groupeditor.error.emptyName" = "그룹 이름을 입력하세요.";
 "groupeditor.error.duplicate" = "“%@” 그룹이 이미 있습니다.";
@@ -290,6 +294,9 @@
 "editor.delimiterMode" = "구분자 모드";
 "editor.delimiterMode.inherit" = "그룹 기본값 (%@)";
 "editor.delimiterMode.inherited" = "상속됨";
+"editor.caseMode" = "대소문자 일치";
+"editor.caseMode.inherit" = "그룹 기본값 (%@)";
+"editor.caseMode.inherited" = "상속됨";
 "editor.trigger.inherits" = "%2$@에서 %1$@ 상속";
 "editor.trigger.inheritsWithSet" = "%3$@에서 %1$@ (%2$@) 상속";
 "editor.stage.delimiter.space" = "Space";
@@ -413,6 +420,8 @@
 "appscope.automation.notDetermined" = "요청 전";
 "appscope.automation.notRunning" = "실행 중 아님";
 "appscope.automation.unsupported" = "지원되지 않음";
+"appscope.url.accessibility.ready" = "브라우저 URL 일치는 손쉬운 사용을 사용합니다(준비됨). 자동화 권한이 필요하지 않습니다.";
+"appscope.url.accessibility.required" = "브라우저 URL 일치는 손쉬운 사용을 사용합니다(시스템 설정에서 손쉬운 사용 권한을 허용하세요).";
 "editor.tags.add.placeholder" = "태그 추가";
 "editor.tags.existing.help" = "이 스니펫에 지정된 태그입니다. 끄면 저장할 때 제거됩니다.";
 "editor.tags.suggested.help" = "온디바이스 모델이 제안했습니다. 켜면 저장할 때 이 태그가 추가되며, 켜지 않으면 아무것도 추가되지 않습니다.";
@@ -512,6 +521,7 @@
 "library.save.title" = "변경 사항이 저장되지 않았습니다";
 "library.save.blockedRemote" = "다른 기기(또는 다른 DevType 사본)가 파일을 먼저 변경했습니다. 새로 불러온 뒤 편집을 다시 적용하세요.";
 "library.save.blockedSchema" = "디스크의 파일이 더 새로운 DevType 버전으로 작성되었습니다. 이 라이브러리를 편집하기 전에 DevType를 업데이트하세요.";
+"library.save.blockedSchema.banner" = "라이브러리가 읽기 전용입니다 — 더 새로운 DevType 버전으로 작성되었습니다.";
 "library.save.failed" = "라이브러리 쓰기에 실패했습니다: %@";
 "library.save.tooLarge" = "라이브러리가 %1$@(으)로 커져 DevType이 다시 읽을 수 있는 한도 %2$@를 넘습니다. 아무것도 저장되지 않았으며 라이브러리는 변경되지 않았습니다. 스니펫을 삭제하거나 긴 텍스트를 줄인 다음 다시 저장하세요.";
 "library.save.banner" = "마지막 변경 사항이 저장되지 않았습니다.";
@@ -971,6 +981,7 @@
 "inspector.readonly.parameterizedTrigger" = "매개변수 트리거는 여기에서 읽기 전용입니다. 고급 편집기에서 자리 표시자를 편집하세요.";
 "inspector.readonly.executableScript" = "실행 가능한 스크립트 스니펫은 고급 편집기에서 신뢰 검토가 필요합니다.";
 "inspector.readonly.aiTransform" = "AI 변환 스니펫은 여기에서 읽기 전용입니다. 고급 편집기에서 AI 설정을 변경하세요.";
+"inspector.readonly.rtfdLoadFailed" = "리치 텍스트를 불러올 수 없습니다. 서식을 보호하기 위해 본문은 읽기 전용입니다.";
 "inspector.error.scriptRequiresAdvanced" = "셸 및 스크립트 매크로는 고급 편집기에서 작성하고 승인해야 합니다.";
 "inspector.error.fillInRequiresAdvanced" = "입력 필드 매크로는 고급 편집기에서 작성해야 합니다.";
 "inspector.error.parameterizedRequiresAdvanced" = "매개변수 트리거 자리 표시자는 고급 편집기에서 구성해야 합니다.";
@@ -1006,6 +1017,7 @@
 "manager.bulk.findReplace.replacePlaceholder" = "예: newcorp.com";
 "manager.bulk.findReplace.caseSensitive" = "대소문자 구분";
 "manager.bulk.findReplace.useRegex" = "정규식";
+"manager.bulk.findReplace.showUnchanged" = "일치 없음 표시";
 "manager.bulk.findReplace.invalidRegex" = "잘못된 정규식";
 "manager.bulk.findReplace.previewSummary" = "실시간 미리보기 (%1$d개 스니펫, %2$d회 바꾸기)";
 "manager.bulk.findReplace.previewSummary.withSkipped" = "실시간 미리보기 (%1$d개 스니펫, %2$d회 바꾸기, %3$d개 건너뜀)";
@@ -1065,3 +1077,31 @@
 "editor.provider.socketVerified" = "%@ (소유자 확인됨)";
 "editor.provider.socketUnavailable" = "%@ (연결 안 됨)";
 "editor.provider.socketOff" = "%@ (환경설정에서 비활성화됨)";
+
+/* MARK: - Mounted Shared & Subscribed Folders */
+"manager.sidebar.section.mountedFolders" = "공유 및 구독 폴더";
+"mount.action.publishGroup" = "그룹을 공유 폴더에 게시…";
+"mount.action.unmount" = "폴더 마운트 해제";
+"mount.badge.readOnly.tooltip" = "읽기 전용 구독 폴더: %@";
+"mount.error.readOnly" = "\"%@\"은(는) 읽기 전용으로 마운트되어 있습니다. 변경하려면 환경설정에서 읽기/쓰기로 전환하세요.";
+"mount.error.secretsNotAllowed" = "비밀 항목은 공유 또는 구독 폴더에 저장할 수 없습니다. 개인 라이브러리에 보관하세요.";
+"mount.error.unavailable" = "마운트된 폴더 \"%@\"을(를) 현재 사용할 수 없습니다.";
+"mount.menu.readOnlyBadge" = "읽기 전용 구독 (%@)";
+"mount.publish.error.alreadyMounted" = "이 그룹은 이미 마운트된 폴더에 속해 있습니다.";
+"mount.publish.error.backupFailed" = "게시 전 안전 백업을 생성할 수 없습니다: %@";
+"mount.publish.error.verifyFailed" = "게시된 폴더를 디스크에서 확인할 수 없습니다.";
+"mount.publish.error.writeFailed" = "공유 폴더를 쓸 수 없습니다: %@";
+"mount.publish.message" = "\"%@\"을(를) 공유 그룹별 라이브러리로 내보내고 마운트할 대상 폴더를 선택하세요.";
+"mount.publish.prompt" = "게시";
+"mount.publish.secretsOmitted.message" = "%d개의 비밀 스니펫이 \"%@\"에서 제외되어 개인 라이브러리에 유지되었습니다.";
+"mount.publish.secretsOmitted.title" = "비밀 항목 제외됨";
+"mount.publish.title" = "그룹을 공유 폴더에 게시";
+"mount.readOnly.title" = "읽기 전용 구독 폴더";
+"mount.status.conflicted" = "해결되지 않은 동기화 충돌 %d건";
+"mount.status.disabled" = "비활성화됨";
+"mount.status.error" = "오류";
+"mount.status.live" = "연결됨";
+"mount.status.newerSchema" = "최신 버전의 DevType에서 저장됨";
+"mount.status.offline" = "오프라인";
+"mount.status.unavailable" = "폴더가 오프라인이거나 찾을 수 없음";
+"mount.unmount.title" = "폴더 마운트 해제";

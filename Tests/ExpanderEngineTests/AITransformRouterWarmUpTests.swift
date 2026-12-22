@@ -372,6 +372,211 @@ final class AITransformRouterWarmUpTests: XCTestCase {
         XCTAssertEqual(router.synchronousAvailability(), .available)
         XCTAssertEqual(backend.probeCount, 1)
     }
+
+    func testSynchronousAvailabilityGatesEmbeddedBackendOnLibraryAvailability() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevType-RouterSyncAvail-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let payload = Data("GGUF-test".utf8)
+        let url = try XCTUnwrap(URL(string: "https://huggingface.co/test/model/resolve/rev/m.gguf"))
+        let model = CuratedLocalModel(
+            id: "sync-test-model",
+            displayName: "Sync Test",
+            quantization: "Q4_K_M",
+            parameterSummary: "3B",
+            recommendedRAMGB: 8,
+            byteCount: Int64(payload.count),
+            contextSize: 4_096,
+            downloadURL: url,
+            sha256: String(repeating: "a", count: 64),
+            filename: "sync-test.gguf"
+        )
+        try payload.write(to: tempDir.appendingPathComponent(model.filename))
+        let storage = LocalModelStorageManager(catalog: [model], modelsDirectory: tempDir)
+
+        let embedded = StaticProbeBackend(backendID: "local.embedded", availabilityResult: .available)
+        let libraryAvailable = MutableSendableBox(false)
+        let router = AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: embedded,
+            localBackend: StaticProbeBackend(
+                backendID: "stub.local",
+                availabilityResult: .unavailable(.localServerUnreachable)
+            ),
+            providerModeProvider: { .embeddedLocalLLM },
+            embeddedStorage: storage,
+            embeddedLibraryAvailableProvider: { libraryAvailable.get() }
+        )
+
+        XCTAssertEqual(router.synchronousAvailability(), .unavailable(.modelNotReady))
+        libraryAvailable.set(true)
+        XCTAssertEqual(router.synchronousAvailability(), .available)
+    }
+
+    func testAutomaticModeFailsOverOnTransientAndCapabilityErrors() async {
+        let fallbackErrors: [AITransformError] = [
+            .deferredBySystem,
+            .inputTooLarge(estimatedTokens: 9_000, contextSize: 4_096),
+            .exceededContextWindowSize,
+            .unsupportedLanguageOrLocale,
+            .rateLimited
+        ]
+
+        for error in fallbackErrors {
+            let apple = ScriptedTransformBackend(
+                backendID: "apple.foundation",
+                availabilityResult: .available,
+                result: .failure(error)
+            )
+            let embedded = ScriptedTransformBackend(
+                backendID: "local.embedded",
+                availabilityResult: .available,
+                result: .success("embedded-fallback")
+            )
+            let local = ScriptedTransformBackend(
+                backendID: "local.http",
+                availabilityResult: .available,
+                result: .success("local-http-fallback")
+            )
+            let router = AITransformRouter(
+                appleBackend: apple,
+                embeddedBackend: embedded,
+                localBackend: local,
+                providerModeProvider: { .automatic },
+                fallbackCooldownTTL: 30.0
+            )
+
+            let outcome = await router.transform(kind: .proofread, input: "helo wrld")
+            XCTAssertEqual(outcome, .success("embedded-fallback"), "Expected fallback on \(error)")
+            XCTAssertEqual(apple.callCount, 1)
+            XCTAssertEqual(embedded.callCount, 1)
+            XCTAssertEqual(local.callCount, 0)
+        }
+    }
+
+    func testAutomaticModeCooldownSkipsDeferredBackendAndRestoresPriorityAfterExpiry() async {
+        let start = Date(timeIntervalSince1970: 5_000)
+        let clock = MutableSendableBox(start)
+        let appleOutcome = MutableSendableBox<Result<String, AITransformError>>(.failure(.deferredBySystem))
+
+        let apple = ScriptedTransformBackend(
+            backendID: "apple.foundation",
+            availabilityResult: .available
+        ) {
+            appleOutcome.get()
+        }
+        let embedded = ScriptedTransformBackend(
+            backendID: "local.embedded",
+            availabilityResult: .available,
+            result: .success("embedded-answer")
+        )
+        let local = ScriptedTransformBackend(
+            backendID: "local.http",
+            availabilityResult: .available,
+            result: .success("local-http-answer")
+        )
+
+        let router = AITransformRouter(
+            appleBackend: apple,
+            embeddedBackend: embedded,
+            localBackend: local,
+            providerModeProvider: { .automatic },
+            fallbackCooldownTTL: 30.0,
+            nowProvider: { clock.get() }
+        )
+
+        // 1. First request hits Apple, receives .deferredBySystem, falls back to embedded, and activates cooldown.
+        let first = await router.transform(kind: .proofread, input: "first sentence")
+        XCTAssertEqual(first, .success("embedded-answer"))
+        XCTAssertEqual(apple.callCount, 1)
+        XCTAssertEqual(embedded.callCount, 1)
+
+        // 2. Subsequent proactive keystroke during the 30s cooldown routes directly to embedded without probing Apple.
+        clock.set(start.addingTimeInterval(10.0))
+        appleOutcome.set(.success("apple-recovered"))
+        let second = await router.transform(kind: .proofread, input: "second sentence")
+        XCTAssertEqual(second, .success("embedded-answer"))
+        XCTAssertEqual(apple.callCount, 1, "Deferred backend must stay deprioritized during cooldown window")
+        XCTAssertEqual(embedded.callCount, 2)
+
+        // 3. After cooldown expires, Apple Foundation Models automatically resumes top priority.
+        clock.set(start.addingTimeInterval(31.0))
+        let third = await router.transform(kind: .proofread, input: "third sentence")
+        XCTAssertEqual(third, .success("apple-recovered"))
+        XCTAssertEqual(apple.callCount, 2, "Apple Foundation Models must resume priority after cooldown expiry")
+        XCTAssertEqual(embedded.callCount, 2)
+    }
+
+    func testAutomaticModeNeverFallsBackOrCoolsDownOnCancellationInputOrRefusalErrors() async {
+        let nonFallbackErrors: [AITransformError] = [
+            .discarded,
+            .guardrailViolation,
+            .refusal
+        ]
+
+        for error in nonFallbackErrors {
+            let apple = ScriptedTransformBackend(
+                backendID: "apple.foundation",
+                availabilityResult: .available,
+                result: .failure(error)
+            )
+            let embedded = ScriptedTransformBackend(
+                backendID: "local.embedded",
+                availabilityResult: .available,
+                result: .success("should-not-run")
+            )
+            let router = AITransformRouter(
+                appleBackend: apple,
+                embeddedBackend: embedded,
+                localBackend: StaticProbeBackend(
+                    backendID: "local.http",
+                    availabilityResult: .unavailable(.localServerUnreachable)
+                ),
+                providerModeProvider: { .automatic },
+                fallbackCooldownTTL: 30.0
+            )
+
+            let first = await router.transform(kind: .rewrite, input: "some text")
+            XCTAssertEqual(first, .failure(error), "Must not fall back on \(error)")
+            XCTAssertEqual(apple.callCount, 1)
+            XCTAssertEqual(embedded.callCount, 0)
+
+            // Verify no cooldown was recorded: a follow-up request still targets Apple first.
+            let second = await router.transform(kind: .rewrite, input: "some text again")
+            XCTAssertEqual(second, .failure(error))
+            XCTAssertEqual(apple.callCount, 2, "Must not apply cooldown after \(error)")
+            XCTAssertEqual(embedded.callCount, 0)
+        }
+
+        // Empty input and missing custom instructions short-circuit before hitting any backend.
+        let apple = ScriptedTransformBackend(
+            backendID: "apple.foundation",
+            availabilityResult: .available,
+            result: .success("unused")
+        )
+        let embedded = ScriptedTransformBackend(
+            backendID: "local.embedded",
+            availabilityResult: .available,
+            result: .success("unused")
+        )
+        let router = AITransformRouter(
+            appleBackend: apple,
+            embeddedBackend: embedded,
+            localBackend: StaticProbeBackend(
+                backendID: "local.http",
+                availabilityResult: .unavailable(.localServerUnreachable)
+            ),
+            providerModeProvider: { .automatic }
+        )
+        let emptyResult = await router.transform(kind: .proofread, input: "   ")
+        XCTAssertEqual(emptyResult, .failure(.emptyInput))
+        let missingResult = await router.transform(kind: .custom, input: "hello", customInstructions: "   ")
+        XCTAssertEqual(missingResult, .failure(.missingInstructions))
+        XCTAssertEqual(apple.callCount, 0)
+        XCTAssertEqual(embedded.callCount, 0)
+    }
 }
 
 // MARK: - Test Support
@@ -513,6 +718,73 @@ private actor AsyncProbeGate {
         for waiter in waiters {
             waiter.resume()
         }
+    }
+}
+
+private final class ScriptedTransformBackend: AITransformBackend, @unchecked Sendable {
+    let backendID: String
+    private let lock = NSLock()
+    private let availabilityResult: AIModelAvailability
+    private let resultProvider: @Sendable () -> Result<String, AITransformError>
+    private var calls = 0
+
+    var callCount: Int {
+        lock.withLock { calls }
+    }
+
+    init(
+        backendID: String,
+        availabilityResult: AIModelAvailability,
+        result: Result<String, AITransformError>
+    ) {
+        self.backendID = backendID
+        self.availabilityResult = availabilityResult
+        self.resultProvider = { result }
+    }
+
+    init(
+        backendID: String,
+        availabilityResult: AIModelAvailability,
+        resultProvider: @escaping @Sendable () -> Result<String, AITransformError>
+    ) {
+        self.backendID = backendID
+        self.availabilityResult = availabilityResult
+        self.resultProvider = resultProvider
+    }
+
+    func availability() async -> AIModelAvailability {
+        availabilityResult
+    }
+
+    func prewarm(kind _: AITransformKind, customInstructions _: String?) async {}
+
+    func transform(
+        kind _: AITransformKind,
+        input _: String,
+        customInstructions _: String?
+    ) async -> Result<String, AITransformError> {
+        lock.withLock { calls += 1 }
+        return resultProvider()
+    }
+
+    func transformStreaming(
+        kind _: AITransformKind,
+        input _: String,
+        customInstructions _: String?,
+        after previous: AITransformDiscardHandle?,
+        onPartial _: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
+        let handle = AITransformDiscardHandle(once: once)
+        let task = Task {
+            await previous?.settled()
+            self.lock.withLock { self.calls += 1 }
+            once.complete(self.resultProvider())
+        }
+        handle.attach(task)
+        return handle
     }
 }
 

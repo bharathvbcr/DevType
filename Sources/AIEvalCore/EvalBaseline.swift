@@ -235,6 +235,16 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
                 maxRegressionPercent: 35.0,
                 ceilingMs: 8_000.0,
                 maxGenerationCalls: 6
+            ),
+            StreamingLatencyMetricID.proactivePrewarmedTTFT: LatencyBenchmarkBaseline(
+                baselineMs: 250.0,
+                maxRegressionPercent: 35.0,
+                ceilingMs: 1_200.0
+            ),
+            StreamingLatencyMetricID.speculativeKeystrokeCancelMs: LatencyBenchmarkBaseline(
+                baselineMs: 25.0,
+                maxRegressionPercent: 50.0,
+                ceilingMs: 150.0
             )
         ]
     }

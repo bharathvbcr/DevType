@@ -58,7 +58,11 @@ final class SecretManagementTests: XCTestCase {
         return pkg
     }
 
-    private func store(secrets: [SecretModel] = [], snippets: [SnippetModel] = []) throws -> SnippetStore {
+    private func store(
+        secrets: [SecretModel] = [],
+        snippets: [SnippetModel] = [],
+        secretStore: SecretStore = SecretStore(backing: InMemorySecretBackingStore())
+    ) throws -> SnippetStore {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = directory.appendingPathComponent("library.json")
@@ -72,7 +76,7 @@ final class SecretManagementTests: XCTestCase {
         }
         return SnippetStore(location: .init(fileURL: file, expectsExistingLibrary: true),
                             deviceDefaults: defaults, localSupportDirectory: directory,
-                            secretStore: SecretStore(backing: InMemorySecretBackingStore()))
+                            secretStore: secretStore)
     }
 
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
@@ -367,6 +371,68 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertTrue(descendants(editor.view).compactMap { $0 as? NSButton }
             .contains { $0.title == LocalizationManager.shared.s("secrets.value.hide") },
                       "the button must now offer Hide")
+    }
+
+    func testShowingADisabledStoredSecretUsesDefaultResolverAndRevealsAfterAuthentication() throws {
+        final class StubAuth: BiometricAuthenticating {
+            var evaluateCount = 0
+            func availability() -> BiometricGate.Availability { .biometry("Touch ID") }
+            func evaluate(reason: String, completion: @escaping (BiometricGate.Outcome) -> Void) {
+                evaluateCount += 1
+                completion(.authorized)
+            }
+            func invalidate() {}
+        }
+
+        let secret = SecretModel(title: "Disabled login", enabled: false)
+        let secretStore = SecretStore(
+            backing: InMemorySecretBackingStore(seed: [secret.id.uuidString: "synthetic-disabled-value"])
+        )
+        let library = try store(secrets: [secret], secretStore: secretStore)
+        let suite = "SecretManagementTests.DisabledReveal.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+
+        let auth = StubAuth()
+        let editor = SecretEditorController(
+            existing: secret,
+            store: library,
+            resources: Values().access,
+            biometricGate: BiometricGate(authenticator: auth),
+            defaults: defaults,
+            announce: { _, _ in },
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        try revealButton(editor).performClick(nil)
+
+        XCTAssertEqual(auth.evaluateCount, 1, "disabled editor reveal must still require biometric authentication")
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-disabled-value")
+        XCTAssertEqual(editor.secretValue, "synthetic-disabled-value")
+        XCTAssertEqual(try errorText(editor), "")
+
+        var renamed = secret
+        renamed.title = "Renamed externally"
+        XCTAssertTrue(library.saveGroups(SnippetDocument(groups: [], secrets: [renamed]).transactionGroups).didSave)
+
+        let staleAuth = StubAuth()
+        let staleEditor = SecretEditorController(
+            existing: secret,
+            store: library,
+            resources: Values().access,
+            biometricGate: BiometricGate(authenticator: staleAuth),
+            defaults: defaults,
+            announce: { _, _ in },
+            onDismiss: {}
+        )
+        _ = staleEditor.view
+
+        try revealButton(staleEditor).performClick(nil)
+
+        XCTAssertEqual(staleAuth.evaluateCount, 0, "stale disabled secret must fail before prompting")
+        XCTAssertEqual(staleEditor.secretValue, "")
+        XCTAssertEqual(try errorText(staleEditor), LocalizationManager.shared.s("manager.action.stale.message"))
     }
 
     /// A dismissed prompt is not an empty secret. Nothing may reach the screen, and nothing may
@@ -2361,6 +2427,212 @@ final class SecretManagementTests: XCTestCase {
         // Calling setHighlightSetup(true) on an existing window must not re-open the banner.
         manager.setHighlightSetup(true)
         XCTAssertFalse(manager.isSetupBannerVisibleForTesting)
+    }
+
+    func testReopeningUnconfiguredVaultWithHighlightSetupFocusesActiveSetupButton() throws {
+        _ = NSApplication.shared
+        let suite = "SecretManagementTests.reopenUnconfigured.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 1. Unconfigured, zero secrets, protection off -> setHighlightSetup(true) focuses enableProtectionButton.
+        defaults.set(false, forKey: SecretPreferences.requireBiometryKey)
+        let centerOff = NotificationCenter()
+        let checklistOff = OnboardingChecklistStore(defaults: defaults, notificationCenter: centerOff)
+        let gateOff = BiometricGate(
+            authenticator: StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: []),
+            defaults: defaults
+        )
+        let managerOff = SecretManagerViewController(
+            store: try store(),
+            checklistStore: checklistOff,
+            biometricGate: gateOff,
+            defaults: defaults,
+            notificationCenter: centerOff,
+            secretClipboard: SecretClipboard(),
+            highlightSetup: false,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        let windowOff = NSWindow(contentViewController: managerOff)
+        windowOff.makeKeyAndOrderFront(nil)
+        defer { windowOff.close() }
+        managerOff.viewDidAppear()
+
+        windowOff.makeFirstResponder(managerOff.tableViewForTesting)
+        XCTAssertTrue(windowOff.firstResponder === managerOff.tableViewForTesting)
+
+        // highlight: false must refresh banner state without stealing focus.
+        managerOff.setHighlightSetup(false)
+        XCTAssertTrue(windowOff.firstResponder === managerOff.tableViewForTesting)
+
+        // highlight: true on a visible window must move focus to enableProtectionButton.
+        managerOff.setHighlightSetup(true)
+        XCTAssertTrue(managerOff.isSetupBannerVisibleForTesting)
+        XCTAssertTrue(
+            windowOff.firstResponder === managerOff.enableProtectionButtonForTesting,
+            "Reopening an unconfigured vault with protection off must focus enableProtectionButton"
+        )
+
+        // 2. Unconfigured, zero secrets, protection on -> setHighlightSetup(true) focuses bannerAddSecretButton.
+        defaults.set(true, forKey: SecretPreferences.requireBiometryKey)
+        let centerOn = NotificationCenter()
+        let checklistOn = OnboardingChecklistStore(defaults: defaults, notificationCenter: centerOn)
+        let gateOn = BiometricGate(
+            authenticator: StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: []),
+            defaults: defaults
+        )
+        let managerOn = SecretManagerViewController(
+            store: try store(),
+            checklistStore: checklistOn,
+            biometricGate: gateOn,
+            defaults: defaults,
+            notificationCenter: centerOn,
+            secretClipboard: SecretClipboard(),
+            highlightSetup: false,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        let windowOn = NSWindow(contentViewController: managerOn)
+        windowOn.makeKeyAndOrderFront(nil)
+        defer { windowOn.close() }
+        managerOn.viewDidAppear()
+
+        windowOn.makeFirstResponder(managerOn.tableViewForTesting)
+        XCTAssertTrue(windowOn.firstResponder === managerOn.tableViewForTesting)
+
+        managerOn.setHighlightSetup(true)
+        XCTAssertTrue(managerOn.isSetupBannerVisibleForTesting)
+        XCTAssertTrue(
+            windowOn.firstResponder === managerOn.bannerAddSecretButtonForTesting,
+            "Reopening an unconfigured vault with protection on must focus bannerAddSecretButton"
+        )
+
+        // 3. Existing secrets with protection off -> normal appear focuses table, highlightSetup focuses enableProtectionButton.
+        defaults.set(false, forKey: SecretPreferences.requireBiometryKey)
+        let centerExisting = NotificationCenter()
+        let checklistExisting = OnboardingChecklistStore(defaults: defaults, notificationCenter: centerExisting)
+        let gateExisting = BiometricGate(
+            authenticator: StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: []),
+            defaults: defaults
+        )
+        let managerExisting = SecretManagerViewController(
+            store: try store(secrets: [SecretModel(title: "Deploy Key")]),
+            checklistStore: checklistExisting,
+            biometricGate: gateExisting,
+            defaults: defaults,
+            notificationCenter: centerExisting,
+            secretClipboard: SecretClipboard(),
+            highlightSetup: false,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        let windowExisting = NSWindow(contentViewController: managerExisting)
+        windowExisting.makeKeyAndOrderFront(nil)
+        defer { windowExisting.close() }
+        managerExisting.viewDidAppear()
+
+        XCTAssertTrue(managerExisting.isSetupBannerVisibleForTesting)
+        XCTAssertTrue(
+            windowExisting.firstResponder === managerExisting.tableViewForTesting,
+            "Normal open with existing secrets must keep focus on the secrets table"
+        )
+
+        managerExisting.setHighlightSetup(true)
+        XCTAssertTrue(
+            windowExisting.firstResponder === managerExisting.enableProtectionButtonForTesting,
+            "Reopening with highlightSetup when secrets exist and protection is off must focus enableProtectionButton"
+        )
+
+        // 4. Closed-window reopen defers focus via pendingHighlightSetup until viewDidAppear and consumes it once.
+        windowExisting.makeFirstResponder(managerExisting.tableViewForTesting)
+        managerExisting.viewWillDisappear()
+        managerExisting.setHighlightSetup(true)
+        XCTAssertTrue(windowExisting.firstResponder === managerExisting.tableViewForTesting)
+
+        managerExisting.viewDidAppear()
+        XCTAssertTrue(
+            windowExisting.firstResponder === managerExisting.enableProtectionButtonForTesting,
+            "Deferred highlightSetup must focus enableProtectionButton once the closed window reappears"
+        )
+
+        managerExisting.viewWillDisappear()
+        managerExisting.viewDidAppear()
+        XCTAssertTrue(
+            windowExisting.firstResponder === managerExisting.tableViewForTesting,
+            "Consumed pendingHighlightSetup must not persist into subsequent normal appearances"
+        )
+    }
+
+    func testReopeningUnconfiguredVaultWithHighlightSetupRespectsHigherPriorityBannersAndDisabledButton() throws {
+        _ = NSApplication.shared
+        let suite = "SecretManagementTests.reopenGuardrails.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: SecretPreferences.requireBiometryKey)
+
+        let center = NotificationCenter()
+        let checklist = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
+        let gate = BiometricGate(
+            authenticator: StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: []),
+            defaults: defaults
+        )
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let monitor = VaultHealthMonitor(store: secretStore)
+        let manager = SecretManagerViewController(
+            store: try store(),
+            secretStore: secretStore,
+            checklistStore: checklist,
+            biometricGate: gate,
+            defaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            vaultMonitor: monitor,
+            highlightSetup: false,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        let window = NSWindow(contentViewController: manager)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        manager.viewDidAppear()
+
+        // 1. Disabled enableProtectionButton (e.g. during a vault operation) must not steal focus.
+        window.makeFirstResponder(manager.tableViewForTesting)
+        manager.enableProtectionButtonForTesting.isEnabled = false
+        manager.setHighlightSetup(true)
+        XCTAssertTrue(
+            window.firstResponder === manager.tableViewForTesting,
+            "Disabled enableProtectionButton must not steal focus during a vault operation"
+        )
+        manager.enableProtectionButtonForTesting.isEnabled = true
+
+        // 2. Higher-priority keyEpochBanner suppresses setupBanner and leaves focus intact.
+        manager.refreshVaultHealthBanner(health: .vaultKeyMissing(sealedCount: 1))
+        XCTAssertTrue(manager.isKeyEpochBannerVisibleForTesting)
+        XCTAssertFalse(manager.isSetupBannerVisibleForTesting)
+        window.makeFirstResponder(manager.tableViewForTesting)
+        manager.setHighlightSetup(true)
+        XCTAssertFalse(manager.isSetupBannerVisibleForTesting)
+        XCTAssertTrue(
+            window.firstResponder === manager.tableViewForTesting,
+            "setHighlightSetup(true) must not steal focus when keyEpochBanner outranks setupBanner"
+        )
+
+        // 3. Higher-priority vaultBanner suppresses setupBanner and leaves focus intact.
+        manager.refreshVaultHealthBanner(health: .healthy)
+        monitor.applySnapshotForTesting(
+            VaultHealthSnapshot(vaultKeyACLMismatch: true, totalAccountsNeedingAuthorization: 1)
+        )
+        XCTAssertTrue(manager.isVaultBannerVisibleForTesting)
+        XCTAssertFalse(manager.isSetupBannerVisibleForTesting)
+        window.makeFirstResponder(manager.tableViewForTesting)
+        manager.setHighlightSetup(true)
+        XCTAssertFalse(manager.isSetupBannerVisibleForTesting)
+        XCTAssertTrue(
+            window.firstResponder === manager.tableViewForTesting,
+            "setHighlightSetup(true) must not steal focus when vaultBanner outranks setupBanner"
+        )
     }
 
     func testUnconfiguredEmptyVaultFocusesActiveSetupButtonOnAppearAndRespectsHigherPriorityBanners() throws {

@@ -154,6 +154,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         wrapping: true
     )
     let voiceSpeechVoicePopup = DevTypeTheme.makePopUpButton()
+    let voiceSpeechProviderControl = DevTypeTheme.makeSegmentedControl()
     let voiceSpeechScopeControl = DevTypeTheme.makeSegmentedControl()
     let voiceSpeechUnavailableContainer = NSStackView()
     let voiceSpeechUnavailableLabel = DevTypeTheme.makeLabel(
@@ -213,15 +214,17 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let speechPreviewDebounceDelay: TimeInterval
 
     // Local Neural TTS (loopback speech synthesis)
+    let localTTSUseProviderSwitch = NSSwitch()
     let localTTSEndpointField = NSTextField()
     let localTTSModelField = NSTextField()
     let localTTSVoiceField = NSTextField()
     var localTTSProbeButton: CapsuleButton?
     var localTTSStatusPill: PillBadgeView?
+    var localTTSEndpointRow: AdaptiveFlowRow?
+    var localTTSEndpointRowForTesting: AdaptiveFlowRow? { localTTSEndpointRow }
     var localTTSReadinessDisplayState: LocalTTSReadinessDisplayState = .idle
     var localTTSReadinessRefresh = EndpointBoundRefreshLifecycle()
     var localTTSReadinessTask: Task<Void, Never>?
-
 
     init(
         operationCenter: AsyncOperationCenter = .shared,
@@ -330,14 +333,14 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let cards = [
             permCard,
             modelsCard,
-            localTTSCard,
             optionsCard,
             historyCard,
             perAppToneCard,
             hotkeyCard,
             dictCard,
             triggersCard,
-            speechOutputCard
+            speechOutputCard,
+            localTTSCard
         ]
         for card in cards {
             stack.addArrangedSubview(card)
@@ -400,16 +403,17 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         }
         refreshLocalLLMModelsPopup()
 
-        if localTTSEndpointField.stringValue.isEmpty {
+        if localTTSEndpointField.currentEditor() == nil {
             localTTSEndpointField.stringValue = VoicePreferences.localTTSEndpoint.absoluteString
         }
-        if localTTSModelField.stringValue.isEmpty {
+        if localTTSModelField.currentEditor() == nil {
             localTTSModelField.stringValue = VoicePreferences.localTTSModel
         }
-        if localTTSVoiceField.stringValue.isEmpty {
+        if localTTSVoiceField.currentEditor() == nil {
             localTTSVoiceField.stringValue = VoicePreferences.localTTSVoice
         }
         applyLocalTTSReadinessPresentation()
+        applyLocalTTSActiveProviderPresentation()
 
         let currentTone = VoicePreferences.tone
         if let index = DictationTone.allCases.firstIndex(of: currentTone) {
@@ -496,6 +500,17 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
             invalidateLocalModelScan(resetPresentation: true)
         } else if field === localTTSEndpointField {
             invalidateLocalTTSReadiness(resetPresentation: true)
+        }
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField else { return }
+        if field === localTTSEndpointField {
+            _ = commitLocalTTSEndpointField()
+        } else if field === localTTSModelField {
+            commitLocalTTSModelField()
+        } else if field === localTTSVoiceField {
+            commitLocalTTSVoiceField()
         }
     }
 

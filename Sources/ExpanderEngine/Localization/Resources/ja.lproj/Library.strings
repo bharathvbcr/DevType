@@ -277,6 +277,10 @@
 "groupeditor.delimiterSet.help.allNonWord" = "空白・記号・Return・Tab の後に展開します。";
 "groupeditor.delimiterSet.help.whitespaceOnly" = "ドットやスラッシュを無視するため、メソッドチェーン等で誤展開されません。";
 "groupeditor.delimiterSet.help.custom" = "上に指定した文字のいずれかが続いたときのみ展開します。";
+"groupeditor.caseMode" = "デフォルトの大文字小文字設定";
+"groupeditor.caseMode.caseSensitive" = "大文字小文字を区別";
+"groupeditor.caseMode.ignoreCase" = "大文字小文字を無視";
+"groupeditor.caseMode.adaptToCase" = "トリガーに合わせる";
 "groupeditor.save" = "グループを保存";
 "groupeditor.error.emptyName" = "グループ名を入力してください。";
 "groupeditor.error.duplicate" = "「%@」というグループは既に存在します。";
@@ -290,6 +294,9 @@
 "editor.delimiterMode" = "区切りモード";
 "editor.delimiterMode.inherit" = "グループのデフォルト (%@)";
 "editor.delimiterMode.inherited" = "継承";
+"editor.caseMode" = "大文字小文字の一致";
+"editor.caseMode.inherit" = "グループのデフォルト (%@)";
+"editor.caseMode.inherited" = "継承";
 "editor.trigger.inherits" = "%2$@ から %1$@ を継承";
 "editor.trigger.inheritsWithSet" = "%3$@ から %1$@ (%2$@) を継承";
 "editor.stage.delimiter.space" = "Space";
@@ -413,6 +420,8 @@
 "appscope.automation.notDetermined" = "未確認";
 "appscope.automation.notRunning" = "未起動";
 "appscope.automation.unsupported" = "非対応";
+"appscope.url.accessibility.ready" = "ブラウザ URL の一致にはアクセシビリティを使用します（準備完了）。オートメーション権限は不要です。";
+"appscope.url.accessibility.required" = "ブラウザ URL の一致にはアクセシビリティを使用します（システム設定でアクセシビリティを許可してください）。";
 "editor.tags.add.placeholder" = "タグを追加";
 "editor.tags.existing.help" = "このスニペットに付いているタグです。オフにすると保存時に削除されます。";
 "editor.tags.suggested.help" = "オンデバイスモデルによる提案です。オンにすると保存時にこのタグが追加されます。オンにしなければ何も追加されません。";
@@ -512,6 +521,7 @@
 "library.save.title" = "変更が保存されませんでした";
 "library.save.blockedRemote" = "別のデバイス（または別の DevType）が先にファイルを変更しました。読み込み直してから編集をやり直してください。";
 "library.save.blockedSchema" = "ディスク上のファイルはより新しい DevType で書き込まれています。編集する前に DevType を更新してください。";
+"library.save.blockedSchema.banner" = "ライブラリは読み取り専用です — より新しい DevType で作成されました。";
 "library.save.failed" = "ライブラリの書き込みに失敗しました: %@";
 "library.save.tooLarge" = "ライブラリが %1$@ になり、DevType が読み戻せる上限 %2$@ を超えます。何も保存されず、ライブラリは変更されていません。スニペットを削除するか長いテキストを短くしてから、もう一度保存してください。";
 "library.save.banner" = "直前の変更は保存されていません。";
@@ -971,6 +981,7 @@
 "inspector.readonly.parameterizedTrigger" = "パラメータ付きトリガーはここでは読み取り専用です。詳細エディタでプレースホルダを編集してください。";
 "inspector.readonly.executableScript" = "実行可能スクリプトスニペットは詳細エディタで信頼レビューが必要です。";
 "inspector.readonly.aiTransform" = "AI 変換スニペットはここでは読み取り専用です。詳細エディタで AI 設定を変更してください。";
+"inspector.readonly.rtfdLoadFailed" = "リッチテキストを読み込めませんでした。書式を保護するため本文は読み取り専用です。";
 "inspector.error.scriptRequiresAdvanced" = "シェルおよびスクリプトマクロは詳細エディタで作成・承認してください。";
 "inspector.error.fillInRequiresAdvanced" = "入力フィールドマクロは詳細エディタで作成してください。";
 "inspector.error.parameterizedRequiresAdvanced" = "パラメータ付きトリガーのプレースホルダは詳細エディタで設定してください。";
@@ -1006,6 +1017,7 @@
 "manager.bulk.findReplace.replacePlaceholder" = "例: newcorp.com";
 "manager.bulk.findReplace.caseSensitive" = "大文字と小文字を区別";
 "manager.bulk.findReplace.useRegex" = "正規表現";
+"manager.bulk.findReplace.showUnchanged" = "一致なしを表示";
 "manager.bulk.findReplace.invalidRegex" = "無効な正規表現";
 "manager.bulk.findReplace.previewSummary" = "ライブプレビュー（%1$d件のスニペット、%2$d件の置換）";
 "manager.bulk.findReplace.previewSummary.withSkipped" = "ライブプレビュー（%1$d件のスニペット、%2$d件の置換、%3$d件スキップ）";
@@ -1065,3 +1077,31 @@
 "editor.provider.socketVerified" = "%@ (所有者検証済み)";
 "editor.provider.socketUnavailable" = "%@ (未接続)";
 "editor.provider.socketOff" = "%@ (環境設定で無効)";
+
+/* MARK: - Mounted Shared & Subscribed Folders */
+"manager.sidebar.section.mountedFolders" = "共有・購読フォルダ";
+"mount.action.publishGroup" = "グループを共有フォルダに公開…";
+"mount.action.unmount" = "フォルダのマウントを解除";
+"mount.badge.readOnly.tooltip" = "読み取り専用の購読フォルダ: %@";
+"mount.error.readOnly" = "「%@」は読み取り専用でマウントされています。編集するには環境設定で読み書き可能に切り替えてください。";
+"mount.error.secretsNotAllowed" = "シークレットは共有フォルダや購読フォルダに保存できません。個人ライブラリで管理してください。";
+"mount.error.unavailable" = "マウントされたフォルダ「%@」は現在利用できません。";
+"mount.menu.readOnlyBadge" = "読み取り専用購読 (%@)";
+"mount.publish.error.alreadyMounted" = "このグループはすでにマウント済みフォルダに含まれています。";
+"mount.publish.error.backupFailed" = "公開前の安全バックアップを作成できませんでした: %@";
+"mount.publish.error.verifyFailed" = "公開されたフォルダをディスク上で検証できませんでした。";
+"mount.publish.error.writeFailed" = "共有フォルダを書き込めませんでした: %@";
+"mount.publish.message" = "「%@」を共有グループライブラリとして書き出してマウントする保存先フォルダを選択してください。";
+"mount.publish.prompt" = "公開";
+"mount.publish.secretsOmitted.message" = "%d 件のシークレットスニペットは「%@」から除外され、個人ライブラリに残されました。";
+"mount.publish.secretsOmitted.title" = "シークレットを除外しました";
+"mount.publish.title" = "グループを共有フォルダに公開";
+"mount.readOnly.title" = "読み取り専用の購読フォルダ";
+"mount.status.conflicted" = "%d 件の未解決の同期競合";
+"mount.status.disabled" = "無効";
+"mount.status.error" = "エラー";
+"mount.status.live" = "接続中";
+"mount.status.newerSchema" = "新しいバージョンの DevType で保存されています";
+"mount.status.offline" = "オフライン";
+"mount.status.unavailable" = "フォルダがオフラインまたは見つかりません";
+"mount.unmount.title" = "フォルダのマウントを解除";

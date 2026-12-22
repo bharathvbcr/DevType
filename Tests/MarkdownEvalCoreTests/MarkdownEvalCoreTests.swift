@@ -366,7 +366,81 @@ final class MarkdownEvalCoreTests: XCTestCase {
         let help = try MarkdownEvalCLIOptions.parse(["--help"])
         XCTAssertTrue(help.showHelp)
 
+        let multiDocs = try MarkdownEvalCLIOptions.parse([
+            "--docs-dir", "docs",
+            "--docs-dir", "Eval/external-docs"
+        ])
+        XCTAssertEqual(multiDocs.docsDirectoryPaths, ["docs", "Eval/external-docs"])
+        XCTAssertEqual(multiDocs.docsDirectoryPath, "docs")
+
         XCTAssertThrowsError(try MarkdownEvalCLIOptions.parse(["--unknown"]))
         XCTAssertThrowsError(try MarkdownEvalCLIOptions.parse(["--baseline"]))
+    }
+
+    func testDiscoverDocsFilesAcrossMultipleDirectoriesPrefixesCorpusLabels() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("md-eval-multi-\(UUID().uuidString)", isDirectory: true)
+        let docsDir = root.appendingPathComponent("docs", isDirectory: true)
+        let externalDir = root.appendingPathComponent("external-docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try "# Internal\n".write(
+            to: docsDir.appendingPathComponent("README.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "# External\n".write(
+            to: externalDir.appendingPathComponent("README.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let combined = try MarkdownEvalCorpus.discoverDocsFiles(in: [docsDir, externalDir])
+        XCTAssertEqual(combined.map(\.relativePath), ["docs/README.md", "external-docs/README.md"])
+    }
+
+    func testDocsMermaidVerifierAndEmptyWebViewSummaryFailGate() {
+        let docWithMermaid = MarkdownDocsFile(
+            relativePath: "docs/ARCHITECTURE.md",
+            content: "# Architecture\n\n```mermaid\nflowchart TD\n    A --> B\n```\n"
+        )
+        let docWithoutMermaid = MarkdownDocsFile(
+            relativePath: "docs/PLAIN.md",
+            content: "# Plain\n\nJust text.\n"
+        )
+
+        var verifiedPaths: [String] = []
+        var verifiedCounts: [Int] = []
+        let failingScorecard = MarkdownEvalRunner.run(
+            commonMarkCases: [],
+            gfmCases: [],
+            mermaidCases: [],
+            docsFiles: [docWithMermaid, docWithoutMermaid],
+            baseline: MarkdownEvalBaseline(docsCorpusMinPassRate: 1.0, categories: [:]),
+            docsMermaidVerifier: { file, html, blockCount in
+                verifiedPaths.append(file.relativePath)
+                verifiedCounts.append(blockCount)
+                XCTAssertTrue(html.contains(#"<pre><code class="language-mermaid">"#))
+                return ["Unexpected .mermaid-fallback in doc (1)"]
+            }
+        )
+
+        XCTAssertEqual(verifiedPaths, ["docs/ARCHITECTURE.md"])
+        XCTAssertEqual(verifiedCounts, [1])
+        XCTAssertEqual(failingScorecard.docsCorpus?.totalFiles, 2)
+        XCTAssertEqual(failingScorecard.docsCorpus?.passedFiles, 1)
+        XCTAssertFalse(failingScorecard.gate.passed)
+        XCTAssertTrue(failingScorecard.gate.failures.contains { $0.category == "docs_corpus" })
+
+        let emptyWebViewVerdict = MarkdownEvalGateEvaluator.evaluate(
+            categories: [],
+            docsCorpus: nil,
+            baseline: MarkdownEvalBaseline(categories: [:]),
+            mermaidWebView: MarkdownMermaidWebViewSummary(diagrams: [])
+        )
+        XCTAssertFalse(emptyWebViewVerdict.passed)
+        XCTAssertTrue(emptyWebViewVerdict.failures.contains { $0.category == "mermaid_webview" })
     }
 }

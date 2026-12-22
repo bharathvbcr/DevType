@@ -139,6 +139,7 @@
 "prefs.snippets.library.progress.materializing" = "Downloading iCloud files (%d of %d remaining)…";
 "prefs.snippets.library.progress.stagingImages" = "Copying image attachments (%d of %d)…";
 "prefs.snippets.library.progress.committing" = "Saving library to the new location…";
+"prefs.snippets.library.progress.spinnerAccessibility" = "Updating library location";
 "prefs.snippets.library.cancelled.title" = "Library Move Cancelled";
 "prefs.snippets.library.cancelled.body" = "No files were changed and your library remains at its previous location.";
 "prefs.snippets.library.failed.health" = "The current library could not be read. Resolve the library read error before moving or stopping sync.";
@@ -157,6 +158,7 @@
 "prefs.snippets.restore.item.unreadable" = "%@ — cannot be restored — %@";
 "prefs.snippets.restore.confirm" = "Restore";
 "prefs.snippets.restore.reveal" = "Show Backups";
+"prefs.snippets.restore.backupPopupAccessibility" = "Backup to restore";
 "prefs.snippets.restore.done.title" = "Library Restored";
 "prefs.snippets.restore.done.body" = "Restored from the backup taken %@.";
 "prefs.snippets.restore.done.omittedSecrets" = "%d secret snippet(s) were not restored because their values were deleted.";
@@ -175,7 +177,11 @@
 "prefs.snippets.restore.kind.pre-migration" = "before directory migration";
 "prefs.snippets.restore.kind.corrupted" = "unreadable library file";
 "prefs.snippets.conflicts" = "Trigger Conflicts";
+"prefs.snippets.conflicts.picker" = "Show conflict picker when multiple snippets share a trigger";
+"prefs.snippets.conflicts.picker.hint" = "When enabled, typing a trigger shared by multiple in-scope snippets opens a keyboard-only picker instead of silently expanding the first match.";
 "prefs.snippets.conflicts.none" = "No conflicting triggers.";
+"prefs.snippets.conflicts.found.one" = "Found %d trigger conflict.";
+"prefs.snippets.conflicts.found.other" = "Found %d trigger conflicts.";
 "prefs.snippets.conflict.empty" = "Empty trigger — this snippet can never fire (%@).";
 "prefs.snippets.conflict.duplicate" = "“%@” is defined more than once — the first match wins (%@).";
 "prefs.snippets.conflict.caseShadow" = "“%@” exists in both case-sensitive and case-insensitive forms — one is shadowed (%@).";
@@ -243,6 +249,7 @@
 "prefs.ai.enable.card" = "On-Device AI";
 "prefs.ai.enable" = "Enable on-device AI transforms";
 "prefs.ai.privacy" = "Runs locally on your Mac. Explicit hotkey, palette, and Home sandbox actions are ready immediately.";
+"prefs.ai.privacy.cloud" = "Sends text to a cloud provider. DevType blocks credentials and redacts emails, phone numbers, payment cards, and government IDs before sending.";
 "prefs.ai.typedTriggers" = "Background selection caching for typed triggers";
 "prefs.ai.typedTriggers.hint" = "Optional. Watches text selections via Accessibility so typed AI triggers can transform selected text.";
 "prefs.ai.localOnly.hint" = "Local transforms (such as Remove Markdown) work immediately on this Mac. Turn this off to disable the AI shortcut and palette actions.";
@@ -251,10 +258,23 @@
 "prefs.ai.provider.automatic" = "Automatic (Apple Intelligence → Local LLM)";
 "prefs.ai.provider.appleIntelligence" = "Apple Intelligence";
 "prefs.ai.provider.localLLM" = "Local LLM (Ollama / LM Studio)";
+"prefs.ai.provider.cloudProvider" = "Cloud Provider (BYOK)";
 "prefs.ai.localLLM.modelLabel" = "AI Transform Model";
 "prefs.ai.localLLM.useSharedModel" = "Use Voice model (%@)";
 "prefs.ai.pill.localLLM" = "Local LLM";
+"prefs.ai.pill.cloudProvider" = "Cloud AI (Opt-In)";
+"prefs.ai.cloud.provider" = "Cloud Provider";
+"prefs.ai.cloud.provider.openai" = "OpenAI";
+"prefs.ai.cloud.provider.anthropic" = "Anthropic";
+"prefs.ai.cloud.provider.gemini" = "Google Gemini";
+"prefs.ai.cloud.provider.openrouter" = "OpenRouter";
+"prefs.ai.cloud.model" = "Model Identifier";
+"prefs.ai.cloud.apiKey" = "API Key";
+"prefs.ai.cloud.hint" = "Stored in your macOS login Keychain per provider. Requests go directly to the provider over HTTPS with no proxy or disk cache.";
+"prefs.ai.cloud.disclosure" = "Cloud mode sends selected text and transform instructions to your chosen provider. Turning off consent below stops uploads immediately without deleting your saved key.";
+"prefs.ai.cloud.consent" = "Allow uploading selected text to the cloud AI provider";
 "prefs.ai.pill.onDevice" = "On-Device";
+"prefs.ai.pill.cloud" = "Cloud";
 "prefs.ai.unsupported.hint" = "On-device AI transforms require macOS 26 or later with Apple Intelligence.";
 "prefs.ai.hotkey" = "AI Palette Hotkey";
 "prefs.ai.hotkey.hint" = "Opens the AI action palette over the current selection. Default is ⌘⌥A.";
@@ -288,6 +308,24 @@
 "prefs.ai.tagSuggestions.hint" = "When you write a new snippet, the on-device model proposes a few tags and the group it seems to belong to. They appear as chips beside the other options and are applied only if you switch them on — a suggestion you ignore changes nothing. Secrets are never sent. Off by default because it spends model time on every new snippet.";
 "prefs.ai.allowlist" = "Typed-Path App Allowlist";
 "prefs.ai.allowlist.hint" = "Empty means typed AI triggers work in every app. Add bundle IDs to restrict the typed path (and selection monitoring) to those apps only. The hotkey path is unaffected.";
+"prefs.ai.writingMemory.card" = "Writing Memory";
+"prefs.ai.writingMemory.enable" = "Learn writing style locally";
+"prefs.ai.writingMemory.privacy" = "Encrypted locally on this Mac in writing-style.enc. Applied only to local on-device models and never sent to external cloud providers or sync packages.";
+"prefs.ai.writingMemory.summary.active" = "Learning active · %d saved item(s)";
+"prefs.ai.writingMemory.summary.paused" = "Learning paused · %d saved item(s)";
+"prefs.ai.writingMemory.inspect" = "Inspect Items";
+"prefs.ai.writingMemory.hide" = "Hide Items";
+"prefs.ai.writingMemory.empty" = "No learned writing-style items yet. Vocabulary from Voice dictionary, accepted AI transforms, and repeated phrases appear here.";
+"prefs.ai.writingMemory.delete" = "Delete";
+"prefs.ai.writingMemory.delete.accessibility" = "Delete %@";
+"prefs.ai.writingMemory.reset" = "Reset Writing Memory…";
+"prefs.ai.writingMemory.reset.title" = "Reset Writing Memory?";
+"prefs.ai.writingMemory.reset.message" = "This permanently deletes writing-style.enc, clears all learned vocabulary, phrases, and per-app tone overrides, and rotates the local salt.";
+"prefs.ai.writingMemory.reset.confirm" = "Reset Memory";
+"prefs.ai.writingMemory.reset.done" = "Writing memory was cleared and its local salt rotated.";
+"prefs.ai.writingMemory.kind.vocabulary" = "Vocabulary";
+"prefs.ai.writingMemory.kind.phrase" = "Phrase";
+"prefs.ai.writingMemory.kind.appTone" = "App Tone";
 "prefs.ai.allowlist.empty" = "All apps allowed (list is empty).";
 "prefs.ai.allowlist.bundleID" = "Bundle ID (e.g. com.apple.TextEdit)";
 "prefs.ai.allowlist.addFrontmost" = "Allow Frontmost App";
@@ -489,6 +527,9 @@
 "prefs.voice.speech.status.disabled" = "Disabled";
 "prefs.voice.speech.disabledNotice" = "Read Aloud is turned off. Enable it above to configure voice and speaking cadence.";
 "prefs.voice.speech.hint" = "Configure the local macOS voice and speaking cadence for on-device speech output. Nothing is sent over the network.";
+"prefs.voice.speech.provider" = "Speech Provider";
+"prefs.voice.speech.provider.appleSpeech" = "Apple Speech";
+"prefs.voice.speech.provider.localNeuralTTS" = "Local Neural TTS";
 "prefs.voice.speech.voice" = "Voice";
 "prefs.voice.speech.voice.systemDefault" = "System Default";
 "prefs.voice.speech.voice.unavailableItem" = "%@ (Not Installed)";
@@ -514,6 +555,9 @@
 "prefs.voice.speech.preview" = "Preview Voice";
 "prefs.voice.speech.stopPreview" = "Stop Preview";
 "prefs.voice.speech.reset" = "Reset to Defaults";
+"prefs.voice.speech.announce.enabled" = "Speech Output enabled";
+"prefs.voice.speech.announce.disabled" = "Speech Output disabled";
+"prefs.voice.speech.announce.reset" = "Speech Output reset to defaults";
 "prefs.voice.speech.samplePhrase" = "DevType speaks locally using your selected voice and cadence.";
 "prefs.ai.disclaimer.macos27" = "Disclaimer: On-device AI tools and Foundation Models require macOS 27 to function properly (tested on macOS 26: AI features not operational).";
 "prefs.voice.status.notDownloaded" = "Not Downloaded";
@@ -545,6 +589,8 @@
 "prefs.hotkeys.cancelActiveTask.hint" = "Cancel the topmost active task in the floating activity HUD from any app, even when keyboard listening is paused (default: ⌃⌥⌘X). Escape only cancels when DevType or the focused Activity HUD is frontmost. Clear this shortcut if you prefer the menu bar or Focus Activity HUD.";
 "prefs.hotkeys.focusActivityHUD" = "Focus Activity HUD";
 "prefs.hotkeys.focusActivityHUD.hint" = "Move keyboard focus into the floating Activity HUD without switching apps so you can Tab across Cancel buttons or press Escape. Leave unset if you prefer the menu bar.";
+"ax.hotkeys.reset" = "Reset %@ shortcut to default";
+"ax.hotkeys.clear" = "Clear %@ shortcut";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "Dictation History & Storage";
@@ -631,7 +677,16 @@
 "prefs.general.appRules.customDelimiters" = "Custom delimiter characters";
 "prefs.general.appRules.customDelimiters.placeholder" = "e.g. .,:;";
 "prefs.general.appRules.error.emptyCustomDelimiters" = "Enter at least one custom delimiter character.";
+"prefs.general.appRules.error.existingRuleLoaded" = "%@ already has a rule. Its settings are now shown; change them and save again.";
 "prefs.general.appRules.saveRule" = "Save Rule";
+"prefs.general.appRules.announced.saved" = "Saved rule for %@.";
+"prefs.general.appRules.announced.removed" = "Removed rule for %@.";
+"prefs.general.appRules.aiEgress" = "AI Cloud Policy";
+"prefs.general.appRules.aiEgress.help" = "Controls whether AI transforms in this app may use cloud models, must stay on-device, or are blocked.";
+"prefs.general.appRules.aiEgress.inherit" = "Inherit default";
+"prefs.general.appRules.aiEgress.allowCloud" = "Allow Cloud (with redaction)";
+"prefs.general.appRules.aiEgress.localOnly" = "Local AI Only";
+"prefs.general.appRules.aiEgress.blockAI" = "Block AI";
 "prefs.general.deliveryRules.error.emptyBundleID" = "Enter a bundle ID before saving a delivery rule.";
 "prefs.general.deliveryRules.postPasteActions" = "Post-Paste Actions";
 "prefs.general.deliveryRules.globalPostPasteActions" = "Global post-paste actions";
@@ -692,7 +747,7 @@
 "prefs.ai.idleUnload.30m" = "30 minutes";
 "prefs.ai.idleUnload.never" = "Never";
 "prefs.ai.models.title" = "Local Models";
-"prefs.ai.models.hint" = "Downloaded weights are SHA-256 verified and stored in Application Support. Inference runs 100% on-device with no external server.";
+"prefs.ai.models.hint" = "Downloaded weights are SHA-256 verified and stored in Application Support. Inference runs entirely on-device with no external server.";
 "prefs.ai.models.recommended" = "Recommended";
 "prefs.ai.models.status.notDownloaded" = "Not downloaded";
 "prefs.ai.models.status.downloading" = "Downloading %d%%";
@@ -704,6 +759,19 @@
 "prefs.ai.models.action.cancel" = "Cancel";
 "prefs.ai.models.action.use" = "Use Model";
 "prefs.ai.models.action.delete" = "Delete";
+"prefs.ai.models.ax.progress.download" = "%@ download progress";
+"prefs.ai.models.ax.progress.verifying" = "%@ verification progress";
+"prefs.ai.models.ax.action.download" = "Download %@";
+"prefs.ai.models.ax.action.cancel" = "Cancel %@ download";
+"prefs.ai.models.ax.action.use" = "Use %@";
+"prefs.ai.models.ax.action.delete" = "Delete %@";
+"prefs.ai.models.ax.rowTitle" = "%1$@, %2$@";
+"prefs.ai.models.announce.downloading" = "Downloading %@.";
+"prefs.ai.models.announce.verifying" = "Verifying %@.";
+"prefs.ai.models.announce.installed" = "%@ installed.";
+"prefs.ai.models.announce.switched" = "%@ is now the active local model.";
+"prefs.ai.models.announce.failed" = "%1$@ download failed: %2$@";
+"prefs.ai.models.announce.deleted" = "%@ deleted.";
 "prefs.ai.localHTTP.hint" = "Connect to a loopback-only Ollama or OpenAI-compatible server on this Mac (localhost, 127.0.0.1, or ::1).";
 "prefs.ai.localHTTP.endpoint" = "Endpoint URL";
 "prefs.ai.localHTTP.model" = "Model Name";
@@ -712,6 +780,7 @@
 "prefs.ai.localHTTP.invalidEndpoint" = "Endpoint must be a valid loopback URL (localhost, 127.0.0.1, or ::1).";
 /* Local Neural TTS */
 "prefs.voice.localTTS.card" = "Local Neural Speech (TTS)";
+"prefs.voice.localTTS.useForReadAloud" = "Use for Read Aloud";
 "prefs.voice.localTTS.hint" = "Connect a local loopback neural TTS server (such as Kokoro or Piper on 127.0.0.1) for offline Read Aloud without cloud calls.";
 "prefs.voice.localTTS.endpointLabel" = "Loopback Endpoint URL";
 "prefs.voice.localTTS.modelLabel" = "Model";
@@ -724,4 +793,19 @@
 "prefs.voice.localTTS.endpointInvalid.title" = "Loopback Endpoint Required";
 "prefs.voice.localTTS.endpointInvalid.message" = "Local Neural TTS only accepts http:// or https:// loopback URLs (127.0.0.1, localhost, or [::1]) without embedded credentials.";
 "prefs.voice.localTTS.privacyNote" = "Plaintext snippet text is sent over 127.0.0.1 to whatever local process listens on this port. Secrets and password fields are always refused.";
+
+/* MARK: - Shared & Subscribed Folders */
+"prefs.mounts.card" = "Shared & Subscribed Folders";
+"prefs.mounts.note" = "Mount local, cloud-synced, or Git-tracked snippet folders (.devtype packages, per-group directories, or JSON files) alongside your personal library. Secrets are never loaded from or written to mounted folders.";
+"prefs.mounts.add" = "Mount Folder…";
+"prefs.mounts.empty" = "No shared or subscribed folders mounted yet.";
+"prefs.mounts.counts" = "%d group(s) · %d snippet(s)";
+"prefs.mounts.enable.ax" = "Enable mounted folder %@";
+"prefs.mounts.mode.readOnly" = "Read-Only (Subscribed)";
+"prefs.mounts.mode.readWrite" = "Read-Write (Shared)";
+"prefs.mounts.retry" = "Reload";
+"prefs.mounts.panel.title" = "Mount Shared or Subscribed Folder";
+"prefs.mounts.panel.message" = "Select a .devtype package, per-group library directory, or standalone snippets JSON file.";
+"prefs.mounts.panel.prompt" = "Mount";
+"prefs.mounts.panel.modeLabel" = "Access Mode:";
 

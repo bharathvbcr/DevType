@@ -185,6 +185,40 @@ public enum MarkdownEvalCorpus {
         return files
     }
 
+    /// Discovers Markdown files across one or more corpus directories.
+    ///
+    /// When a single directory is supplied, relative paths are preserved as-is. When multiple
+    /// directories are supplied, each file's relative path is prefixed with its corpus directory
+    /// label so paths from different roots remain distinct and deterministic.
+    public static func discoverDocsFiles(in directories: [URL]) throws -> [MarkdownDocsFile] {
+        guard !directories.isEmpty else { return [] }
+        if directories.count == 1 {
+            return try discoverDocsFiles(in: directories[0])
+        }
+
+        var labelCounts: [String: Int] = [:]
+        let baseLabels = directories.map { $0.standardizedFileURL.lastPathComponent }
+        for label in baseLabels {
+            labelCounts[label, default: 0] += 1
+        }
+
+        var combined: [MarkdownDocsFile] = []
+        for (index, directory) in directories.enumerated() {
+            let discovered = try discoverDocsFiles(in: directory)
+            let baseLabel = baseLabels[index]
+            let prefix = (labelCounts[baseLabel] ?? 0) > 1 ? "\(index)-\(baseLabel)" : baseLabel
+            for file in discovered {
+                combined.append(MarkdownDocsFile(
+                    relativePath: "\(prefix)/\(file.relativePath)",
+                    content: file.content
+                ))
+            }
+        }
+
+        combined.sort { $0.relativePath < $1.relativePath }
+        return combined
+    }
+
     private static func loadExtensionFixtureSet(resourceName: String) throws -> MarkdownExtensionFixtureSet {
         let url = try bundledResourceURL(name: resourceName, ext: "json")
         let data = try Data(contentsOf: url)

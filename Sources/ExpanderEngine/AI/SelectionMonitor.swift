@@ -88,6 +88,8 @@ public final class SelectionMonitor {
     private var changeToken: UInt64 = 0
     /// When the full attribute ladder last ran, for `shouldRunFallbackLadder`.
     private var lastFallbackLadderAt: Date?
+    /// When focus-change prewarming last fired, rate-limited to `AITransformRouter.defaultPrewarmCooldown`.
+    private var lastFocusPrewarmAt: Date?
 
     /// Bumped (under `lock`) whenever what a refresh was reading stops being current: an app
     /// switch, `stop()`. A refresh stamped with an older value may not store or clear anything.
@@ -139,6 +141,17 @@ public final class SelectionMonitor {
         }
         /// The AX reads a notification triggers. They run on `refreshQueue`, never on main.
         var axReads: AXReads = .live
+        /// Invoked asynchronously when focus enters a non-secure, non-muted text element while AI
+        /// is enabled, so `LanguageModelSession.prewarm(promptPrefix:)` runs ahead of inference.
+        var onFocusPrewarm: @Sendable () -> Void = {
+            AITransformRouter.shared.scheduleProactivePrewarm(
+                kind: .proofread,
+                customInstructions: nil,
+                trigger: "focusChange"
+            )
+        }
+        /// Clock used for focus-change prewarm cooldown gating (injectable for tests).
+        var now: @Sendable () -> Date = Date.init
 
         public init(
             isSecureInputActive: @escaping () -> Bool,
@@ -706,7 +719,7 @@ public final class SelectionMonitor {
         // read through `rawCachedSelection()` precisely because a hotkey types nothing into the
         // selection and so does not need the allowlist's protection. Configuring an allowlist
         // used to silently disable Prompt Enhance everywhere outside it.
-        refreshCacheFromFocus(bundleID: bundleID, context: context)
+        refreshCacheFromFocus(bundleID: bundleID, context: context, now: environment.now())
     }
 
     // MARK: - Own-process guard
@@ -816,6 +829,8 @@ public final class SelectionMonitor {
             return
         }
 
+        scheduleFocusPrewarmIfEligible(for: element, now: now)
+
         // Cheap attribute first: this runs from an AX notification that many apps fire on every
         // keystroke, and the extra round-trips are wasted whenever the primary one answers.
         let primary = environment.axReads.copySelectedText(element, false)
@@ -888,6 +903,27 @@ public final class SelectionMonitor {
             return
         }
         storeCache(text: text, bundleID: bundleID, element: element, epoch: epoch)
+    }
+
+    private func scheduleFocusPrewarmIfEligible(for element: AXUIElement, now: Date) {
+        guard isAIEnabled else { return }
+        guard !Self.elementBelongsToOwnProcess(element) else { return }
+        let shouldFire: Bool = lock.withLock {
+            let cooldown = AITransformRouter.defaultPrewarmCooldown
+            if let last = lastFocusPrewarmAt {
+                let elapsed = now.timeIntervalSince(last)
+                if elapsed >= 0, elapsed < cooldown {
+                    return false
+                }
+            }
+            lastFocusPrewarmAt = now
+            return true
+        }
+        guard shouldFire else { return }
+        let prewarm = environment.onFocusPrewarm
+        Task.detached(priority: .utility) {
+            prewarm()
+        }
     }
 
     private func storeCache(text: String, bundleID: String, element: AXUIElement?, epoch: UInt64?) {

@@ -220,11 +220,15 @@ final class SnippetRowView: NSView {
         thumbnailWidth?.constant = edge + 10
 
         let path = snippet.imagePath
-        if let cached = SnippetThumbnailCache.shared.thumbnail(for: path, edge: edge, completion: {
-            [weak self] image in
-            guard let self, self.thumbnailPath == path else { return }
-            self.thumbnail.image = image
-        }) {
+        if let cached = SnippetThumbnailCache.shared.thumbnail(
+            for: path,
+            in: snippet.mountOrigin?.imagesDirectory,
+            edge: edge,
+            completion: { [weak self] image in
+                guard let self, self.thumbnailPath == path else { return }
+                self.thumbnail.image = image
+            }
+        ) {
             thumbnail.image = cached
         } else {
             // Placeholder until the decode lands — and the permanent state for an image whose
@@ -433,7 +437,9 @@ final class GroupRowView: NSView {
     private let iconChip = NSView()
     private let iconView = NSImageView()
     private let nameLabel = DevTypeTheme.makeLabel("", style: .callout, weight: .medium, color: DevTypeTheme.textPrimary)
+    private let statusBadgeView = NSImageView()
     private let countLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .semibold, color: DevTypeTheme.textTertiary)
+    private var statusBadgeWidthConstraint: NSLayoutConstraint?
     private var rowCustomActions: [NSAccessibilityCustomAction] = []
 
     override init(frame frameRect: NSRect) {
@@ -447,12 +453,19 @@ final class GroupRowView: NSView {
         iconView.imageScaling = .scaleProportionallyUpOrDown
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusBadgeView.translatesAutoresizingMaskIntoConstraints = false
+        statusBadgeView.imageScaling = .scaleProportionallyUpOrDown
+        statusBadgeView.isHidden = true
         countLabel.translatesAutoresizingMaskIntoConstraints = false
 
         iconChip.addSubview(iconView)
         addSubview(iconChip)
         addSubview(nameLabel)
+        addSubview(statusBadgeView)
         addSubview(countLabel)
+
+        let badgeWidth = statusBadgeView.widthAnchor.constraint(equalToConstant: 0)
+        statusBadgeWidthConstraint = badgeWidth
 
         NSLayoutConstraint.activate([
             iconChip.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
@@ -467,7 +480,12 @@ final class GroupRowView: NSView {
 
             nameLabel.leadingAnchor.constraint(equalTo: iconChip.trailingAnchor, constant: 8),
             nameLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: countLabel.leadingAnchor, constant: -6),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusBadgeView.leadingAnchor, constant: -4),
+
+            statusBadgeView.trailingAnchor.constraint(equalTo: countLabel.leadingAnchor, constant: -4),
+            statusBadgeView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            badgeWidth,
+            statusBadgeView.heightAnchor.constraint(equalToConstant: 12),
 
             countLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             countLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
@@ -499,6 +517,9 @@ final class GroupRowView: NSView {
         count: Int?,
         tint: NSColor,
         enabled: Bool,
+        badgeSymbol: String? = nil,
+        badgeTint: NSColor = DevTypeTheme.textTertiary,
+        badgeToolTip: String? = nil,
         accessibilityDescriptor: RowAccessibilityDescriptor,
         customActions: [AccessibleActionRowView.RowAction] = []
     ) {
@@ -509,6 +530,18 @@ final class GroupRowView: NSView {
         nameLabel.stringValue = name
         nameLabel.textColor = enabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
         countLabel.stringValue = count.map { "\($0)" } ?? ""
+        if let badgeSymbol {
+            statusBadgeView.image = DevTypeTheme.tintedSymbol(badgeSymbol, size: 10, weight: .semibold, color: badgeTint)
+            statusBadgeView.toolTip = badgeToolTip
+            statusBadgeView.isHidden = false
+            statusBadgeWidthConstraint?.constant = 12
+        } else {
+            statusBadgeView.image = nil
+            statusBadgeView.toolTip = nil
+            statusBadgeView.isHidden = true
+            statusBadgeWidthConstraint?.constant = 0
+        }
+        toolTip = badgeToolTip
         // §5.2: dimming to 0.72 alpha plus a colour shift was the *only* signal
         // that a group was disabled. Keep the visual, add a strikethrough so the
         // difference survives greyscale, and speak it over AX below.
@@ -574,8 +607,27 @@ private final class SidebarSectionHeaderView: NSView {
 extension SnippetManagerViewController {
     // MARK: - Outline (Smart Views, Nested Groups, Tags)
 
+    var primaryRootGroups: [SnippetGroup] {
+        groupTree.rootGroups().filter { !$0.isMounted }
+    }
+
+    var mountedRootGroups: [SnippetGroup] {
+        groupTree.rootGroups().filter(\.isMounted)
+    }
+
+    var unavailableMountStates: [MountedLibraryState] {
+        (library.mountCoordinator?.mountStates() ?? []).filter { $0.record.isEnabled && !$0.status.isHealthy }
+    }
+
     var visibleSidebarSections: [SnippetManagerSidebarSection] {
-        sidebarTags.isEmpty ? [.smartViews, .groups] : [.smartViews, .groups, .tags]
+        var sections: [SnippetManagerSidebarSection] = [.smartViews, .groups]
+        if !mountedRootGroups.isEmpty || !unavailableMountStates.isEmpty {
+            sections.append(.mountedFolders)
+        }
+        if !sidebarTags.isEmpty {
+            sections.append(.tags)
+        }
+        return sections
     }
 
     func sidebarNode(for key: SidebarNodeKey) -> SidebarNode {
@@ -590,7 +642,10 @@ extension SnippetManagerViewController {
         case .allSnippets, .pinned:
             groupOutline.expandItem(sidebarNode(for: .section(.smartViews)))
         case .group(let id):
-            groupOutline.expandItem(sidebarNode(for: .section(.groups)))
+            let section: SnippetManagerSidebarSection = groupTree.group(for: id)?.isMounted == true
+                ? .mountedFolders
+                : .groups
+            groupOutline.expandItem(sidebarNode(for: .section(section)))
             for ancestorID in groupTree.ancestorIDs(of: id).reversed() {
                 groupOutline.expandItem(sidebarNode(for: .group(ancestorID)))
             }
@@ -614,12 +669,14 @@ extension SnippetManagerViewController {
         case .section(.smartViews):
             return 2
         case .section(.groups):
-            return groupTree.rootGroups().count
+            return primaryRootGroups.count
+        case .section(.mountedFolders):
+            return mountedRootGroups.count + unavailableMountStates.count
         case .section(.tags):
             return sidebarTags.count
         case .group(let id):
             return groupTree.children(of: id).count
-        case .allSnippets, .pinned, .tag:
+        case .allSnippets, .pinned, .unavailableMount, .tag:
             return 0
         }
     }
@@ -632,14 +689,21 @@ extension SnippetManagerViewController {
         case .section(.smartViews):
             return sidebarNode(for: index == 0 ? .allSnippets : .pinned)
         case .section(.groups):
-            let root = groupTree.rootGroups()[index]
+            let root = primaryRootGroups[index]
             return sidebarNode(for: .group(root.id))
+        case .section(.mountedFolders):
+            let mountedRoots = mountedRootGroups
+            if index < mountedRoots.count {
+                return sidebarNode(for: .group(mountedRoots[index].id))
+            }
+            let unavailable = unavailableMountStates[index - mountedRoots.count]
+            return sidebarNode(for: .unavailableMount(unavailable.record.id))
         case .section(.tags):
             return sidebarNode(for: .tag(sidebarTags[index].name))
         case .group(let id):
             let child = groupTree.children(of: id)[index]
             return sidebarNode(for: .group(child.id))
-        case .allSnippets, .pinned, .tag:
+        case .allSnippets, .pinned, .unavailableMount, .tag:
             return sidebarNode(for: .allSnippets)
         }
     }
@@ -650,20 +714,26 @@ extension SnippetManagerViewController {
         case .section(.smartViews):
             return true
         case .section(.groups):
-            return !groupTree.rootGroups().isEmpty
+            return !primaryRootGroups.isEmpty
+        case .section(.mountedFolders):
+            return !mountedRootGroups.isEmpty || !unavailableMountStates.isEmpty
         case .section(.tags):
             return !sidebarTags.isEmpty
         case .group(let id):
             return groupTree.hasChildren(id)
-        case .allSnippets, .pinned, .tag:
+        case .allSnippets, .pinned, .unavailableMount, .tag:
             return false
         }
     }
 
     func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
         guard let node = item as? SidebarNode else { return false }
-        if case .section = node.key { return false }
-        return true
+        switch node.key {
+        case .section, .unavailableMount:
+            return false
+        case .allSnippets, .pinned, .group, .tag:
+            return true
+        }
     }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
@@ -727,17 +797,43 @@ extension SnippetManagerViewController {
         case .group(let id):
             if let group = groupTree.group(for: id) {
                 let subtreeCount = groupTree.totalSnippetCount(inSubtreeOf: group.id)
+                let badgeSymbol: String? = group.isReadOnly ? "lock.fill" : nil
+                let badgeToolTip: String? = group.isReadOnly
+                    ? loc.s("mount.badge.readOnly.tooltip", group.mountDisplayName ?? group.name)
+                    : nil
                 row.configure(
                     symbol: group.symbol,
                     name: group.name,
                     count: subtreeCount,
                     tint: DevTypeTheme.tint(forGroupColorHex: group.colorHex),
                     enabled: group.enabled,
+                    badgeSymbol: badgeSymbol,
+                    badgeTint: DevTypeTheme.textTertiary,
+                    badgeToolTip: badgeToolTip,
                     accessibilityDescriptor: SnippetManagerAccessibilityCoordinator.SidebarRowSemantics.descriptor(
                         for: .group(name: group.name, count: subtreeCount, enabled: group.enabled),
                         localization: loc
                     ),
                     customActions: groupAccessibilityCustomActions(for: group.id)
+                )
+            }
+        case .unavailableMount(let mountID):
+            if let state = unavailableMountStates.first(where: { $0.record.id == mountID }) {
+                let detail = state.status.statusDetail ?? loc.s("mount.status.offline")
+                row.configure(
+                    symbol: "folder.badge.questionmark",
+                    name: state.record.displayName,
+                    count: nil,
+                    tint: DevTypeTheme.statusOrange,
+                    enabled: false,
+                    badgeSymbol: "exclamationmark.triangle.fill",
+                    badgeTint: DevTypeTheme.statusOrange,
+                    badgeToolTip: detail,
+                    accessibilityDescriptor: RowAccessibilityDescriptor(
+                        role: .row,
+                        label: state.record.displayName,
+                        value: detail
+                    )
                 )
             }
         case .tag(let name):
@@ -800,7 +896,8 @@ extension SnippetManagerViewController {
 
     func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> NSPasteboardWriting? {
         guard let node = item as? SidebarNode,
-              case .group(let groupID) = node.key else { return nil }
+              case .group(let groupID) = node.key,
+              groupTree.group(for: groupID)?.isMounted != true else { return nil }
         return SnippetManagerDragPayload.makeGroupItem(id: groupID)
     }
 
@@ -815,7 +912,8 @@ extension SnippetManagerViewController {
         if !snippetIDs.isEmpty {
             guard let node = item as? SidebarNode else { return [] }
             switch node.key {
-            case .group:
+            case .group(let targetID):
+                guard groupTree.group(for: targetID)?.isReadOnly != true else { return [] }
                 if index != NSOutlineViewDropOnItemIndex {
                     outlineView.setDropItem(item, dropChildIndex: NSOutlineViewDropOnItemIndex)
                 }
@@ -825,7 +923,7 @@ extension SnippetManagerViewController {
                     outlineView.setDropItem(item, dropChildIndex: NSOutlineViewDropOnItemIndex)
                 }
                 return .copy
-            case .section, .allSnippets:
+            case .section, .allSnippets, .unavailableMount:
                 return []
             }
         }
@@ -838,9 +936,10 @@ extension SnippetManagerViewController {
                       groupTree.canReparent(groupID: draggedGroupID, toParent: nil) else { return [] }
                 return .move
             case .group(let targetGroupID):
-                guard groupTree.canReparent(groupID: draggedGroupID, toParent: targetGroupID) else { return [] }
+                guard groupTree.group(for: targetGroupID)?.isMounted != true,
+                      groupTree.canReparent(groupID: draggedGroupID, toParent: targetGroupID) else { return [] }
                 return .move
-            case .section, .allSnippets, .pinned, .tag:
+            case .section, .allSnippets, .pinned, .unavailableMount, .tag:
                 return []
             }
         }
@@ -895,7 +994,7 @@ extension SnippetManagerViewController {
                     }
                 }
                 return true
-            case .section, .allSnippets:
+            case .section, .allSnippets, .unavailableMount:
                 return false
             }
         }
@@ -906,8 +1005,9 @@ extension SnippetManagerViewController {
         case .section(.groups):
             targetParentID = nil
         case .group(let targetID):
+            guard groupTree.group(for: targetID)?.isMounted != true else { return false }
             targetParentID = targetID
-        case .section, .allSnippets, .pinned, .tag:
+        case .section, .allSnippets, .pinned, .unavailableMount, .tag:
             return false
         }
 

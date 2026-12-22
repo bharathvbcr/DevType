@@ -12,6 +12,7 @@ let nonBenchmarkTestTargets: [Target] = benchmarkOnly ? [] : [
         name: "ExpanderEngineTests",
         dependencies: [
             "ExpanderEngine",
+            "LocalLLMWorkerXPC",
             .product(name: "LocalLLMRuntime", package: "LocalLLMRuntime"),
             "BenchmarkTestSupport",
             "InjectionTestSupport",
@@ -89,6 +90,12 @@ let package = Package(
             name: "devtype-macrod",
             targets: ["DevTypeMacrodApp"]
         ),
+        // Isolated offline XPC worker hosting LlamaCppLocalLLMRuntime so GGUF weights
+        // never reside in DevType's main menu-bar process.
+        .executable(
+            name: "DevTypeLLMWorker",
+            targets: ["DevTypeLLMWorker"]
+        ),
         .library(
             name: "ExpanderEngine",
             targets: ["ExpanderEngine"]
@@ -105,12 +112,38 @@ let package = Package(
             url: "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-v1.9.2-xcframework.zip",
             checksum: "af74fed13ea7f2d5ca2a39d9f58ec177713fafd7cab63aef4e27b79f3ceca80b"
         ),
+        // Shared XPC protocol, worker service handler, and NSXPCConnection client adapter
+        // isolating libllama.dylib and GGUF weight allocations from DevType's main process.
+        .target(
+            name: "LocalLLMWorkerXPC",
+            dependencies: [
+                .product(name: "LocalLLMRuntime", package: "LocalLLMRuntime")
+            ]
+        ),
+        // Standalone macOS XPC service executable bundled under
+        // DevType.app/Contents/XPCServices/com.devtype.llm-worker.xpc.
+        // The worker is its own process, so it needs its own route to the app's
+        // Contents/Frameworks (llama.framework): four levels up from
+        // Contents/XPCServices/<service>.xpc/Contents/MacOS. Set at link time because the
+        // linked binary has no room for install_name_tool to add it.
+        .executableTarget(
+            name: "DevTypeLLMWorker",
+            dependencies: ["LocalLLMWorkerXPC"],
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../../../../Frameworks"])
+            ]
+        ),
+
+        // Note: The pinned `llama` xcframework binaryTarget is declared in
+        // `Packages/LocalLLMRuntime/Package.swift` and linked transitively through the
+        // `LocalLLMRuntime` product below (SwiftPM forbids duplicate binary target names).
         .target(
             name: "ExpanderEngine",
             dependencies: [
                 .product(name: "Yams", package: "Yams"),
                 .product(name: "Markdown", package: "swift-markdown"),
                 .product(name: "LocalLLMRuntime", package: "LocalLLMRuntime"),
+                "LocalLLMWorkerXPC",
                 // Only for the legacy-keychain trampolines: Swift cannot suppress a
                 // per-call deprecation warning and ObjC can. See DevTypeSafety.h.
                 "DevTypeSafety",
@@ -243,7 +276,7 @@ let package = Package(
         // Not part of the shipped DevType.app bundle.
         .executableTarget(
             name: "AIEvalHarness",
-            dependencies: ["AIEvalCore", "ExpanderEngine"]
+            dependencies: ["AIEvalCore", "ExpanderEngine", "LocalLLMWorkerXPC"]
         ),
         // Developer and CI evaluation tooling, not shipped in DevType.app: bundled CommonMark
         // 0.31.2 spec corpus, GFM extensions, Mermaid fixtures, docs/*.md corpus runner,
@@ -307,13 +340,15 @@ let package = Package(
         ),
         // Test support, not product code: the headless injection harness (fake AX tree, real
         // PasteboardBroker / HIDKeyPoster / EraseExecutor / TextInjectionPipeline wiring) shared by
-        // `ExpanderEngineTests` and the release-clean `DevTypeBenchmarkTests`. It relies on no
-        // `#if DEBUG` hook, so it builds under `DEVTYPE_BENCH_ONLY=1` without `-DDEBUG`; consumers
-        // `@testable import` it (the benchmark build passes `-enable-testing`).
+        // `ExpanderEngineTests` and the release-clean `DevTypeBenchmarkTests`; consumers
+        // `@testable import` it. `swift build` compiles every non-test target, and a release build
+        // has no testability to import ExpanderEngine with, so the sources compile only in debug or
+        // under `DEVTYPE_BENCH_ONLY=1` (which builds with `-enable-testing` and without `-DDEBUG`).
         .target(
             name: "InjectionTestSupport",
             dependencies: ["ExpanderEngine"],
-            path: "Tests/InjectionTestSupport"
+            path: "Tests/InjectionTestSupport",
+            swiftSettings: benchmarkOnly ? [.define("DEVTYPE_BENCH_ONLY")] : []
         ),
         // Test support, not product code: keeps every window a test creates transparent at the
         // WindowServer so a test run never shows windows over the person's work. ObjC because it
@@ -333,6 +368,8 @@ let package = Package(
             dependencies: [
                 "ExpanderEngine",
                 "DevTypeAppCore",
+                "LocalLLMWorkerXPC",
+                .product(name: "LocalLLMRuntime", package: "LocalLLMRuntime"),
                 "BenchmarkTestSupport",
                 "InjectionTestSupport",
                 "SourceTreeTestSupport",

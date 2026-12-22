@@ -494,7 +494,7 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertEqual(baseline.kinds.count, 24)
         XCTAssertNotNil(baseline.kinds[AITransformKind.custom.rawValue])
         XCTAssertEqual(baseline.pipelines?.count, 3)
-        XCTAssertEqual(baseline.latencyBenchmarks?.count, 5)
+        XCTAssertEqual(baseline.latencyBenchmarks?.count, StreamingLatencyMetricID.all.count)
 
         let provenance = try XCTUnwrap(baseline.provenance)
         XCTAssertFalse(provenance.gitSHA.isEmpty)
@@ -534,7 +534,9 @@ final class AIEvalCoreTests: XCTestCase {
             StreamingLatencyMetricID.singleShotColdTotal: 30_000,
             StreamingLatencyMetricID.singleShotPrewarmedTTFT: 15_000,
             StreamingLatencyMetricID.singleShotPrewarmedTotal: 30_000,
-            StreamingLatencyMetricID.multiLineProofreadTotal: 60_000
+            StreamingLatencyMetricID.multiLineProofreadTotal: 60_000,
+            StreamingLatencyMetricID.proactivePrewarmedTTFT: 1_200,
+            StreamingLatencyMetricID.speculativeKeystrokeCancelMs: 150
         ]
         for (metricID, ceiling) in expectedCeilings {
             XCTAssertEqual(baseline.latencyThreshold(for: metricID).ceilingMs, ceiling, metricID)
@@ -886,6 +888,37 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertFalse(baseline.enforcesLatencyRegression)
     }
 
+    func testCommittedEmbeddedBaselineV2AndEmbeddedBackendCLIParse() throws {
+        let parsed = try EvalCLIOptions.parse([
+            "--backend", "embedded",
+            "--model", "qwen2.5-3b-instruct-q4_k_m",
+            "--baseline", "Eval/embedded-baseline.json"
+        ])
+        XCTAssertEqual(parsed.backend, .embedded)
+        XCTAssertEqual(parsed.model, "qwen2.5-3b-instruct-q4_k_m")
+        XCTAssertEqual(parsed.baselinePath, "Eval/embedded-baseline.json")
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let baselineURL = repoRoot.appendingPathComponent("Eval/embedded-baseline.json")
+        let baseline = try EvalBaseline.load(from: baselineURL)
+        try baseline.validate()
+
+        XCTAssertEqual(baseline.schemaVersion, 2)
+        XCTAssertEqual(baseline.corpusVersion, "2.0.0")
+        XCTAssertEqual(baseline.kinds.count, 24)
+        XCTAssertNotNil(baseline.kinds[AITransformKind.custom.rawValue])
+        XCTAssertEqual(baseline.latencyBenchmarks?.count, StreamingLatencyMetricID.all.count)
+        for metricID in StreamingLatencyMetricID.all {
+            XCTAssertNotNil(baseline.latencyBenchmarks?[metricID], "Missing \(metricID)")
+        }
+        let provenance = try XCTUnwrap(baseline.provenance)
+        XCTAssertTrue(provenance.provisional)
+        XCTAssertFalse(baseline.enforcesLatencyRegression)
+    }
+
     func testProvisionalCustomKindThresholdMissesAreAdvisoryNotBlocking() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -985,6 +1018,14 @@ final class AIEvalCoreTests: XCTestCase {
         )
         XCTAssertEqual(coldTTFT.measuredMs, 185.0, accuracy: 1e-6)
         XCTAssertEqual(coldTotal.measuredMs, 640.0, accuracy: 1e-6)
+        let proactiveTTFT = try XCTUnwrap(
+            results.first { $0.id == StreamingLatencyMetricID.proactivePrewarmedTTFT }
+        )
+        let keystrokeCancel = try XCTUnwrap(
+            results.first { $0.id == StreamingLatencyMetricID.speculativeKeystrokeCancelMs }
+        )
+        XCTAssertTrue(proactiveTTFT.formatBenchResultLine().contains("\"id\":\"ai_proactive.prewarmed_ttft\""))
+        XCTAssertTrue(keystrokeCancel.formatBenchResultLine().contains("\"id\":\"ai_proactive.keystroke_cancel_ms\""))
 
         for metric in results {
             let line = metric.formatBenchResultLine()
@@ -996,6 +1037,14 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertEqual(EvalRunner.errorLabel(.localServerUnreachable), "localServerUnreachable")
         XCTAssertEqual(EvalRunner.errorLabel(.localEndpointInvalid), "localEndpointInvalid")
         XCTAssertEqual(EvalRunner.errorLabel(.localResponseTooLarge), "localResponseTooLarge")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudConsentRequired), "cloudConsentRequired")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudAPIKeyMissing), "cloudAPIKeyMissing")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudKeychainUnavailable), "cloudKeychainUnavailable")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudAuthenticationFailed), "cloudAuthenticationFailed")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudQuotaExhausted), "cloudQuotaExhausted")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudRequestTimedOut), "cloudRequestTimedOut")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudProviderUnreachable), "cloudProviderUnreachable")
+        XCTAssertEqual(EvalRunner.errorLabel(.cloudResponseTooLarge), "cloudResponseTooLarge")
     }
 }
 

@@ -198,7 +198,9 @@ final class SnippetInvocationModeTests: XCTestCase {
         XCTAssertNil(matcher.match(buffer: ";sig "))
         XCTAssertNil(matcher.match(buffer: ":re42 "))
         XCTAssertNil(matcher.match(buffer: ":pr123 "))
-        XCTAssertEqual(matcher.match(buffer: ";ok ")?.snippet.id, activeLiteral.id)
+        // A punctuation-started trigger fires on its last character, before any space.
+        XCTAssertNil(matcher.match(buffer: ";sig"))
+        XCTAssertEqual(matcher.match(buffer: ";ok")?.snippet.id, activeLiteral.id)
 
         let prefixIndex = TriggerPrefixIndex(snippets: allSnippets)
         XCTAssertFalse(prefixIndex.hasViableExtension(after: ";si"))

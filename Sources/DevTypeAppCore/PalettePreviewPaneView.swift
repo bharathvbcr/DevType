@@ -56,6 +56,8 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
     var isShowingSecretPlaceholder: Bool { !secretContainer.isHidden }
     /// True when the image preview container is currently active.
     var isShowingImagePreview: Bool { !imageContainer.isHidden }
+    var isBodyPinnedToSpeechBarForTesting: Bool { bodyTopToSpeechBarConstraint?.isActive == true }
+    var isBodyPinnedToDividerForTesting: Bool { bodyTopToDividerConstraint?.isActive == true }
 
     override convenience init(frame frameRect: NSRect) {
         self.init(frame: frameRect, speechController: .shared)
@@ -77,6 +79,9 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
         speechSession.attachTextView(bodyTextView)
         speechSession.onPlayRequested = { [weak self] in
             _ = self?.startSpeechPlaybackIfEligible()
+        }
+        speechSession.onVisibilityChanged = { [weak self] barVisible in
+            self?.applySpeechBarVisibilityLayout(barVisible: barVisible)
         }
         updateSpeechBarVisibility(isVisible: false, isPlayable: false)
         ThemeEngine.shared.register(self)
@@ -330,7 +335,10 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
 
     private func updateSpeechBarVisibility(isVisible: Bool, isPlayable: Bool) {
         speechSession.setContentEligibility(isVisible: isVisible, isPlayable: isPlayable)
-        let barVisible = !speechControlBar.isHidden
+        applySpeechBarVisibilityLayout(barVisible: !speechControlBar.isHidden)
+    }
+
+    private func applySpeechBarVisibilityLayout(barVisible: Bool) {
         bodyTopToSpeechBarConstraint?.isActive = barVisible
         bodyTopToDividerConstraint?.isActive = !barVisible
     }
@@ -426,7 +434,7 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
             secretContainer.isHidden = true
             imageContainer.isHidden = false
             bodyTextView.string = ""
-            loadImagePreview(for: snippet.imagePath)
+            loadImagePreview(for: snippet.imagePath, in: snippet.mountOrigin?.imagesDirectory)
             updateSpeechBarVisibility(isVisible: false, isPlayable: false)
         } else {
             currentImagePath = ""
@@ -502,11 +510,12 @@ final class PalettePreviewPaneView: NSView, ThemeReactive {
         return result
     }
 
-    private func loadImagePreview(for path: String) {
+    private func loadImagePreview(for path: String, in directory: URL? = nil) {
         currentImagePath = path
         imageNameLabel.stringValue = (path as NSString).lastPathComponent
         if let cached = SnippetThumbnailCache.shared.thumbnail(
             for: path,
+            in: directory,
             edge: Self.imagePreviewEdge,
             completion: { [weak self] image in
                 guard let self, self.currentImagePath == path else { return }

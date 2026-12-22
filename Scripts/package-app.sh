@@ -29,6 +29,10 @@ MACOS_DIR="${CONTENTS}/MacOS"
 RESOURCES_DIR="${CONTENTS}/Resources"
 BUNDLE_ID="com.devtype.app"
 PLIST_SRC="${ROOT}/Resources/Info.plist"
+XPC_PLIST_SRC="${ROOT}/Resources/XPC/DevTypeLLMWorker-Info.plist"
+XPC_ENTITLEMENTS="${ROOT}/Resources/XPC/DevTypeLLMWorker.entitlements"
+XPC_SERVICE_DST="${CONTENTS}/XPCServices/com.devtype.llm-worker.xpc"
+XPC_WORKER_HASH_STAMP="${APP_BUNDLE}.xpc-worker-sha256"
 # Sidecar: sha256 of the SPM binary last successfully packaged (not the signed Mach-O inside the .app).
 SOURCE_HASH_STAMP="${APP_BUNDLE}.source-sha256"
 # Sidecar: canonical semantic hash of the entitlement plist last successfully embedded. It is
@@ -137,10 +141,14 @@ fi
 # copies THIS, not PLIST_SRC, so the existing CDHash-preservation caching still works:
 # identical version + identical source plist => byte-identical staged plist => no resign.
 PLIST_STAGED="$(mktemp -t devtype-info-plist)"
-trap 'rm -f "${PLIST_STAGED}"' EXIT
+XPC_PLIST_STAGED="$(mktemp -t devtype-xpc-info-plist)"
+trap 'rm -f "${PLIST_STAGED}" "${XPC_PLIST_STAGED}"' EXIT
 cp "${PLIST_SRC}" "${PLIST_STAGED}"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION_SHORT}" "${PLIST_STAGED}" >/dev/null
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION_BUILD}" "${PLIST_STAGED}" >/dev/null
+cp "${XPC_PLIST_SRC}" "${XPC_PLIST_STAGED}"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION_SHORT}" "${XPC_PLIST_STAGED}" >/dev/null
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION_BUILD}" "${XPC_PLIST_STAGED}" >/dev/null
 
 # Toolchain stamping: DTXcode, DTXcodeBuild, DTSDKName, DTPlatformVersion
 XCODE_INFO="$(xcodebuild -version 2>/dev/null || true)"
@@ -169,6 +177,8 @@ set_staged_plist_entry() {
   local key="$1" val="$2"
   /usr/libexec/PlistBuddy -c "Set :${key} ${val}" "${PLIST_STAGED}" 2>/dev/null \
     || /usr/libexec/PlistBuddy -c "Add :${key} string ${val}" "${PLIST_STAGED}" >/dev/null
+  /usr/libexec/PlistBuddy -c "Set :${key} ${val}" "${XPC_PLIST_STAGED}" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :${key} string ${val}" "${XPC_PLIST_STAGED}" >/dev/null
 }
 
 set_staged_plist_entry "DTXcode" "${DT_XCODE}"
@@ -176,9 +186,9 @@ set_staged_plist_entry "DTXcodeBuild" "${DT_XCODE_BUILD}"
 set_staged_plist_entry "DTSDKName" "${DT_SDK_NAME}"
 set_staged_plist_entry "DTPlatformVersion" "${DT_PLATFORM_VER}"
 
-# §7.5: signing assets live in Resources/ for discoverability but must not be copied
-# into the shipped bundle.
-RESOURCE_EXCLUDES=("Info.plist" "DevType.entitlements" "DevType.release.entitlements")
+# §7.5: signing assets and XPC service templates live in Resources/ for discoverability
+# but must not be copied verbatim into Contents/Resources.
+RESOURCE_EXCLUDES=("Info.plist" "DevType.entitlements" "DevType.release.entitlements" "XPC")
 is_excluded_resource() {
   local name="$1" ex
   for ex in "${RESOURCE_EXCLUDES[@]}"; do
@@ -194,7 +204,7 @@ if [[ "${ENTITLEMENTS}" == "${ROOT}/Resources/DevType.release.entitlements" ]]; 
   USES_RELEASE_ENTITLEMENTS=1
   PROFILE_DECODED="$(mktemp -t devtype-profile)"
   ENTITLEMENTS_RENDERED="$(mktemp -t devtype-release-entitlements)"
-  trap 'rm -f "${PLIST_STAGED}" "${PROFILE_DECODED}" "${ENTITLEMENTS_RENDERED}"' EXIT
+  trap 'rm -f "${PLIST_STAGED}" "${XPC_PLIST_STAGED}" "${PROFILE_DECODED}" "${ENTITLEMENTS_RENDERED}"' EXIT
   if ! security cms -D -i "${PROVISIONING_PROFILE}" > "${PROFILE_DECODED}" 2>/dev/null; then
     echo "error: could not decode provisioning profile ${PROVISIONING_PROFILE}" >&2
     exit 1
@@ -303,6 +313,15 @@ if [[ -z "${BINARY}" || ! -x "${BINARY}" ]]; then
   exit 1
 fi
 
+XPC_WORKER_BINARY="$(dirname "${BINARY}")/DevTypeLLMWorker"
+if [[ ! -x "${XPC_WORKER_BINARY}" ]]; then
+  XPC_WORKER_BINARY="$(find ".build" -path "*${CONFIGURATION}/DevTypeLLMWorker" -type f -perm +111 2>/dev/null | sort | tail -n 1)"
+fi
+if [[ -z "${XPC_WORKER_BINARY}" || ! -x "${XPC_WORKER_BINARY}" ]]; then
+  echo "error: built DevTypeLLMWorker XPC binary not found under .build/" >&2
+  exit 1
+fi
+
 # The UI string tables are ExpanderEngine's SwiftPM resource bundle, built next to the binary.
 # LocalizationTables loads it from Contents/Resources; without it every label is a raw key.
 ENGINE_RESOURCES_NAME="DevType_ExpanderEngine.bundle"
@@ -385,6 +404,43 @@ fi
 WHISPER_FW_UNCHANGED=0
 if [[ "${NEW_WHISPER_FW_HASH}" == "${OLD_WHISPER_FW_HASH}" ]]; then
   WHISPER_FW_UNCHANGED=1
+fi
+
+NEW_XPC_WORKER_HASH="$(devtype_xpc_service_inputs_hash "${XPC_WORKER_BINARY}" "${XPC_PLIST_STAGED}" "${XPC_ENTITLEMENTS}")"
+OLD_XPC_WORKER_HASH=""
+if [[ -f "${XPC_WORKER_HASH_STAMP}" ]]; then
+  OLD_XPC_WORKER_HASH="$(tr -d '[:space:]' < "${XPC_WORKER_HASH_STAMP}")"
+fi
+XPC_WORKER_UNCHANGED=0
+if [[ -n "${OLD_XPC_WORKER_HASH}" \
+   && "${NEW_XPC_WORKER_HASH}" == "${OLD_XPC_WORKER_HASH}" \
+   && -d "${XPC_SERVICE_DST}" ]] \
+   && devtype_xpc_worker_resolves_frameworks "${XPC_SERVICE_DST}/Contents/MacOS/DevTypeLLMWorker"; then
+  XPC_WORKER_UNCHANGED=1
+fi
+
+# Embedded llama.framework (Packages/LocalLLMRuntime binary target). When the executable links it,
+# a missing copy is fatal: the packaged app would otherwise die in dyld at launch.
+LLAMA_FW_SRC="${PRODUCT_DIR}/llama.framework"
+LLAMA_FW_HASH_STAMP="${APP_BUNDLE}.llama-framework-sha256"
+REQUIRE_LLAMA_FW=0
+if devtype_binary_links_llama_framework "${BINARY}"; then
+  REQUIRE_LLAMA_FW=1
+fi
+NEW_LLAMA_FW_HASH=""
+if [[ -d "${LLAMA_FW_SRC}" ]]; then
+  NEW_LLAMA_FW_HASH="$(devtype_llama_framework_hash "${LLAMA_FW_SRC}")"
+elif [[ "${REQUIRE_LLAMA_FW}" -eq 1 ]]; then
+  echo "error: ${BINARY} links llama.framework but ${LLAMA_FW_SRC} is missing" >&2
+  exit 1
+fi
+OLD_LLAMA_FW_HASH=""
+if [[ -f "${LLAMA_FW_HASH_STAMP}" ]]; then
+  OLD_LLAMA_FW_HASH="$(tr -d '[:space:]' < "${LLAMA_FW_HASH_STAMP}")"
+fi
+LLAMA_FW_UNCHANGED=0
+if [[ "${NEW_LLAMA_FW_HASH}" == "${OLD_LLAMA_FW_HASH}" ]]; then
+  LLAMA_FW_UNCHANGED=1
 fi
 
 ENTITLEMENTS_CURRENT=0
@@ -508,6 +564,8 @@ if [[ "${BINARY_UNCHANGED}" -eq 1 \
    && "${IDENTITY_SUPPORT_UNCHANGED}" -eq 1 \
    && "${BINARY_ALIGN_OK}" -eq 1 \
    && "${ENTITLEMENTS_CURRENT}" -eq 1 \
+   && "${XPC_WORKER_UNCHANGED}" -eq 1 \
+   && "${LLAMA_FW_UNCHANGED}" -eq 1 \
    && "${WHISPER_FW_UNCHANGED}" -eq 1 ]] \
    && bundle_codesign_ok "${APP_BUNDLE}" \
    && devtype_bundle_hardened_runtime_matches "${APP_BUNDLE}" "${HARDENED}"; then
@@ -573,13 +631,21 @@ else
     rm -f "${RELEASE_NOTES_DST}"
   fi
 
-  # Embed dynamic frameworks produced by SwiftPM binary targets (e.g. whisper.framework)
+  # Embed dynamic frameworks produced by SwiftPM binary targets (whisper.framework, llama.framework)
   # so the packaged .app launches without relying on .build/ rpaths.
   FRAMEWORKS_DIR="${CONTENTS}/Frameworks"
   if [[ -d "${WHISPER_FW_SRC}" ]]; then
     mkdir -p "${FRAMEWORKS_DIR}"
     rm -rf "${FRAMEWORKS_DIR}/whisper.framework"
     cp -R "${WHISPER_FW_SRC}" "${FRAMEWORKS_DIR}/whisper.framework"
+    if ! otool -l "${PACKAGED_EXE}" 2>/dev/null | grep -q '@executable_path/../Frameworks'; then
+      install_name_tool -add_rpath "@executable_path/../Frameworks" "${PACKAGED_EXE}"
+    fi
+  fi
+  if [[ -d "${LLAMA_FW_SRC}" ]]; then
+    mkdir -p "${FRAMEWORKS_DIR}"
+    rm -rf "${FRAMEWORKS_DIR}/llama.framework"
+    cp -R "${LLAMA_FW_SRC}" "${FRAMEWORKS_DIR}/llama.framework"
     if ! otool -l "${PACKAGED_EXE}" 2>/dev/null | grep -q '@executable_path/../Frameworks'; then
       install_name_tool -add_rpath "@executable_path/../Frameworks" "${PACKAGED_EXE}"
     fi
@@ -596,9 +662,20 @@ else
     rm -f "${CONTENTS}/embedded.provisionprofile"
   fi
 
-  # The nested whisper.framework is signed first, on its own (same runtime policy as the bundle).
+  # Assemble the isolated offline XPC worker service bundle (com.devtype.llm-worker.xpc).
+  rm -rf "${XPC_SERVICE_DST}"
+  mkdir -p "${XPC_SERVICE_DST}/Contents/MacOS"
+  cp "${XPC_WORKER_BINARY}" "${XPC_SERVICE_DST}/Contents/MacOS/DevTypeLLMWorker"
+  chmod +x "${XPC_SERVICE_DST}/Contents/MacOS/DevTypeLLMWorker"
+  cp "${XPC_PLIST_STAGED}" "${XPC_SERVICE_DST}/Contents/Info.plist"
+
+  # The nested whisper.framework and XPC service are signed first, on their own (no --deep).
   if [[ -d "${FRAMEWORKS_DIR}/whisper.framework" ]]; then
     devtype_sign_whisper_framework "${SIGN_ARG}" "${HARDENED}" "${FRAMEWORKS_DIR}/whisper.framework"
+  fi
+  devtype_sign_xpc_service "${SIGN_ARG}" "${HARDENED}" "${XPC_SERVICE_DST}" "${XPC_ENTITLEMENTS}"
+  if [[ -d "${FRAMEWORKS_DIR}/llama.framework" ]]; then
+    devtype_sign_llama_framework "${SIGN_ARG}" "${HARDENED}" "${FRAMEWORKS_DIR}/llama.framework"
   fi
 
   # Sign with stable bundle ID (no --deep; sign the bundle itself).
@@ -722,15 +799,27 @@ fi
 if ! devtype_verify_whisper_framework "${APP_BUNDLE}" "${REQUIRE_WHISPER_FW}" "${HARDENED}"; then
   exit 1
 fi
+if ! devtype_verify_xpc_service "${APP_BUNDLE}" 1 "${HARDENED}"; then
+  exit 1
+fi
+if ! devtype_verify_llama_framework "${APP_BUNDLE}" "${REQUIRE_LLAMA_FW}" "${HARDENED}"; then
+  exit 1
+fi
 
 # Record both successful-package inputs only after signature, entitlement, and runtime checks pass.
 # (Cannot compare MacOS/DevType sha256 to SPM — codesign rewrites the Mach-O signature blob.)
 printf '%s\n' "${NEW_SOURCE_HASH}" > "${SOURCE_HASH_STAMP}"
 printf '%s\n' "${NEW_ENTITLEMENTS_HASH}" > "${ENTITLEMENTS_HASH_STAMP}"
+printf '%s\n' "${NEW_XPC_WORKER_HASH}" > "${XPC_WORKER_HASH_STAMP}"
 if [[ -n "${NEW_WHISPER_FW_HASH}" ]]; then
   printf '%s\n' "${NEW_WHISPER_FW_HASH}" > "${WHISPER_FW_HASH_STAMP}"
 else
   rm -f "${WHISPER_FW_HASH_STAMP}"
+fi
+if [[ -n "${NEW_LLAMA_FW_HASH}" ]]; then
+  printf '%s\n' "${NEW_LLAMA_FW_HASH}" > "${LLAMA_FW_HASH_STAMP}"
+else
+  rm -f "${LLAMA_FW_HASH_STAMP}"
 fi
 
 CDHASH="$(awk -F= '/^CDHash=/{print $2; exit}' <<<"${SIGNED_INFO}")"

@@ -24,10 +24,38 @@ public enum ExpansionRefusalReason: String, CaseIterable, Equatable, Sendable {
     case userInputAfterArm
     /// Fill-in panel was cancelled or could not be presented.
     case fillInAborted
+    /// Trigger conflict picker was cancelled or target focus could not be restored.
+    case conflictPickerCancelled
     /// TextInjectionPipeline refused delivery (for example target changed or unsafe paste).
     case pipelineRefused
     /// TextInjectionPipeline failed silently without delivering text.
     case pipelineFailedSilent
+}
+
+/// Active temporary pause mode on `EventTapEngine`.
+///
+/// Unlike an indefinite user pause (`isEnabled = false`), temporary modes never persist
+/// `ProcessIdentity.userPausedDefaultsKey` across app relaunch and clear automatically on timer
+/// expiry, app switch, or after suppressing a single matched expansion.
+public enum TemporaryPauseMode: Equatable, Sendable {
+    /// Expansion is paused until `until`, then resumes automatically.
+    case timed(until: Date)
+    /// Expansion is paused until a different non-DevType application activates.
+    case untilAppSwitch(originBundleID: String?, originPID: pid_t?)
+    /// Expansion stays enabled, but the next matched trigger is suppressed once and then cleared.
+    case skipNextExpansion
+}
+
+/// Decision returned by a passive caret overlay hook on the event-tap thread.
+///
+/// Must be computed synchronously without AppKit or AX IPC.
+public enum PassiveOverlayKeyDecision: Equatable, Sendable {
+    /// No passive overlay is active; process the keystroke normally.
+    case ignore
+    /// The passive overlay consumed bare `Tab` (accept) or bare `Esc` (dismiss); swallow the key.
+    case consume
+    /// The passive overlay dismissed on a non-accepting keystroke; pass the keystroke through.
+    case passThrough
 }
 
 public final class EventTapEngine {
@@ -82,6 +110,15 @@ public final class EventTapEngine {
     /// §3.9: longest trigger the buffer can hold. Anything longer can never fire —
     /// see `overlongTriggerDiagnostics()`.
     public static let maxBufferCapacity = 64
+    /// Separate RAM-only typing context capacity for proactive completions.
+    /// Kept isolated from the 64-char `ringBuffer` so `AbbreviationMatcher` and
+    /// `TypedRepetitionDetector` remain completely unchanged.
+    public static let proactiveContextBufferCapacity = 512
+    /// Separate RAM-only typing context ring buffer (never persisted to disk or logged).
+    /// Guarded by `lock`.
+    var proactiveContextBuffer = CharacterRingBuffer(
+        capacity: EventTapEngine.proactiveContextBufferCapacity
+    )
     /// UTF-16 units fetched per keyDown. Stack scratch, not a heap allocation (§2.3).
     static let unicodeScratchCapacity = 128
     /// UTF-16 length of the most recent keyDown that appended to the buffer (for AX erase math).
@@ -141,6 +178,12 @@ public final class EventTapEngine {
     var deadKeyComposition = DeadKeyCompositionState()
 
     var _isEnabled: Bool = true
+    /// Active temporary pause mode (timed, until app switch, or skip-next). Guarded by `lock`.
+    var _temporaryPauseMode: TemporaryPauseMode?
+    /// One-shot auto-resume timer for `.timed(until:)`. Guarded by `lock`.
+    var _temporaryPauseTimer: DispatchSourceTimer?
+    /// Monotonic token invalidating stale timer callbacks after cancellation or reschedule. Guarded by `lock`.
+    var _temporaryPauseToken: UInt64 = 0
     var _isTapRunning: Bool = false
     /// Desired tap state set by `start()` and cleared only by an explicit `stop()`. Keeps the
     /// health monitor retrying with backoff after a transient `start()` failure instead of
@@ -164,10 +207,36 @@ public final class EventTapEngine {
     /// suspension is invisible in every other counter — the tap still runs, the engine is still
     /// enabled, permissions are still granted, and not one snippet expands.
     var _matchingSuspendOwners: [(id: UUID?, reason: String, since: Date)] = []
+    /// Events forwarded synchronously on the tap thread to a passive non-activating overlay
+    /// (such as `.ghostText`). Bare `Tab` and bare `Esc` may be consumed by returning `true`;
+    /// mouse down and non-accepting keystrokes dismiss the overlay while passing through.
+    public enum PassiveOverlayKeyEvent: Equatable, Sendable {
+        case acceptTab
+        case dismissEscape
+        case dismissOtherKey
+        case dismissMouseDown
+    }
+
     var _isSecureInputActive: Bool = false
     var _onEscapeKey: (@Sendable () -> Bool)?
+    var _onProactiveCompletionKey: (@Sendable (ProactiveCompletionKeyAction) -> Bool)?
+    var _onProactiveCompletionTriggered: (@Sendable (ProactiveCompletionScheduleRequest) -> Void)?
+    var _onProactiveCompletionCancelled: (@Sendable (ProactiveCompletionCancelReason) -> Void)?
+    var _proactiveCompletionEnabledProvider: @Sendable () -> Bool = {
+        AIPreferences.isProactiveCompletionEnabled
+    }
+    var _proactiveCompletionAllowedProvider: @Sendable (String) -> Bool = {
+        AIPreferences.isProactiveCompletionAllowed(bundleID: $0)
+    }
+    var _onPassiveOverlayEvent: (@Sendable (PassiveOverlayKeyEvent) -> Bool)?
+    var _onPassiveOverlayKey: (@Sendable (_ keyCode: Int64, _ flags: CGEventFlags, _ isAutorepeat: Bool) -> PassiveOverlayKeyDecision)?
+    var _onPassiveOverlayMouseDown: (@Sendable () -> Void)?
     var _onExpansionRefused: ((ExpansionRefusalReason) -> Void)?
     var _onMutedContextChanged: ((Bool) -> Void)?
+    var _onPauseStateChanged: ((TemporaryPauseMode?) -> Void)?
+
+    /// Dedicated pause-debounced scheduler for proactive completions (runs off `TapRunLoopThread`).
+    public var proactiveCompletionScheduler = ProactiveCompletionScheduler()
 
     // MARK: - §2.1 cached matcher
 
@@ -196,6 +265,9 @@ public final class EventTapEngine {
         public typealias URLCacheKey = BrowserURLCacheKey
 
         public var bundleID: String?
+        /// Frontmost application's localized display name, cached on the main thread during app
+        /// activation so `{{app}}` / `%app%` macros never query `NSWorkspace` off-main.
+        public var appName: String?
         /// PWA-canonicalized bundle ID (`AXWriteCapabilityStore.canonicalBundleID(_:)`).
         public var canonicalBundleID: String?
         public var processID: pid_t?
@@ -226,6 +298,7 @@ public final class EventTapEngine {
 
         public init(
             bundleID: String? = nil,
+            appName: String? = nil,
             canonicalBundleID: String? = nil,
             processID: pid_t? = nil,
             executablePath: String? = nil,
@@ -237,6 +310,7 @@ public final class EventTapEngine {
             compiledDelimiterSet: CompiledDelimiterSet? = nil
         ) {
             self.bundleID = bundleID
+            self.appName = appName
             self.canonicalBundleID = canonicalBundleID
                 ?? bundleID.map { AXWriteCapabilityStore.canonicalBundleID($0) }
             self.processID = processID
@@ -255,6 +329,12 @@ public final class EventTapEngine {
     var _frontmostContext = FrontmostContext()
     /// Local-first Apple Events browser URL bridge (injectable for tests).
     var browserURLBridge: BrowserURLBridge = .shared
+    /// Demand-driven policy deciding when to refresh `FrontmostContext.browserURL` and in which mode.
+    var browserURLResolutionPolicy = BrowserURLResolutionPolicy()
+    /// Injectable AI enablement seam for `BrowserURLResolutionPolicy` (defaults to `AIPreferences.isEnabled`).
+    var isAIContextEnabledProvider: () -> Bool = { AIPreferences.isEnabled }
+    /// Injectable live Secure Event Input seam for `BrowserURLResolutionPolicy`.
+    var isSecureInputActiveProvider: () -> Bool = { AXContextChecker.isSecureEventInputEnabledLive() }
     /// Main-runloop `AXObserver` tracking focused window and title changes for the frontmost app.
     var axWindowObserver: AXObserver?
     var axObservedPID: pid_t?
@@ -353,6 +433,13 @@ public final class EventTapEngine {
         set { lock.withLock { _onMutedContextChanged = newValue } }
     }
 
+    /// Invoked asynchronously on the main queue whenever temporary pause state or `isEnabled`
+    /// changes (timed pause armed/expired, app-switch resume, skip-next armed/consumed, or manual toggle).
+    public var onPauseStateChanged: ((TemporaryPauseMode?) -> Void)? {
+        get { lock.withLock { _onPauseStateChanged } }
+        set { lock.withLock { _onPauseStateChanged = newValue } }
+    }
+
     func notifyExpansionRefused(_ reason: ExpansionRefusalReason) {
         let handler = lock.withLock { _onExpansionRefused }
         guard let handler else { return }
@@ -369,10 +456,33 @@ public final class EventTapEngine {
         }
     }
 
+    func notifyPauseStateChanged(_ mode: TemporaryPauseMode?) {
+        let handler = lock.withLock { _onPauseStateChanged }
+        guard let handler else { return }
+        DispatchQueue.main.async {
+            handler(mode)
+        }
+    }
+
     /// Fires once when a phrase reaches `TypedRepetitionDetector.repeatThreshold`, so the app
     /// can offer to turn it into a snippet. Never fires unless the user switched the feature on
     /// *and* confirmed the consent prompt.
     public var onRepetitionNoticed: ((TypedRepetitionDetector.Candidate) -> Void)?
+
+    /// User preference: disable the runtime trigger-conflict picker overlay and fall back to
+    /// silent first-match-wins behavior. Conflict picking is enabled by default.
+    public static let triggerConflictPickerDisabledDefaultsKey = "devtype.triggerConflictPicker.disabled"
+
+    public static var isTriggerConflictPickerEnabled: Bool {
+        get { !UserDefaults.standard.bool(forKey: triggerConflictPickerDisabledDefaultsKey) }
+        set { UserDefaults.standard.set(!newValue, forKey: triggerConflictPickerDisabledDefaultsKey) }
+    }
+
+    /// Injectable seam reading `isTriggerConflictPickerEnabled` so tests can toggle behavior
+    /// without mutating `UserDefaults.standard`.
+    var triggerConflictPickerEnabledProvider: () -> Bool = {
+        EventTapEngine.isTriggerConflictPickerEnabled
+    }
 
     /// Present fill-in UI from the app target. `(title, fields, preview, completion)` — completion nil = cancel.
     public var presentFillIn: ((
@@ -380,6 +490,17 @@ public final class EventTapEngine {
         [FillField],
         @escaping ([Int: String]) -> FillInPreview,
         @escaping ([Int: String]?) -> Void
+    ) -> Void)?
+
+    /// Present the runtime trigger-conflict picker overlay from the app target when two or more
+    /// in-scope snippets match the same typed trigger.
+    /// Parameters: typed trigger text, colliding candidates in library order, armed target focus
+    /// PID, and completion `(chosenSnippet, focusRestored)` where `chosenSnippet == nil` cancels.
+    public var presentTriggerConflictPicker: ((
+        _ triggerText: String,
+        _ candidates: [SnippetModel],
+        _ armedFocusPID: pid_t?,
+        _ completion: @escaping (_ chosen: SnippetModel?, _ focusRestored: Bool) -> Void
     ) -> Void)?
 
     /// Typed-path / off-pipeline AI handoff. App target presents the preview (or action)
@@ -429,6 +550,35 @@ public final class EventTapEngine {
         set { lock.withLock { _onEscapeKey = newValue } }
     }
 
+    /// Synchronous lock-guarded hook invoked on the tap thread for passive overlays (`.ghostText`).
+    /// Returning `true` for `.acceptTab` or `.dismissEscape` swallows the key event without
+    /// leaking it to the frontmost app; `.dismissOtherKey` and `.dismissMouseDown` notify the
+    /// overlay to clear while always passing the event through.
+    public var onPassiveOverlayEvent: (@Sendable (PassiveOverlayKeyEvent) -> Bool)? {
+        get { lock.withLock { _onPassiveOverlayEvent } }
+        set { lock.withLock { _onPassiveOverlayEvent = newValue } }
+    }
+
+    /// Synchronous lock-guarded hook invoked on the tap thread for passive caret overlays
+    /// (such as `GhostTextHUDPanel`). Returning `.consume` swallows bare `Tab` or bare `Esc`
+    /// without leaking the key to the host app; `.passThrough` dismisses stale pills while
+    /// keeping normal typing and snippet matching uninterrupted.
+    /// Must be fast and non-blocking (no AppKit or synchronous AX IPC on the tap thread).
+    public var onPassiveOverlayKey: (
+        @Sendable (_ keyCode: Int64, _ flags: CGEventFlags, _ isAutorepeat: Bool) -> PassiveOverlayKeyDecision
+    )? {
+        get { lock.withLock { _onPassiveOverlayKey } }
+        set { lock.withLock { _onPassiveOverlayKey = newValue } }
+    }
+
+    /// Synchronous lock-guarded hook invoked on the tap thread whenever a mouse-down event
+    /// moves the caret, allowing passive caret overlays to dismiss immediately.
+    /// Must be fast and non-blocking (no AppKit or synchronous AX IPC on the tap thread).
+    public var onPassiveOverlayMouseDown: (@Sendable () -> Void)? {
+        get { lock.withLock { _onPassiveOverlayMouseDown } }
+        set { lock.withLock { _onPassiveOverlayMouseDown = newValue } }
+    }
+
     // MARK: - Voice modifier push-to-talk & Escape swallow
 
     let voiceTriggerLock = UnfairLock()
@@ -446,6 +596,55 @@ public final class EventTapEngine {
     public var onVoiceHandsFreeStart: (() -> Void)?
     /// Dispatched asynchronously on the main queue when a second tap stops hands-free dictation.
     public var onVoiceHandsFreeStop: (() -> Void)?
+
+    /// Key action intercepted by the tap while a proactive completion chip is visible.
+    public enum ProactiveCompletionKeyAction: Equatable, Sendable {
+        /// Bare `Tab`: accept the full completion suggestion.
+        case acceptFull
+        /// `Option+Right`: accept the next word of the completion suggestion.
+        case acceptNextWord
+        /// Bare `Escape`: dismiss the completion suggestion.
+        case dismiss
+    }
+
+    /// Optional non-activating key-intercept handler for an active proactive completion chip.
+    /// Invoked on `TapRunLoopThread` ONLY for `Tab`, `Option+Right`, or bare `Escape`.
+    /// Return `true` ONLY when a completion chip is currently visible and consumed the key;
+    /// return `false` to pass the key through unmodified.
+    public var onProactiveCompletionKey: (@Sendable (ProactiveCompletionKeyAction) -> Bool)? {
+        get { lock.withLock { _onProactiveCompletionKey } }
+        set { lock.withLock { _onProactiveCompletionKey = newValue } }
+    }
+
+    /// Invoked off `TapRunLoopThread` when the pause-debounced proactive completion timer fires.
+    public var onProactiveCompletionTriggered: (@Sendable (ProactiveCompletionScheduleRequest) -> Void)? {
+        get { lock.withLock { _onProactiveCompletionTriggered } }
+        set { lock.withLock { _onProactiveCompletionTriggered = newValue } }
+    }
+
+    /// Invoked off `TapRunLoopThread` when pending/active proactive completion state is cancelled.
+    public var onProactiveCompletionCancelled: (@Sendable (ProactiveCompletionCancelReason) -> Void)? {
+        get { lock.withLock { _onProactiveCompletionCancelled } }
+        set { lock.withLock { _onProactiveCompletionCancelled = newValue } }
+    }
+
+    /// Snapshot of the RAM-only 512-character proactive completion context buffer.
+    public var proactiveContextBufferSnapshot: String {
+        lock.withLock { String(proactiveContextBuffer.makeArray()) }
+    }
+
+    /// Clears the RAM-only 512-character proactive completion buffer and cancels any pending timer.
+    public func clearProactiveContextBuffer(reason: ProactiveCompletionCancelReason = .manual) {
+        lock.withLock {
+            proactiveContextBuffer.removeAll()
+        }
+        cancelProactiveCompletionSchedule(reason: reason)
+    }
+
+    func cancelProactiveCompletionSchedule(reason: ProactiveCompletionCancelReason) {
+        let onCancel = lock.withLock { _onProactiveCompletionCancelled }
+        proactiveCompletionScheduler.cancel(reason: reason, onCancel: onCancel)
+    }
 
     public var isVoiceSessionActive: Bool {
         voiceTriggerLock.withLock { _isVoiceSessionActive }
@@ -558,6 +757,21 @@ public final class EventTapEngine {
     /// end-to-end benchmarks and tests.
     var expansionEnvironment: ExpansionEnvironment = .live
 
+    /// Minimum spacing between proactive typing-start / focus-change prewarm triggers.
+    var proactivePrewarmCooldown: TimeInterval = AITransformRouter.defaultPrewarmCooldown
+    let proactivePrewarmLock = UnfairLock()
+    var _lastProactivePrewarmAt: Date?
+    /// Injectable AI-enabled check for proactive prewarming (production reads `AIPreferences.isEnabled`).
+    var isAIEnabledProvider: @Sendable () -> Bool = { AIPreferences.isEnabled }
+    /// Injectable asynchronous prewarm sink (production routes to `AITransformRouter.shared.prewarm`).
+    var proactivePrewarmHandler: @Sendable (String) async -> Void = { trigger in
+        await AITransformRouter.shared.prewarm(kind: .proofread, customInstructions: nil, trigger: trigger)
+    }
+    /// Injectable speculative cancellation sink invoked asynchronously on real keystrokes.
+    var proactiveSpeculativeCancelHandler: @Sendable () -> Void = {
+        _ = AITransformRouter.shared.cancelSpeculativeTransforms(reason: "keystroke")
+    }
+
     let matchDropLock = UnfairLock()
     var _matchDrops = MatchDropCounters()
 
@@ -583,6 +797,9 @@ public final class EventTapEngine {
     }
 
     deinit {
+        lock.withLock {
+            cancelTemporaryPauseTimerLocked()
+        }
         voiceTriggerLock.withLock {
             cancelVoiceHoldTimerLocked()
         }

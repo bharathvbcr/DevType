@@ -39,13 +39,53 @@ enum AIPreviewPresentationState: Equatable {
 /// callback carries the generation it belongs to, so a superseded request cannot write
 /// into the panel or tear down the presentation of the request that replaced it.
 enum AIPreviewPanel {
-    /// Sized once here so the panel and the labels that must fit inside it can never
-    /// disagree. The header (badge, title, delta pills, tone and kind menus) needs 652pt
-    /// in every shipped language; this was 560 while the panel silently laid out at 652,
-    /// so `positionNearTop` centred a width the panel never had and the error label
-    /// declared a wrap width 92pt narrower than the one it got. `loadView` caps the
-    /// content view at this size so the number stays true as strings change.
+    /// Two-state layout mode for `AIPreviewPanel`: a compact caret-anchored inline diff bar
+    /// for short single-line rewrites and the full `660x460` panel for longer/multi-line
+    /// rewrites or on-demand expansion.
+    enum LayoutMode: String, Equatable, Sendable {
+        case compact
+        case expanded
+    }
+
+    /// Expanded panel dimensions (`660x460`). Kept as the canonical ceiling so tests and
+    /// labels agree with `expandedFittingPolicy`.
     static let panelSize = NSSize(width: 660, height: 460)
+
+    /// Maximum single-line input character count that opens in compact caret-anchored mode.
+    static let compactMaxInputCharacters = 160
+
+    static let compactFittingPolicy = WindowContentSizeLock.FittingPolicy(
+        baseWidth: 420,
+        minHeight: 168,
+        maxHeight: 240,
+        screenInset: 32,
+        minimumClampedHeight: 148
+    )
+
+    static let expandedFittingPolicy = WindowContentSizeLock.FittingPolicy(
+        baseWidth: panelSize.width,
+        minHeight: panelSize.height,
+        maxHeight: panelSize.height,
+        screenInset: 32,
+        minimumClampedHeight: 240
+    )
+
+    /// Chooses `.compact` for short single-line rewrites and `.expanded` for multi-line,
+    /// empty, or longer passages.
+    static func defaultLayoutMode(for input: String) -> LayoutMode {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .expanded }
+        return !trimmed.contains("\n") && trimmed.count <= compactMaxInputCharacters
+            ? .compact
+            : .expanded
+    }
+
+    static func fittingPolicy(for mode: LayoutMode) -> WindowContentSizeLock.FittingPolicy {
+        switch mode {
+        case .compact: return compactFittingPolicy
+        case .expanded: return expandedFittingPolicy
+        }
+    }
 
     private static var panel: FormKeyablePanel?
     private static var controller: AIPreviewController?
@@ -73,11 +113,17 @@ enum AIPreviewPanel {
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String? = nil,
+        routeLocality: AIDataLocality? = nil,
         customInstructions: String? = nil,
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
         restoreOnCancel: String? = nil,
         modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
         aboveWindow: NSWindow? = nil,
+        caretBounds: CGRect? = nil,
+        layoutMode: LayoutMode? = nil,
         deliveryContext: AIDeliveryContext? = nil,
         clipboardWriter: @escaping (String) -> Bool = {
             PasteboardBroker.shared.writeUserClipboardString($0)
@@ -87,31 +133,47 @@ enum AIPreviewPanel {
         generationRunner: AIPreviewGenerationRunner? = nil,
         availabilityProbe: (@Sendable () async -> AIModelAvailability)? = nil,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil,
-        speechController: VoiceSpeechController = .shared
+        speechController: VoiceSpeechController = .shared,
+        initialResult: String? = nil
     ) {
         if isOpen { close() }
+        let resolvedBundleID = sourceAppBundleID ?? sourceApp?.bundleIdentifier
         open(
             input: input,
             kind: kind,
             deliveryContext: deliveryContext ?? .externalApp(sourceApp),
+            sourceAppBundleID: resolvedBundleID,
+            routeLocality: routeLocality,
             customInstructions: customInstructions,
+            writingContext: writingContext,
+            intentContext: intentContext,
             restoreOnCancel: restoreOnCancel,
             modelAvailable: modelAvailable,
             loc: loc,
             aboveWindow: aboveWindow,
+            caretBounds: caretBounds,
+            layoutMode: layoutMode,
             clipboardWriter: clipboardWriter,
             onReplace: onReplace,
             onCancel: onCancel,
             generationRunner: generationRunner,
             availabilityProbe: availabilityProbe,
             onAnnouncement: onAnnouncement,
-            speechController: speechController
+            speechController: speechController,
+            initialResult: initialResult
         )
     }
 
     static var activeSpeechControlBar: InlineSpeechControlBar? { controller?.speechControlBar }
     static var activeSpeechSession: InlineSpeechSessionController? { controller?.speechSession }
     static var activeFocusManagerForTesting: WindowFocusManager? { controller?.focusManagerForTesting }
+    static var activeLayoutModeForTesting: LayoutMode? { controller?.layoutMode }
+
+    static func setLayoutModeForTesting(_ mode: LayoutMode) {
+        controller?.setLayoutMode(mode, userInitiated: true)
+    }
+    static var activeResultTextForTesting: String? { controller?.currentResultText }
+    static var activePanelSizeForTesting: NSSize? { panel?.frame.size }
 
     /// Closing always stops generation. There used to be a `discard: false` path for the
     /// Replace button, on the theory that an accepted result had nothing left to cancel —
@@ -144,18 +206,25 @@ enum AIPreviewPanel {
         input: String,
         kind: AITransformKind,
         deliveryContext: AIDeliveryContext,
+        sourceAppBundleID: String?,
+        routeLocality: AIDataLocality?,
         customInstructions: String?,
+        writingContext: AIWritingContext?,
+        intentContext: AppIntentContext?,
         restoreOnCancel: String?,
         modelAvailable: Bool?,
         loc: LocalizationManager,
         aboveWindow: NSWindow?,
+        caretBounds: CGRect?,
+        layoutMode: LayoutMode?,
         clipboardWriter: @escaping (String) -> Bool,
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
         onCancel: (() -> Void)?,
         generationRunner: AIPreviewGenerationRunner?,
         availabilityProbe: (@Sendable () async -> AIModelAvailability)?,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?,
-        speechController: VoiceSpeechController
+        speechController: VoiceSpeechController,
+        initialResult: String?
     ) {
         let sourceApp = deliveryContext.externalSourceApp
         let token = UUID()
@@ -164,9 +233,13 @@ enum AIPreviewPanel {
         pendingRestoreSourceApp = sourceApp
         pendingOnCancel = onCancel
 
+        let initialLayoutMode = layoutMode ?? defaultLayoutMode(for: input)
+        let initialPolicy = fittingPolicy(for: initialLayoutMode)
+        let initialSize = NSSize(width: initialPolicy.baseWidth, height: initialPolicy.maxHeight)
+
         let panelTitle = loc.s(kind.localizationKey)
         let panel = InteractiveOverlayCoordinator.shared.makePanel(
-            contentRect: NSRect(origin: .zero, size: panelSize),
+            contentRect: NSRect(origin: .zero, size: initialSize),
             keyboardPolicy: .aiPreview,
             title: panelTitle,
             accessibilityLabel: panelTitle,
@@ -182,9 +255,15 @@ enum AIPreviewPanel {
             input: input,
             kind: kind,
             sourceApp: sourceApp,
+            sourceAppBundleID: sourceAppBundleID,
+            routeLocality: routeLocality,
             customInstructions: customInstructions,
+            writingContext: writingContext,
+            intentContext: intentContext,
             superseding: inherited,
             modelAvailable: modelAvailable,
+            initialLayoutMode: initialLayoutMode,
+            userPinnedLayoutMode: layoutMode != nil,
             loc: loc,
             isCurrent: { token == Self.generationToken && Self.panel != nil },
             clipboardWriter: clipboardWriter,
@@ -195,10 +274,19 @@ enum AIPreviewPanel {
                 pendingOnCancel = nil
                 switch deliveryContext {
                 case .externalApp(let contextApp):
-                    AIUndoStore.stash(input, transformedText: text, sourcePID: (app ?? contextApp)?.processIdentifier)
+                    let targetApp = app ?? contextApp
+                    AIUndoStore.stash(input, transformedText: text, sourcePID: targetApp?.processIdentifier)
+                    WritingStyleMemoryStore.shared.recordAcceptedTransform(
+                        output: text,
+                        bundleID: targetApp?.bundleIdentifier
+                    )
                     ToastPanel.show(loc.s("ai.preview.undoToast"), symbol: "arrow.uturn.backward.circle")
                 case .inAppEditor(let undoAction):
                     AIUndoStore.stashInAppEditor(input, undoAction: undoAction)
+                    WritingStyleMemoryStore.shared.recordAcceptedTransform(
+                        output: text,
+                        bundleID: nil
+                    )
                     ToastPanel.show(loc.s("ai.preview.undoToast.inApp"), symbol: "arrow.uturn.backward.circle")
                 }
                 close(resumeMatching: true)
@@ -210,10 +298,16 @@ enum AIPreviewPanel {
             generationRunner: generationRunner,
             availabilityProbe: availabilityProbe,
             onAnnouncement: onAnnouncement,
-            speechController: speechController
+            speechController: speechController,
+            initialResult: initialResult
         )
         panel.contentView = controller.view
-        panel.dtLockContentSize(panelSize)
+        controller.sizeLock = panel.dtLockContentSize(
+            fitting: initialPolicy,
+            preferredBodyHeightProvider: { [weak controller] in
+                controller?.preferredFittingHeight() ?? initialPolicy.minHeight
+            }
+        )
         panel.submitWithEventHandler = { [weak controller] event in
             controller?.handleKeyboardSubmit(event: event) ?? false
         }
@@ -227,7 +321,18 @@ enum AIPreviewPanel {
             controller?.handleKeyboardShortcut(shortcut, event: event) ?? false
         }
         controller.rebuildKeyViewLoop(in: panel)
-        FloatingPanelChrome.positionNearTop(panel)
+        FloatingPanelChrome.positionNearCaret(panel, axCaretBounds: caretBounds)
+        if caretBounds == nil, aboveWindow == nil, sourceApp != nil {
+            SelectionReader.readCaretBounds { [weak panel] bounds in
+                guard token == Self.generationToken,
+                      let panel,
+                      Self.panel === panel,
+                      let bounds else {
+                    return
+                }
+                FloatingPanelChrome.positionNearCaret(panel, axCaretBounds: bounds)
+            }
+        }
 
         // Publish the session before starting work. Local transforms complete synchronously;
         // `isCurrent` must already recognize this panel when their completion is delivered.
@@ -811,6 +916,16 @@ typealias AIPreviewGenerationRunner = (
     _ completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
 ) -> AITransformDiscardHandle
 
+extension AIPreviewPanel {
+    static var activeResultBottomsPinnedToSpeechBarForTesting: Bool? {
+        controller?.areResultBottomsPinnedToSpeechBarForTesting
+    }
+
+    static var activeResultBottomsPinnedToErrorForTesting: Bool? {
+        controller?.areResultBottomsPinnedToErrorForTesting
+    }
+}
+
 // MARK: - Controller
 
 private final class AIPreviewController: NSViewController {
@@ -829,8 +944,10 @@ private final class AIPreviewController: NSViewController {
     private var refusalGeneration: UInt64?
     private var kind: AITransformKind
     private let sourceApp: NSRunningApplication?
+    private let intentContext: AppIntentContext?
     /// The user's own instruction, fixed for the life of the panel.
     private let authoredInstructions: String?
+    private let writingContext: AIWritingContext?
     private var modelAvailable: Bool
     private let shouldProbeModelAvailability: Bool
     private let availabilityProbe: (@Sendable () async -> AIModelAvailability)?
@@ -873,9 +990,14 @@ private final class AIPreviewController: NSViewController {
     }
 
     private var resultText = ""
+    private var initialResult: String?
     private var presentationState: AIPreviewPresentationState = .loading
+    var currentResultText: String { resultText }
     private var showingDiff = false
     private var diffMode: DiffMode = .unified
+    private(set) var layoutMode: AIPreviewPanel.LayoutMode
+    private var userPinnedLayoutMode: Bool
+    weak var sizeLock: WindowContentSizeLock?
 
     private var canShowDiff: Bool {
         switch presentationState {
@@ -938,8 +1060,13 @@ private final class AIPreviewController: NSViewController {
 
     private var scrollView = NSScrollView()
     private let failureView = AIPreviewFailureView()
+    private let routeBadgePill = PillBadgeView(text: "", tint: DevTypeTheme.accent, showsDot: true)
+    private let redactedCountPill = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange)
     private let wordsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     private let charsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.textTertiary)
+    private let sourceAppBundleID: String?
+    private let initialRouteLocality: AIDataLocality?
+    private var lastRouteMetadata: AITransformRouteMetadata?
 
     private var cancelButton: CapsuleButton!
     private var replaceButton: CapsuleButton!
@@ -947,22 +1074,41 @@ private final class AIPreviewController: NSViewController {
     private var copyButton: CapsuleButton!
     private var retryButton: CapsuleButton!
     private var diffButton: CapsuleButton!
+    private var expandButton: CapsuleButton!
     private var kindPopup: NSPopUpButton!
     private var tonePopup: NSPopUpButton!
+    private var popupsStack: NSStackView!
     private var titleLabel: NSTextField!
+    private var subtitleLabel: NSTextField!
     private var errorLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.statusOrange)
     let speechControlBar: InlineSpeechControlBar
     let speechSession: InlineSpeechSessionController
     private var resultBottomToErrorConstraints: [NSLayoutConstraint] = []
     private var resultBottomToSpeechBarConstraints: [NSLayoutConstraint] = []
 
+    var areResultBottomsPinnedToSpeechBarForTesting: Bool {
+        !resultBottomToSpeechBarConstraints.isEmpty
+            && resultBottomToSpeechBarConstraints.allSatisfy(\.isActive)
+    }
+
+    var areResultBottomsPinnedToErrorForTesting: Bool {
+        !resultBottomToErrorConstraints.isEmpty
+            && resultBottomToErrorConstraints.allSatisfy(\.isActive)
+    }
+
     init(
         input: String,
         kind: AITransformKind,
         sourceApp: NSRunningApplication?,
+        sourceAppBundleID: String? = nil,
+        routeLocality: AIDataLocality? = nil,
         customInstructions: String?,
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
         superseding: AITransformDiscardHandle?,
         modelAvailable: Bool? = nil,
+        initialLayoutMode: AIPreviewPanel.LayoutMode = .expanded,
+        userPinnedLayoutMode: Bool = false,
         loc: LocalizationManager,
         isCurrent: @escaping () -> Bool,
         clipboardWriter: @escaping (String) -> Bool,
@@ -971,12 +1117,18 @@ private final class AIPreviewController: NSViewController {
         generationRunner: AIPreviewGenerationRunner?,
         availabilityProbe: (@Sendable () async -> AIModelAvailability)?,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?,
-        speechController: VoiceSpeechController = .shared
+        speechController: VoiceSpeechController = .shared,
+        initialResult: String? = nil
     ) {
         self.input = input
         self.kind = kind
         self.sourceApp = sourceApp
+        self.sourceAppBundleID = sourceAppBundleID ?? sourceApp?.bundleIdentifier
+        self.initialRouteLocality = routeLocality
         self.authoredInstructions = customInstructions
+        self.writingContext = writingContext
+        self.initialResult = initialResult
+        self.intentContext = intentContext
         let resolvedModelAvailable = modelAvailable
             ?? (generationRunner != nil || AITextTransformSupport.availability == .available)
         self.modelAvailable = resolvedModelAvailable
@@ -984,6 +1136,8 @@ private final class AIPreviewController: NSViewController {
         self.shouldProbeModelAvailability = availabilityProbe != nil
             || (modelAvailable == nil && !resolvedModelAvailable)
         self.supersededHandle = superseding
+        self.layoutMode = initialLayoutMode
+        self.userPinnedLayoutMode = userPinnedLayoutMode
         self.loc = loc
         self.isCurrent = isCurrent
         self.clipboardWriter = clipboardWriter
@@ -1009,6 +1163,8 @@ private final class AIPreviewController: NSViewController {
     /// Stops generation and returns the request that was abandoned, so the next preview can
     /// wait for it to unwind rather than be refused `.busy` by a panel that no longer exists.
     func teardown() -> AITransformDiscardHandle? {
+        speechSession.onVisibilityChanged = nil
+        speechSession.onPlayRequested = nil
         speechSession.stop()
         generation &+= 1
         availabilityProbeTask?.cancel()
@@ -1029,7 +1185,8 @@ private final class AIPreviewController: NSViewController {
             tint: DevTypeTheme.accent.withAlphaComponent(0.10),
             material: .popover
         )
-        glass.frame = NSRect(origin: .zero, size: AIPreviewPanel.panelSize)
+        let initialPolicy = AIPreviewPanel.fittingPolicy(for: layoutMode)
+        glass.frame = NSRect(origin: .zero, size: NSSize(width: initialPolicy.baseWidth, height: initialPolicy.maxHeight))
         let root = glass.contentView
 
         let badge = IconBadgeView(symbol: "sparkles", tint: DevTypeTheme.accent, size: 32, pointSize: 14)
@@ -1046,18 +1203,25 @@ private final class AIPreviewController: NSViewController {
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        routeBadgePill.translatesAutoresizingMaskIntoConstraints = false
+        redactedCountPill.translatesAutoresizingMaskIntoConstraints = false
+        redactedCountPill.isHidden = true
         wordsDeltaPill.translatesAutoresizingMaskIntoConstraints = false
         wordsDeltaPill.isHidden = true
         charsDeltaPill.translatesAutoresizingMaskIntoConstraints = false
         charsDeltaPill.isHidden = true
+        updateRouteBadges(
+            locality: resolvedInitialLocality(),
+            redactedCount: 0
+        )
 
-        let titleRow = NSStackView(views: [titleLabel, wordsDeltaPill, charsDeltaPill])
+        let titleRow = NSStackView(views: [titleLabel, routeBadgePill, redactedCountPill, wordsDeltaPill, charsDeltaPill])
         titleRow.orientation = .horizontal
         titleRow.alignment = .centerY
         titleRow.spacing = 6
         titleRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let subtitleLabel = DevTypeTheme.makeLabel(
+        subtitleLabel = DevTypeTheme.makeLabel(
             loc.s("ai.preview.subtitle"),
             style: .micro,
             color: DevTypeTheme.textTertiary
@@ -1091,7 +1255,7 @@ private final class AIPreviewController: NSViewController {
         kindPopup.target = self
         kindPopup.action = #selector(kindChanged)
 
-        let popupsStack = NSStackView(views: [tonePopup, kindPopup])
+        popupsStack = NSStackView(views: [tonePopup, kindPopup])
         popupsStack.orientation = .horizontal
         popupsStack.spacing = 6
         popupsStack.translatesAutoresizingMaskIntoConstraints = false
@@ -1273,6 +1437,16 @@ private final class AIPreviewController: NSViewController {
         diffButton.isEnabled = false
         diffButton.isHidden = false
 
+        expandButton = CapsuleButton(
+            title: loc.s(layoutMode == .compact ? "ai.preview.expand" : "ai.preview.compact"),
+            style: .secondary,
+            target: self,
+            action: #selector(toggleLayoutModeTapped)
+        )
+        expandButton.setAccessibilityLabel(
+            loc.s(layoutMode == .compact ? "ai.preview.expand" : "ai.preview.compact")
+        )
+
         copyButton = CapsuleButton(
             title: loc.s("ai.preview.copy"),
             shortcutHint: "⌘C",
@@ -1302,10 +1476,9 @@ private final class AIPreviewController: NSViewController {
         replaceButton.keyEquivalent = "\r"
         replaceButton.isEnabled = false
 
-        // The fixed 560pt panel cannot contain all six localized actions on one
-        // baseline. Keep every action visible at full intrinsic width by placing
-        // secondary review commands on a row above the commit/cancel row.
-        let secondaryActions = NSStackView(views: [diffButton, retryButton, copyButton])
+        // Keep every action visible at full intrinsic width by placing secondary review
+        // commands on a row above the commit/cancel row.
+        let secondaryActions = NSStackView(views: [expandButton, diffButton, retryButton, copyButton])
         secondaryActions.orientation = .horizontal
         secondaryActions.alignment = .centerY
         secondaryActions.spacing = 8
@@ -1347,6 +1520,10 @@ private final class AIPreviewController: NSViewController {
         speechSession.attachTextView(textView)
         speechSession.onPlayRequested = { [weak self] in
             _ = self?.startSpeechPlaybackIfEligible()
+        }
+        speechSession.onVisibilityChanged = { [weak self] barVisible in
+            self?.applySpeechBarVisibilityLayout(barVisible: barVisible)
+            self?.rebuildKeyViewLoop()
         }
 
         let scrollBottomToError = scrollView.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -8)
@@ -1430,12 +1607,13 @@ private final class AIPreviewController: NSViewController {
         ThemeEngine.shared.register(self, applyImmediately: false)
 
         view = glass
+        applyLayoutModeChrome()
         rebuildKeyViewLoop()
     }
 
     private func keyViewLoopSections() -> [[NSView]] {
         guard tonePopup != nil, kindPopup != nil, diffModeControl != nil,
-              diffButton != nil, retryButton != nil, copyButton != nil,
+              expandButton != nil, diffButton != nil, retryButton != nil, copyButton != nil,
               cancelButton != nil, replaceAndCopyButton != nil, replaceButton != nil else {
             return []
         }
@@ -1444,7 +1622,7 @@ private final class AIPreviewController: NSViewController {
             [diffModeControl],
             [textView, diffListView.tableView, splitDiffView.tableView],
             speechControlBar.keyLoopControls,
-            [diffButton, retryButton, copyButton],
+            [expandButton, diffButton, retryButton, copyButton],
             [cancelButton, replaceAndCopyButton, replaceButton]
         ]
     }
@@ -1489,7 +1667,10 @@ private final class AIPreviewController: NSViewController {
             allowsPlayback = false
         }
         speechSession.setContentEligibility(isVisible: allowsPlayback, isPlayable: allowsPlayback)
-        let barVisible = !speechControlBar.isHidden
+        applySpeechBarVisibilityLayout(barVisible: !speechControlBar.isHidden)
+    }
+
+    private func applySpeechBarVisibilityLayout(barVisible: Bool) {
         for constraint in resultBottomToErrorConstraints {
             constraint.isActive = !barVisible
         }
@@ -1504,13 +1685,23 @@ private final class AIPreviewController: NSViewController {
 
     func startGeneration() {
         refreshModelAvailabilityIfNeeded()
+        if let seeded = initialResult, !seeded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            initialResult = nil
+            generation &+= 1
+            let generation = self.generation
+            applyCompletion(.success(seeded), generation: generation)
+            return
+        }
         beginTransform()
     }
 
     private func rebuildKindPopup() {
         guard kindPopup != nil else { return }
         kindPopup.removeAllItems()
-        var availableKinds = AITransformKind.palette(modelAvailable: modelAvailable)
+        var availableKinds = AITransformKind.palette(
+            modelAvailable: modelAvailable,
+            intentProfile: intentContext?.profile ?? .neutral
+        )
         if authoredInstructions != nil, !availableKinds.contains(.custom) {
             availableKinds.insert(.custom, at: 0)
         }
@@ -1568,6 +1759,8 @@ private final class AIPreviewController: NSViewController {
         partialCoalescer.cancel()
         speechSession.stop()
         resultText = ""
+        lastRouteMetadata = nil
+        updateRouteBadges(locality: resolvedInitialLocality(), redactedCount: 0)
         showingDiff = false
         diffListView.update(hunks: [], loc: loc, resetScroll: true)
         splitDiffView.update(hunks: [], loc: loc, resetScroll: true)
@@ -1612,15 +1805,59 @@ private final class AIPreviewController: NSViewController {
             )
             return
         }
+        let publishMetadata: @Sendable (AITransformRouteMetadata) -> Void = { [weak self] metadata in
+            DispatchQueue.main.async {
+                self?.applyRouteMetadata(metadata, generation: generation)
+            }
+        }
         discardHandle = AITransformRouter.shared.transformStreaming(
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            writingContext: writingContext,
+            intentContext: intentContext,
+            bundleID: sourceAppBundleID ?? sourceApp?.bundleIdentifier,
+            sourceAppBundleID: sourceAppBundleID ?? sourceApp?.bundleIdentifier,
             after: superseded,
+            onMetadata: publishMetadata,
             onPartial: publishPartial,
             completionQueue: .main,
             completion: publishCompletion
         )
+    }
+
+    private func resolvedInitialLocality() -> AIDataLocality {
+        if !kind.requiresModel {
+            return .onDevice
+        }
+        return initialRouteLocality
+            ?? AITransformRouter.shared.resolvedDataLocality(appBundleID: sourceAppBundleID)
+    }
+
+    private func updateRouteBadges(locality: AIDataLocality, redactedCount: Int) {
+        let routeText = locality == .cloud
+            ? loc.s("ai.route.cloud")
+            : loc.s("ai.route.local")
+        let routeTint = locality == .cloud
+            ? DevTypeTheme.statusOrange
+            : DevTypeTheme.accent
+        routeBadgePill.update(text: routeText, tint: routeTint)
+        routeBadgePill.setAccessibilityLabel(routeText)
+
+        if redactedCount > 0 {
+            let redactedText = loc.s("ai.preview.redactedCount", redactedCount)
+            redactedCountPill.update(text: redactedText, tint: DevTypeTheme.statusOrange)
+            redactedCountPill.setAccessibilityLabel(redactedText)
+            redactedCountPill.isHidden = false
+        } else {
+            redactedCountPill.isHidden = true
+        }
+    }
+
+    private func applyRouteMetadata(_ metadata: AITransformRouteMetadata, generation: UInt64) {
+        guard isLive(generation) else { return }
+        lastRouteMetadata = metadata
+        updateRouteBadges(locality: metadata.locality, redactedCount: metadata.redactedItemCount)
     }
 
     /// Whether a callback still speaks for what the panel is showing. Both halves matter:
@@ -1660,6 +1897,7 @@ private final class AIPreviewController: NSViewController {
         }
         textView.scrollToEndOfDocument(nil)
         updateDeltas(for: partial)
+        autoExpandIfNeeded(for: partial)
     }
 
     private func applyCompletion(_ result: Result<String, AITransformError>, generation: UInt64) {
@@ -1694,8 +1932,16 @@ private final class AIPreviewController: NSViewController {
             if kind.requiresModel {
                 promoteModelAvailabilityIfNeeded()
             }
-            applyPresentationState(.ready)
-            postAnnouncement(loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)))
+            if lastRouteMetadata?.placeholderIntegrityWarning == true {
+                let warning = loc.s("ai.preview.placeholderWarning")
+                applyPresentationState(.partialFailure(warning))
+                autoExpandIfNeeded(for: text)
+                postAnnouncement(warning, priority: .high)
+            } else {
+                applyPresentationState(.ready)
+                autoExpandIfNeeded(for: text)
+                postAnnouncement(loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)))
+            }
         case .failure(let error):
             if error == .refusal {
                 speechSession.stop()
@@ -1848,6 +2094,7 @@ private final class AIPreviewController: NSViewController {
             diffButton.title = loc.s("ai.preview.diff")
         }
 
+        applyLayoutModeChrome()
         updateSpeechBarVisibility()
         updateResultAccessibilityLabel()
         rebuildKeyViewLoop()
@@ -2049,6 +2296,73 @@ private final class AIPreviewController: NSViewController {
         beginTransform()
     }
 
+    @objc private func toggleLayoutModeTapped() {
+        setLayoutMode(layoutMode == .compact ? .expanded : .compact, userInitiated: true)
+    }
+
+    func preferredFittingHeight() -> CGFloat {
+        switch layoutMode {
+        case .expanded:
+            return AIPreviewPanel.panelSize.height
+        case .compact:
+            let lineEstimate = max(1, Int(ceil(Double(max(resultText.count, input.count)) / 48.0)))
+            let estimatedHeight = CGFloat(140 + min(lineEstimate, 4) * 22)
+            return min(
+                max(estimatedHeight, AIPreviewPanel.compactFittingPolicy.minHeight),
+                AIPreviewPanel.compactFittingPolicy.maxHeight
+            )
+        }
+    }
+
+    /// Switches between compact caret-anchored mode and full `660x460` mode in place without
+    /// restarting generation, interrupting streaming, or clearing `AIUndoStore` state.
+    func setLayoutMode(_ nextMode: AIPreviewPanel.LayoutMode, userInitiated: Bool) {
+        if userInitiated {
+            userPinnedLayoutMode = true
+        }
+        guard nextMode != layoutMode else { return }
+        layoutMode = nextMode
+        applyLayoutModeChrome()
+        MainActor.assumeIsolated {
+            sizeLock?.updateFittingPolicy(AIPreviewPanel.fittingPolicy(for: nextMode))
+        }
+        updateErrorLabelPreferredMaxLayoutWidth(for: ThemeEngine.currentSnapshot)
+        rebuildKeyViewLoop()
+        if userInitiated {
+            postAnnouncement(loc.s(
+                nextMode == .expanded ? "ai.preview.announce.expanded" : "ai.preview.announce.compact"
+            ))
+        }
+    }
+
+    private func autoExpandIfNeeded(for text: String) {
+        guard layoutMode == .compact, !userPinnedLayoutMode else { return }
+        if AIPreviewPanel.defaultLayoutMode(for: text) == .expanded {
+            setLayoutMode(.expanded, userInitiated: false)
+        } else {
+            MainActor.assumeIsolated {
+                sizeLock?.recalculateSize()
+            }
+        }
+    }
+
+    private func applyLayoutModeChrome() {
+        guard isViewLoaded else { return }
+        let isCompact = layoutMode == .compact
+        subtitleLabel.isHidden = isCompact
+        popupsStack.isHidden = isCompact
+        replaceAndCopyButton.isHidden = isCompact
+        copyButton.isHidden = isCompact
+        // Retry is the way out of a failed generation, so compact mode never hides it then.
+        switch presentationState {
+        case .partialFailure, .emptyFailure: retryButton.isHidden = false
+        case .loading, .streaming, .ready: retryButton.isHidden = isCompact
+        }
+        let toggleTitle = loc.s(isCompact ? "ai.preview.expand" : "ai.preview.compact")
+        expandButton.title = toggleTitle
+        expandButton.setAccessibilityLabel(toggleTitle)
+    }
+
     @objc private func diffTapped() {
         guard canShowDiff else { return }
         let resultPaneHadFocus = isResultPane(view.window?.firstResponder)
@@ -2213,11 +2527,12 @@ private final class AIPreviewController: NSViewController {
     }
 
     private func updateErrorLabelPreferredMaxLayoutWidth(for snapshot: ThemeSnapshot) {
-        let scaledWidth = snapshot.scaled(AIPreviewPanel.panelSize.width)
+        let baseWidth = AIPreviewPanel.fittingPolicy(for: layoutMode).baseWidth
+        let scaledWidth = snapshot.scaled(baseWidth)
         let targetWidth: CGFloat
         if let visible = WindowContentSizeLock.visibleFrameOverride
             ?? (isViewLoaded ? (view.window?.screen ?? NSScreen.main)?.visibleFrame : NSScreen.main?.visibleFrame) {
-            let maxWidth = max(AIPreviewPanel.panelSize.width, visible.width - 32)
+            let maxWidth = max(baseWidth, visible.width - 32)
             targetWidth = min(scaledWidth, maxWidth)
         } else {
             targetWidth = scaledWidth

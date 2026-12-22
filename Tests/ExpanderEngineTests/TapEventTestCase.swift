@@ -19,6 +19,7 @@ class TapEventTestCase: XCTestCase {
     /// record into: this test's own, on a private defaults suite, never `TextInjectionPipeline.shared`.
     var pipeline: TextInjectionPipeline!
     private var pipelineSuite: String?
+    private var deliveredEvents: [CGEvent] = []
 
     override func setUp() {
         super.setUp()
@@ -53,6 +54,7 @@ class TapEventTestCase: XCTestCase {
         // another test cannot claim it and attempt a real injection.
         engine.heldCoordinator.cancelAll(reason: .bufferReset)
         engine = nil
+        deliveredEvents = []
         pipeline.cancelCurrentInjection()
         pipeline = nil
         if let pipelineSuite { UserDefaults.standard.removePersistentDomain(forName: pipelineSuite) }
@@ -73,6 +75,15 @@ class TapEventTestCase: XCTestCase {
     /// the tap documents it ("roughly, nanoseconds since startup") so the quiescence clock sees it.
     private func stamp(_ event: CGEvent) {
         event.timestamp = CGEventTimestamp(DispatchTime.now().uptimeNanoseconds)
+    }
+
+    /// `handleTapEvent` passes a key through as `passUnretained(event)`: in the app the tap owns
+    /// the event. Here the test is the owner, so it keeps the event alive as long as a caller can
+    /// hold the result. A released event leaves a dangling `Unmanaged` that XCTest's failure
+    /// formatting dereferences.
+    func deliver(_ event: CGEvent, type: CGEventType) -> Unmanaged<CGEvent>? {
+        deliveredEvents.append(event)
+        return engine.handleTapEvent(type: type, event: event)
     }
 
     @discardableResult
@@ -104,7 +115,7 @@ class TapEventTestCase: XCTestCase {
         }
         event.setIntegerValueField(.keyboardEventAutorepeat, value: autorepeat ? 1 : 0)
         stamp(event)
-        return engine.handleTapEvent(type: .keyDown, event: event)
+        return deliver(event, type: .keyDown)
     }
 
     func type(_ text: String) {

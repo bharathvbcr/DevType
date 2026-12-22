@@ -169,6 +169,279 @@ final class BulkFindReplaceTests: XCTestCase {
         XCTAssertEqual(plan.matchedCount, 0)
     }
 
+    func testPlanCentersExcerptsPastCharacter48ForLongTextMultiLineDeletionsAndRTFDAttachments() throws {
+        let longPrefix = String(repeating: "intro ", count: 12) // 72 chars
+        let longSuffix = String(repeating: " tail", count: 12)
+
+        let longPlain = SnippetModel(
+            title: "Long Plain",
+            triggerKeyword: ";lp",
+            replacementText: "\(longPrefix)oldcorp.com\(longSuffix)"
+        )
+        let multiLine = SnippetModel(
+            title: "Multi-line",
+            triggerKeyword: ";ml",
+            replacementText: "Line 1 introduction text here\nLine 2 more boilerplate text\nLine 3 reach oldcorp.com now\nLine 4 closing remarks"
+        )
+        let deleteTarget = SnippetModel(
+            title: "Delete Match",
+            triggerKeyword: ";del",
+            replacementText: "\(longPrefix)DELETE_ME\(longSuffix)"
+        )
+        let rtfdWithImages = SnippetModel(
+            title: "RTFD Images",
+            triggerKeyword: ";ri",
+            replacementText: "fallback",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "images.rtfd"
+        )
+
+        let pngData = try makePNGData()
+        let wrapper1 = FileWrapper(regularFileWithContents: pngData)
+        wrapper1.preferredFilename = "logo1.png"
+        let wrapper2 = FileWrapper(regularFileWithContents: pngData)
+        wrapper2.preferredFilename = "logo2.png"
+
+        let rtfdDoc = NSMutableAttributedString()
+        rtfdDoc.append(NSAttributedString(attachment: NSTextAttachment(fileWrapper: wrapper1)))
+        rtfdDoc.append(NSAttributedString(string: longPrefix))
+        rtfdDoc.append(NSAttributedString(attachment: NSTextAttachment(fileWrapper: wrapper2)))
+        rtfdDoc.append(NSAttributedString(string: "oldcorp.com\(longSuffix)"))
+
+        let replacePlan = BulkFindReplacePlan.make(
+            snippets: [longPlain, multiLine, rtfdWithImages],
+            query: RTFDBulkReplacer.Query(find: "oldcorp.com", replace: "newcorp.io"),
+            rtfdStates: ["images.rtfd": .loaded(rtfdDoc)]
+        )
+
+        XCTAssertEqual(replacePlan.matchedCount, 3)
+        for row in replacePlan.rows {
+            guard case .matched(_, let beforeExcerpt, let afterExcerpt, _) = row.state else {
+                XCTFail("Expected matched row for \(row.title)")
+                continue
+            }
+            XCTAssertNotEqual(beforeExcerpt, afterExcerpt, "Excerpts for \(row.title) must differ")
+            XCTAssertTrue(beforeExcerpt.contains("oldcorp.com"), "Before excerpt for \(row.title) should show match: \(beforeExcerpt)")
+            XCTAssertTrue(afterExcerpt.contains("newcorp.io"), "After excerpt for \(row.title) should show replacement: \(afterExcerpt)")
+            XCTAssertTrue(beforeExcerpt.hasPrefix("…"), "Expected leading ellipsis for \(row.title): \(beforeExcerpt)")
+            XCTAssertFalse(beforeExcerpt.contains("\n"))
+            XCTAssertFalse(afterExcerpt.contains("\n"))
+            XCTAssertFalse(beforeExcerpt.contains("\r"))
+            XCTAssertFalse(afterExcerpt.contains("\r"))
+        }
+
+        let deletePlan = BulkFindReplacePlan.make(
+            snippets: [deleteTarget],
+            query: RTFDBulkReplacer.Query(find: "DELETE_ME", replace: ""),
+            rtfdStates: [:]
+        )
+        guard case .matched(_, let delBefore, let delAfter, _) = deletePlan.rows.first?.state else {
+            XCTFail("Expected matched row for deletion")
+            return
+        }
+        XCTAssertTrue(delBefore.contains("DELETE_ME"))
+        XCTAssertFalse(delAfter.contains("DELETE_ME"))
+        XCTAssertNotEqual(delBefore, delAfter)
+        XCTAssertTrue(delBefore.hasPrefix("…"))
+        XCTAssertTrue(delAfter.hasPrefix("…"))
+        XCTAssertTrue(delAfter.contains("intro"))
+        XCTAssertTrue(delAfter.contains("tail"))
+    }
+
+    func testPlanSortsRowsMatchFirstStablyAndFiltersUnchangedRows() {
+        let unchanged1 = SnippetModel(title: "Unchanged 1", triggerKeyword: ";u1", replacementText: "nothing here")
+        let skipped = SnippetModel(title: "Secret", triggerKeyword: ";sec", replacementText: "", isSecret: true)
+        let loadingRTFD = SnippetModel(
+            title: "Loading Rich",
+            triggerKeyword: ";lr",
+            replacementText: "oldcorp.com",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "loading.rtfd"
+        )
+        let match1 = SnippetModel(title: "Match 1", triggerKeyword: ";m1", replacementText: "oldcorp.com one")
+        let unchanged2 = SnippetModel(title: "Unchanged 2", triggerKeyword: ";u2", replacementText: "also nothing")
+        let match2 = SnippetModel(title: "Match 2", triggerKeyword: ";m2", replacementText: "oldcorp.com two")
+
+        let input = [unchanged1, skipped, loadingRTFD, match1, unchanged2, match2]
+        let query = RTFDBulkReplacer.Query(find: "oldcorp.com", replace: "newcorp.com")
+
+        let fullPlan = BulkFindReplacePlan.make(
+            snippets: input,
+            query: query,
+            rtfdStates: [:],
+            includeUnchangedRows: true
+        )
+        XCTAssertEqual(
+            fullPlan.rows.map(\.snippetID),
+            [match1.id, match2.id, loadingRTFD.id, skipped.id, unchanged1.id, unchanged2.id]
+        )
+
+        let filteredPlan = BulkFindReplacePlan.make(
+            snippets: input,
+            query: query,
+            rtfdStates: [:],
+            includeUnchangedRows: false
+        )
+        XCTAssertEqual(
+            filteredPlan.rows.map(\.snippetID),
+            [match1.id, match2.id, loadingRTFD.id, skipped.id]
+        )
+        XCTAssertEqual(filteredPlan.matchedCount, 2)
+        XCTAssertEqual(filteredPlan.loadingRTFDCount, 1)
+        XCTAssertEqual(filteredPlan.skippedCount, 1)
+    }
+
+    func testPlanBlocksApplyWhileLoadingRTFDAndTreatsEmptyRTFDPathAsUnreadable() {
+        let plain = SnippetModel(title: "Plain", triggerKeyword: ";p", replacementText: "oldcorp.com")
+        let loadingRTFD = SnippetModel(
+            title: "Loading",
+            triggerKeyword: ";l",
+            replacementText: "oldcorp.com",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "pending.rtfd"
+        )
+        let emptyPathRTFD = SnippetModel(
+            title: "Broken Rich",
+            triggerKeyword: ";b",
+            replacementText: "oldcorp.com",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: ""
+        )
+
+        let loadingPlan = BulkFindReplacePlan.make(
+            snippets: [plain, loadingRTFD],
+            query: RTFDBulkReplacer.Query(find: "oldcorp.com", replace: "newcorp.com"),
+            rtfdStates: [:]
+        )
+        XCTAssertEqual(loadingPlan.matchedCount, 1)
+        XCTAssertEqual(loadingPlan.loadingRTFDCount, 1)
+        XCTAssertFalse(loadingPlan.canApply)
+
+        let emptyPathPlan = BulkFindReplacePlan.make(
+            snippets: [plain, emptyPathRTFD],
+            query: RTFDBulkReplacer.Query(find: "oldcorp.com", replace: "newcorp.com"),
+            rtfdStates: [:]
+        )
+        XCTAssertEqual(emptyPathPlan.loadingRTFDCount, 0)
+        XCTAssertEqual(emptyPathPlan.skippedCount, 1)
+        XCTAssertTrue(emptyPathPlan.canApply)
+        XCTAssertEqual(emptyPathPlan.rows.last?.state, .skipped(.unreadableRTFD))
+    }
+
+    func testControllerShowUnchangedToggleAndApplyGateDuringRTFDScan() throws {
+        _ = NSApplication.shared
+
+        let matched = SnippetModel(title: "Matched", triggerKeyword: ";m", replacementText: "Visit oldcorp.com")
+        let unchanged = SnippetModel(title: "Unchanged", triggerKeyword: ";u", replacementText: "No match here")
+        let rich = SnippetModel(
+            title: "Rich",
+            triggerKeyword: ";r",
+            replacementText: "Rich oldcorp.com",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "slow.rtfd"
+        )
+
+        let scanGate = DispatchSemaphore(value: 0)
+        defer {
+            scanGate.signal()
+            scanGate.signal()
+        }
+
+        let access = BulkFindReplaceRTFDAccess(
+            isPackageEvicted: { _ in false },
+            loadAttributedString: { path in
+                guard path == "slow.rtfd" else { return nil }
+                _ = scanGate.wait(timeout: .now() + 5)
+                return NSAttributedString(string: "Rich oldcorp.com")
+            },
+            prefetchPackages: { _ in },
+            saveAttributedString: { _ in "saved.rtfd" },
+            deletePackage: { _ in true }
+        )
+
+        let scopeInput = BulkFindReplaceScopeInput(
+            selectedSnippets: [unchanged, matched, rich],
+            currentGroupSnippets: [unchanged, matched, rich],
+            allSnippets: [unchanged, matched, rich],
+            currentGroupName: "Work",
+            defaultScope: .selectedSnippets
+        )
+
+        var confirmed: BulkFindReplaceConfirmedBatch?
+        let controller = BulkFindReplaceController(
+            scopeInput: scopeInput,
+            rtfdAccess: access,
+            loc: .shared
+        ) { batch in
+            confirmed = batch
+        }
+        _ = controller.view
+
+        // With empty find query, unchanged rows are shown even though checkbox defaults to off.
+        XCTAssertEqual(controller.showUnchangedCheckbox.state, .off)
+        XCTAssertEqual(controller.currentPlan.rows.count, 3)
+
+        // Enter a find query while slow.rtfd is still scanning.
+        controller.findField.stringValue = "oldcorp.com"
+        controller.replaceField.stringValue = "newcorp.com"
+        controller.refreshPreview(announce: false)
+
+        // Unchanged row is hidden by default; matched row is first; Apply is blocked by loadingRTFDCount.
+        XCTAssertEqual(controller.currentPlan.rows.map(\.snippetID), [matched.id, rich.id])
+        XCTAssertEqual(controller.currentPlan.loadingRTFDCount, 1)
+        XCTAssertFalse(controller.currentPlan.canApply)
+        XCTAssertFalse(controller.applyButton.isEnabled)
+        XCTAssertEqual(
+            controller.applyButton.title,
+            LocalizationManager.shared.s("manager.bulk.findReplace.loadingRTFD")
+        )
+
+        // Submitting while scanning must be ignored.
+        controller.submitFromKeyboard()
+        XCTAssertNil(confirmed)
+
+        // Toggling Show unchanged reveals the unchanged row at the bottom.
+        controller.showUnchangedCheckbox.state = .on
+        controller.showUnchangedCheckbox.sendAction(
+            controller.showUnchangedCheckbox.action,
+            to: controller.showUnchangedCheckbox.target
+        )
+        XCTAssertEqual(controller.currentPlan.rows.map(\.snippetID), [matched.id, rich.id, unchanged.id])
+
+        // Release the RTFD scan and verify Apply unlocks.
+        scanGate.signal()
+        XCTAssertTrue(waitForCondition {
+            controller.currentPlan.loadingRTFDCount == 0 && controller.currentPlan.canApply
+        })
+        XCTAssertTrue(controller.applyButton.isEnabled)
+        XCTAssertEqual(controller.currentPlan.matchedCount, 2)
+
+        // Materialization notification invalidates cache and disables Apply until reload finishes.
+        NotificationCenter.default.post(
+            name: RichTextDocumentStore.didMaterializePackageNotification,
+            object: nil,
+            userInfo: ["path": "slow.rtfd"]
+        )
+        XCTAssertTrue(waitForCondition {
+            controller.currentPlan.loadingRTFDCount == 1 && !controller.currentPlan.canApply
+        })
+        XCTAssertFalse(controller.applyButton.isEnabled)
+
+        scanGate.signal()
+        XCTAssertTrue(waitForCondition {
+            controller.currentPlan.loadingRTFDCount == 0 && controller.currentPlan.canApply
+        })
+
+        controller.submitFromKeyboard()
+        let batch = try XCTUnwrap(confirmed)
+        XCTAssertEqual(batch.targetSnippets.map(\.id), [matched.id, rich.id])
+    }
+
     // MARK: - BulkFindReplaceController UI & Evicted Prefetch
 
     func testControllerPrefetchesEvictedRTFDAndTogglesRTFDUndoWarning() throws {

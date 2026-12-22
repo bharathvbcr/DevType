@@ -75,6 +75,7 @@ extension SnippetEditorController {
             charCountLabel.stringValue = loc.s("editor.chars", replacementView.string.count)
         }
         updateListenButtonState()
+        syncFillInTokenBar()
     }
 
     private struct MarkdownPreviewCompilationSnapshot: Sendable {
@@ -139,6 +140,7 @@ extension SnippetEditorController {
                 stage.updatePreview("✦ \(kindName)", fillInsText: nil)
             }
             updateListenButtonState()
+            syncFillInTokenBar()
             refreshScriptTrustState()
             return
         }
@@ -148,12 +150,14 @@ extension SnippetEditorController {
             let name = pickedImageURL?.lastPathComponent ?? attachedImagePath
             stage.updatePreview("🖼 \(name)", fillInsText: nil)
             updateListenButtonState()
+            syncFillInTokenBar()
             refreshScriptTrustState()
             return
         }
         let source = replacementView.string
         charCountLabel.stringValue = loc.s("editor.chars", source.count)
         updateListenButtonState()
+        syncFillInTokenBar()
         refreshScriptTrustState()
 
         let isMarkdownMode = !(plainChip?.isOn ?? true) && !isRichTextMode

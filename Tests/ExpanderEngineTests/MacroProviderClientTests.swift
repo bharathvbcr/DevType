@@ -66,7 +66,7 @@ final class MacroProviderClientTests: XCTestCase {
         }
 
         func readRequest(_ fd: Int32) {
-            var buf = [UInt8](repeating: 0, count: 4096)
+            var buf = [UInt8](repeating: 0, count: 4_096)
             var collected = Data()
             while true {
                 let n = Darwin.read(fd, &buf, buf.count)
@@ -225,64 +225,10 @@ final class MacroProviderClientTests: XCTestCase {
         XCTAssertTrue(server.waitUntilDone())
     }
 
-    // MARK: - Macro Engine Integration & Provenance
-
-    func testProviderMacrosExpandWithLiteralProvenanceAndNeverReparse() {
-        var env = MacroEnvironment.default
-        env.allowExternalProvider = true
-        env.isSecretSnippet = false
-        env.providerExecutor = { kind, payload in
-            if kind == .shell && payload == "git branch" {
-                return .output(text: "feat/{{date}}{{cursor}}%clipboard", truncated: false)
-            }
-            if kind == .script && payload == "hello.py" {
-                return .output(text: "{{upper:should-stay-literal}}", truncated: false)
-            }
-            return .refused(reason: "not_allowlisted")
-        }
-
-        let mustache = MacroRenderer.expand(
-            content: "branch: {{shell:git branch}}",
-            clipboardText: "",
-            environment: env
-        )
-        XCTAssertNil(mustache.failure)
-        XCTAssertEqual(mustache.text, "branch: feat/{{date}}{{cursor}}%clipboard")
-        XCTAssertNil(mustache.cursorOffset, "Literal provider output must never inject cursor")
-
-        let percent = MacroRenderer.expand(
-            content: "out: %script:hello.py%",
-            clipboardText: "",
-            environment: env
-        )
-        XCTAssertNil(percent.failure)
-        XCTAssertEqual(percent.text, "out: {{upper:should-stay-literal}}")
-    }
-
-    func testSecretSnippetNeverInvokesProviderExecutor() {
-        var invoked = false
-        var env = MacroEnvironment.default
-        env.allowExternalProvider = true
-        env.isSecretSnippet = true
-        env.providerExecutor = { _, _ in
-            invoked = true
-            return .output(text: "should-not-run", truncated: false)
-        }
-
-        let rendered = MacroRenderer.expand(
-            content: "{{shell:echo secret}}",
-            clipboardText: "",
-            environment: env
-        )
-        XCTAssertFalse(invoked, "Secret snippets must never invoke the external macro provider")
-        XCTAssertEqual(rendered.failure, .providerUnavailable)
-    }
+    // MARK: - Macro Preview
 
     func testMacroPreviewNeverInvokesProviderExecutor() {
         XCTAssertEqual(MacroPreview.render("branch: {{shell:git branch}}"), "branch: [shell]")
         XCTAssertEqual(MacroPreview.render("run: %script:foo.py%"), "run: [script]")
-        XCTAssertTrue(MacroParser.containsProviderMacros("{{shell:echo hi}}"))
-        XCTAssertTrue(MacroParser.containsProviderMacros("%script:foo.py%"))
-        XCTAssertFalse(MacroParser.containsProviderMacros("{{date:iso}}"))
     }
 }

@@ -484,6 +484,13 @@ if plutil -extract com.apple.security.app-sandbox xml1 -o /dev/null "${LOCAL_ENT
   echo "error: DevType must remain unsandboxed in both entitlement profiles" >&2
   exit 1
 fi
+# The Hardened Runtime refuses the microphone without this key, which breaks dictation.
+for profile in "${LOCAL_ENTITLEMENTS_FILE}" "${RELEASE_ENTITLEMENTS_FILE}"; do
+  if [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "${profile}" 2>/dev/null)" != "true" ]]; then
+    echo "error: ${profile} must declare com.apple.security.device.audio-input" >&2
+    exit 1
+  fi
+done
 [[ "$(devtype_select_entitlements local "${ROOT}" "")" == "${LOCAL_ENTITLEMENTS_FILE}" ]]
 [[ "$(devtype_select_entitlements ad-hoc "${ROOT}" "")" == "${LOCAL_ENTITLEMENTS_FILE}" ]]
 [[ "$(devtype_select_entitlements local "${ROOT}" "${FAKE_PROFILE}")" == "${LOCAL_ENTITLEMENTS_FILE}" ]]
@@ -611,6 +618,120 @@ do
 done
 if ! grep -Fq 'devtype_verify_whisper_framework' "${ROOT}/Scripts/verify-packaged-bundle.sh"; then
   echo "error: verify-packaged-bundle.sh must verify the embedded whisper.framework" >&2
+  exit 1
+fi
+
+# --- Embedded llama.framework (Packages/LocalLLMRuntime) ------------------------------------------
+LLAMA_APP="${TEST_ROOT}/LlamaFW.app"
+LLAMA_DIR="$(devtype_llama_framework_path "${LLAMA_APP}")"
+mkdir -p "${LLAMA_APP}/Contents"
+make_fake_llama_framework() {
+  local dir="$1"
+  rm -rf "${dir}"
+  mkdir -p "${dir}/Versions/A/Resources"
+  cp /usr/bin/true "${dir}/Versions/A/llama"
+  plutil -create xml1 "${dir}/Versions/A/Resources/Info.plist"
+  /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string llama' \
+    -c 'Add :CFBundleIdentifier string com.devtype.signing-contract-test.llama' \
+    -c 'Add :CFBundlePackageType string FMWK' "${dir}/Versions/A/Resources/Info.plist" >/dev/null
+  ln -s A "${dir}/Versions/Current"
+  ln -s Versions/Current/llama "${dir}/llama"
+  ln -s Versions/Current/Resources "${dir}/Resources"
+}
+
+devtype_verify_llama_framework "${LLAMA_APP}" 0 ""
+if devtype_verify_llama_framework "${LLAMA_APP}" 1 "" 2>/dev/null; then
+  echo "error: a missing llama.framework passed although the executable links it" >&2
+  exit 1
+fi
+
+make_fake_llama_framework "${LLAMA_DIR}"
+if devtype_verify_llama_framework "${LLAMA_APP}" 1 "" 2>/dev/null; then
+  echo "error: an unsigned llama.framework passed verification" >&2
+  exit 1
+fi
+
+devtype_sign_llama_framework - 0 "${LLAMA_DIR}"
+devtype_verify_llama_framework "${LLAMA_APP}" 1 0
+if devtype_verify_llama_framework "${LLAMA_APP}" 1 1 2>/dev/null; then
+  echo "error: a non-hardened llama.framework passed a hardened bundle" >&2
+  exit 1
+fi
+devtype_sign_llama_framework - 1 "${LLAMA_DIR}" 2>/dev/null || {
+  codesign --force --sign - --options runtime "${LLAMA_DIR}" >/dev/null
+}
+devtype_verify_llama_framework "${LLAMA_APP}" 1 1
+
+LLAMA_HASH_1="$(devtype_llama_framework_hash "${LLAMA_DIR}")"
+LLAMA_HASH_1B="$(devtype_llama_framework_hash "${LLAMA_DIR}")"
+[[ "${#LLAMA_HASH_1}" -eq 64 && "${LLAMA_HASH_1}" == "${LLAMA_HASH_1B}" ]]
+printf 'x' >> "${LLAMA_DIR}/Versions/A/Resources/Info.plist"
+LLAMA_HASH_2="$(devtype_llama_framework_hash "${LLAMA_DIR}")"
+if [[ "${LLAMA_HASH_1}" == "${LLAMA_HASH_2}" ]]; then
+  echo "error: a changed llama.framework kept the same fingerprint" >&2
+  exit 1
+fi
+
+# shellcheck disable=SC2016,SC1003 # literal bash source lines in package-app.sh; one ends in a backslash
+for required_line in \
+  'if devtype_binary_links_llama_framework "${BINARY}"; then' \
+  'echo "error: ${BINARY} links llama.framework but ${LLAMA_FW_SRC} is missing" >&2' \
+  '&& "${LLAMA_FW_UNCHANGED}" -eq 1 \' \
+  'if ! devtype_verify_llama_framework "${APP_BUNDLE}" "${REQUIRE_LLAMA_FW}" "${HARDENED}"; then'
+do
+  if ! grep -Fq -- "${required_line}" "${ROOT}/Scripts/package-app.sh"; then
+    echo "error: package-app.sh lost llama.framework contract line: ${required_line}" >&2
+    exit 1
+  fi
+done
+if ! grep -Fq 'devtype_verify_llama_framework' "${ROOT}/Scripts/verify-packaged-bundle.sh"; then
+  echo "error: verify-packaged-bundle.sh must verify the embedded llama.framework" >&2
+  exit 1
+fi
+
+# --- XPC worker must load the app's embedded frameworks ------------------------------------------
+# A real dylib and a real worker, so dyld is the judge: without the rpath the worker cannot start.
+RPATH_APP="${TEST_ROOT}/Rpath.app"
+RPATH_FW="${RPATH_APP}/Contents/Frameworks/llama.framework/Versions/Current"
+RPATH_XPC="$(devtype_xpc_service_path "${RPATH_APP}")"
+RPATH_WORKER="${RPATH_XPC}/Contents/MacOS/DevTypeLLMWorker"
+mkdir -p "${RPATH_FW}" "${RPATH_XPC}/Contents/MacOS"
+printf 'int devtype_fake_llama(void) { return 0; }\n' > "${TEST_ROOT}/fake-llama.c"
+printf 'int devtype_fake_llama(void);\nint main(void) { return devtype_fake_llama(); }\n' \
+  > "${TEST_ROOT}/fake-worker.c"
+xcrun clang -dynamiclib -install_name '@rpath/llama.framework/Versions/Current/llama' \
+  -o "${RPATH_FW}/llama" "${TEST_ROOT}/fake-llama.c"
+xcrun clang -o "${RPATH_WORKER}" "${TEST_ROOT}/fake-worker.c" "${RPATH_FW}/llama"
+plutil -create xml1 "${RPATH_XPC}/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string DevTypeLLMWorker' \
+  -c 'Add :CFBundleIdentifier string com.devtype.llm-worker' \
+  -c 'Add :CFBundlePackageType string XPC!' "${RPATH_XPC}/Contents/Info.plist" >/dev/null
+
+if devtype_xpc_worker_resolves_frameworks "${RPATH_WORKER}" || ("${RPATH_WORKER}") >/dev/null 2>&1; then
+  echo "error: fixture worker unexpectedly loads its framework without an rpath" >&2
+  exit 1
+fi
+devtype_sign_xpc_service - 0 "${RPATH_XPC}" "${ROOT}/Resources/XPC/DevTypeLLMWorker.entitlements"
+if devtype_verify_xpc_service "${RPATH_APP}" 1 0 2>/dev/null; then
+  echo "error: an XPC worker that cannot load llama.framework passed verification" >&2
+  exit 1
+fi
+xcrun clang -o "${RPATH_WORKER}" "${TEST_ROOT}/fake-worker.c" "${RPATH_FW}/llama" \
+  -Wl,-rpath,"$(devtype_xpc_frameworks_rpath)"
+devtype_sign_xpc_service - 0 "${RPATH_XPC}" "${ROOT}/Resources/XPC/DevTypeLLMWorker.entitlements"
+devtype_verify_xpc_service "${RPATH_APP}" 1 0
+"${RPATH_WORKER}"
+
+# The shipped worker gets that rpath from Package.swift, and a skip-resign run must not keep a
+# packaged worker that lacks it.
+if ! grep -Fq -- "\"$(devtype_xpc_frameworks_rpath)\"" "${ROOT}/Package.swift"; then
+  echo "error: Package.swift must link DevTypeLLMWorker with rpath $(devtype_xpc_frameworks_rpath)" >&2
+  exit 1
+fi
+# shellcheck disable=SC2016 # literal bash source line in package-app.sh
+if ! grep -Fq '&& devtype_xpc_worker_resolves_frameworks "${XPC_SERVICE_DST}/Contents/MacOS/DevTypeLLMWorker"; then' \
+  "${ROOT}/Scripts/package-app.sh"; then
+  echo "error: package-app.sh skip-resign path must reject a worker that cannot load its frameworks" >&2
   exit 1
 fi
 

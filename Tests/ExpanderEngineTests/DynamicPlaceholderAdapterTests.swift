@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import ExpanderEngine
@@ -442,6 +443,104 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         // Typinator-only sigils must stay untouched in other dialects.
         let otherDialect = DynamicPlaceholderAdapter.adapt("Keep {^} and {?Name}", dialect: .alfred)
         XCTAssertEqual(otherDialect.text, "Keep {^} and {?Name}")
+        XCTAssertTrue(otherDialect.nodes.isEmpty)
+    }
+
+    func testAttributedStringAdaptationPreservesStylesAndAttachments() throws {
+        let boldFont = NSFont.boldSystemFont(ofSize: 13)
+        let italicFont = NSFont.systemFont(ofSize: 13)
+        let source = NSMutableAttributedString(
+            string: "Hello {?Name=Alex} ",
+            attributes: [.font: boldFont, .foregroundColor: NSColor.systemRed]
+        )
+
+        let attachment = NSTextAttachment()
+        let wrapper = FileWrapper(regularFileWithContents: try TestPNG.makePNGData())
+        wrapper.preferredFilename = "icon.png"
+        attachment.fileWrapper = wrapper
+        source.append(NSAttributedString(attachment: attachment))
+
+        source.append(NSAttributedString(
+            string: " on {YYYY} from {clip} and {/CustomScript}",
+            attributes: [.font: italicFont, .foregroundColor: NSColor.systemBlue]
+        ))
+
+        let (adaptedAttributed, result) = DynamicPlaceholderAdapter.adapt(source, dialect: .typinator)
+        let expectedFillIn = FillInBuilder.fillText(name: "Name", defaultValue: "Alex")
+        XCTAssertTrue(adaptedAttributed.string.contains("Hello \(expectedFillIn) "))
+        XCTAssertTrue(adaptedAttributed.string.contains(" on {{date:year}} from {{clipboard}} and {/CustomScript}"))
+        XCTAssertTrue(result.hasTranslatedPlaceholders)
+        XCTAssertEqual(result.unsupportedNodes.map(\.rawToken), ["{/CustomScript}"])
+
+        // Leading run preserves bold font and red color.
+        let leadingColor = adaptedAttributed.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(leadingColor, NSColor.systemRed)
+        let leadingFont = adaptedAttributed.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertEqual(leadingFont, boldFont)
+
+        // Trailing run preserves blue color.
+        let trailingColor = adaptedAttributed.attribute(
+            .foregroundColor,
+            at: adaptedAttributed.length - 1,
+            effectiveRange: nil
+        ) as? NSColor
+        XCTAssertEqual(trailingColor, NSColor.systemBlue)
+
+        // Inline NSTextAttachment remains intact.
+        var attachmentCount = 0
+        adaptedAttributed.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: adaptedAttributed.length),
+            options: []
+        ) { value, _, _ in
+            if value is NSTextAttachment { attachmentCount += 1 }
+        }
+        XCTAssertEqual(attachmentCount, 1)
+    }
+
+    // MARK: - aText Dialect
+
+    func testATextDateClipboardCursorFillInAndUnsupportedVariables() {
+        let basic = DynamicPlaceholderAdapter.adapt(
+            "Paste {clip} ({clipboard:upper}) on {YYYY}-{MM}-{DD+7} at {HH}:{mm} {|}",
+            dialect: .aText
+        )
+        XCTAssertEqual(
+            basic.text,
+            "Paste {{clipboard}} ({{upper:{{clipboard}}}}) on {{date:year}}-{{date:MM}}-{{date:day:+7d}} at {{date:HH}}:{{date:mm}} {{cursor}}"
+        )
+        XCTAssertFalse(basic.hasUnadaptedDynamicPlaceholder)
+        XCTAssertFalse(basic.hasApproximatePlaceholder)
+        XCTAssertTrue(basic.nodes.allSatisfy { $0.confidence == .exact })
+
+        let fillIns = DynamicPlaceholderAdapter.adapt(
+            "Hi {field:Name=Alex}, env={fillin:Env|dev|*staging|prod}, pick={popup:A,*B}, input={input:Role}",
+            dialect: .aText
+        )
+        let expectedFillIns = "Hi \(FillInBuilder.fillText(name: "Name", defaultValue: "Alex")), "
+            + "env=\(FillInBuilder.fillPopup(name: "Env", options: ["dev", "staging", "prod"], defaultValue: "staging")), "
+            + "pick=\(FillInBuilder.fillPopup(name: "Choice", options: ["A", "B"], defaultValue: "B")), "
+            + "input=\(FillInBuilder.fillText(name: "Role", defaultValue: ""))"
+        XCTAssertEqual(fillIns.text, expectedFillIns)
+        XCTAssertFalse(fillIns.hasUnadaptedDynamicPlaceholder)
+
+        let unsupported = DynamicPlaceholderAdapter.adapt(
+            "Run {applescript:beep} press {key:Return} wait {delay:1} env {env:USER} keep {notAMacro}",
+            dialect: .aText
+        )
+        XCTAssertEqual(
+            unsupported.text,
+            "Run {applescript:beep} press {key:Return} wait {delay:1} env {env:USER} keep {notAMacro}"
+        )
+        XCTAssertTrue(unsupported.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(
+            unsupported.unsupportedNodes.map(\.rawToken),
+            ["{applescript:beep}", "{key:Return}", "{delay:1}", "{env:USER}"]
+        )
+
+        // aText-only `{|}` cursor sigil stays untouched in non-aText dialects.
+        let otherDialect = DynamicPlaceholderAdapter.adapt("Keep {|} and {field:Name}", dialect: .alfred)
+        XCTAssertEqual(otherDialect.text, "Keep {|} and {field:Name}")
         XCTAssertTrue(otherDialect.nodes.isEmpty)
     }
 }

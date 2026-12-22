@@ -974,7 +974,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
             XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
         }
 
-        // Branch 3: Close to Menu Bar persists deferral, calls onDeferred to open Home, and calls onFinished(false).
+        // Branch 3: Close to Menu Bar persists deferral and calls onFinished(false) without calling onDeferred.
         do {
             let suite = "com.devtype.tests.onboarding.closeSheet.menuBar.\(UUID().uuidString)"
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -997,7 +997,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
             window.delegate = controller
 
             XCTAssertFalse(controller.windowShouldClose(window))
-            XCTAssertEqual(deferredCount, 1)
+            XCTAssertEqual(deferredCount, 0)
             XCTAssertEqual(finishedFlags, [false])
             XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
             XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))

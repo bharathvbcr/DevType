@@ -145,9 +145,10 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     private let onRequestDismiss: ((() -> Void)?) -> Void
 
     private let keyViewLoop = KeyViewLoopCoordinator()
-    private var copyFeedbackResetWorkItem: DispatchWorkItem?
+    private var statusResetWorkItem: DispatchWorkItem?
     private var hasActiveTransformSession = false
     private var showingTransformStatus = false
+    private var showingTransientStatus = false
     private var lastPreTransformText: String?
     private var lastTransformedText: String?
     /// The editor's own undo stack. Without it NSTextView falls back to the window's undo
@@ -162,15 +163,11 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         style: .caption,
         color: DevTypeTheme.textSecondary
     )
-    private let copyFeedbackLabel = DevTypeTheme.makeLabel(
-        "",
-        style: .caption2,
-        weight: .medium,
-        color: DevTypeTheme.accentBright
-    )
+    private let statusRow = NSStackView()
     private var openPreferencesButton: CapsuleButton!
-    private var resetSampleButton: CapsuleButton!
-    private var copyButton: CapsuleButton!
+    private var secondaryActionsButton: NSPopUpButton!
+    private var resetSampleMenuItem: NSMenuItem?
+    private var copyMenuItem: NSMenuItem?
     private var doneButton: CapsuleButton!
     private var tryTransformButton: CapsuleButton!
 
@@ -216,7 +213,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
-        copyFeedbackResetWorkItem?.cancel()
+        statusResetWorkItem?.cancel()
         if let readinessObserver {
             readinessCoordinator?.removeObserver(readinessObserver)
         }
@@ -283,7 +280,10 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         statusIcon.dtSetAccessibilityElement(false)
         statusIcon.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.statusIcon")
 
+        statusLabel.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.status")
         statusLabel.stringValue = effectiveReadinessText
+        statusLabel.setAccessibilityRole(.staticText)
+        statusLabel.setAccessibilityValue(effectiveReadinessText)
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -293,11 +293,6 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         statusLeft.alignment = .centerY
         statusLeft.spacing = 6
         statusLeft.translatesAutoresizingMaskIntoConstraints = false
-
-        copyFeedbackLabel.stringValue = loc.s("home.aiSandbox.status.copied")
-        copyFeedbackLabel.translatesAutoresizingMaskIntoConstraints = false
-        copyFeedbackLabel.isHidden = true
-        copyFeedbackLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         openPreferencesButton = CapsuleButton(
             title: loc.s("home.aiSandbox.action.openPreferences"),
@@ -314,30 +309,54 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         let statusSpacer = NSView()
         statusSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let statusRow = NSStackView(views: [statusLeft, statusSpacer, copyFeedbackLabel, openPreferencesButton])
         statusRow.orientation = .horizontal
         statusRow.alignment = .centerY
         statusRow.spacing = 8
         statusRow.detachesHiddenViews = true
         statusRow.translatesAutoresizingMaskIntoConstraints = false
+        statusRow.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.statusRow")
+        statusRow.setAccessibilityRole(.group)
+        statusRow.addArrangedSubview(statusLeft)
+        statusRow.addArrangedSubview(statusSpacer)
+        statusRow.addArrangedSubview(openPreferencesButton)
 
         let footerDivider = DevTypeTheme.makeHairline()
 
-        resetSampleButton = CapsuleButton(
-            title: loc.s("home.aiSandbox.action.resetSample"),
-            style: .secondary,
-            target: self,
-            action: #selector(resetSampleTapped)
+        let moreTitle = loc.s("manager.moreActions")
+        let overflowButton = DevTypeTheme.makePopUpButton(pullsDown: true, style: .caption2, weight: .semibold)
+        overflowButton.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.moreActions")
+        overflowButton.translatesAutoresizingMaskIntoConstraints = false
+        overflowButton.controlSize = .small
+        overflowButton.bezelStyle = .rounded
+        overflowButton.autoenablesItems = false
+        overflowButton.setContentHuggingPriority(.required, for: .horizontal)
+        overflowButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        overflowButton.addItem(withTitle: moreTitle)
+        overflowButton.item(at: 0)?.image = DevTypeTheme.tintedSymbol(
+            "ellipsis.circle",
+            size: 11,
+            weight: .semibold,
+            color: DevTypeTheme.textSecondary
         )
-        resetSampleButton.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.reset")
+        overflowButton.item(at: 0)?.isEnabled = false
 
-        copyButton = CapsuleButton(
-            title: loc.s("home.aiSandbox.action.copy"),
-            style: .secondary,
-            target: self,
-            action: #selector(copyTapped)
-        )
-        copyButton.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.copy")
+        overflowButton.addItem(withTitle: loc.s("home.aiSandbox.action.resetSample"))
+        let resetItem = overflowButton.lastItem
+        resetItem?.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.reset")
+        resetItem?.target = self
+        resetItem?.action = #selector(resetSampleTapped)
+        resetSampleMenuItem = resetItem
+
+        overflowButton.addItem(withTitle: loc.s("home.aiSandbox.action.copy"))
+        let copyItem = overflowButton.lastItem
+        copyItem?.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.copy")
+        copyItem?.target = self
+        copyItem?.action = #selector(copyTapped)
+        copyMenuItem = copyItem
+
+        overflowButton.setAccessibilityLabel(moreTitle)
+        overflowButton.toolTip = moreTitle
+        secondaryActionsButton = overflowButton
 
         doneButton = CapsuleButton(
             title: loc.s("home.aiSandbox.action.done"),
@@ -356,11 +375,6 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         )
         tryTransformButton.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
 
-        let leftActions = NSStackView(views: [resetSampleButton, copyButton])
-        leftActions.orientation = .horizontal
-        leftActions.alignment = .centerY
-        leftActions.spacing = 8
-
         let rightActions = NSStackView(views: [doneButton, tryTransformButton])
         rightActions.orientation = .horizontal
         rightActions.alignment = .centerY
@@ -369,7 +383,8 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         let actionSpacer = NSView()
         actionSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let actionBar = NSStackView(views: [leftActions, actionSpacer, rightActions])
+        let actionBar = NSStackView(views: [secondaryActionsButton, actionSpacer, rightActions])
+        actionBar.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.actionBar")
         actionBar.orientation = .horizontal
         actionBar.alignment = .centerY
         actionBar.spacing = 8
@@ -428,7 +443,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
             sections: [
                 [editorTextView],
                 [openPreferencesButton],
-                [resetSampleButton, copyButton, doneButton, tryTransformButton]
+                [secondaryActionsButton, doneButton, tryTransformButton]
             ],
             in: panel,
             preferredInitialFirstResponder: editorTextView
@@ -446,8 +461,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     }
 
     func teardown() {
-        copyFeedbackResetWorkItem?.cancel()
-        copyFeedbackResetWorkItem = nil
+        cancelPendingStatusReset()
         if let readinessObserver {
             readinessCoordinator?.removeObserver(readinessObserver)
             self.readinessObserver = nil
@@ -476,8 +490,10 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
             weight: .medium,
             color: aiReadiness.statusIconColor
         ) ?? NSImage()
-        if !showingTransformStatus {
-            statusLabel.stringValue = effectiveReadinessText
+        if !showingTransformStatus, !showingTransientStatus {
+            let text = effectiveReadinessText
+            statusLabel.stringValue = text
+            statusLabel.setAccessibilityValue(text)
         }
         updateActionStates()
     }
@@ -485,7 +501,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     func updateActionStates() {
         let hasText = !editorTextView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         tryTransformButton?.isEnabled = aiReadiness.canRunTransforms && hasText
-        copyButton?.isEnabled = hasText
+        copyMenuItem?.isEnabled = hasText
         openPreferencesButton?.isHidden = !aiReadiness.showsPreferencesAction
         keyViewLoop.apply(
             to: view.window as? FormKeyablePanel,
@@ -515,13 +531,11 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
             self.replaceEditorTextWithUndo(transformed)
             let status = self.loc.s("home.aiSandbox.status.transformed")
             self.showingTransformStatus = true
-            self.statusLabel.stringValue = status
-            self.hideCopyFeedback()
             self.updateActionStates()
             self.checklistStore.markAITransformCompleted()
             self.onTransformCompleted?()
             self.restoreFocusToEditor()
-            DevTypeAccessibility.announce(status)
+            self.reportStatus(status, transient: false)
         }
 
         let handleCancel: () -> Void = { [weak self] in
@@ -572,10 +586,9 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         lastPreTransformText = nil
         lastTransformedText = nil
         showingTransformStatus = false
-        statusLabel.stringValue = effectiveReadinessText
-        hideCopyFeedback()
         updateActionStates()
         restoreFocusToEditor()
+        reportStatus(loc.s("ai.undo.restored"), transient: true)
     }
 
     @objc func resetSampleTapped() {
@@ -584,29 +597,16 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         showingTransformStatus = false
         editorUndoManager.removeAllActions()
         editorTextView.string = loc.s("home.try.aiSample")
-        statusLabel.stringValue = effectiveReadinessText
-        hideCopyFeedback()
         updateActionStates()
         focusEditor()
-        DevTypeAccessibility.announce(loc.s("home.aiSandbox.status.reset"))
+        reportStatus(loc.s("home.aiSandbox.status.reset"), transient: true)
     }
 
     @objc func copyTapped() {
         let currentText = editorTextView.string
         guard !currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard clipboardWriter(currentText) else { return }
-
-        let feedback = loc.s("home.aiSandbox.status.copied")
-        copyFeedbackLabel.stringValue = feedback
-        copyFeedbackLabel.isHidden = false
-        DevTypeAccessibility.announce(feedback)
-
-        copyFeedbackResetWorkItem?.cancel()
-        let workItem = DispatchWorkItem { [weak self] in
-            self?.copyFeedbackLabel.isHidden = true
-        }
-        copyFeedbackResetWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: workItem)
+        reportStatus(loc.s("home.aiSandbox.status.copied"), transient: true, resetDelay: 1.6)
     }
 
     @objc func openPreferencesTapped() {
@@ -620,9 +620,39 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         onRequestDismiss(nil)
     }
 
-    private func hideCopyFeedback() {
-        copyFeedbackResetWorkItem?.cancel()
-        copyFeedbackResetWorkItem = nil
-        copyFeedbackLabel.isHidden = true
+    private var restingStatusText: String {
+        showingTransformStatus ? loc.s("home.aiSandbox.status.transformed") : effectiveReadinessText
+    }
+
+    private func cancelPendingStatusReset() {
+        statusResetWorkItem?.cancel()
+        statusResetWorkItem = nil
+        showingTransientStatus = false
+    }
+
+    private func reportStatus(
+        _ message: String,
+        transient: Bool,
+        resetDelay: TimeInterval = 2.0
+    ) {
+        cancelPendingStatusReset()
+        showingTransientStatus = transient
+        statusLabel.stringValue = message
+        statusLabel.setAccessibilityValue(message)
+        DevTypeAccessibility.postNotification(.valueChanged, for: statusLabel)
+        DevTypeAccessibility.postNotification(DevTypeAccessibility.liveRegionChangedNotification, for: statusRow)
+        DevTypeAccessibility.announce(message)
+
+        guard transient else { return }
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.showingTransientStatus = false
+            self.statusResetWorkItem = nil
+            let resting = self.restingStatusText
+            self.statusLabel.stringValue = resting
+            self.statusLabel.setAccessibilityValue(resting)
+        }
+        statusResetWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + resetDelay, execute: workItem)
     }
 }

@@ -102,7 +102,7 @@ extension SnippetEditorController {
         )
         guard formState.isSaving else { return }
 
-        let caseSensitive = caseChip.isOn
+        let effectiveCaseMode = effectiveCaseModeForDraft()
         let effectiveMode = effectiveDelimiterModeForDraft()
         let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -184,8 +184,9 @@ extension SnippetEditorController {
             snippet.replacementText = replacement
         }
 
-        snippet.isCaseSensitive = caseSensitive
-        snippet.propagateCase = !caseSensitive && propagateCaseChip.isOn
+        snippet.caseModeOverride = selectedCaseModeOverride
+        snippet.isCaseSensitive = effectiveCaseMode.isCaseSensitive
+        snippet.propagateCase = effectiveCaseMode.propagateCase
         snippet.ignoreGroupAffixes = ignoreGroupAffixesChip.isOn
         snippet.delimiterModeOverride = selectedDelimiterModeOverride
         snippet.requireWordBoundary = effectiveMode.requiresDelimiter

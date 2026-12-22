@@ -1,14 +1,15 @@
 import Foundation
 
-/// Dialect-aware lexer and AST mapper that translates Alfred, Raycast, and Typinator
-/// dynamic placeholders into native DevType macros while recording source spans and
-/// translation confidence for interactive import remediation.
+/// Dialect-aware lexer and AST mapper that translates Alfred, Raycast, Typinator,
+/// and aText dynamic placeholders into native DevType macros while recording source
+/// spans and translation confidence for interactive import remediation.
 public enum DynamicPlaceholderAdapter {
 
     public enum PlaceholderDialect: String, Equatable, Sendable {
         case alfred
         case raycast
         case typinator
+        case aText
         case generic
     }
 
@@ -65,6 +66,7 @@ public enum DynamicPlaceholderAdapter {
         case snippet(trigger: String)
         case textArgument(name: String, defaultValue: String?)
         case popupArgument(name: String, options: [String], defaultValue: String?)
+        case url
         case unsupported(keyword: String)
     }
 
@@ -189,7 +191,7 @@ public enum DynamicPlaceholderAdapter {
                     continue
                 }
 
-                let allowNestedBraces = dialect == .typinator
+                let allowNestedBraces = (dialect == .typinator || dialect == .aText)
                     && index + 1 < chars.count
                     && chars[index + 1] == "?"
                 if let closeIndex = scanTokenClose(
@@ -225,6 +227,31 @@ public enum DynamicPlaceholderAdapter {
         }
 
         return Result(originalText: input, text: output, dialect: dialect, nodes: nodes)
+    }
+
+    /// Translates competitor placeholders inside an `NSAttributedString` in place while
+    /// preserving text attributes, styles, and embedded `NSTextAttachment` objects.
+    public static func adapt(
+        _ attributed: NSAttributedString,
+        dialect: PlaceholderDialect = .generic
+    ) -> (attributed: NSAttributedString, result: Result) {
+        let sourceText = attributed.string
+        let result = adapt(sourceText, dialect: dialect)
+        let editableNodes = result.nodes.filter { $0.replacement != $0.rawToken }
+        guard !editableNodes.isEmpty else {
+            return (attributed, result)
+        }
+
+        let mutable = NSMutableAttributedString(attributedString: attributed)
+        for node in editableNodes.reversed() {
+            let nsRange = node.span.nsRange
+            guard nsRange.location >= 0,
+                  nsRange.location + nsRange.length <= mutable.length else {
+                continue
+            }
+            mutable.replaceCharacters(in: nsRange, with: node.replacement)
+        }
+        return (mutable, result)
     }
 
     /// Scans from the character immediately after `{` to the matching `}` on the same line,
@@ -293,6 +320,11 @@ public enum DynamicPlaceholderAdapter {
         if dialect == .typinator,
            let typinatorNode = parseTypinatorToken(trimmed: trimmed, rawToken: rawToken, span: span) {
             return typinatorNode
+        }
+
+        if dialect == .aText,
+           let aTextNode = parseATextToken(trimmed: trimmed, rawToken: rawToken, span: span) {
+            return aTextNode
         }
 
         guard let (keyword, remainder) = extractLeadingKeyword(trimmed) else {
@@ -452,10 +484,186 @@ public enum DynamicPlaceholderAdapter {
         )
     }
 
+    // MARK: - aText Dialect
+
+    private static let aTextUnsupportedKeywords: Set<String> = [
+        "delay", "pause", "wait", "key", "hotkey", "shortcut",
+        "mouse", "click", "file", "url", "env", "var", "variable",
+        "counter", "case", "set", "include", "if", "repeat", "loop",
+        "shell", "script", "applescript", "javascript", "python",
+        "perl", "bash", "sh", "osascript"
+    ]
+
+    private static func parseATextToken(
+        trimmed: String,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode? {
+        // Cursor placement: `{|}` or `{^}`
+        if trimmed == "|" || trimmed == "^" {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .cursor,
+                replacement: "{{cursor}}",
+                confidence: .exact
+            )
+        }
+
+        // Fill-in shorthand: `{?Name}`, `{?Name=Default}`, `{?Name|Opt1|*Opt2}`
+        if trimmed.hasPrefix("?") {
+            let body = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+            return parseTypinatorFillIn(body: body, rawToken: rawToken, span: span, dialect: .aText)
+        }
+
+        // Script or variable sigils: `{/...}` or `{#...}`
+        if trimmed.hasPrefix("/") {
+            return unsupportedNode(keyword: "script", rawToken: rawToken, span: span)
+        }
+        if trimmed.hasPrefix("#") {
+            return unsupportedNode(keyword: "variable", rawToken: rawToken, span: span)
+        }
+
+        // Explicit aText fill-in / field / input / popup forms:
+        // `{field:Name}`, `{field:Name=Default}`, `{fillin:Name|Opt1|*Opt2}`,
+        // `{input:Name=Default}`, `{popup:Name|Opt1|*Opt2}`, `{choice:Name|Opt1|*Opt2}`.
+        for keyword in ["field", "fillin", "input"] {
+            if let remainder = stripLeadingKeyword(keyword, from: trimmed) {
+                return parseATextFillIn(
+                    keyword: keyword,
+                    remainder: remainder,
+                    rawToken: rawToken,
+                    span: span
+                )
+            }
+        }
+        for keyword in ["popup", "choice"] {
+            if let remainder = stripLeadingKeyword(keyword, from: trimmed) {
+                return parseATextPopup(
+                    keyword: keyword,
+                    remainder: remainder,
+                    rawToken: rawToken,
+                    span: span
+                )
+            }
+        }
+
+        // Clipboard and selection shorthands: `{clip}`, `{clip:upper}`, `{sel}`, `{sel:lower}`
+        if let remainder = stripLeadingKeyword("clip", from: trimmed) {
+            return parseClipboard(
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span,
+                dialect: .aText
+            )
+        }
+        if let remainder = stripLeadingKeyword("sel", from: trimmed) {
+            return parseSelection(
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span,
+                dialect: .aText
+            )
+        }
+
+        // Named date/time presets: `{shortdate}`, `{longdate}`, `{shorttime}`, `{longtime}`, `{ddate}`
+        if let presetNode = parseTypinatorNamedTemporal(trimmed: trimmed, rawToken: rawToken, span: span) {
+            return presetNode
+        }
+
+        // Case-sensitive date/time component tokens: `{YYYY}`, `{MM}`, `{DD+7}`, `{HH}`, `{mm}`, `{ss}`
+        if let componentNode = parseTypinatorDateToken(trimmed: trimmed, rawToken: rawToken, span: span) {
+            return componentNode
+        }
+
+        // Known aText-specific unsupported keywords (key, delay, shell, applescript, file, env, etc.)
+        if let unsupportedKeyword = matchLeadingKeyword(in: aTextUnsupportedKeywords, from: trimmed) {
+            return unsupportedNode(keyword: unsupportedKeyword, rawToken: rawToken, span: span)
+        }
+
+        return nil
+    }
+
+    private static func parseATextFillIn(
+        keyword: String,
+        remainder: String,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode {
+        let trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            let replacement = FillInBuilder.fillText(name: "Field", defaultValue: "")
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .textArgument(name: "Field", defaultValue: nil),
+                replacement: replacement,
+                confidence: .exact
+            )
+        }
+
+        if trimmed.hasPrefix(":") {
+            let body = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+            return parseTypinatorFillIn(body: body, rawToken: rawToken, span: span, dialect: .aText)
+        }
+
+        let attrs = parseAttributes(trimmed)
+        if !attrs.isEmpty {
+            return parseArgument(remainder: remainder, rawToken: rawToken, span: span)
+        }
+
+        return unsupportedNode(keyword: keyword, rawToken: rawToken, span: span)
+    }
+
+    private static func parseATextPopup(
+        keyword: String,
+        remainder: String,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode {
+        let trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix(":") else {
+            let attrs = parseAttributes(trimmed)
+            if !attrs.isEmpty {
+                return parseArgument(remainder: remainder, rawToken: rawToken, span: span)
+            }
+            return unsupportedNode(keyword: keyword, rawToken: rawToken, span: span)
+        }
+        let body = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+        guard !body.isEmpty else {
+            return unsupportedNode(keyword: keyword, rawToken: rawToken, span: span)
+        }
+        if body.contains("|") {
+            return parseTypinatorFillIn(body: body, rawToken: rawToken, span: span, dialect: .aText)
+        }
+        let options = body.components(separatedBy: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !options.isEmpty else {
+            return unsupportedNode(keyword: keyword, rawToken: rawToken, span: span)
+        }
+        let parsed = parseTypinatorPopupOptions(options)
+        guard !parsed.options.isEmpty else {
+            return unsupportedNode(keyword: keyword, rawToken: rawToken, span: span)
+        }
+        let replacement = FillInBuilder.fillPopup(
+            name: "Choice",
+            options: parsed.options,
+            defaultValue: parsed.defaultValue ?? ""
+        )
+        return PlaceholderNode(
+            rawToken: rawToken,
+            span: span,
+            kind: .popupArgument(name: "Choice", options: parsed.options, defaultValue: parsed.defaultValue),
+            replacement: replacement,
+            confidence: .exact
+        )
+    }
+
     // MARK: - Typinator Dialect
 
     private static let typinatorUnsupportedKeywords: Set<String> = [
-        "delay", "mouse", "file", "url", "case", "set", "include", "if"
+        "delay", "mouse", "file", "case", "set", "include", "if"
     ]
 
     private static func parseTypinatorToken(
@@ -488,6 +696,17 @@ public enum DynamicPlaceholderAdapter {
         // Comments, counters, and Typinator variables: `{#...}`
         if trimmed.hasPrefix("#") {
             return unsupportedNode(keyword: "variable", rawToken: rawToken, span: span)
+        }
+
+        // Typinator active browser URL: `{url}`
+        if trimmed.lowercased() == "url" {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .url,
+                replacement: "{{url}}",
+                confidence: .exact
+            )
         }
 
         // Typinator clipboard shorthand: `{clip}`, `{clip:upper}`, `{clip | lower}`
@@ -566,7 +785,8 @@ public enum DynamicPlaceholderAdapter {
     private static func parseTypinatorFillIn(
         body: String,
         rawToken: String,
-        span: SourceSpan
+        span: SourceSpan,
+        dialect: PlaceholderDialect = .typinator
     ) -> PlaceholderNode {
         if body.isEmpty {
             let replacement = FillInBuilder.fillText(name: "Input", defaultValue: "")
@@ -642,7 +862,7 @@ public enum DynamicPlaceholderAdapter {
             if rawDefault.isEmpty {
                 defaultValue = nil
             } else if rawDefault.contains("{"), !rawDefault.contains("{?") {
-                defaultValue = adapt(rawDefault, dialect: .typinator).text
+                defaultValue = adapt(rawDefault, dialect: dialect).text
             } else {
                 defaultValue = rawDefault
             }

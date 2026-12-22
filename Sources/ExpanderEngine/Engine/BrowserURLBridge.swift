@@ -13,18 +13,19 @@ public struct BrowserURLCacheKey: Hashable, Sendable {
     }
 }
 
-/// Local-first two-tier browser URL resolver for supported macOS browsers and installed web apps.
+/// Local-first browser URL resolver for supported macOS browsers and installed web apps.
 ///
-/// Tier 1 uses macOS Apple Events for scriptable browsers (Safari, Chrome, Arc, Brave, Edge,
-/// Vivaldi, Opera, Orion). Tier 2 uses a bounded off-tap Accessibility (`AXURL` / address-bar)
-/// lookup for non-scriptable browsers (Firefox, Zen) and standalone installed web apps (Chromium
-/// PWAs and Safari Web Apps) so PWAs query their own process rather than the parent browser's
-/// front window.
+/// All 10 supported browsers (Safari, Chrome, Arc, Brave, Edge, Vivaldi, Opera, Orion, Firefox,
+/// Zen) and standalone installed web apps (Chromium PWAs and Safari Web Apps) resolve the active
+/// tab URL via bounded, off-tap Accessibility (`AXWebArea` `AXURL` / address-bar) lookup so URL
+/// scoping works with zero Apple Events entitlements or macOS Automation prompts.
 ///
 /// Guardrails:
 /// - Never executes Apple Events or Accessibility tree traversal on the `CGEventTap` thread.
-/// - Never queries unless the active snippet snapshot contains at least one enabled URL-scoped
-///   snippet applicable to the frontmost browser.
+/// - Snippet-scoped queries run only when an enabled URL-scoped snippet applies to the browser.
+/// - AI web-app context queries run in `.nonPromptingAI` mode, checking `liveAutomationStatus(for:)`
+///   without prompting and falling back to Tier 2 `liveAXQueryActiveURL` unless Automation is
+///   already `.authorized`.
 /// - Enforces a strict timeout, depth limit, and node visit cap on every query.
 /// - Expires cache entries after `defaultCacheTTL` so SPA route changes do not serve stale URLs.
 public final class BrowserURLBridge {
@@ -131,6 +132,18 @@ public final class BrowserURLBridge {
         case unsupported
     }
 
+    /// Controls whether Tier 1 Apple Events may be invoked unconditionally for scriptable
+    /// browsers or must stay strictly non-prompting and fall back to Tier 2 Accessibility.
+    public enum ResolutionMode: Equatable, Sendable {
+        /// Explicit URL-scoped snippet resolution: uses Tier 1 Apple Events for scriptable
+        /// browsers and Tier 2 Accessibility for non-scriptable browsers and installed web apps.
+        case snippetScoped
+        /// Demand-driven AI web-app context: checks `automationStatus(for:)` without prompting,
+        /// uses Tier 1 Apple Events only when `.authorized`, and falls back to Tier 2
+        /// `liveAXQueryActiveURL` when Automation is `.notDetermined`, `.denied`, or unavailable.
+        case nonPromptingAI
+    }
+
     public enum AutomationPermissionStatus: Equatable, Sendable {
         case authorized
         case denied
@@ -190,6 +203,7 @@ public final class BrowserURLBridge {
     private let queryExecutor: (SupportedBrowser) -> QueryResult
     private let permissionProbe: (SupportedBrowser) -> AutomationPermissionStatus
     private let axURLResolver: (pid_t, TimeInterval) -> QueryResult
+    private let processIDProvider: (String?) -> pid_t?
     private let cacheTTL: TimeInterval
     private let now: () -> Date
 
@@ -197,12 +211,14 @@ public final class BrowserURLBridge {
         queryExecutor: @escaping (SupportedBrowser) -> QueryResult = BrowserURLBridge.liveQueryActiveTabURL,
         permissionProbe: @escaping (SupportedBrowser) -> AutomationPermissionStatus = BrowserURLBridge.liveAutomationStatus,
         axURLResolver: @escaping (pid_t, TimeInterval) -> QueryResult = BrowserURLBridge.liveAXQueryActiveURL,
+        processIDProvider: ((String?) -> pid_t?)? = nil,
         cacheTTL: TimeInterval = BrowserURLBridge.defaultCacheTTL,
         now: @escaping () -> Date = Date.init
     ) {
         self.queryExecutor = queryExecutor
         self.permissionProbe = permissionProbe
         self.axURLResolver = axURLResolver
+        self.processIDProvider = processIDProvider ?? Self.liveProcessID
         self.cacheTTL = max(0, cacheTTL)
         self.now = now
     }
@@ -239,11 +255,17 @@ public final class BrowserURLBridge {
     }
 
     /// True when `bundleID` names a supported browser or installed web app whose URL can be
-    /// resolved (and whose Automation permission has not been denied when using Apple Events).
-    /// Fast, lock-only check safe to call on the `CGEventTap` thread.
-    public func canResolveURL(for bundleID: String?) -> Bool {
+    /// resolved (and whose Automation permission has not been denied when using Apple Events in
+    /// `.snippetScoped` mode). Fast, lock-only check safe to call on the `CGEventTap` thread.
+    public func canResolveURL(
+        for bundleID: String?,
+        mode: ResolutionMode = .snippetScoped
+    ) -> Bool {
         switch Self.resolutionStrategy(for: bundleID) {
         case .appleEvents(let browser):
+            if mode == .nonPromptingAI {
+                return true
+            }
             return lock.withLock { !deniedBrowsers.contains(browser) }
         case .accessibilityFallback:
             return true
@@ -279,6 +301,49 @@ public final class BrowserURLBridge {
             }
             return entry.url
         }
+    }
+
+    /// Fast bounded memory cache lookup for the most recent non-expired URL cached
+    /// for `processID`, regardless of window title.
+    public func cachedURL(forProcessID processID: pid_t) -> String? {
+        guard processID > 0 else { return nil }
+        let currentNow = now()
+        return lock.withLock {
+            for key in cacheOrder.reversed() where key.processID == processID {
+                guard let entry = cache[key] else { continue }
+                if currentNow.timeIntervalSince(entry.storedAt) <= cacheTTL {
+                    return entry.url
+                }
+            }
+            return nil
+        }
+    }
+
+    /// Most recent non-expired URL cached for the running browser `bundleID`.
+    public func cachedPageURL(for bundleID: String?) -> String? {
+        guard canResolveURL(for: bundleID), let processID = processIDProvider(bundleID) else { return nil }
+        return cachedURL(forProcessID: processID)
+    }
+
+    /// URL of the page `bundleID` is showing now. Unlike `resolveBlocking`, a warm cache is only
+    /// the fallback: within its TTL the user may have moved to another page, and a privacy
+    /// decision must follow the page that is open. Never call this on the `CGEventTap` thread.
+    public func currentPageURL(
+        for bundleID: String?,
+        timeout: TimeInterval = defaultQueryTimeout
+    ) -> String? {
+        guard canResolveURL(for: bundleID), let processID = processIDProvider(bundleID) else { return nil }
+        let result = executeAXWithTimeout(processID: processID, timeout: timeout)
+        if case .url(let url) = result {
+            return url
+        }
+        return cachedURL(forProcessID: processID)
+    }
+
+    private static func liveProcessID(for bundleID: String?) -> pid_t? {
+        guard let bundleID else { return nil }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        return (running.first(where: \.isActive) ?? running.first)?.processIdentifier
     }
 
     public func storeURL(_ url: String?, for key: BrowserURLCacheKey) {
@@ -321,6 +386,7 @@ public final class BrowserURLBridge {
     public func refreshAsync(
         key: BrowserURLCacheKey,
         bundleID: String?,
+        mode: ResolutionMode = .snippetScoped,
         timeout: TimeInterval = defaultQueryTimeout,
         completion: @escaping (QueryResult) -> Void
     ) {
@@ -330,6 +396,26 @@ public final class BrowserURLBridge {
             completion(.unsupported)
             return
         case .appleEvents(let browser):
+            if mode == .nonPromptingAI {
+                let shouldStart: Bool = lock.withLock {
+                    guard !inFlightKeys.contains(key) else { return false }
+                    inFlightKeys.insert(key)
+                    return true
+                }
+                guard shouldStart else { return }
+                queryQueue.async { [weak self] in
+                    guard let self else { return }
+                    let result = self.executeNonPromptingAI(
+                        browser: browser,
+                        key: key,
+                        timeout: timeout
+                    )
+                    self.lock.withLock { _ = self.inFlightKeys.remove(key) }
+                    completion(result)
+                }
+                return
+            }
+
             let shouldStart: Bool = lock.withLock {
                 guard !deniedBrowsers.contains(browser) else { return false }
                 guard !inFlightKeys.contains(key) else { return false }
@@ -375,6 +461,7 @@ public final class BrowserURLBridge {
     public func resolveBlocking(
         key: BrowserURLCacheKey?,
         bundleID: String?,
+        mode: ResolutionMode = .snippetScoped,
         timeout: TimeInterval = defaultQueryTimeout
     ) -> QueryResult {
         if let cached = cachedURL(for: key) {
@@ -384,6 +471,9 @@ public final class BrowserURLBridge {
         case .unsupported:
             return .unsupported
         case .appleEvents(let browser):
+            if mode == .nonPromptingAI {
+                return executeNonPromptingAI(browser: browser, key: key, timeout: timeout)
+            }
             if lock.withLock({ deniedBrowsers.contains(browser) }) {
                 return .permissionDenied
             }
@@ -398,6 +488,32 @@ public final class BrowserURLBridge {
             recordQueryOutcome(result, browser: nil, key: key)
             return result
         }
+    }
+
+    /// Non-prompting AI resolution: uses Tier 1 Apple Events only when `automationStatus(for:)`
+    /// is `.authorized`, otherwise falls back to Tier 2 `axURLResolver` (`liveAXQueryActiveURL`)
+    /// without ever triggering an unsolicited macOS Automation TCC prompt.
+    private func executeNonPromptingAI(
+        browser: SupportedBrowser,
+        key: BrowserURLCacheKey?,
+        timeout: TimeInterval
+    ) -> QueryResult {
+        if automationStatus(for: browser) == .authorized {
+            let result = executeWithTimeout(browser: browser, timeout: timeout)
+            recordQueryOutcome(result, browser: browser, key: key)
+            if case .permissionDenied = result, let pid = key?.processID, pid > 0 {
+                let fallback = executeAXWithTimeout(processID: pid, timeout: timeout)
+                recordQueryOutcome(fallback, browser: nil, key: key)
+                return fallback
+            }
+            return result
+        }
+        guard let pid = key?.processID, pid > 0 else {
+            return .noActiveTab
+        }
+        let fallback = executeAXWithTimeout(processID: pid, timeout: timeout)
+        recordQueryOutcome(fallback, browser: nil, key: key)
+        return fallback
     }
 
     private func executeWithTimeout(browser: SupportedBrowser, timeout: TimeInterval) -> QueryResult {
@@ -568,68 +684,200 @@ public final class BrowserURLBridge {
         return candidate
     }
 
-    /// Bounded off-tap Accessibility lookup for the active URL of `processID`.
-    /// Checks `AXURL` / `AXDocument` on the focused window and focused element first, then runs a
-    /// depth- and node-capped BFS for an `AXWebArea` `AXURL` or address-bar text field.
-    public static func liveAXQueryActiveURL(processID: pid_t, timeout: TimeInterval) -> QueryResult {
-        guard processID > 0 else { return .noActiveTab }
-        guard AXIsProcessTrusted() else { return .permissionDenied }
+    /// Pure predicate identifying browser address-bar labels and AX identifiers across WebKit
+    /// (Safari, Orion), Chromium (Chrome, Arc, Brave, Edge, Vivaldi, Opera), and Gecko (Firefox, Zen).
+    static func isAddressBarIdentifierOrLabel(_ text: String?) -> Bool {
+        guard let lower = text?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !lower.isEmpty else {
+            return false
+        }
+        return lower.contains("address")
+            || lower.contains("url")
+            || lower.contains("location")
+            || lower.contains("omnibox")
+            || lower.contains("search with")
+    }
 
-        let boundedTimeout = max(0.01, timeout)
-        let deadline = CFAbsoluteTimeGetCurrent() + boundedTimeout
-        let axTimeout = Float(min(boundedTimeout, 0.1))
+    /// Pure predicate pruning leaf and non-URL-bearing AX roles during bounded BFS so tab strips
+    /// and toolbar buttons do not exhaust `maxAXVisitedNodes` before reaching `AXWebArea` or the
+    /// address bar.
+    static func shouldDescendIntoAXRole(_ role: String?) -> Bool {
+        guard let role, !role.isEmpty else { return true }
+        switch role {
+        case "AXWebArea", "AXTextField", "AXComboBox",
+             "AXButton", "AXCheckBox", "AXRadioButton", "AXRadioGroup",
+             "AXPopUpButton", "AXMenuButton", "AXMenu", "AXMenuBar", "AXMenuItem",
+             "AXStaticText", "AXImage", "AXProgressIndicator", "AXSlider",
+             "AXIncrementor", "AXList", "AXOutline", "AXTable", "AXColumn",
+             "AXRow", "AXCell", "AXHeading", "AXLink", "AXTab", "AXRuler",
+             "AXGrowArea", "AXSheet", "AXDrawer", "AXScrollBar", "AXValueIndicator",
+             "AXBusyIndicator", "AXColorWell", "AXDisclosureTriangle",
+             "AXRelevanceIndicator", "AXSplitter":
+            return false
+        default:
+            return true
+        }
+    }
 
-        let appElement = AXUIElementCreateApplication(processID)
-        AXUIElementSetMessagingTimeout(appElement, axTimeout)
+    /// Internal test seam abstracting Accessibility tree reads so bounded BFS traversal,
+    /// address-bar classification, and URL normalization can run headlessly over synthetic
+    /// in-memory node trees without calling live macOS `AXUIElement` or TCC APIs.
+    protocol AXURLNodeReader {
+        associatedtype Node
 
-        // Fast path: check focused element directly if it already exposes AXURL / AXDocument.
-        if let focusedElement = copyAXElement(from: appElement, attribute: kAXFocusedUIElementAttribute as CFString, timeout: axTimeout),
-           let directURL = readAXURLAttribute(of: focusedElement, timeout: axTimeout) {
-            return .url(directURL)
+        func isProcessTrusted() -> Bool
+        func applicationNode(processID: pid_t, timeout: Float) -> Node
+        func elementAttribute(_ attribute: CFString, of node: Node, timeout: Float) -> Node?
+        func stringAttribute(_ attribute: CFString, of node: Node, timeout: Float) -> String?
+        func urlAttribute(_ attribute: CFString, of node: Node, timeout: Float) -> String?
+        func children(of node: Node, timeout: Float) -> [Node]
+        func firstWindow(of node: Node, timeout: Float) -> Node?
+    }
+
+    private struct LiveAXURLNodeReader: AXURLNodeReader {
+        func isProcessTrusted() -> Bool {
+            AXIsProcessTrusted()
         }
 
-        let windowElement = copyAXElement(from: appElement, attribute: kAXFocusedWindowAttribute as CFString, timeout: axTimeout)
-            ?? copyAXElement(from: appElement, attribute: kAXMainWindowAttribute as CFString, timeout: axTimeout)
+        func applicationNode(processID: pid_t, timeout: Float) -> AXUIElement {
+            let appElement = AXUIElementCreateApplication(processID)
+            AXUIElementSetMessagingTimeout(appElement, timeout)
+            return appElement
+        }
+
+        func elementAttribute(_ attribute: CFString, of node: AXUIElement, timeout: Float) -> AXUIElement? {
+            BrowserURLBridge.copyAXElement(from: node, attribute: attribute, timeout: timeout)
+        }
+
+        func stringAttribute(_ attribute: CFString, of node: AXUIElement, timeout: Float) -> String? {
+            BrowserURLBridge.copyAXString(from: node, attribute: attribute, timeout: timeout)
+        }
+
+        func urlAttribute(_ attribute: CFString, of node: AXUIElement, timeout: Float) -> String? {
+            AXUIElementSetMessagingTimeout(node, timeout)
+            var ref: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(node, attribute, &ref)
+            guard status == .success, let ref else { return nil }
+            if let url = ref as? URL {
+                return url.absoluteString
+            }
+            return ref as? String
+        }
+
+        func children(of node: AXUIElement, timeout: Float) -> [AXUIElement] {
+            BrowserURLBridge.copyAXChildren(of: node, timeout: timeout)
+        }
+
+        func firstWindow(of node: AXUIElement, timeout: Float) -> AXUIElement? {
+            BrowserURLBridge.copyFirstAXWindow(of: node, timeout: timeout)
+        }
+    }
+
+    /// Bounded off-tap Accessibility lookup for the active URL of `processID`.
+    /// Walks up from the focused element to find an enclosing `AXWebArea` (or focused address bar),
+    /// then checks `AXURL` / `AXDocument` on the active window before running a depth-, role-, and
+    /// node-capped BFS for an `AXWebArea` `AXURL` or address-bar field.
+    public static func liveAXQueryActiveURL(processID: pid_t, timeout: TimeInterval) -> QueryResult {
+        queryAXActiveURL(processID: processID, timeout: timeout, reader: LiveAXURLNodeReader())
+    }
+
+    static func queryAXActiveURL<Reader: AXURLNodeReader>(
+        processID: pid_t,
+        timeout: TimeInterval,
+        reader: Reader,
+        currentTime: () -> CFAbsoluteTime = CFAbsoluteTimeGetCurrent
+    ) -> QueryResult {
+        guard processID > 0 else { return .noActiveTab }
+        guard reader.isProcessTrusted() else { return .permissionDenied }
+
+        let boundedTimeout = max(0.01, timeout)
+        let deadline = currentTime() + boundedTimeout
+        let axTimeout = Float(min(boundedTimeout, 0.1))
+
+        let appElement = reader.applicationNode(processID: processID, timeout: axTimeout)
+
+        // Fast path: walk up from the focused element to an enclosing AXWebArea (typical when
+        // typing inside a webpage input) or read the focused address bar directly.
+        if let focusedElement = reader.elementAttribute(
+            kAXFocusedUIElementAttribute as CFString,
+            of: appElement,
+            timeout: axTimeout
+        ) {
+            if let directURL = readAXURLAttribute(of: focusedElement, reader: reader, timeout: axTimeout) {
+                return .url(directURL)
+            }
+            if let focusedURL = resolveURLFromFocusedElement(
+                focusedElement,
+                reader: reader,
+                timeout: axTimeout,
+                deadline: deadline,
+                currentTime: currentTime
+            ) {
+                return .url(focusedURL)
+            }
+        }
+
+        if currentTime() >= deadline {
+            return .timedOut
+        }
+
+        let windowElement = reader.elementAttribute(
+            kAXFocusedWindowAttribute as CFString,
+            of: appElement,
+            timeout: axTimeout
+        ) ?? reader.elementAttribute(
+            kAXMainWindowAttribute as CFString,
+            of: appElement,
+            timeout: axTimeout
+        ) ?? reader.firstWindow(of: appElement, timeout: axTimeout)
         guard let windowElement else {
             return .noActiveTab
         }
 
-        if let windowURL = readAXURLAttribute(of: windowElement, timeout: axTimeout) {
+        if let windowURL = readAXURLAttribute(of: windowElement, reader: reader, timeout: axTimeout) {
             return .url(windowURL)
         }
 
-        var queue: [(element: AXUIElement, depth: Int)] = [(windowElement, 0)]
+        var queue: [(element: Reader.Node, depth: Int)] = [(windowElement, 0)]
         var head = 0
         var visited = 0
         var addressBarCandidate: String?
 
         while head < queue.count, visited < maxAXVisitedNodes {
-            if CFAbsoluteTimeGetCurrent() >= deadline {
+            if currentTime() >= deadline {
                 return addressBarCandidate.map { .url($0) } ?? .timedOut
             }
             let current = queue[head]
             head += 1
             visited += 1
 
-            let role = copyAXString(from: current.element, attribute: kAXRoleAttribute as CFString, timeout: axTimeout)
+            let role = reader.stringAttribute(
+                kAXRoleAttribute as CFString,
+                of: current.element,
+                timeout: axTimeout
+            )
             if role == "AXWebArea" {
-                if let webURL = readAXURLAttribute(of: current.element, timeout: axTimeout) {
+                if let webURL = readAXURLAttribute(of: current.element, reader: reader, timeout: axTimeout) {
                     return .url(webURL)
                 }
             } else if role == "AXTextField" || role == "AXComboBox" {
-                if let fieldURL = readAXURLAttribute(of: current.element, timeout: axTimeout) {
-                    return .url(fieldURL)
-                }
                 if addressBarCandidate == nil,
-                   isAddressBarElement(current.element, timeout: axTimeout),
-                   let value = copyAXString(from: current.element, attribute: kAXValueAttribute as CFString, timeout: axTimeout),
-                   let normalized = normalizeAXURLCandidate(value) {
-                    addressBarCandidate = normalized
+                   isAddressBarElement(current.element, reader: reader, timeout: axTimeout) {
+                    if let fieldURL = readAXURLAttribute(of: current.element, reader: reader, timeout: axTimeout) {
+                        addressBarCandidate = fieldURL
+                    } else if let value = reader.stringAttribute(
+                                  kAXValueAttribute as CFString,
+                                  of: current.element,
+                                  timeout: axTimeout
+                              ),
+                              let normalized = normalizeAXURLCandidate(value) {
+                        addressBarCandidate = normalized
+                    }
                 }
             }
 
-            guard current.depth < maxAXSearchDepth else { continue }
-            for child in copyAXChildren(of: current.element, timeout: axTimeout) {
+            guard current.depth < maxAXSearchDepth, shouldDescendIntoAXRole(role) else { continue }
+            for child in reader.children(of: current.element, timeout: axTimeout).prefix(maxAXChildrenPerNode) {
                 queue.append((child, current.depth + 1))
             }
         }
@@ -638,6 +886,54 @@ public final class BrowserURLBridge {
             return .url(addressBarCandidate)
         }
         return .noActiveTab
+    }
+
+    private static func resolveURLFromFocusedElement<Reader: AXURLNodeReader>(
+        _ focusedElement: Reader.Node,
+        reader: Reader,
+        timeout: Float,
+        deadline: CFAbsoluteTime,
+        currentTime: () -> CFAbsoluteTime
+    ) -> String? {
+        var current: Reader.Node? = focusedElement
+        var steps = 0
+        while let element = current, steps <= maxAXSearchDepth {
+            if currentTime() >= deadline {
+                return nil
+            }
+            let role = reader.stringAttribute(kAXRoleAttribute as CFString, of: element, timeout: timeout)
+            if role == "AXWebArea" {
+                if let webURL = readAXURLAttribute(of: element, reader: reader, timeout: timeout) {
+                    return webURL
+                }
+            } else if steps == 0, role == "AXTextField" || role == "AXComboBox",
+                      isAddressBarElement(element, reader: reader, timeout: timeout) {
+                if let fieldURL = readAXURLAttribute(of: element, reader: reader, timeout: timeout) {
+                    return fieldURL
+                }
+                if let value = reader.stringAttribute(kAXValueAttribute as CFString, of: element, timeout: timeout),
+                   let normalized = normalizeAXURLCandidate(value) {
+                    return normalized
+                }
+            } else if role == "AXWindow" || role == "AXApplication" {
+                break
+            }
+            current = reader.elementAttribute(kAXParentAttribute as CFString, of: element, timeout: timeout)
+            steps += 1
+        }
+        return nil
+    }
+
+    private static func copyFirstAXWindow(of appElement: AXUIElement, timeout: Float) -> AXUIElement? {
+        AXUIElementSetMessagingTimeout(appElement, timeout)
+        var ref: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(appElement, "AXWindows" as CFString, &ref)
+        guard status == .success, let array = ref as? [AnyObject], let first = array.first,
+              CFGetTypeID(first) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        // swiftlint:disable:next force_cast
+        return first as! AXUIElement
     }
 
     private static func copyAXElement(
@@ -667,43 +963,37 @@ public final class BrowserURLBridge {
         return ref as? String
     }
 
-    private static func readAXURLAttribute(of element: AXUIElement, timeout: Float) -> String? {
-        AXUIElementSetMessagingTimeout(element, timeout)
+    private static func readAXURLAttribute<Reader: AXURLNodeReader>(
+        of element: Reader.Node,
+        reader: Reader,
+        timeout: Float
+    ) -> String? {
         for attribute in ["AXURL" as CFString, kAXDocumentAttribute as CFString] {
-            var ref: CFTypeRef?
-            let status = AXUIElementCopyAttributeValue(element, attribute, &ref)
-            guard status == .success, let ref else { continue }
-            if let url = ref as? URL, let normalized = normalizeAXURLCandidate(url.absoluteString) {
-                return normalized
+            guard let raw = reader.urlAttribute(attribute, of: element, timeout: timeout),
+                  let normalized = normalizeAXURLCandidate(raw) else {
+                continue
             }
-            if let str = ref as? String, let normalized = normalizeAXURLCandidate(str) {
-                return normalized
-            }
+            return normalized
         }
         return nil
     }
 
-    private static func isAddressBarElement(_ element: AXUIElement, timeout: Float) -> Bool {
+    private static func isAddressBarElement<Reader: AXURLNodeReader>(
+        _ element: Reader.Node,
+        reader: Reader,
+        timeout: Float
+    ) -> Bool {
         let attributes: [CFString] = [
             kAXDescriptionAttribute as CFString,
             kAXTitleAttribute as CFString,
             kAXPlaceholderValueAttribute as CFString,
+            "AXRoleDescription" as CFString,
             "AXDOMIdentifier" as CFString,
-            "AXIdentifier" as CFString
+            kAXIdentifierAttribute as CFString
         ]
-        for attribute in attributes {
-            guard let text = copyAXString(from: element, attribute: attribute, timeout: timeout)?.lowercased(),
-                  !text.isEmpty else {
-                continue
-            }
-            if text.contains("address")
-                || text.contains("url")
-                || text.contains("location")
-                || text.contains("search with") {
-                return true
-            }
+        return attributes.contains { attribute in
+            isAddressBarIdentifierOrLabel(reader.stringAttribute(attribute, of: element, timeout: timeout))
         }
-        return false
     }
 
     private static func copyAXChildren(of element: AXUIElement, timeout: Float) -> [AXUIElement] {
@@ -721,5 +1011,11 @@ public final class BrowserURLBridge {
             children.append(item as! AXUIElement)
         }
         return children
+    }
+}
+
+extension BrowserURLBridge.AXURLNodeReader {
+    func firstWindow(of node: Node, timeout: Float) -> Node? {
+        nil
     }
 }

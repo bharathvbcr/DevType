@@ -144,19 +144,28 @@ public struct BufferMatchDecision {
     /// the composed Hangul the field actually shows, so there is nothing safe to compare against.
     /// Downstream that disables text verification and falls back to count-only erasing.
     public let fieldText: String?
+    /// Additional in-scope colliding candidates beyond `match.snippet` (empty for single-match).
+    public let additionalCandidates: [SnippetModel]
+
+    /// All in-scope matching candidates in library order, starting with `match.snippet`.
+    public var candidates: [SnippetModel] {
+        additionalCandidates.isEmpty ? [match.snippet] : [match.snippet] + additionalCandidates
+    }
 
     public init(
         match: AbbreviationMatch,
         source: Source,
         backspaces: Int,
         terminator: String,
-        fieldText: String? = nil
+        fieldText: String? = nil,
+        additionalCandidates: [SnippetModel]? = nil
     ) {
         self.match = match
         self.source = source
         self.backspaces = backspaces
         self.terminator = terminator
         self.fieldText = fieldText
+        self.additionalCandidates = additionalCandidates ?? match.additionalCandidates
     }
 }
 
@@ -205,9 +214,12 @@ public enum LayoutAwareMatcher {
         layout: LayoutBuffer,
         matcher: AbbreviationMatcher,
         allowPhysicalFallback: Bool,
-        scopeContext: ScopeMatchContext
+        scopeContext: ScopeMatchContext,
+        picksConflicts: () -> Bool = { true }
     ) -> BufferMatchDecision? {
-        if let m = matcher.match(characters: composedCharacters, scopeContext: scopeContext) {
+        if let m = matcher.match(
+            characters: composedCharacters, scopeContext: scopeContext, picksConflicts: picksConflicts
+        ) {
             return BufferMatchDecision(
                 match: m, source: .composed,
                 backspaces: m.backspaces, terminator: m.terminator,
@@ -218,7 +230,9 @@ public enum LayoutAwareMatcher {
         guard allowPhysicalFallback else { return nil }
 
         if !layout.isEmpty,
-           let m = matcher.match(characters: layout.physicalCharacters, scopeContext: scopeContext) {
+           let m = matcher.match(
+               characters: layout.physicalCharacters, scopeContext: scopeContext, picksConflicts: picksConflicts
+           ) {
             let visible = layout.visibleGraphemeCount(lastKeystrokes: m.backspaces)
             let terminator = m.terminator.isEmpty ? "" : layout.lastComposed()
             // The field shows composed Hangul, not the physical keys that matched — no text to verify.

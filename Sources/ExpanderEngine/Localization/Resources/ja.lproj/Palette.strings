@@ -5,10 +5,14 @@
 "fillin.pin" = "パネルをピン留め";
 "fillin.unpin" = "ピン留めを解除";
 "fillin.draft.restored" = "下書きを復元しました";
+"fillin.remembered.applied" = "前回の入力値を適用しました";
+"fillin.remembered.clear" = "すべてリセット";
 "fillin.hint.newline" = "改行";
 "fillin.preview" = "ライブプレビュー";
 "fillin.dynamicDefault.tooltip" = "動的デフォルト: %@";
+"fillin.remembered.tooltip" = "前回の送信値から自動入力";
 "fillin.resetField.tooltip" = "動的デフォルトにリセット（%@）";
+"fillin.resetRememberedField.tooltip" = "デフォルト値にリセット";
 "fillin.builder.title" = "入力フィールドを挿入";
 "fillin.builder.editTitle" = "入力フィールドを編集";
 "fillin.builder.subtitle" = "以下の設定から入力フィールドマクロを生成します。";
@@ -37,6 +41,8 @@
 "fillin.builder.partWarning" = "セクションの内容に予約マーカー（%@）は含められません。";
 "fillin.builder.branches" = "分岐（ラベル: 内容、1行に1つ）";
 "fillin.builder.defaultBranch" = "デフォルトの分岐";
+"fillin.builder.rememberLastValue" = "前回の値を記憶";
+"fillin.builder.rememberLastValue.tooltip" = "次回の展開時に前回送信した値をあらかじめ入力します";
 "fillin.builder.preview" = "生成されたマクロ";
 "fillin.builder.update" = "更新";
 "editor.fillin" = "入力欄";
@@ -175,6 +181,7 @@
 "macro.category.fill" = "入力フィールド";
 "macro.category.transform" = "テキスト変換";
 "macro.category.dynamic" = "動的な値";
+"macro.category.context" = "アプリとブラウザのコンテキスト";
 "macro.category.keys" = "キー";
 "macro.category.nested" = "ネストされたスニペット";
 "macro.date.preset.detail" = "現在の日付または時刻、%@ 形式。";
@@ -229,6 +236,22 @@
 "macro.counterStep.detail" = "入力した増分だけ進む名前付きカウンターです。";
 "macro.calc" = "計算";
 "macro.calc.detail" = "簡単な算術式を計算します。";
+"macro.context.url" = "アクティブなブラウザ URL";
+"macro.context.url.detail" = "最前面の対応ブラウザのアクティブタブ URL を展開時に遅延取得して挿入します。";
+"macro.context.urlHost" = "アクティブなブラウザのホスト";
+"macro.context.urlHost.detail" = "アクティブなブラウザタブ URL のドメインホストを挿入します。";
+"macro.context.urlPath" = "アクティブなブラウザのパス";
+"macro.context.urlPath.detail" = "アクティブなブラウザタブ URL のパス部分を挿入します。";
+"macro.context.app" = "最前面のアプリ名";
+"macro.context.app.detail" = "最前面にあるアプリケーションの表示名を挿入します。";
+"macro.context.appID" = "最前面のアプリバンドル ID";
+"macro.context.appID.detail" = "最前面にあるアプリケーションのバンドル識別子を挿入します。";
+"macro.context.window" = "アクティブなウィンドウタイトル";
+"macro.context.window.detail" = "最前面にあるアクティブウィンドウのタイトルを挿入します。";
+"macro.context.user" = "macOS ユーザー名 (フルネーム)";
+"macro.context.user.detail" = "現在の macOS ユーザーアカウントのフルネームを挿入します。";
+"macro.context.username" = "macOS ユーザー名 (短縮名)";
+"macro.context.username.detail" = "現在の macOS ユーザーアカウントの短縮ユーザー名を挿入します。";
 "macro.keyShiftTab" = "キー: Shift+Tab";
 "macro.keyEscape" = "キー: Escape";
 "macro.keySpace" = "キー: Space";
@@ -330,5 +353,20 @@
 "fillin.inspector.options" = "選択肢（1行に1つ）";
 "fillin.inspector.content" = "セクション内容";
 "fillin.inspector.includeByDefault" = "デフォルトで含める";
-"fillin.inspector.invalidPartContent" = "内容に %fillpartend%、%fillpart:、%case:、%caseend% は含められません。";
+"fillin.inspector.rememberLastValue" = "前回の値を記憶";
+"fillin.inspector.invalidPartContent" = "内容には、パートやケースのマーカー（fillpart、fillpartend、case、caseend の各マクロ）を含められません。";
 "fillin.inspector.apply" = "適用";
+"fillin.tokenBar.label" = "フィルインマクロ";
+"fillin.tokenBar.itemLabel" = "%@、%@";
+"fillin.tokenBar.itemHint" = "%@（%@）のフィルインマクロを編集";
+
+/* Trigger Conflict Picker */
+"conflictPicker.title" = "スニペットを選択";
+"conflictPicker.subtitle" = "%@ · %d 件の一致";
+"conflictPicker.list.accessibilityLabel" = "一致するスニペット";
+"conflictPicker.hint.pick" = "選択";
+"conflictPicker.hint.navigate" = "移動";
+"conflictPicker.hint.expand" = "展開";
+"conflictPicker.hint.close" = "キャンセル";
+"conflictPicker.row.accessibilityLabel" = "候補 %d: %@";
+"conflictPicker.row.accessibilityLabelNoNumber" = "%@";

@@ -17,6 +17,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private let secretSyncCoordinator: SecretSyncCoordinator
     private var secretSyncObserverToken: UUID?
     private var vaultStateObserverToken: UUID?
+    private var mountCoordinatorObserverToken: UUID?
+    private var mountRowActionTargets: [NSObject] = []
+    private let mountedFoldersListStack = NSStackView()
     let restoreProgressRow: AsyncProgressRowView
 
     private let requireBiometrySwitch = NSSwitch()
@@ -38,6 +41,8 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private let scriptMacrosBiometrySwitch = NSSwitch()
     private let scriptMacrosTimeoutPopup = DevTypeTheme.makePopUpButton()
     private let repetitionSwitch = NSSwitch()
+    private let triggerConflictPickerSwitch = NSSwitch()
+    var triggerConflictPickerSwitchForTesting: NSSwitch { triggerConflictPickerSwitch }
     private static let scriptTimeoutOptions: [TimeInterval] = [1, 2, 5, 10, 15, 30]
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
@@ -66,6 +71,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private var isErasingDeletedSecrets = false
     private(set) var restoreBackupButton: CapsuleButton?
     private var resolveConflictsButton: CapsuleButton?
+    private weak var preBusyVaultFirstResponder: NSResponder?
     private var activeRelocationToken: SnippetStore.RelocationCancellationToken?
     private var relocationProgressSheet: RelocationProgressSheet?
     #if DEBUG
@@ -83,6 +89,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         color: DevTypeTheme.statusOrange,
         wrapping: true
     )
+    var conflictsLabelForTesting: NSTextField { conflictsLabel }
 
     init(
         operationCenter: AsyncOperationCenter = .shared,
@@ -123,12 +130,22 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             guard let self, self.isViewLoaded else { return }
             self.applyVaultOperationState(state)
         }
+        mountCoordinatorObserverToken = (store.mountCoordinator ?? LibraryMountCoordinator.shared)
+            .addChangeListener { [weak self] in
+                guard let self, self.isViewLoaded else { return }
+                self.refreshMountedFoldersList()
+                self.rescanConflicts()
+            }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        if let mountCoordinatorObserverToken {
+            (store.mountCoordinator ?? LibraryMountCoordinator.shared)
+                .removeChangeListener(token: mountCoordinatorObserverToken)
+        }
         if let vaultStateObserverToken {
             vaultCoordinator.removeStateObserver(vaultStateObserverToken)
         }
@@ -243,6 +260,8 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
         stackInCard(libraryCard, views: [libraryPathLabel, ioButtons, restoreProgressRow, locationNote, locationButtons])
 
+        let mountedCard = buildMountedFoldersCard()
+
         let repetitionCard = makeCard(title: loc.s("prefs.snippets.repetition.card"), symbol: "repeat")
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
         let repetitionRow = makeToggleRow(
@@ -270,6 +289,19 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         // store's `triggerConflicts()` is how the user learns that `:Hi` and `:hi`
         // both live on disk while only one can ever fire.
         let conflictCard = makeCard(title: loc.s("prefs.snippets.conflicts"), symbol: "exclamationmark.triangle.fill")
+        triggerConflictPickerSwitch.state = EventTapEngine.isTriggerConflictPickerEnabled ? .on : .off
+        let conflictPickerRow = makeToggleRow(
+            title: loc.s("prefs.snippets.conflicts.picker"),
+            toggle: triggerConflictPickerSwitch,
+            action: #selector(triggerConflictPickerChanged)
+        )
+        let conflictPickerHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.snippets.conflicts.picker.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        conflictPickerHint.translatesAutoresizingMaskIntoConstraints = false
         conflictsLabel.translatesAutoresizingMaskIntoConstraints = false
         let rescan = CapsuleButton(
             title: loc.s("prefs.snippets.rescan"),
@@ -292,20 +324,335 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         conflictButtons.orientation = .horizontal
         conflictButtons.spacing = 8
         conflictButtons.translatesAutoresizingMaskIntoConstraints = false
-        stackInCard(conflictCard, views: [conflictsLabel, conflictButtons])
+        stackInCard(
+            conflictCard,
+            views: [conflictPickerRow, conflictPickerHint, conflictsLabel, conflictButtons]
+        )
 
         stack.addArrangedSubview(libraryCard)
+        stack.addArrangedSubview(mountedCard)
         stack.addArrangedSubview(repetitionCard)
         stack.addArrangedSubview(conflictCard)
-        pinWidth(of: [libraryCard, repetitionCard, conflictCard], to: stack)
+        pinWidth(of: [libraryCard, mountedCard, repetitionCard, conflictCard], to: stack)
     }
 
     override func reload() {
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
+        triggerConflictPickerSwitch.state = EventTapEngine.isTriggerConflictPickerEnabled ? .on : .off
         refreshScriptMacrosCard()
         refreshRetainedDeletedSecretsControls()
         refreshLibraryLocation()
-        rescanConflicts()
+        refreshMountedFoldersList()
+        refreshTriggerConflicts(announceResult: false)
+    }
+
+    // MARK: - Shared & Subscribed Folders
+
+    private var activeMountCoordinator: LibraryMountCoordinator {
+        store.mountCoordinator ?? LibraryMountCoordinator.shared
+    }
+
+    private func buildMountedFoldersCard() -> NSView {
+        let card = makeCard(title: loc.s("prefs.mounts.card"), symbol: "folder.badge.person.crop")
+        let note = DevTypeTheme.makeLabel(
+            loc.s("prefs.mounts.note"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        note.translatesAutoresizingMaskIntoConstraints = false
+
+        mountedFoldersListStack.orientation = .vertical
+        mountedFoldersListStack.alignment = .leading
+        mountedFoldersListStack.spacing = 10
+        mountedFoldersListStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let mountButton = CapsuleButton(
+            title: loc.s("prefs.mounts.add"),
+            symbol: "folder.badge.plus",
+            style: .primary,
+            target: self,
+            action: #selector(mountFolderClicked)
+        )
+
+        stackInCard(card, views: [note, mountedFoldersListStack, mountButton])
+        refreshMountedFoldersList()
+        return card
+    }
+
+    private func refreshMountedFoldersList() {
+        mountRowActionTargets.removeAll()
+        for subview in mountedFoldersListStack.arrangedSubviews {
+            mountedFoldersListStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+
+        let states = activeMountCoordinator.mountStates()
+        if states.isEmpty {
+            let emptyLabel = DevTypeTheme.makeLabel(
+                loc.s("prefs.mounts.empty"),
+                style: .micro,
+                color: DevTypeTheme.textTertiary,
+                wrapping: true
+            )
+            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+            mountedFoldersListStack.addArrangedSubview(emptyLabel)
+            return
+        }
+
+        for state in states {
+            let rowView = makeMountedFolderRow(for: state)
+            mountedFoldersListStack.addArrangedSubview(rowView)
+            rowView.widthAnchor.constraint(equalTo: mountedFoldersListStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func makeMountedFolderRow(for state: MountedLibraryState) -> NSView {
+        let record = state.record
+        let container = ThemedSurfaceView(
+            background: { DevTypeTheme.windowBackground },
+            border: { DevTypeTheme.cardBorder },
+            borderWidth: 1,
+            cornerRadius: 8
+        )
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let rowStack = NSStackView()
+        rowStack.orientation = .vertical
+        rowStack.alignment = .leading
+        rowStack.spacing = 6
+        rowStack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(rowStack)
+        NSLayoutConstraint.activate([
+            rowStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+            rowStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+            rowStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+            rowStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10)
+        ])
+
+        let nameLabel = DevTypeTheme.makeLabel(
+            record.displayName,
+            style: .callout,
+            weight: .semibold,
+            color: record.isEnabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
+        )
+        nameLabel.lineBreakMode = .byTruncatingTail
+
+        let (statusText, statusTint) = mountStatusPresentation(for: state.status)
+        let statusBadge = PillBadgeView(
+            text: statusText,
+            tint: statusTint,
+            style: .micro,
+            weight: .semibold
+        )
+
+        let enableTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, sender in
+            guard let self, let toggle = sender as? NSSwitch else { return }
+            self.setMountEnabled(toggle.state == .on, for: id)
+        }
+        mountRowActionTargets.append(enableTarget)
+        let enableSwitch = NSSwitch()
+        enableSwitch.controlSize = .small
+        enableSwitch.state = record.isEnabled ? .on : .off
+        enableSwitch.target = enableTarget
+        enableSwitch.action = #selector(MountRowActionTarget.invoke(_:))
+        enableSwitch.setAccessibilityLabel(loc.s("prefs.mounts.enable.ax", record.displayName))
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let headerRow = NSStackView(views: [nameLabel, statusBadge, spacer, enableSwitch])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 8
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        rowStack.addArrangedSubview(headerRow)
+        headerRow.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
+
+        let pathLabel = DevTypeTheme.makeLabel(
+            record.url.path,
+            style: .micro,
+            family: .monospaced,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        rowStack.addArrangedSubview(pathLabel)
+
+        let detailText: String
+        if let detail = state.status.statusDetail {
+            detailText = detail
+        } else {
+            detailText = loc.s("prefs.mounts.counts", state.groupCount, state.snippetCount)
+        }
+        let detailLabel = DevTypeTheme.makeLabel(
+            detailText,
+            style: .micro,
+            color: state.status.isHealthy ? DevTypeTheme.textSecondary : DevTypeTheme.statusOrange,
+            wrapping: true
+        )
+        rowStack.addArrangedSubview(detailLabel)
+
+        let modePopup = DevTypeTheme.makePopUpButton()
+        modePopup.addItem(withTitle: loc.s("prefs.mounts.mode.readOnly"))
+        modePopup.item(at: 0)?.tag = 0
+        modePopup.addItem(withTitle: loc.s("prefs.mounts.mode.readWrite"))
+        modePopup.item(at: 1)?.tag = 1
+        modePopup.selectItem(withTag: record.accessMode == .readWrite ? 1 : 0)
+        let modeTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, sender in
+            guard let self, let popup = sender as? NSPopUpButton else { return }
+            let nextMode: MountedLibraryAccessMode = popup.selectedTag() == 1 ? .readWrite : .readOnly
+            self.setMountAccessMode(nextMode, for: id)
+        }
+        mountRowActionTargets.append(modeTarget)
+        modePopup.target = modeTarget
+        modePopup.action = #selector(MountRowActionTarget.invoke(_:))
+
+        let unmountTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, _ in
+            self?.unmountFolder(id: id)
+        }
+        mountRowActionTargets.append(unmountTarget)
+        let unmountButton = CapsuleButton(
+            title: loc.s("mount.action.unmount"),
+            symbol: "eject",
+            style: .destructive,
+            target: unmountTarget,
+            action: #selector(MountRowActionTarget.invoke(_:))
+        )
+
+        var controlViews: [NSView] = [modePopup]
+        if record.isEnabled && !state.status.isHealthy {
+            let retryTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, _ in
+                self?.activeMountCoordinator.reloadMount(id: id)
+            }
+            mountRowActionTargets.append(retryTarget)
+            let retryButton = CapsuleButton(
+                title: loc.s("prefs.mounts.retry"),
+                symbol: "arrow.clockwise",
+                style: .secondary,
+                target: retryTarget,
+                action: #selector(MountRowActionTarget.invoke(_:))
+            )
+            controlViews.append(retryButton)
+        }
+        controlViews.append(unmountButton)
+
+        let controlsRow = NSStackView(views: controlViews)
+        controlsRow.orientation = .horizontal
+        controlsRow.alignment = .centerY
+        controlsRow.spacing = 8
+        controlsRow.translatesAutoresizingMaskIntoConstraints = false
+        rowStack.addArrangedSubview(controlsRow)
+
+        return container
+    }
+
+    private func mountStatusPresentation(for status: MountHealthStatus) -> (String, NSColor) {
+        switch status {
+        case .available:
+            return (loc.s("mount.status.live"), DevTypeTheme.statusGreen)
+        case .disabled:
+            return (loc.s("mount.status.disabled"), DevTypeTheme.statusGray)
+        case .unavailable:
+            return (loc.s("mount.status.offline"), DevTypeTheme.statusOrange)
+        case .corrupted, .conflicted:
+            return (loc.s("mount.status.error"), DevTypeTheme.statusOrange)
+        }
+    }
+
+    @objc private func mountFolderClicked() {
+        let panel = NSOpenPanel()
+        panel.title = loc.s("prefs.mounts.panel.title")
+        panel.message = loc.s("prefs.mounts.panel.message")
+        panel.prompt = loc.s("prefs.mounts.panel.prompt")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [UTType.folder, UTType.json, UTType.package]
+
+        let modePopup = DevTypeTheme.makePopUpButton()
+        modePopup.addItem(withTitle: loc.s("prefs.mounts.mode.readOnly"))
+        modePopup.item(at: 0)?.tag = 0
+        modePopup.addItem(withTitle: loc.s("prefs.mounts.mode.readWrite"))
+        modePopup.item(at: 1)?.tag = 1
+        modePopup.selectItem(withTag: 0)
+
+        let modeLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.mounts.panel.modeLabel"),
+            style: .callout,
+            weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        let accessory = NSStackView(views: [modeLabel, modePopup])
+        accessory.orientation = .horizontal
+        accessory.alignment = .centerY
+        accessory.spacing = 8
+        accessory.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        panel.accessoryView = accessory
+
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self, response == .OK, let url = panel.url else { return }
+            let accessMode: MountedLibraryAccessMode = modePopup.selectedTag() == 1 ? .readWrite : .readOnly
+            do {
+                _ = try self.activeMountCoordinator.mount(url: url, accessMode: accessMode)
+                self.refreshMountedFoldersList()
+                self.rescanConflicts()
+            } catch {
+                DevTypeAlert.warn(
+                    title: self.loc.s("prefs.mounts.panel.title"),
+                    message: error.localizedDescription,
+                    window: self.view.window
+                )
+            }
+        }
+
+        if let window = view.window {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(panel.runModal())
+        }
+    }
+
+    private func setMountEnabled(_ enabled: Bool, for id: UUID) {
+        do {
+            try activeMountCoordinator.setEnabled(enabled, for: id)
+            refreshMountedFoldersList()
+            rescanConflicts()
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("prefs.mounts.card"),
+                message: error.localizedDescription,
+                window: view.window
+            )
+            refreshMountedFoldersList()
+        }
+    }
+
+    private func setMountAccessMode(_ mode: MountedLibraryAccessMode, for id: UUID) {
+        do {
+            try activeMountCoordinator.setAccessMode(mode, for: id)
+            refreshMountedFoldersList()
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("prefs.mounts.card"),
+                message: error.localizedDescription,
+                window: view.window
+            )
+            refreshMountedFoldersList()
+        }
+    }
+
+    private func unmountFolder(id: UUID) {
+        do {
+            try activeMountCoordinator.unmount(id: id)
+            refreshMountedFoldersList()
+            rescanConflicts()
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("mount.unmount.title"),
+                message: error.localizedDescription,
+                window: view.window
+            )
+        }
     }
 
     /// Touch ID gate for secrets, on the tab that owns snippets.
@@ -493,8 +840,11 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                 secretSyncVaultSwitch,
                 secretSyncVaultUnlockButton
             ].compactMap { $0 }
-            if let responder = window.firstResponder as? NSView,
-               disablingControls.contains(where: { responder === $0 || responder.isDescendant(of: $0) }) {
+            if let captured = ModalSheetPresenter.captureFirstResponder(from: window) as? NSView,
+               disablingControls.contains(where: { captured === $0 || captured.isDescendant(of: $0) }) {
+                if preBusyVaultFirstResponder == nil {
+                    preBusyVaultFirstResponder = captured
+                }
                 _ = window.makeFirstResponder(nil)
             }
         }
@@ -505,6 +855,22 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         let isSyncing = secretSyncCoordinator.state == .syncing
         secretSyncVaultSwitch.isEnabled = hasPackage && availability.canGate && !busy && !isSyncing
         secretSyncVaultUnlockButton?.isEnabled = !busy && !isSyncing
+
+        if !busy, let savedResponder = preBusyVaultFirstResponder {
+            preBusyVaultFirstResponder = nil
+            restoreVaultFocusIfUnmoved(savedResponder)
+        }
+    }
+
+    private func restoreVaultFocusIfUnmoved(_ responder: NSResponder) {
+        guard let window = view.window else { return }
+        guard window.attachedSheet == nil else { return }
+        guard window.firstResponder == nil || window.firstResponder === window else { return }
+        if let controlView = responder as? NSView {
+            guard controlView.window === window else { return }
+            guard KeyViewLoopCoordinator.isEligible(controlView) else { return }
+        }
+        _ = window.makeFirstResponder(responder)
     }
 
     private func refreshSecretSyncControls() {
@@ -1004,19 +1370,20 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             @escaping (SnippetStore.RelocationResult) -> Void
         ) -> Void
     ) {
-        guard activeRelocationToken == nil else { return }
+        guard activeRelocationToken == nil, !RelocationProgressSheet.isOpen else { return }
         let token = SnippetStore.RelocationCancellationToken()
-        activeRelocationToken = token
-
-        let sheet = RelocationProgressSheet(
+        guard let sheet = RelocationProgressSheet.present(
+            from: view.window,
             title: loc.s("prefs.snippets.library.progress.title"),
             status: loc.s("prefs.snippets.library.progress.preflight"),
-            cancelTitle: loc.s("common.cancel")
-        ) {
-            token.cancel()
+            cancelTitle: loc.s("common.cancel"),
+            loc: loc,
+            onCancel: { token.cancel() }
+        ) else {
+            return
         }
+        activeRelocationToken = token
         relocationProgressSheet = sheet
-        sheet.present(on: view.window)
 
         start(
             token,
@@ -1248,50 +1615,46 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
     }
 
-    private func presentRestoreChooser(_ backups: [SnippetStore.LibraryBackup], store: SnippetStore) {
+    @discardableResult
+    func presentRestoreChooser(
+        _ backups: [SnippetStore.LibraryBackup],
+        store: SnippetStore,
+        onConfirmBackup: ((SnippetStore.LibraryBackup) -> Void)? = nil,
+        onRevealBackups: ((URL) -> Void)? = nil
+    ) -> BackupRestoreChooserSheet? {
         guard !backups.isEmpty else {
             DevTypeAlert.info(
                 title: loc.s("prefs.snippets.restore"),
                 message: loc.s("prefs.snippets.restore.none"),
                 window: view.window
             )
-            return
+            return nil
         }
-        let popup = DevTypeTheme.makePopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 26))
-        for backup in backups {
-            popup.addItem(withTitle: restoreItemTitle(for: backup))
-            popup.lastItem?.isEnabled = backup.snippetCount != nil
-        }
-        popup.autoenablesItems = false
-        if let firstRestorable = backups.firstIndex(where: { $0.snippetCount != nil }) {
-            popup.selectItem(at: firstRestorable)
-        }
-
-        let alert = NSAlert()
-        alert.messageText = loc.s("prefs.snippets.restore")
-        alert.informativeText = loc.s("prefs.snippets.restore.message")
-        alert.accessoryView = popup
-        alert.addButton(withTitle: loc.s("prefs.snippets.restore.confirm"))
-        alert.addButton(withTitle: loc.s("common.cancel"))
-        alert.addButton(withTitle: loc.s("prefs.snippets.restore.reveal"))
-        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard let self else { return }
-            switch response {
-            case .alertFirstButtonReturn:
-                let index = popup.indexOfSelectedItem
-                guard backups.indices.contains(index) else { return }
-                self.previewAndRestore(backups[index], store: store)
-            case .alertThirdButtonReturn:
-                NSWorkspace.shared.activateFileViewerSelecting([store.libraryBackupDirectory])
-            default:
-                break
+        return BackupRestoreChooserSheet.present(
+            from: view.window,
+            backups: backups,
+            itemTitle: { self.restoreItemTitle(for: $0) },
+            loc: loc,
+            onAction: { [weak self] action in
+                guard let self else { return }
+                switch action {
+                case .confirm(let backup):
+                    if let onConfirmBackup {
+                        onConfirmBackup(backup)
+                    } else {
+                        self.previewAndRestore(backup, store: store)
+                    }
+                case .reveal:
+                    if let onRevealBackups {
+                        onRevealBackups(store.libraryBackupDirectory)
+                    } else {
+                        NSWorkspace.shared.activateFileViewerSelecting([store.libraryBackupDirectory])
+                    }
+                case .cancel:
+                    break
+                }
             }
-        }
-        if let window = view.window {
-            alert.beginSheetModal(for: window, completionHandler: finish)
-        } else {
-            finish(alert.runModal())
-        }
+        )
     }
 
     func restoreItemTitle(for backup: SnippetStore.LibraryBackup) -> String {
@@ -1414,14 +1777,22 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
     }
 
-    @objc private func rescanConflicts() {
+    @objc func rescanConflicts() {
+        refreshTriggerConflicts(announceResult: true)
+    }
+
+    private func refreshTriggerConflicts(announceResult: Bool) {
         let conflicts = TriggerConflictsCache.shared.conflicts(in: store)
         let hasConflicts = !conflicts.isEmpty
         resolveConflictsButton?.isHidden = !hasConflicts
         resolveConflictsButton?.isEnabled = hasConflicts
         guard hasConflicts else {
-            conflictsLabel.stringValue = loc.s("prefs.snippets.conflicts.none")
+            let message = loc.s("prefs.snippets.conflicts.none")
+            conflictsLabel.stringValue = message
             conflictsLabel.textColor = DevTypeTheme.statusGreen
+            if announceResult {
+                DevTypeAccessibility.announce(message)
+            }
             return
         }
         var lines: [String] = []
@@ -1444,6 +1815,11 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
         conflictsLabel.stringValue = lines.joined(separator: "\n")
         conflictsLabel.textColor = DevTypeTheme.statusOrange
+        if announceResult {
+            DevTypeAccessibility.announce(
+                loc.p("prefs.snippets.conflicts.found", count: conflicts.count, conflicts.count)
+            )
+        }
     }
 
     @objc private func resolveConflictsClicked() {
@@ -1469,6 +1845,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     /// Turning this on is a consent decision, not a preference toggle, so the switch does not
     /// take effect until the prompt is confirmed — and springs back if it is not. Turning it
     /// off revokes consent and forgets everything rather than merely pausing.
+    @objc private func triggerConflictPickerChanged() {
+        EventTapEngine.isTriggerConflictPickerEnabled = triggerConflictPickerSwitch.state == .on
+    }
+
     @objc private func repetitionChanged() {
         guard repetitionSwitch.state == .on else {
             TypedRepetitionPreferences.revokeConsent()
@@ -1506,23 +1886,107 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
 /// Lightweight cancelable progress sheet displayed while iCloud files materialize
 /// and images stage during library relocation.
-private final class RelocationProgressSheet: NSObject {
-    private let panel: NSPanel
-    private let spinner: NSProgressIndicator
-    private let statusLabel: NSTextField
-    private let cancelButton: CapsuleButton
-    private let onCancel: () -> Void
-    private weak var hostWindow: NSWindow?
+final class RelocationProgressSheet: NSViewController, ThemeReactive {
+    private static let presenter = ModalSheetPresenter(context: "RelocationProgress")
 
-    init(title: String, status: String, cancelTitle: String, onCancel: @escaping () -> Void) {
-        self.onCancel = onCancel
-        self.panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 128),
-            styleMask: [.titled],
-            backing: .buffered,
-            defer: false
+    static var isOpen: Bool { presenter.isOpen }
+
+    static func dismiss(afterDismiss: (() -> Void)? = nil) {
+        presenter.dismiss(afterDismiss: afterDismiss)
+    }
+
+    @discardableResult
+    static func present(
+        from hostWindow: NSWindow?,
+        title: String,
+        status: String,
+        cancelTitle: String,
+        loc: LocalizationManager = .shared,
+        announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
+        onCancel: @escaping () -> Void
+    ) -> RelocationProgressSheet? {
+        guard !presenter.isOpen else { return nil }
+
+        let controller = RelocationProgressSheet(
+            title: title,
+            status: status,
+            cancelTitle: cancelTitle,
+            loc: loc,
+            announcement: announcement,
+            onCancel: onCancel
         )
-        self.spinner = NSProgressIndicator()
+        let sheetWindow = ModalSheetWindow(contentViewController: controller)
+        sheetWindow.styleMask = [.titled]
+        sheetWindow.title = title
+        sheetWindow.isReleasedWhenClosed = false
+        sheetWindow.setAccessibilityTitle(title)
+        sheetWindow.setAccessibilityLabel(title)
+        controller.configureSheetWindow(sheetWindow)
+        DevTypeTheme.styleWindow(sheetWindow, title: title)
+        controller.applyTheme(ThemeEngine.shared.snapshot)
+        controller.rebuildKeyViewLoop(in: sheetWindow)
+
+        let presented = presenter.present(
+            window: sheetWindow,
+            controller: controller,
+            from: hostWindow,
+            teardown: { [weak controller] in
+                controller?.spinner.dtBindIndeterminateProgress(isRunning: false)
+            },
+            onExternalClose: { [weak controller] in
+                controller?.cancelClicked()
+            },
+            initialFocus: { [weak controller] in
+                controller?.focusInitialControl()
+            }
+        )
+        guard presented else { return nil }
+        controller.spinner.dtBindIndeterminateProgress(isRunning: true)
+        controller.announceStatusIfNeeded(status)
+        return controller
+    }
+
+    private static let baseWidth: CGFloat = 380
+    private static let minHeight: CGFloat = 128
+
+    private let sheetTitle: String
+    private let initialStatus: String
+    private let cancelTitle: String
+    private let loc: LocalizationManager
+    private let announcement: (String) -> Void
+    private let onCancel: () -> Void
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+
+    let spinner = NSProgressIndicator()
+    let titleLabel: NSTextField
+    let statusLabel: NSTextField
+    let cancelButton: CapsuleButton
+    private(set) weak var sheetWindow: ModalSheetWindow?
+    private var contentWidthConstraint: NSLayoutConstraint?
+    private var lastAnnouncedStatus: String?
+    private var didCancel = false
+
+    init(
+        title: String,
+        status: String,
+        cancelTitle: String,
+        loc: LocalizationManager = .shared,
+        announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
+        onCancel: @escaping () -> Void
+    ) {
+        self.sheetTitle = title
+        self.initialStatus = status
+        self.cancelTitle = cancelTitle
+        self.loc = loc
+        self.announcement = announcement
+        self.onCancel = onCancel
+        self.titleLabel = DevTypeTheme.makeLabel(
+            title,
+            style: .body,
+            weight: .semibold,
+            color: DevTypeTheme.textPrimary,
+            wrapping: true
+        )
         self.statusLabel = DevTypeTheme.makeLabel(
             status,
             style: .caption2,
@@ -1535,30 +1999,37 @@ private final class RelocationProgressSheet: NSObject {
             target: nil,
             action: nil
         )
-        super.init()
+        super.init(nibName: nil, bundle: nil)
+    }
 
-        panel.title = title
-        panel.isReleasedWhenClosed = false
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func loadView() {
+        let content = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
+        let widthConstraint = content.widthAnchor.constraint(equalToConstant: Self.baseWidth)
+        widthConstraint.isActive = true
+        contentWidthConstraint = widthConstraint
 
         spinner.style = .spinning
         spinner.controlSize = .regular
         spinner.isIndeterminate = true
         spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.setAccessibilityLabel(loc.s("prefs.snippets.library.progress.spinnerAccessibility"))
 
-        let titleLabel = DevTypeTheme.makeLabel(
-            title,
-            style: .body,
-            weight: .semibold,
-            color: DevTypeTheme.textPrimary
-        )
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLabel.setContentHuggingPriority(.required, for: .vertical)
+
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusLabel.setContentHuggingPriority(.required, for: .vertical)
 
         cancelButton.target = self
         cancelButton.action = #selector(cancelClicked)
+        cancelButton.keyEquivalent = "\u{1b}"
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let content = NSView(frame: panel.contentRect(forFrameRect: panel.frame))
         content.addSubview(spinner)
         content.addSubview(titleLabel)
         content.addSubview(statusLabel)
@@ -1576,35 +2047,407 @@ private final class RelocationProgressSheet: NSObject {
             statusLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
             statusLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6),
 
+            cancelButton.topAnchor.constraint(greaterThanOrEqualTo: statusLabel.bottomAnchor, constant: 16),
+            cancelButton.topAnchor.constraint(greaterThanOrEqualTo: spinner.bottomAnchor, constant: 16),
+            cancelButton.leadingAnchor.constraint(greaterThanOrEqualTo: content.leadingAnchor, constant: 20),
             cancelButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
             cancelButton.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16)
         ])
 
-        panel.contentView = content
+        view = content
+        ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
-    func present(on window: NSWindow?) {
-        spinner.dtBindIndeterminateProgress(isRunning: true)
-        guard let window else { return }
-        hostWindow = window
-        window.beginSheet(panel, completionHandler: nil)
+    func configureSheetWindow(_ window: ModalSheetWindow) {
+        self.sheetWindow = window
+        var policy = ModalSheetKeyboardPolicy.form
+        policy.returnBehavior = .controlDefault
+        policy.commandReturnSubmits = false
+        window.keyboardPolicy = policy
+        window.cancelHandler = { [weak self] in
+            self?.cancelClicked()
+        }
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [[cancelButton]],
+            in: targetWindow,
+            preferredInitialFirstResponder: cancelButton
+        )
+    }
+
+    func focusInitialControl() {
+        guard let window = sheetWindow ?? view.window else { return }
+        if KeyViewLoopCoordinator.isEligible(cancelButton) {
+            window.makeFirstResponder(cancelButton)
+        }
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        guard isViewLoaded else { return }
+        relayoutToFit(snapshot: snapshot)
     }
 
     func updateStatus(_ text: String) {
         statusLabel.stringValue = text
+        if isViewLoaded {
+            relayoutToFit(snapshot: ThemeEngine.shared.snapshot)
+        }
+        announceStatusIfNeeded(text)
+    }
+
+    private func relayoutToFit(snapshot: ThemeSnapshot) {
+        let targetWidth = snapshot.scaled(Self.baseWidth)
+        contentWidthConstraint?.constant = targetWidth
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+        let measuredHeight = view.fittingSize.height.isFinite ? ceil(view.fittingSize.height) : 0
+        let targetHeight = max(snapshot.scaled(Self.minHeight), measuredHeight)
+        let targetSize = NSSize(width: targetWidth, height: targetHeight)
+        if let window = sheetWindow ?? view.window {
+            window.contentMinSize = targetSize
+            window.contentMaxSize = targetSize
+            window.setContentSize(targetSize)
+        }
+        view.layoutSubtreeIfNeeded()
     }
 
     func dismiss() {
-        spinner.dtBindIndeterminateProgress(isRunning: false)
-        if let hostWindow, panel.isSheet {
-            hostWindow.endSheet(panel)
-        }
-        panel.close()
-        hostWindow = nil
+        guard Self.presenter.isPresenting(self) else { return }
+        Self.presenter.dismiss()
     }
 
-    @objc private func cancelClicked() {
+    private func announceStatusIfNeeded(_ text: String) {
+        guard !text.isEmpty, text != lastAnnouncedStatus else { return }
+        lastAnnouncedStatus = text
+        announcement(text)
+    }
+
+    @objc func cancelClicked() {
+        guard !didCancel else { return }
+        didCancel = true
         cancelButton.isEnabled = false
         onCancel()
+    }
+}
+
+/// Modal chooser sheet for picking a library backup before opening `LibraryDiffReviewSheet`.
+final class BackupRestoreChooserSheet: NSViewController, ThemeReactive {
+    enum Action: Equatable {
+        case confirm(SnippetStore.LibraryBackup)
+        case reveal
+        case cancel
+    }
+
+    private static let presenter = ModalSheetPresenter(context: "BackupRestoreChooser")
+
+    static var isOpen: Bool { presenter.isOpen }
+
+    static func dismiss(afterDismiss: (() -> Void)? = nil) {
+        presenter.dismiss(afterDismiss: afterDismiss)
+    }
+
+    @discardableResult
+    static func present(
+        from hostWindow: NSWindow?,
+        backups: [SnippetStore.LibraryBackup],
+        itemTitle: (SnippetStore.LibraryBackup) -> String,
+        loc: LocalizationManager = .shared,
+        onAction: @escaping (Action) -> Void
+    ) -> BackupRestoreChooserSheet? {
+        guard !presenter.isOpen else { return nil }
+
+        let titles = backups.map(itemTitle)
+        let controller = BackupRestoreChooserSheet(
+            backups: backups,
+            itemTitles: titles,
+            loc: loc,
+            onAction: onAction,
+            onDismiss: { afterDismiss in
+                presenter.dismiss(afterDismiss: afterDismiss)
+            }
+        )
+        let title = loc.s("prefs.snippets.restore")
+        let sheetWindow = ModalSheetWindow(contentViewController: controller)
+        sheetWindow.styleMask = [.titled, .closable]
+        sheetWindow.title = title
+        sheetWindow.isReleasedWhenClosed = false
+        sheetWindow.setAccessibilityTitle(title)
+        sheetWindow.setAccessibilityLabel(title)
+        controller.configureSheetWindow(sheetWindow)
+        DevTypeTheme.styleWindow(sheetWindow, title: title)
+        controller.applyTheme(ThemeEngine.shared.snapshot)
+        controller.rebuildKeyViewLoop(in: sheetWindow)
+
+        let presented = presenter.present(
+            window: sheetWindow,
+            controller: controller,
+            from: hostWindow,
+            onExternalClose: { [weak controller] in
+                controller?.finishWithoutDismiss(.cancel)
+            },
+            initialFocus: { [weak controller] in
+                controller?.focusInitialControl()
+            }
+        )
+        return presented ? controller : nil
+    }
+
+    private static let baseWidth: CGFloat = 460
+    private static let minHeight: CGFloat = 176
+
+    let backups: [SnippetStore.LibraryBackup]
+    private let itemTitles: [String]
+    private let loc: LocalizationManager
+    private let onAction: (Action) -> Void
+    private let onDismiss: (((() -> Void)?) -> Void)?
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+
+    let titleLabel: NSTextField
+    let messageLabel: NSTextField
+    let backupPopup = DevTypeTheme.makePopUpButton()
+    let revealButton: CapsuleButton
+    let cancelButton: CapsuleButton
+    let confirmButton: CapsuleButton
+    let footerButtonBar: AdaptiveButtonBar
+    private(set) weak var sheetWindow: ModalSheetWindow?
+    private var contentWidthConstraint: NSLayoutConstraint?
+    private var didFinish = false
+
+    var selectedBackup: SnippetStore.LibraryBackup? {
+        let index = backupPopup.indexOfSelectedItem
+        guard backups.indices.contains(index), backups[index].snippetCount != nil else {
+            return nil
+        }
+        return backups[index]
+    }
+
+    init(
+        backups: [SnippetStore.LibraryBackup],
+        itemTitles: [String],
+        loc: LocalizationManager = .shared,
+        onAction: @escaping (Action) -> Void,
+        onDismiss: (((() -> Void)?) -> Void)? = nil
+    ) {
+        self.backups = backups
+        self.itemTitles = itemTitles
+        self.loc = loc
+        self.onAction = onAction
+        self.onDismiss = onDismiss
+        self.titleLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.snippets.restore"),
+            style: .body,
+            weight: .semibold,
+            color: DevTypeTheme.textPrimary,
+            wrapping: true
+        )
+        self.messageLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.snippets.restore.message"),
+            style: .caption2,
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
+        )
+        self.revealButton = CapsuleButton(
+            title: loc.s("prefs.snippets.restore.reveal"),
+            style: .secondary,
+            target: nil,
+            action: nil
+        )
+        self.cancelButton = CapsuleButton(
+            title: loc.s("common.cancel"),
+            style: .secondary,
+            target: nil,
+            action: nil
+        )
+        self.confirmButton = CapsuleButton(
+            title: loc.s("prefs.snippets.restore.confirm"),
+            style: .primary,
+            target: nil,
+            action: nil
+        )
+        self.footerButtonBar = AdaptiveButtonBar(
+            leadingButtons: [revealButton],
+            trailingButtons: [cancelButton, confirmButton],
+            layoutMode: .splitFooter,
+            horizontalSpacing: 8,
+            groupSpacing: 12,
+            rowSpacing: 8
+        )
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func loadView() {
+        let content = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
+        let widthConstraint = content.widthAnchor.constraint(equalToConstant: Self.baseWidth)
+        widthConstraint.isActive = true
+        contentWidthConstraint = widthConstraint
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLabel.setContentHuggingPriority(.required, for: .vertical)
+
+        messageLabel.translatesAutoresizingMaskIntoConstraints = false
+        messageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        messageLabel.setContentHuggingPriority(.required, for: .vertical)
+
+        backupPopup.translatesAutoresizingMaskIntoConstraints = false
+        backupPopup.autoenablesItems = false
+        backupPopup.setAccessibilityLabel(loc.s("prefs.snippets.restore.backupPopupAccessibility"))
+        backupPopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        backupPopup.target = self
+        backupPopup.action = #selector(selectionChanged)
+        for (index, backup) in backups.enumerated() {
+            let title = itemTitles.indices.contains(index) ? itemTitles[index] : ""
+            backupPopup.addItem(withTitle: title)
+            backupPopup.lastItem?.isEnabled = backup.snippetCount != nil
+        }
+        if let firstRestorable = backups.firstIndex(where: { $0.snippetCount != nil }) {
+            backupPopup.selectItem(at: firstRestorable)
+        }
+
+        revealButton.target = self
+        revealButton.action = #selector(revealClicked)
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelClicked)
+        cancelButton.keyEquivalent = "\u{1b}"
+        confirmButton.target = self
+        confirmButton.action = #selector(confirmClicked)
+        confirmButton.keyEquivalent = "\r"
+        confirmButton.isEnabled = selectedBackup != nil
+
+        content.addSubview(titleLabel)
+        content.addSubview(messageLabel)
+        content.addSubview(backupPopup)
+        content.addSubview(footerButtonBar)
+
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            titleLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            titleLabel.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
+
+            messageLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            messageLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+            messageLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 8),
+
+            backupPopup.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            backupPopup.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+            backupPopup.topAnchor.constraint(equalTo: messageLabel.bottomAnchor, constant: 14),
+
+            footerButtonBar.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            footerButtonBar.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+            footerButtonBar.topAnchor.constraint(equalTo: backupPopup.bottomAnchor, constant: 18),
+            footerButtonBar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16)
+        ])
+
+        view = content
+        ThemeEngine.shared.register(self, applyImmediately: false)
+    }
+
+    func configureSheetWindow(_ window: ModalSheetWindow) {
+        self.sheetWindow = window
+        var policy = ModalSheetKeyboardPolicy.form
+        policy.passthroughActivableControlReturn = true
+        window.keyboardPolicy = policy
+        window.cancelHandler = { [weak self] in
+            self?.cancelClicked()
+        }
+        window.submitHandler = { [weak self] in
+            self?.confirmClicked()
+        }
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                [backupPopup],
+                footerButtonBar.arrangedButtons
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: backupPopup
+        )
+    }
+
+    func focusInitialControl() {
+        guard let window = sheetWindow ?? view.window else { return }
+        if KeyViewLoopCoordinator.isEligible(backupPopup) {
+            window.makeFirstResponder(backupPopup)
+        }
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        guard isViewLoaded else { return }
+        let targetWidth = snapshot.scaled(Self.baseWidth)
+        contentWidthConstraint?.constant = targetWidth
+        footerButtonBar.invalidateLayout()
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+        let measuredHeight = view.fittingSize.height.isFinite ? ceil(view.fittingSize.height) : 0
+        let targetHeight = max(snapshot.scaled(Self.minHeight), measuredHeight)
+        let targetSize = NSSize(width: targetWidth, height: targetHeight)
+        if let window = sheetWindow ?? view.window {
+            window.contentMinSize = targetSize
+            window.contentMaxSize = targetSize
+            window.setContentSize(targetSize)
+        }
+        view.layoutSubtreeIfNeeded()
+    }
+
+    @objc private func selectionChanged() {
+        confirmButton.isEnabled = selectedBackup != nil
+        rebuildKeyViewLoop()
+    }
+
+    @objc func confirmClicked() {
+        guard let backup = selectedBackup else { return }
+        dismissAndFinish(.confirm(backup))
+    }
+
+    @objc func revealClicked() {
+        dismissAndFinish(.reveal)
+    }
+
+    @objc func cancelClicked() {
+        dismissAndFinish(.cancel)
+    }
+
+    private func dismissAndFinish(_ action: Action) {
+        guard !didFinish else { return }
+        didFinish = true
+        let finish = { [onAction] in
+            onAction(action)
+        }
+        if let onDismiss {
+            onDismiss(finish)
+        } else {
+            finish()
+        }
+    }
+
+    private func finishWithoutDismiss(_ action: Action) {
+        guard !didFinish else { return }
+        didFinish = true
+        onAction(action)
+    }
+}
+
+private final class MountRowActionTarget: NSObject {
+    private let mountID: UUID
+    private let handler: (UUID, AnyObject?) -> Void
+
+    init(mountID: UUID, handler: @escaping (UUID, AnyObject?) -> Void) {
+        self.mountID = mountID
+        self.handler = handler
+    }
+
+    @objc func invoke(_ sender: AnyObject?) {
+        handler(mountID, sender)
     }
 }

@@ -22,6 +22,7 @@ public final class VoiceDiagnosticsRecorder: @unchecked Sendable {
     public static let maxTerminalEntries = 64
     public static let maxTerminalBytes = 64 * 1024
     public static let maxFinishLatencyTraces = 64
+    public static let maxSynthesisLatencyTraces = 64
 
     /// Serializes the point at which a record is accepted with destructive operations. Once
     /// `record` returns `.accepted`, its append is already ahead of a subsequent clear/delete.
@@ -56,6 +57,7 @@ public final class VoiceDiagnosticsRecorder: @unchecked Sendable {
     private var terminalEncodedByteCount = 0
     private var didLoadTerminalManifest = false
     private var finishLatencyTraces: [VoiceFinishLatencyTrace] = []
+    private var synthesisLatencyTraces: [VoiceSynthesisLatencyTrace] = []
 
     private init() {
         fileURL = Self.traceURL
@@ -1083,6 +1085,41 @@ public final class VoiceDiagnosticsRecorder: @unchecked Sendable {
     public func clearFinishLatencyTraces() {
         queue.sync {
             finishLatencyTraces.removeAll(keepingCapacity: false)
+        }
+    }
+
+    // MARK: - Content-free synthesis latency traces
+
+    /// Records a content-free speech synthesis stage timing trace in memory. Always-on because
+    /// `VoiceSynthesisLatencyTrace` carries only finite enums, byte counts, and numeric durations.
+    public func recordSynthesisLatency(_ trace: VoiceSynthesisLatencyTrace) {
+        queue.sync {
+            if let existingIndex = synthesisLatencyTraces.firstIndex(where: { $0.id == trace.id }) {
+                synthesisLatencyTraces[existingIndex] = trace
+                return
+            }
+            synthesisLatencyTraces.append(trace)
+            if synthesisLatencyTraces.count > Self.maxSynthesisLatencyTraces {
+                synthesisLatencyTraces.removeFirst(
+                    synthesisLatencyTraces.count - Self.maxSynthesisLatencyTraces
+                )
+            }
+        }
+    }
+
+    /// Returns the most recent content-free speech synthesis latency traces in chronological order.
+    public func recentSynthesisLatencyTraces(
+        limit: Int = VoiceDiagnosticsRecorder.maxSynthesisLatencyTraces
+    ) -> [VoiceSynthesisLatencyTrace] {
+        queue.sync {
+            Array(synthesisLatencyTraces.suffix(max(0, limit)))
+        }
+    }
+
+    /// Clears retained in-memory speech synthesis latency traces.
+    public func clearSynthesisLatencyTraces() {
+        queue.sync {
+            synthesisLatencyTraces.removeAll(keepingCapacity: false)
         }
     }
 }

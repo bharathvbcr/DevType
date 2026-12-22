@@ -271,8 +271,8 @@ struct SnippetEditorFormState: Equatable {
             clearFailedSavePhaseIfNeeded()
 
             let resolvedTrigger: SnippetEditorTriggerValidation
-            if evaluatedTrigger == .empty, invocationMode == .searchOnly {
-                resolvedTrigger = .valid
+            if evaluatedTrigger == .empty {
+                resolvedTrigger = invocationMode == .searchOnly ? .valid : .emptySubmitted
             } else {
                 resolvedTrigger = evaluatedTrigger
             }

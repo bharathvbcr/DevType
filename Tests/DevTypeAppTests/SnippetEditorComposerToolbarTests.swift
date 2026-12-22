@@ -1,5 +1,7 @@
 import AppKit
 import ExpanderEngine
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import DevTypeAppCore
 
@@ -147,8 +149,9 @@ final class SnippetEditorComposerToolbarTests: XCTestCase {
         XCTAssertGreaterThan(richBar.heightConstraint.constant, 28)
         XCTAssertGreaterThan(firstRichButton.appliedSymbolPointSize, baseSymbolSize)
         XCTAssertGreaterThan(firstRichButton.intrinsicContentSize.width, baseIntrinsic.width)
-        XCTAssertEqual(panel.frame.width, SnippetEditorSheet.panelWidth, accuracy: 0.5)
-        XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight, accuracy: 0.5)
+        // The sheet's content-size lock scales with text size (`dtLockContentSize`).
+        XCTAssertEqual(panel.frame.width, SnippetEditorSheet.panelWidth * 1.5, accuracy: 0.5)
+        XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight * 1.5, accuracy: 0.5)
     }
 
     // MARK: - Segmented Control Sync & VoiceOver Announcements
@@ -246,7 +249,7 @@ final class SnippetEditorComposerToolbarTests: XCTestCase {
         // 2. Blank alt text (e.g. paste/drop) receives a localized non-empty filename fallback.
         XCTAssertTrue(
             controller.embedValidatedImageData(
-                png,
+                try makePNGData(width: 9, height: 7),
                 filename: "team_photo.png",
                 altText: nil,
                 replacing: NSRange(location: controller.replacementView.attributedString().length, length: 0)
@@ -277,6 +280,101 @@ final class SnippetEditorComposerToolbarTests: XCTestCase {
         XCTAssertEqual(descriptions.count, 2)
         XCTAssertEqual(descriptions[0], "Release architecture diagram")
         XCTAssertEqual(descriptions[1], loc.s("ax.editor.richtext.imageFallback", "team photo"))
+    }
+
+    /// Inline images must be stored as the bytes the user inserted: not re-encoded on insert,
+    /// save, reload or a later save.
+    func testInlineImagesKeepTheirBytesExtensionAndAltTextThroughSaveAndReload() throws {
+        let loc = self.loc
+        let (panel, controller) = makeController(loc: loc)
+        defer { panel.close() }
+        controller.chipTapped(controller.richTextChip)
+
+        let inserted: [(name: String, data: Data, alt: String)] = [
+            ("photo.jpg", try makeImageData(.jpeg), "A photo"),
+            ("diagram.png", try makeImageData(.png), "A diagram"),
+            ("spinner.gif", try makeImageData(.gif, frames: 3), "A spinner")
+        ]
+        for image in inserted {
+            XCTAssertTrue(
+                controller.embedValidatedImageData(
+                    image.data,
+                    filename: image.name,
+                    altText: image.alt,
+                    replacing: NSRange(location: controller.replacementView.attributedString().length, length: 0)
+                )
+            )
+        }
+
+        let store = RichTextDocumentStore(directory: try makeTempDir("bytes-roundtrip"))
+        var document = controller.currentRTFDDocumentSnapshot()
+        for pass in 1...3 {
+            let path = try store.save(attributedString: document)
+            let entries = try store.exportEntries(forRTFDPath: path)
+            for image in inserted {
+                XCTAssertEqual(entries[image.name], image.data, "save \(pass) changed \(image.name): \(entries.keys.sorted())")
+            }
+            controller.applyLoadedRTFDDocument(try XCTUnwrap(store.loadAttributedString(path: path)))
+            document = controller.currentRTFDDocumentSnapshot()
+            XCTAssertEqual(altTexts(in: document), inserted.map(\.alt), "alt text after reload \(pass)")
+        }
+    }
+
+    /// An RTFD payload copied from another app carries no alt text; adding the fallback
+    /// description must not re-encode its image.
+    func testPastedRTFDImageKeepsItsBytes() throws {
+        let (panel, controller) = makeController(loc: loc)
+        defer { panel.close() }
+        controller.chipTapped(controller.richTextChip)
+
+        let jpeg = try makeImageData(.jpeg)
+        let wrapper = FileWrapper(regularFileWithContents: jpeg)
+        wrapper.preferredFilename = "pasted.jpg"
+        let source = NSAttributedString(attachment: NSTextAttachment(fileWrapper: wrapper))
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.declareTypes([.rtfd], owner: nil)
+        pasteboard.setData(
+            try XCTUnwrap(source.rtfd(from: NSRange(location: 0, length: source.length), documentAttributes: [:])),
+            forType: .rtfd
+        )
+        XCTAssertTrue(controller.handleRichTextPaste(from: pasteboard, at: NSRange(location: 0, length: 0)))
+
+        let store = RichTextDocumentStore(directory: try makeTempDir("paste-bytes"))
+        let path = try store.save(attributedString: controller.currentRTFDDocumentSnapshot())
+        XCTAssertEqual(try store.exportEntries(forRTFDPath: path)["pasted.jpg"], jpeg)
+    }
+
+    private func makeImageData(_ type: UTType, frames: Int = 1) throws -> Data {
+        let output = NSMutableData()
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithData(output, type.identifier as CFString, frames, nil)
+        )
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        // Metadata that a re-encode would drop.
+        let properties = [kCGImagePropertyPNGDictionary: [kCGImagePropertyPNGDescription: "original"]] as CFDictionary
+        for frame in 0..<frames {
+            context.setFillColor(CGColor(red: CGFloat(frame + 1) / CGFloat(frames + 1), green: 0.3, blue: 0.5, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+            CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), properties)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return output as Data
+    }
+
+    private func altTexts(in document: NSAttributedString) -> [String] {
+        var result: [String] = []
+        document.enumerateAttribute(.attachment, in: NSRange(location: 0, length: document.length)) { value, _, _ in
+            if let description = (value as? NSTextAttachment)?.image?.accessibilityDescription {
+                result.append(description)
+            }
+        }
+        return result
     }
 
     // MARK: - Save-Lock & Key-View Loop

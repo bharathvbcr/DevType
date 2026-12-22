@@ -90,6 +90,9 @@ public actor SynthesisProviderRegistry {
         privacyRoute: PrivacyRoute,
         allowOnDeviceFallback: Bool = false
     ) async -> SynthesisProviderResolution {
+        guard !Task.isCancelled else {
+            return .unavailable(providerID: preferredID)
+        }
         if let id = preferredID {
             guard let preferred = providers[id] else {
                 return .unavailable(
@@ -105,6 +108,9 @@ public actor SynthesisProviderRegistry {
                 )
             }
             let readiness = await preferred.probe()
+            guard !Task.isCancelled else {
+                return .unavailable(providerID: id)
+            }
             if readiness.isReady {
                 return .ready(preferred)
             }

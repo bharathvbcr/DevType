@@ -307,7 +307,7 @@ public final class InjectTimingStore {
     /// §2.4: `os_unfair_lock`, not `NSLock` — consulted from the inject path.
     private let lock = UnfairLock()
     private var samples: [String: [Double]] = [:]
-    /// Per-bundle configured post-paste settle intervals (seconds), keyed by canonical bundle ID.
+    /// Per-bundle configured post-paste settle intervals (seconds), keyed by `settleProfileKey`.
     private var settleProfiles: [String: TimeInterval] = [:]
 
     /// `nil` disables persistence (tests, and the plain `init()`).
@@ -451,7 +451,7 @@ public final class InjectTimingStore {
     /// `nil` (or non-positive / non-finite).
     public func setPostPasteSettleProfile(_ seconds: TimeInterval?, forBundleID bundleID: String) {
         guard !bundleID.isEmpty, bundleID != "nil" else { return }
-        let key = AXWriteCapabilityStore.canonicalBundleID(bundleID)
+        let key = Self.settleProfileKey(bundleID)
         lock.lock()
         if let seconds, let clamped = InjectTiming.clampedOptionalPostPasteSettle(seconds) {
             settleProfiles[key] = clamped
@@ -465,11 +465,16 @@ public final class InjectTimingStore {
     /// Returns the persisted per-bundle post-paste settle profile, if one is stored.
     public func persistedPostPasteSettleProfile(forBundleID bundleID: String?) -> TimeInterval? {
         guard let bundleID, !bundleID.isEmpty, bundleID != "nil" else { return nil }
-        let key = AXWriteCapabilityStore.canonicalBundleID(bundleID)
+        let key = Self.settleProfileKey(bundleID)
         lock.lock()
-        let stored = settleProfiles[key] ?? settleProfiles[bundleID]
+        let stored = settleProfiles[key]
         lock.unlock()
         return stored.flatMap { InjectTiming.clampedOptionalPostPasteSettle($0) }
+    }
+
+    /// App rules match bundle IDs regardless of case, so their settle profiles must as well.
+    private static func settleProfileKey(_ bundleID: String) -> String {
+        AXWriteCapabilityStore.canonicalBundleID(bundleID).lowercased()
     }
 
     /// Resolves the host-aware post-paste settle delay for AX-unreadable pastes.
@@ -618,13 +623,13 @@ public final class InjectTimingStore {
         }
         var loadedProfiles: [String: TimeInterval] = [:]
         if let rawProfiles = file.settleProfiles {
-            for (bundle, rawSeconds) in rawProfiles {
+            // Sorted so keys differing only by case collapse the same way on every load.
+            for (bundle, rawSeconds) in rawProfiles.sorted(by: { $0.key < $1.key }) {
                 guard !bundle.isEmpty, bundle != "nil",
                       let clamped = InjectTiming.clampedOptionalPostPasteSettle(rawSeconds) else {
                     continue
                 }
-                let key = AXWriteCapabilityStore.canonicalBundleID(bundle)
-                loadedProfiles[key] = clamped
+                loadedProfiles[settleProfileKey(bundle)] = clamped
             }
         }
         return LoadedData(samples: loadedSamples, settleProfiles: loadedProfiles)

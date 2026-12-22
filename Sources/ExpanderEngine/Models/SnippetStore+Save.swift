@@ -139,9 +139,10 @@ extension SnippetStore {
         mutateGroups(safetyKind: nil, mutation)
     }
 
+    /// Mutates only this store's own primary groups, ignoring any attached secondary mounts.
     @discardableResult
-    func mutateGroups(
-        safetyKind: LibraryBackupStore.Kind?,
+    func mutatePrimaryGroupsOnly(
+        safetyKind: LibraryBackupStore.Kind? = nil,
         origin: GroupChangeOrigin = .localMutation,
         _ mutation: (inout [SnippetGroup]) -> Bool
     ) -> GroupMutationResult {
@@ -166,6 +167,118 @@ extension SnippetStore {
                 return (.refused(commit.write.outcome), commit.notify)
             }
             return (.saved(before: before, after: sanitized), commit.notify)
+        }
+    }
+
+    @discardableResult
+    func mutateGroups(
+        safetyKind: LibraryBackupStore.Kind?,
+        origin: GroupChangeOrigin = .localMutation,
+        _ mutation: (inout [SnippetGroup]) -> Bool
+    ) -> GroupMutationResult {
+        guard let coordinator = _mountCoordinator else {
+            return mutatePrimaryGroupsOnly(safetyKind: safetyKind, origin: origin, mutation)
+        }
+        return withRMWLock {
+            lock.lock()
+            let primaryBefore = _cachedGroups ?? loadGroupsUnlocked()
+            lock.unlock()
+            let mountedBefore = coordinator.mountedGroups()
+            let before = primaryBefore + mountedBefore
+            invokeConcurrencyProbe(\.mutationDidRead)
+
+            var after = before
+            guard mutation(&after) else { return (.rejected(current: before), nil) }
+            guard after != before else { return (.unchanged(current: before), nil) }
+
+            let primaryAfter = after.filter { $0.mountOrigin == nil }
+            var mountedBeforeByID: [UUID: [SnippetGroup]] = [:]
+            var mountOrder: [UUID] = []
+            for group in mountedBefore {
+                if let mountID = group.mountID {
+                    if mountedBeforeByID[mountID] == nil {
+                        mountOrder.append(mountID)
+                    }
+                    mountedBeforeByID[mountID, default: []].append(group)
+                }
+            }
+            var mountedAfterByID: [UUID: [SnippetGroup]] = [:]
+            for group in after {
+                if let mountID = group.mountID {
+                    if mountedBeforeByID[mountID] == nil && mountedAfterByID[mountID] == nil {
+                        mountOrder.append(mountID)
+                    }
+                    mountedAfterByID[mountID, default: []].append(group)
+                }
+            }
+
+            var mountWrites: [(store: SnippetStore, groups: [SnippetGroup])] = []
+            for mountID in mountOrder {
+                let mBefore = mountedBeforeByID[mountID] ?? []
+                let mAfter = mountedAfterByID[mountID] ?? []
+                guard mAfter != mBefore else { continue }
+
+                guard let entry = coordinator.mountEntry(for: mountID) else {
+                    return (
+                        .refused(.failed(LocalizationManager.shared.s("mount.error.unavailable", ""))),
+                        nil
+                    )
+                }
+                if !entry.record.isEnabled || entry.record.accessMode == .readOnly {
+                    return (
+                        .refused(.failed(LocalizationManager.shared.s(
+                            "mount.error.readOnly",
+                            entry.record.displayName
+                        ))),
+                        nil
+                    )
+                }
+                guard let mountStore = entry.store else {
+                    return (
+                        .refused(.failed(LocalizationManager.shared.s(
+                            "mount.error.unavailable",
+                            entry.record.displayName
+                        ))),
+                        nil
+                    )
+                }
+                if mAfter.flatMap(\.snippets).contains(where: \.isSecret) {
+                    return (
+                        .refused(.failed(LocalizationManager.shared.s("mount.error.secretsNotAllowed"))),
+                        nil
+                    )
+                }
+                mountWrites.append((store: mountStore, groups: mAfter))
+            }
+
+            let primaryChanged = primaryAfter != primaryBefore
+            var primaryNotify: (() -> Void)?
+            var committedPrimary = primaryBefore
+
+            if primaryChanged {
+                let sanitizedPrimary = Self.sanitizeGroups(primaryAfter)
+                let commit = commitGroupsSerialized(
+                    sanitizedPrimary,
+                    safetyKind: safetyKind,
+                    bypassLatch: false,
+                    origin: origin
+                )
+                guard commit.write.outcome.didSave else {
+                    return (.refused(commit.write.outcome), commit.notify)
+                }
+                committedPrimary = sanitizedPrimary
+                primaryNotify = commit.notify
+            }
+
+            for write in mountWrites {
+                let outcome = write.store.saveGroups(write.groups)
+                guard outcome.didSave else {
+                    return (.refused(outcome), primaryNotify)
+                }
+            }
+
+            let mergedAfter = committedPrimary + coordinator.mountedGroups()
+            return (.saved(before: before, after: mergedAfter), primaryNotify)
         }
     }
 
@@ -251,6 +364,13 @@ extension SnippetStore {
         origin: GroupChangeOrigin = .localMutation
     ) -> SerializedCommit {
         let sanitized = Self.sanitizeGroups(groups)
+        if isSecondaryMount && sanitized.flatMap(\.snippets).contains(where: \.isSecret) {
+            let failure = SaveOutcome.failed(LocalizationManager.shared.s("mount.error.secretsNotAllowed"))
+            return SerializedCommit(
+                write: DiskWrite(outcome: failure, backupURL: nil),
+                notify: recordSaveFailureNotification(failure)
+            )
+        }
         let liveSecretIDs = Set(
             sanitized
                 .flatMap(\.snippets)
@@ -358,7 +478,8 @@ extension SnippetStore {
             backupWarning = nil
         }
         let backupWarningNotify = recordBackupWarningNotification(backupWarning)
-        let flat = sanitized.flatMap(\.snippets)
+        let merged = _mountCoordinator.map { sanitized + $0.mountedGroups() } ?? sanitized
+        let flat = merged.flatMap(\.snippets)
 
         // Only after bytes, cache, and deterministic notifications have committed. Keychain and
         // encrypted-archive operations may stall; enqueueing is bounded and coalesced, while the
@@ -371,9 +492,9 @@ extension SnippetStore {
             backupWarningNotify?()
             for listener in snippetListeners.values { listener(flat) }
             if let self {
-                self.notifyGroupListeners(groupListenersCopy, groups: sanitized, origin: origin)
+                self.notifyGroupListeners(groupListenersCopy, groups: merged, origin: origin)
             } else {
-                for listener in groupListenersCopy.values { listener(sanitized) }
+                for listener in groupListenersCopy.values { listener(merged) }
             }
         }
         return SerializedCommit(write: write, notify: notify)

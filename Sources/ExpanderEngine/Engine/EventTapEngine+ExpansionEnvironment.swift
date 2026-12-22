@@ -41,6 +41,20 @@ extension EventTapEngine {
             AXContextChecker.shared.isFrontmostShellLikeContext(focus: focus)
         }
 
+        var expansionContextSnapshot: (
+            _ frontmost: FrontmostContext,
+            _ resolvedBrowserURL: String?
+        ) -> ExpansionContextSnapshot = { frontmost, resolvedBrowserURL in
+            ExpansionContextSnapshot(
+                browserURL: resolvedBrowserURL ?? frontmost.browserURL,
+                appName: frontmost.appName,
+                appBundleID: frontmost.bundleID,
+                windowTitle: frontmost.windowTitle,
+                userFullName: NSFullUserName(),
+                userShortName: NSUserName()
+            )
+        }
+
         var focusRetry: AXSettleRetry = .live
         var monotonicNow: () -> TimeInterval = InputClock.monotonicNow
         var telemetry: InjectTelemetryLog = .shared

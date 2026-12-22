@@ -74,40 +74,16 @@ final class HostCompatibilityRegistryTests: XCTestCase {
     }
 
     func testBrowserStrategiesCoverScriptableBrowsersFirefoxZenAndPWAs() {
-        // Tier 1: Apple Events scriptable browsers
-        XCTAssertEqual(
-            BrowserURLBridge.resolutionStrategy(for: "com.vivaldi.Vivaldi"),
-            .appleEvents(.vivaldi)
-        )
-        XCTAssertEqual(
-            BrowserURLBridge.resolutionStrategy(for: "com.operasoftware.Opera"),
-            .appleEvents(.opera)
-        )
-        XCTAssertEqual(
-            BrowserURLBridge.resolutionStrategy(for: "com.kagi.orion"),
-            .appleEvents(.orion)
-        )
-        XCTAssertEqual(
-            BrowserURLBridge.resolutionStrategy(for: "com.apple.Safari"),
-            .appleEvents(.safari)
-        )
-        XCTAssertEqual(
-            BrowserURLBridge.resolutionStrategy(for: "com.google.Chrome"),
-            .appleEvents(.chrome)
-        )
-
-        // Tier 2: AX fallback for Firefox, Zen, and installed PWAs
-        XCTAssertEqual(
-            BrowserURLBridge.resolutionStrategy(for: "org.mozilla.firefox"),
-            .accessibilityFallback(.firefox)
-        )
+        // All 10 supported browsers resolve via bounded Accessibility fallback (no Apple Events).
+        for browser in BrowserURLBridge.SupportedBrowser.allCases {
+            XCTAssertEqual(
+                BrowserURLBridge.resolutionStrategy(for: browser.bundleID),
+                .accessibilityFallback(browser)
+            )
+        }
         XCTAssertEqual(
             BrowserURLBridge.resolutionStrategy(for: "org.mozilla.firefoxdeveloperedition"),
             .accessibilityFallback(.firefox)
-        )
-        XCTAssertEqual(
-            BrowserURLBridge.resolutionStrategy(for: "app.zen-browser.zen"),
-            .accessibilityFallback(.zen)
         )
 
         let chromePWA = "com.google.Chrome.app.mjoklplbddabcmpepnokjaffbmgbkkgg"
@@ -126,9 +102,9 @@ final class HostCompatibilityRegistryTests: XCTestCase {
         )
     }
 
-    // MARK: - BrowserURLBridge Two-Tier Resolution, TTL, and Invalidation
+    // MARK: - BrowserURLBridge Accessibility Resolution, TTL, and Invalidation
 
-    func testBrowserURLBridgeRoutesVivaldiOperaOrionToAppleEventsAndPWAFirefoxZenToAX() {
+    func testBrowserURLBridgeRoutesAllSupportedBrowsersAndPWAsToAXWithoutAppleEvents() {
         var appleEventBrowsers: [BrowserURLBridge.SupportedBrowser] = []
         var axPIDs: [pid_t] = []
 
@@ -149,23 +125,22 @@ final class HostCompatibilityRegistryTests: XCTestCase {
                 key: BrowserURLCacheKey(processID: 101, windowTitle: "Vivaldi"),
                 bundleID: "com.vivaldi.Vivaldi"
             ),
-            .url("https://ae.example/com.vivaldi.Vivaldi")
+            .url("https://ax.example/pid/101")
         )
         XCTAssertEqual(
             bridge.resolveBlocking(
                 key: BrowserURLCacheKey(processID: 102, windowTitle: "Opera"),
                 bundleID: "com.operasoftware.Opera"
             ),
-            .url("https://ae.example/com.operasoftware.Opera")
+            .url("https://ax.example/pid/102")
         )
         XCTAssertEqual(
             bridge.resolveBlocking(
                 key: BrowserURLCacheKey(processID: 103, windowTitle: "Orion"),
                 bundleID: "com.kagi.orion"
             ),
-            .url("https://ae.example/com.kagi.orion")
+            .url("https://ax.example/pid/103")
         )
-        XCTAssertEqual(appleEventBrowsers, [.vivaldi, .opera, .orion])
 
         let gmailPWA = "com.google.Chrome.app.mjoklplbddabcmpepnokjaffbmgbkkgg"
         XCTAssertEqual(
@@ -190,11 +165,10 @@ final class HostCompatibilityRegistryTests: XCTestCase {
             .url("https://ax.example/pid/203")
         )
 
-        XCTAssertEqual(axPIDs, [201, 202, 203])
-        XCTAssertEqual(
-            appleEventBrowsers.count,
-            3,
-            "PWA, Firefox, and Zen must never invoke AppleScript against the parent browser"
+        XCTAssertEqual(axPIDs, [101, 102, 103, 201, 202, 203])
+        XCTAssertTrue(
+            appleEventBrowsers.isEmpty,
+            "Supported browsers and PWAs must resolve via Accessibility without invoking AppleScript"
         )
     }
 
@@ -202,11 +176,12 @@ final class HostCompatibilityRegistryTests: XCTestCase {
         var currentDate = Date(timeIntervalSince1970: 1_000)
         var calls = 0
         let bridge = BrowserURLBridge(
-            queryExecutor: { _ in
+            queryExecutor: { _ in .url("https://unexpected-ae.example") },
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { _, _ in
                 calls += 1
                 return .url("https://app.example/route/\(calls)")
             },
-            permissionProbe: { _ in .authorized },
             cacheTTL: 5.0,
             now: { currentDate }
         )

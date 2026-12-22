@@ -114,6 +114,41 @@ class PublishMarkdownEvalHistoryTests(unittest.TestCase):
             self.assertIn("+5.0pp", rendered)
             self.assertIn("8/8 (100.0%)", rendered)
 
+    def test_require_mermaid_webview_rejects_null_and_accepts_populated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            history_dir = root / "eval-history"
+
+            missing_wv = _sample_scorecard("3333333cccc", "2026-10-03T10:00:00Z", 0.85, 0.64)
+            missing_wv["mermaidWebView"] = None
+            sc_missing = root / "missing.json"
+            sc_missing.write_text(json.dumps(missing_wv), encoding="utf-8")
+
+            rc_missing = MOD.main([
+                "--scorecard",
+                str(sc_missing),
+                "--history-dir",
+                str(history_dir),
+                "--require-mermaid-webview",
+            ])
+            self.assertEqual(rc_missing, 1)
+            self.assertFalse((history_dir / "history.json").exists())
+
+            sc_ok = root / "ok.json"
+            sc_ok.write_text(
+                json.dumps(_sample_scorecard("4444444dddd", "2026-10-04T10:00:00Z", 0.86, 0.65)),
+                encoding="utf-8",
+            )
+            rc_ok = MOD.main([
+                "--scorecard",
+                str(sc_ok),
+                "--history-dir",
+                str(history_dir),
+                "--require-mermaid-webview",
+            ])
+            self.assertEqual(rc_ok, 0)
+            self.assertTrue((history_dir / "history.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

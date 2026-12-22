@@ -4,6 +4,9 @@ import AVFAudio
 /// Abstraction over `AVSpeechSynthesizer` so `SpeechSynthesisCoordinator` can be tested
 /// deterministically without audio hardware.
 public protocol SpeechSynthesizingBackend: Sendable {
+    var activeProviderDescriptor: SynthesisProviderDescriptor { get }
+    var requiresAppleVoiceResolution: Bool { get }
+    func activeVoiceDisplayName(explicitVoiceIdentifier: String?) -> String
     func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?)
     func availableVoices() -> [SynthesisVoiceCandidate]
     func speak(
@@ -14,6 +17,15 @@ public protocol SpeechSynthesizingBackend: Sendable {
         volume: Float,
         generation: SessionGeneration
     ) -> Bool
+    func speak(
+        text: String,
+        voiceIdentifier: String,
+        rate: Float,
+        pitchMultiplier: Float,
+        volume: Float,
+        privacyRoute: PrivacyRoute,
+        generation: SessionGeneration
+    ) -> Bool
     func pause() -> Bool
     func resume() -> Bool
     @discardableResult
@@ -22,6 +34,37 @@ public protocol SpeechSynthesizingBackend: Sendable {
 }
 
 public extension SpeechSynthesizingBackend {
+    var activeProviderDescriptor: SynthesisProviderDescriptor {
+        OnDeviceVoiceFilter.providerDescriptor
+    }
+
+    var requiresAppleVoiceResolution: Bool {
+        true
+    }
+
+    func activeVoiceDisplayName(explicitVoiceIdentifier: String?) -> String {
+        explicitVoiceIdentifier ?? ""
+    }
+
+    func speak(
+        text: String,
+        voiceIdentifier: String,
+        rate: Float,
+        pitchMultiplier: Float,
+        volume: Float,
+        privacyRoute: PrivacyRoute,
+        generation: SessionGeneration
+    ) -> Bool {
+        speak(
+            text: text,
+            voiceIdentifier: voiceIdentifier,
+            rate: rate,
+            pitchMultiplier: pitchMultiplier,
+            volume: volume,
+            generation: generation
+        )
+    }
+
     func resetForRouteChange() {
         _ = stopImmediately()
     }
@@ -116,6 +159,32 @@ public final class AVSpeechSynthesizerBackend: NSObject, SpeechSynthesizingBacke
         }
         oldSynthesizer.delegate = nil
         oldSynthesizer.stopSpeaking(at: .immediate)
+    }
+
+    // MARK: - Offline Rendering
+
+    /// Renders `text` to PCM buffers without playing it. Lives here so this backend stays the
+    /// only owner of `AVSpeechSynthesizer`. Returns a stop handler, or `nil` when the voice is
+    /// not available on this Mac.
+    static func renderBuffers(
+        text: String,
+        voiceIdentifier: String,
+        rate: Float,
+        onBuffer: @escaping @Sendable (AVAudioBuffer) -> Void
+    ) -> (@Sendable () -> Void)? {
+        guard let voice = AVSpeechSynthesisVoice(identifier: voiceIdentifier) else {
+            return nil
+        }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = voice
+        utterance.rate = rate
+        let synthesizer = AVSpeechSynthesizer()
+        synthesizer.write(utterance) { buffer in
+            onBuffer(buffer)
+        }
+        return {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
     }
 
     // MARK: - AVSpeechSynthesizerDelegate

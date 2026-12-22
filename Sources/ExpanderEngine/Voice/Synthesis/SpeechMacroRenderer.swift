@@ -14,17 +14,35 @@ public struct SpeechMacroRenderer: Sendable {
         public let uuid: String
         public let random: String
         public let selection: String
+        public let url: String
+        public let app: String
+        public let appID: String
+        public let window: String
+        public let user: String
+        public let username: String
 
         public init(
             clipboard: String = "clipboard",
             uuid: String = "UUID",
             random: String = "random value",
-            selection: String = "selection"
+            selection: String = "selection",
+            url: String = "URL",
+            app: String = "application",
+            appID: String = "application identifier",
+            window: String = "window title",
+            user: String = "user name",
+            username: String = "username"
         ) {
             self.clipboard = clipboard
             self.uuid = uuid
             self.random = random
             self.selection = selection
+            self.url = url
+            self.app = app
+            self.appID = appID
+            self.window = window
+            self.user = user
+            self.username = username
         }
 
         public static func localized(using localization: LocalizationManager = .shared) -> Labels {
@@ -32,7 +50,13 @@ public struct SpeechMacroRenderer: Sendable {
                 clipboard: localization.s("voice.speech.macro.clipboard"),
                 uuid: localization.s("voice.speech.macro.uuid"),
                 random: localization.s("voice.speech.macro.random"),
-                selection: localization.s("voice.speech.macro.selection")
+                selection: localization.s("voice.speech.macro.selection"),
+                url: localization.s("voice.speech.macro.url"),
+                app: localization.s("voice.speech.macro.app"),
+                appID: localization.s("voice.speech.macro.appID"),
+                window: localization.s("voice.speech.macro.window"),
+                user: localization.s("voice.speech.macro.user"),
+                username: localization.s("voice.speech.macro.username")
             )
         }
     }
@@ -117,7 +141,8 @@ public struct SpeechMacroRenderer: Sendable {
                 }
             case .text, .fillText, .fillArea, .fillPopup, .snippet, .clipboard, .selection,
                  .key, .cursor, .date, .textExpanderDateToken, .dateOffset, .uuid, .random,
-                 .counter, .caseStart, .caseChainStart, .caseEnd, .shell, .script:
+                 .counter, .caseStart, .caseChainStart, .caseEnd, .shell, .script,
+                 .url, .app, .appID, .window, .user, .username:
                 break
             }
         }
@@ -131,7 +156,7 @@ public struct SpeechMacroRenderer: Sendable {
         while i < tokens.count, document.failure == nil {
             let token = tokens[i]
             switch token {
-            case .fillCondStart(_, let options, let defaultValue):
+            case .fillCondStart(_, let options, let defaultValue, _):
                 let parentActive = condStack.last?.branchActive ?? true
                 if !parentActive {
                     if let end = condEndsByStart[i] {
@@ -162,7 +187,7 @@ public struct SpeechMacroRenderer: Sendable {
                 i += 1
                 continue
 
-            case .fillPartStart(_, let defaultOn):
+            case .fillPartStart(_, let defaultOn, _):
                 let parentActive = condStack.last?.branchActive ?? true
                 if !parentActive || !defaultOn {
                     if let end = endsByStart[i] {
@@ -192,10 +217,10 @@ public struct SpeechMacroRenderer: Sendable {
             case .text(let s):
                 document.append(s)
 
-            case .fillText(let name, let defaultValue), .fillArea(let name, let defaultValue):
+            case .fillText(let name, let defaultValue, _), .fillArea(let name, let defaultValue, _):
                 document.append(defaultValue.isEmpty ? name : defaultValue, literal: true)
 
-            case .fillPopup(let name, let options, let defaultValue):
+            case .fillPopup(let name, let options, let defaultValue, _):
                 if !defaultValue.isEmpty {
                     document.append(defaultValue, literal: true)
                 } else if let first = options.first, !first.isEmpty {
@@ -266,6 +291,24 @@ public struct SpeechMacroRenderer: Sendable {
                 if let open = caseStack.popLast() {
                     document.addCase(open.transforms, from: open.start)
                 }
+
+            case .url:
+                document.append(labels.url, literal: true)
+
+            case .app:
+                document.append(labels.app, literal: true)
+
+            case .appID:
+                document.append(labels.appID, literal: true)
+
+            case .window:
+                document.append(labels.window, literal: true)
+
+            case .user:
+                document.append(labels.user, literal: true)
+
+            case .username:
+                document.append(labels.username, literal: true)
             }
             i += 1
         }
@@ -353,6 +396,18 @@ public struct SpeechMacroRenderer: Sendable {
                 return .replace(replacement, mapsInteriorCursors: true)
             case .snippet(let abbreviation):
                 return .replace(MacroDocument(abbreviation, literal: true))
+            case .url:
+                return .replace(MacroDocument(labels.url, literal: true))
+            case .app:
+                return .replace(MacroDocument(labels.app, literal: true))
+            case .appID:
+                return .replace(MacroDocument(labels.appID, literal: true))
+            case .window:
+                return .replace(MacroDocument(labels.window, literal: true))
+            case .user:
+                return .replace(MacroDocument(labels.user, literal: true))
+            case .username:
+                return .replace(MacroDocument(labels.username, literal: true))
             case .capture, .unknown:
                 return .unchanged
             }

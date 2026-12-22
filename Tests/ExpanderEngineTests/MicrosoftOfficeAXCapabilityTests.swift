@@ -329,14 +329,22 @@ final class MicrosoftOfficeAXCapabilityTests: XCTestCase {
         store1.recordFalseSuccess(bundleID: "com.example.customeditor", role: "AXTextArea")
         store1.recordDeliveryConfirmed(bundleID: "com.apple.TextEdit", role: "AXTextArea")
 
-        let exp = expectation(description: "Persisted to disk")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            let store2 = AXWriteCapabilityStore(fileURL: fileURL)
-            XCTAssertEqual(store2.verdict(for: "com.microsoft.Word", role: "AXTextArea"), .falseSuccess)
-            XCTAssertEqual(store2.verdict(for: "com.example.customeditor", role: "AXTextArea"), .falseSuccess)
-            XCTAssertTrue(store2.hasProvenDeliveryReads(bundleID: "com.apple.TextEdit", role: "AXTextArea"))
-            exp.fulfill()
-        }
-        wait(for: [exp], timeout: 2.0)
+        // The save is coalesced onto a utility queue, so wait for what it writes, not for a delay.
+        let persisted = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                guard FileManager.default.fileExists(atPath: fileURL.path) else { return false }
+                let reloaded = AXWriteCapabilityStore(fileURL: fileURL)
+                return reloaded.verdict(for: "com.example.customeditor", role: "AXTextArea") == .falseSuccess
+                    && reloaded.hasProvenDeliveryReads(bundleID: "com.apple.TextEdit", role: "AXTextArea")
+            },
+            object: nil
+        )
+        wait(for: [persisted], timeout: 15)
+
+        let store2 = AXWriteCapabilityStore(fileURL: fileURL)
+        XCTAssertEqual(store2.verdict(for: "com.microsoft.Word", role: "AXTextArea"), .falseSuccess)
+        XCTAssertEqual(store2.verdict(for: "com.example.customeditor", role: "AXTextArea"), .falseSuccess)
+        XCTAssertTrue(store2.hasProvenDeliveryReads(bundleID: "com.apple.TextEdit", role: "AXTextArea"))
+        withExtendedLifetime(store1) {}
     }
 }

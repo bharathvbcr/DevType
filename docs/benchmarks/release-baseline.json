@@ -12,6 +12,34 @@
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=7.75 ms, noise_floor=0.5 ms)"
     },
+    "app_rule_pacing.hid_backspace_zero_vs_paced_200": {
+      "suite": "AppRulePacingBenchmarkTests",
+      "baseline_ms": 8.0,
+      "ceiling_ms": 90.0,
+      "provenance": "Calibrated initial release baseline for HIDKeyPoster.sendBackspacesAsync zero-delay vs paced (200 bursts) pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "app_rule_pacing.hid_unicode_zero_vs_paced_200": {
+      "suite": "AppRulePacingBenchmarkTests",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 90.0,
+      "provenance": "Calibrated initial release baseline for HIDKeyPoster.postUnicodeInsertAsync zero-delay vs paced (200 bursts) pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "app_rule_pacing.pipeline_policy_resolve_5k": {
+      "suite": "AppRulePacingBenchmarkTests",
+      "baseline_ms": 6.0,
+      "ceiling_ms": 60.0,
+      "provenance": "Calibrated initial release baseline for TextInjectionPipeline pacing policy resolution x5k pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "app_rule_pacing.rule_store_hit_miss_10k": {
+      "suite": "AppRulePacingBenchmarkTests",
+      "baseline_ms": 12.0,
+      "ceiling_ms": 90.0,
+      "provenance": "Calibrated initial release baseline for AppRuleStore rule hits and unconfigured-bundle misses under NSLock x10k pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "audit.b11_lock_and_ring_1000": {
       "suite": "AuditBenchmarkTests",
       "baseline_ms": 0.14,
@@ -209,6 +237,55 @@
       "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
       "provisional": true
     },
+    "browser_ax_url.bfs_synthetic_80_nodes_100": {
+      "suite": "BrowserAXURLBenchmarkTests",
+      "baseline_ms": 3.0,
+      "ceiling_ms": 40.0,
+      "provenance": "Calibrated initial release baseline for BrowserURLBridge bounded AX BFS over synthetic 80-node trees x100 pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "browser_ax_url.host_profile_lookup_10k": {
+      "suite": "BrowserAXURLBenchmarkTests",
+      "baseline_ms": 6.0,
+      "ceiling_ms": 60.0,
+      "provenance": "Calibrated initial release baseline for HostCompatibilityRegistry.browserProfile(for:) x10k pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "browser_ax_url.normalize_candidate_10k": {
+      "suite": "BrowserAXURLBenchmarkTests",
+      "baseline_ms": 8.0,
+      "ceiling_ms": 60.0,
+      "provenance": "Calibrated initial release baseline for BrowserURLBridge.normalizeAXURLCandidate(_:) x10k pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "browser_ax_url.resolve_blocking_tier2_100": {
+      "suite": "BrowserAXURLBenchmarkTests",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 80.0,
+      "provenance": "Calibrated initial release baseline for BrowserURLBridge.resolveBlocking Tier-2 AX fallback x100 pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "dead_key_tap.chained_and_delete_cancel_1000": {
+      "suite": "DeadKeyTapBenchmarkTests",
+      "baseline_ms": 5.0,
+      "ceiling_ms": 45.0,
+      "provenance": "Calibrated initial release baseline for EventTapEngine.handleTapEvent chained dead keys and delete cancellations x1000 pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "dead_key_tap.composed_sequence_1000": {
+      "suite": "DeadKeyTapBenchmarkTests",
+      "baseline_ms": 5.0,
+      "ceiling_ms": 45.0,
+      "provenance": "Calibrated initial release baseline for EventTapEngine.handleTapEvent zero-length dead key + composed sequence x1000 pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "dead_key_tap.timeout_reset_virtual_clock_1000": {
+      "suite": "DeadKeyTapBenchmarkTests",
+      "baseline_ms": 5.0,
+      "ceiling_ms": 45.0,
+      "provenance": "Calibrated initial release baseline for EventTapEngine.handleTapEvent 2.0s dead-key timeout reset (virtual clock) x1000 pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "expansion.s1_plain_text": {
       "suite": "ExpansionHotPathBenchmarkTests",
       "baseline_ms": 120.0,
@@ -270,6 +347,20 @@
       "baseline_ms": 145.0,
       "ceiling_ms": 320.0,
       "provenance": "Calibrated initial release baseline for alias-dense 2,000-snippet library expansion pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "fill_in_macro.contains_dynamic_default_10k": {
+      "suite": "FillInMacroBenchmarkTests",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 80.0,
+      "provenance": "Calibrated initial release baseline for MacroRenderer.containsDynamicDefault percent and Mustache expressions x10k pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "fill_in_macro.render_nested_sections_mustache_500": {
+      "suite": "FillInMacroBenchmarkTests",
+      "baseline_ms": 12.0,
+      "ceiling_ms": 80.0,
+      "provenance": "Calibrated initial release baseline for MacroRenderer.renderFillInDocument nested optional sections and Mustache x500 pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
       "provisional": true
     },
     "follow_through.b4_folded_macro_rank_40": {
@@ -363,12 +454,26 @@
       "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
       "provisional": true
     },
+    "markdown.rich_doc_preview_html": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 30.0,
+      "ceiling_ms": 400.0,
+      "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "markdown.single_doc_compile": {
       "suite": "MarkdownCompilerBenchmarkTests",
       "baseline_ms": 0.52,
       "ceiling_ms": 25.0,
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=0.52 ms, noise_floor=0.5 ms)"
+    },
+    "markdown.webview_mermaid_multi_diagram_render": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 650.0,
+      "ceiling_ms": 4000.0,
+      "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
     },
     "markdown.webview_mermaid_preview_render": {
       "suite": "MarkdownCompilerBenchmarkTests",
@@ -552,6 +657,13 @@
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=0.5 ms, noise_floor=0.5 ms)"
     },
+    "trigger_conflict.single_candidate_alias_dense_2000": {
+      "suite": "TriggerConflictTests",
+      "baseline_ms": 1.5,
+      "ceiling_ms": 40.0,
+      "provenance": "Calibrated initial release baseline for alias-dense 2,000-snippet single-candidate trigger conflict check pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "voice_finish.deterministic_corrector_dict_100": {
       "suite": "VoiceDictationFinishBenchmarkTests",
       "baseline_ms": 10.0,
@@ -580,19 +692,40 @@
       "provenance": "Calibrated initial release baseline for 500-token TranscriptDiffEngine LCS diff pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
       "provisional": true
     },
-    "trigger_conflict.single_candidate_alias_dense_2000": {
-      "suite": "TriggerConflictTests",
-      "baseline_ms": 1.5,
-      "ceiling_ms": 40.0,
-      "provenance": "Calibrated initial release baseline for alias-dense 2,000-snippet single-candidate trigger conflict check pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
-      "provisional": true
-    },
     "voice_streaming.reconciler_500x3": {
       "suite": "VoiceStreamingBenchmarkTests",
       "baseline_ms": 15.0,
       "ceiling_ms": 3000.0,
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=15.0 ms, noise_floor=0.5 ms)"
+    },
+    "voice_synthesis.dictation_preemption": {
+      "suite": "VoiceSynthesisBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial release baseline for dictation preemption awaiting VoiceSynthesisCoordinator.cancelActiveSynthesis() pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "voice_synthesis.time_to_first_audio": {
+      "suite": "VoiceSynthesisBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial release baseline for headless VoiceSynthesisCoordinator.speak(_:) time-to-first-audio pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "voice_synthesis.wav_validate_decode_float32": {
+      "suite": "VoiceSynthesisBenchmarkTests",
+      "baseline_ms": 12.0,
+      "ceiling_ms": 150.0,
+      "provenance": "Calibrated initial release baseline for 5s 24kHz 32-bit float WAV validation and AVAudioSynthesisPlayer.makePCMBuffer(from:) decode pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "voice_synthesis.wav_validate_decode_pcm16": {
+      "suite": "VoiceSynthesisBenchmarkTests",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 120.0,
+      "provenance": "Calibrated initial release baseline for 5s 24kHz 16-bit PCM WAV validation and AVAudioSynthesisPlayer.makePCMBuffer(from:) decode pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
     }
   },
   "calibration": {

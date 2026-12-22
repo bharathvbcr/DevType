@@ -4,7 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DevType — Less typing. More of your own words.</title>
-  <meta name="description" content="A native Mac menu bar app for reusable snippets and templates, voice dictation with local or cloud engines, Speak Selection, on-device writing tools, and independent secrets. Imports TextExpander, Espanso, DevType JSON, Raycast JSON, CSV, and Alfred. Free, open source, and built with Swift and AppKit.">
+  <!-- CAPABILITIES:START:html-meta-description -->
+  <meta name="description" content="A native Mac menu bar app for reusable snippets, Search-Only entries, and templates, voice dictation with local or cloud engines, Speak Selection, on-device writing tools, and independent secrets. Imports TextExpander, Espanso, Typinator, aText, DevType Package, DevType Archive, DevType JSON, Raycast JSON, CSV, Alfred, and macOS Text Replacements. Free, open source, and built with Swift and AppKit.">
+  <!-- CAPABILITIES:END:html-meta-description -->
   <link rel="canonical" href="https://devtype.vbcr.dev/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://devtype.vbcr.dev/">
@@ -20,9 +22,11 @@
   <link rel="icon" type="image/png" href="assets/devtype_logo.png">
   <link rel="stylesheet" href="assets/site.css">
   <script src="assets/site.js" defer></script>
+  <!-- CAPABILITIES:START:html-jsonld -->
   <script type="application/ld+json">
-  {"@context":"https://schema.org","@type":"SoftwareApplication","name":"DevType","operatingSystem":"macOS 14+","applicationCategory":"ProductivityApplication","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://github.com/bharathvbcr/DevType/blob/main/LICENSE","url":"https://devtype.vbcr.dev/","description":"Native macOS menu bar app for snippets and fill-in templates, voice dictation, Speak Selection, on-device writing tools, and independent secret management. Imports TextExpander, Espanso, DevType JSON, Raycast JSON, CSV, and Alfred libraries.","featureList":["Snippet and template expansion with dates, fill-in fields, and cursor markers","Command palette with structured library search and text tools","Voice dictation with Apple Speech, Local AI, Local Whisper, or optional Gemini, plus Speak Selection","On-device writing actions with Apple Foundation Models","Independent Secrets manager with encrypted storage","TextExpander, Espanso, DevType Package, DevType Archive, DevType JSON, Raycast JSON, CSV, Alfred, and macOS Text Replacements import; DevType Package, DevType Package Archive, DevType Archive, DevType JSON, Espanso YAML, Espanso Folder, and CSV export","Recent Activity review and permission recovery"]}
+  {"@context":"https://schema.org","@type":"SoftwareApplication","name":"DevType","operatingSystem":"macOS 14+","applicationCategory":"ProductivityApplication","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://github.com/bharathvbcr/DevType/blob/main/LICENSE","url":"https://devtype.vbcr.dev/","description":"Native macOS menu bar app for snippets, Search-Only entries, and fill-in templates, voice dictation, Speak Selection, on-device writing tools, and independent secret management. Imports TextExpander, Espanso, Typinator, aText, DevType Package, DevType Archive, DevType JSON, Raycast JSON, CSV, Alfred, and macOS Text Replacements libraries.","featureList":["Snippet, Search-Only, and template expansion with dates, fill-in fields, and cursor markers","Command palette with structured library search and text tools","Voice dictation with Apple Speech, Local AI, Local Whisper, or optional Gemini, plus Speak Selection","On-device writing actions with Apple Foundation Models","Independent Secrets manager with encrypted storage and opt-in passphrase-encrypted secrets.syncvault sync","Muted Apps (denylist) or Allowlist mode with per-app trigger and delivery overrides","TextExpander, Espanso, Typinator, aText, DevType Package, DevType Archive, DevType JSON, Raycast JSON, CSV, Alfred, and macOS Text Replacements import; DevType Package, DevType Package Archive, DevType Archive, DevType JSON, Espanso YAML, Espanso Folder, CSV, and macOS Text Replacements export","Recent Activity review and permission recovery"]}
   </script>
+  <!-- CAPABILITIES:END:html-jsonld -->
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -77,7 +81,7 @@
       <div class="feature-grid">
         <article class="feature feature-snippets">
           <span class="feature-number">01 / SNIPPETS</span>
-<h3>A few keys.<br>The whole message.</h3><p>Turn a short trigger into a signature, a reply, an image, or a template with dates and fill-in fields. Organize snippets into groups and tags, get a warning when two triggers collide, and bring your TextExpander, Espanso, DevType JSON, Raycast JSON, CSV, or Alfred library with you.</p>
+<h3>A few keys.<br>The whole message.</h3><p>Turn a short trigger into a signature, a reply, an image, or a template with dates and fill-in fields, or keep Search-Only entries for the Command Palette without a typed trigger. Organize snippets into groups and tags, pick from a list when two share a trigger, and bring your existing snippet library with you.</p>
           <figure class="expansion-example"><figcaption class="visually-hidden">Snippet expansion example</figcaption><code>;intro</code><span aria-hidden="true">→</span><span class="visually-hidden">expands to</span>
 <div>Hi there,<br>Lovely to meet you.</div>
 </figure>
@@ -96,9 +100,9 @@
 </figure><a class="text-link" href="https://github.com/bharathvbcr/DevType/blob/main/docs/VOICE_DICTATION.md">Choose a voice engine <span aria-hidden="true">↗</span></a>
 </article>
         <article class="feature feature-ai"><span class="feature-number">04 / WRITING TOOLS</span>
-<h3>Your draft. A second look.</h3><p>Select text and proofread, rewrite, condense, or translate with Apple Foundation Models. Preview the result and decide what to keep.</p>
+<h3>Your draft. A second look.</h3><p>Select text and proofread, rewrite, condense, or translate with Apple Foundation Models, a model you download, or a cloud provider you set up. Preview the result and decide what to keep.</p>
 <figure class="writing-example"><figcaption class="visually-hidden">Writing tools proofreading example</figcaption><del class="before"><span class="visually-hidden">Before: </span>thanks for you’re help</del><ins class="after"><span class="visually-hidden">After: </span>Thanks for your help.</ins>
-</figure><p class="feature-note">AI needs macOS 26+ and an available Apple Intelligence model. Deterministic tools such as Remove Markdown also work on macOS 14+.</p>
+</figure><p class="feature-note">Apple Foundation Models need macOS 26+ and Apple Intelligence. Downloaded models and deterministic tools such as Remove Markdown work on macOS 14+.</p>
 </article>
       </div>
     </section>
@@ -157,7 +161,7 @@ Next steps</code></pre><p>The date is evaluated when you expand; the marker sets
       </div>
     </section>
     <section class="section wrap writing-section" id="writing" aria-labelledby="writing-title">
-      <div class="section-heading"><p class="eyebrow">A little help with the next draft</p><h2 id="writing-title">Find the right shape<br>for what you mean.</h2><p>Select a passage, open the AI action palette with <kbd>⌘⌥A</kbd>, and choose what it needs. On-device writing actions use Apple Foundation Models when available.</p></div>
+      <div class="section-heading"><p class="eyebrow">A little help with the next draft</p><h2 id="writing-title">Find the right shape<br>for what you mean.</h2><p>Select a passage, open the AI action palette with <kbd>⌘⌥A</kbd>, and choose what it needs. On-device writing actions use Apple Foundation Models or a model you download in AI preferences.</p></div>
       <div class="writing-catalog">
         <article><span class="feature-number">REFINE</span><h3>Keep the thought.<br>Improve the sentence.</h3><p>Proofread a reply, paraphrase a paragraph, or make a message more formal or friendly. Condense a long draft or expand an outline into a starting point.</p></article>
         <article><span class="feature-number">RESHAPE</span><h3>Give your notes<br>some structure.</h3><p>Turn a passage into bullet points, merge and rewrite rough notes, or convert text to Markdown. Translation actions help you work across languages.</p></article>
@@ -170,9 +174,10 @@ Keep the dates and owners unchanged.
 End with the next action.</code></pre><p>A custom instruction runs on your selection. Check the result for changes to meaning or facts.</p></div>
       </div>
       <div class="library-note"><h3>Choose how each action delivers.</h3><p>Preferences → AI lets you choose direct replacement or a diff preview for individual actions. Proofread and Remove Markdown default to direct replacement; the other writing actions default to preview. Use preview when you want to compare the result before replacing your text.</p></div>
+      <div class="library-note"><h3>Choose where the model runs.</h3><p>Stay with Apple Foundation Models, or download one of three local models (about 1.1 to 2.1 GB) and run it on your Mac in a separate process that makes no network requests. Cloud transforms are off by default: they need your own OpenAI, Anthropic, Google Gemini, or OpenRouter key and a separate consent switch.</p></div>
       <div class="library-note"><h3>Change your mind mid-draft.</h3><p>Switch the tone, pick another action, or press Retry while a preview is still generating. DevType stops the earlier request and runs the new one, so the preview does not go blank. A blank result is shown as a failure rather than offered as a replacement, so your selection is never overwritten with nothing.</p></div>
       <div class="library-note"><h3>When macOS asks the model to wait.</h3><p>Under heavy load, usually low memory, the system can defer an on-device request. DevType says so plainly and suggests quitting apps you are not using before you try again. Nothing is wrong with your prompt or the model.</p></div>
-      <p class="section-footnote">Model-based actions need macOS 26+, Apple Intelligence, and a ready model. Remove Markdown is a deterministic tool and works without an AI model on macOS 14+.</p>
+      <p class="section-footnote">Apple Foundation Models need macOS 26+, Apple Intelligence, and a ready model. Downloaded models work on macOS 14+, and Remove Markdown works without any model.</p>
     </section>
     <section class="voice-section" id="voice" aria-labelledby="voice-title">
       <div class="wrap section">
@@ -185,7 +190,7 @@ End with the next action.</code></pre><p>A custom instruction runs on your selec
         </div>
         <div class="delivery-heading"><h3>And choose when the words arrive.</h3><p>Under Preferences → Voice → While you speak:</p></div>
         <ol class="delivery-options"><li><strong>Type as you speak</strong><p>Words arrive progressively, with final correction applied when it can be done safely.</p></li><li><strong>Preview in the bubble</strong><p>Follow the live transcript in the HUD. The finished text is inserted at the end.</p></li><li><strong>Insert at the end</strong><p>Keep the live transcript hidden and insert the finished text when the session completes.</p></li></ol>
-        <p class="section-footnote">Delivery is automatic in these modes. Voice recovery can retain recordings and transcripts locally; review the voice guide for data and recovery details.</p>
+        <p class="section-footnote">Delivery is automatic in these modes. Voice recovery can retain recordings and transcripts locally; review the voice guide for data and recovery details. Dictation History plays back and re-transcribes past dictations, and Transcription Studio handles audio and video files.</p>
         <a class="text-link" href="https://github.com/bharathvbcr/DevType/blob/main/docs/VOICE_DICTATION.md">Set up dictation <span aria-hidden="true">↗</span></a>
       </div>
     </section>
@@ -196,7 +201,7 @@ End with the next action.</code></pre><p>A custom instruction runs on your selec
         <dl class="tool-catalog">
           <div><dt>Shortcuts your hands remember</dt><dd>Re-record all 12 global shortcuts — Command Palette, AI Action Palette, Voice Dictation, Speak Selection, Cancel Active Task, and, unbound by default, Pause or Resume Speech, Pause or Resume Expansion, Mute or Unmute Frontmost App, New Snippet from Selection, New Snippet from Clipboard, Edit Last Expanded Snippet, and Focus Activity HUD — in Preferences → Hotkeys if the defaults conflict with another app. Add hotkey macros for text insertion or opening a URL.</dd></div>
           <div><dt>Names you say every day</dt><dd>Add custom vocabulary in Voice preferences for names and specialized terms. Choose a tone such as Natural, Email, Chat, Code, or Verbatim for your dictation workflow.</dd></div>
-          <div><dt>Room for apps with their own rules</dt><dd>Use Mute Frontmost App from the menu bar, or manage the Muted Apps list in General preferences. Keep expansion out of a game, terminal, or another app where you want plain typing.</dd></div>
+          <div><dt>Room for apps with their own rules</dt><dd>Use Mute Frontmost App from the menu bar, manage the Muted Apps (denylist) or Allowlist mode in General preferences, and set per-app trigger and delivery overrides (persisted in <code>app-rules.json</code>). Keep expansion out of a game or terminal, or limit it to chosen apps.</dd></div>
           <div><dt>A familiar language and startup</dt><dd>Follow the system language or choose English, Korean, or Japanese for the interface. Turn Launch at Login on when you want DevType ready at the start of the day.</dd></div>
         </dl>
       </div>
@@ -210,6 +215,9 @@ End with the next action.</code></pre><p>A custom instruction runs on your selec
 <div class="privacy-facts">
 <article>
 <h3>Choose where dictation runs.</h3><p>Apple recognition stays on-device. Local servers receive data over loopback. Gemini sends audio to Google only with your API key and separate consent. Model setup can require downloads; recovery recordings are saved locally.</p>
+</article>
+<article>
+<h3>Decide what AI can see.</h3><p>Cloud transforms send selected text only with your key and consent. Email addresses, phone numbers, card numbers, and US Social Security numbers become placeholders first; names and postal addresses do not. Set any app to local-only, or block AI in it.</p>
 </article>
 <article>
 <h3>Keep secrets separate.</h3><p>A dedicated Secrets manager, encrypted values, and deliberate copy-and-paste. No typed password triggers. Clipboard copies clear after 90 seconds if DevType still owns them; clipboard managers may retain copies.</p>
@@ -247,10 +255,11 @@ End with the next action.</code></pre><p>A custom instruction runs on your selec
     <section class="section wrap portability-section" id="library" aria-labelledby="portability-title">
       <div class="section-heading"><p class="eyebrow">Bring what already works</p><h2 id="portability-title">Your library, with room to move.</h2><p>You do not have to rewrite every snippet to get started—or keep your library in one format forever.</p></div>
       <div class="portability-grid">
-        <article><h3>Bring snippets in.</h3><p>Import from Preferences → Snippets using TextExpander settings bundles and backups, Espanso YAML files, match folders, and packages, Typinator sets and archives, DevType Archive, DevType JSON, Raycast JSON, CSV, or Alfred collections. Review the import results for anything that needs attention.</p><ul class="format-list" aria-label="Supported import sources"><li>TextExpander</li><li>Espanso</li><li>Typinator</li><li>DevType Package</li><li>DevType Archive</li><li>DevType JSON</li><li>Raycast JSON</li><li>CSV</li><li>Alfred</li><li>macOS Text Replacements</li><li>Multiple Sources</li></ul></article>
-        <article><h3>Take snippets with you.</h3><p>Export to DevType Package (.devtype), DevType Package Archive (.devtype.zip), DevType Archive (.devtypelib), DevType JSON, Espanso YAML, Espanso Folder, CSV, or macOS Text Replacements (.plist). Snippet exports exclude secret records; full-library .devtype and .devtype.zip exports include the encrypted secrets.syncvault by default, with a notice, and you can untick it to omit it.</p><ul class="format-list" aria-label="Supported export formats"><li>DevType Package</li><li>DevType Package Archive</li><li>DevType Archive</li><li>DevType JSON</li><li>Espanso YAML</li><li>Espanso Folder</li><li>CSV</li><li>macOS Text Replacements</li></ul></article>
+        <article><h3>Bring snippets in.</h3><!-- CAPABILITIES:START:html-import-formats-body --><p>Import from Preferences → Snippets using TextExpander settings bundles and backups, Espanso YAML files, match folders, and packages, Typinator sets and archives, aText, DevType Package (.devtype), DevType Archive, DevType JSON, Raycast JSON, CSV, Alfred collections, or macOS Text Replacements (.plist or live list), or multiple sources at once. Review the import results for anything that needs attention.</p><!-- CAPABILITIES:END:html-import-formats-body --><!-- CAPABILITIES:START:html-import-list --><ul class="format-list" aria-label="Supported import sources"><li>TextExpander</li><li>Espanso</li><li>Typinator</li><li>aText</li><li>DevType Package</li><li>DevType Archive</li><li>DevType JSON</li><li>Raycast JSON</li><li>CSV</li><li>Alfred</li><li>macOS Text Replacements</li><li>Multiple Sources</li></ul><!-- CAPABILITIES:END:html-import-list --></article>
+        <article><h3>Take snippets with you.</h3><!-- CAPABILITIES:START:html-export-formats-body --><p>Export to DevType Package (.devtype), DevType Package Archive (.devtype.zip), DevType Archive (.devtypelib), DevType JSON, Espanso YAML, Espanso Folder, CSV, or macOS Text Replacements (.plist). Snippet exports exclude secret records; full-library .devtype and .devtype.zip exports include the encrypted secrets.syncvault by default, with a notice, and you can untick it to omit it.</p><!-- CAPABILITIES:END:html-export-formats-body --><!-- CAPABILITIES:START:html-export-list --><ul class="format-list" aria-label="Supported export formats"><li>DevType Package</li><li>DevType Package Archive</li><li>DevType Archive</li><li>DevType JSON</li><li>Espanso YAML</li><li>Espanso Folder</li><li>CSV</li><li>macOS Text Replacements</li></ul><!-- CAPABILITIES:END:html-export-list --></article>
       </div>
-      <div class="library-note"><h3>Choose where the library lives.</h3><p>Preferences → Snippets lets you move the library or link an existing one. If you choose a folder watched by iCloud Drive or another sync client, that provider handles those files. Secret keys are device-only; moving the library is not a portable secret backup.</p></div>
+      <div class="library-note"><h3>Choose where the library lives.</h3><!-- CAPABILITIES:START:html-library-location-note --><p>Preferences → Snippets lets you move the library or link an existing one. If you choose a folder watched by iCloud Drive or another sync client, that provider handles those files. Local live secret keys remain in each Mac’s Keychain; for portable cross-Mac secret sync inside a .devtype package, turn on opt-in passphrase-encrypted <code>secrets.syncvault</code> sync (preserved when moving or converting a package layout).</p><!-- CAPABILITIES:END:html-library-location-note --></div>
+      <div class="library-note"><h3>Go back, or share.</h3><p>Restore from Backup keeps the 20 newest copies of your library plus one a day for 30 days. Mount shared or subscribed folders beside your own library, and resolve conflicting changes item by item.</p></div>
     </section>
     <section class="help-section" id="help" aria-labelledby="help-title">
       <div class="section wrap">
@@ -292,10 +301,10 @@ End with the next action.</code></pre><p>A custom instruction runs on your selec
 <h2 id="faq-title">A few things to know.</h2>
 <div class="faq">
 <details>
-<summary>Does everything need Apple Intelligence?</summary><p>No. Snippets, palette utilities, Secrets, and deterministic text tools work on macOS 14+. Foundation Models actions need macOS 26+, a compatible Mac, Apple Intelligence enabled, and a ready system model. Voice engines have their own requirements.</p>
+<summary>Does everything need Apple Intelligence?</summary><p>No. Snippets, palette utilities, Secrets, and deterministic text tools work on macOS 14+. Foundation Models actions need macOS 26+, a compatible Mac, Apple Intelligence enabled, and a ready system model. Writing actions can also run on a model you download, or on a cloud provider with your own key. Voice engines have their own requirements.</p>
 </details>
 <details>
-<summary>Can I use my existing snippet library?</summary><p>Import TextExpander, Espanso, DevType Package, DevType Archive, DevType JSON, Raycast JSON, CSV, Alfred, or macOS Text Replacements libraries from Preferences → Snippets, several at once if you like. Export snippets as DevType Package, DevType Package Archive, DevType Archive, DevType JSON, Espanso YAML, Espanso Folder, CSV, or macOS Text Replacements. Secret values are stored separately and excluded from snippet exports; full-library .devtype and .devtype.zip exports include the encrypted secrets.syncvault by default, with a notice, unless you untick it.</p>
+<summary>Can I use my existing snippet library?</summary><!-- CAPABILITIES:START:html-faq-library --><p>Import TextExpander, Espanso, Typinator, aText, DevType Package, DevType Archive, DevType JSON, Raycast JSON, CSV, Alfred, or macOS Text Replacements libraries from Preferences → Snippets, several at once if you like. Export snippets as DevType Package, DevType Package Archive, DevType Archive, DevType JSON, Espanso YAML, Espanso Folder, CSV, or macOS Text Replacements. Secret values are stored separately and excluded from snippet exports; full-library .devtype and .devtype.zip exports include the encrypted secrets.syncvault by default, with a notice, unless you untick it.</p><!-- CAPABILITIES:END:html-faq-library -->
 </details>
 <details>
 <summary>Will it work in every text field?</summary><p>Editors expose text and selection differently. DevType checks the target and can refuse an unsafe or unverifiable replacement. Password fields and muted apps pause expansion. Check the destination before retrying a paste reported as unverified.</p>
@@ -304,7 +313,7 @@ End with the next action.</code></pre><p>A custom instruction runs on your selec
 <summary>Is it free?</summary><p>DevType is free and MIT-licensed. Optional services you configure yourself, such as Gemini, may have their own costs. You can use snippets and local text tools without a cloud account.</p>
 </details>
 <details>
-<summary>Can I change the shortcuts or pause expansion?</summary><p>Yes. Preferences → Hotkeys lets you rebind all 12 global shortcuts: Command Palette, AI Action Palette, Voice Dictation, Speak Selection, Cancel Active Task, and, unbound by default, Pause or Resume Speech, Pause or Resume Expansion, Mute or Unmute Frontmost App, New Snippet from Selection, New Snippet from Clipboard, Edit Last Expanded Snippet, and Focus Activity HUD. Add apps to the Muted Apps list to pause expansion there. Preferences → General also controls whether Backspace reverses a recent expansion.</p>
+<summary>Can I change the shortcuts or pause expansion?</summary><!-- CAPABILITIES:START:html-faq-shortcuts-filtering --><p>Yes. Preferences → Hotkeys lets you rebind all 12 global shortcuts: Command Palette, AI Action Palette, Voice Dictation, Speak Selection, Cancel Active Task, and, unbound by default, Pause or Resume Speech, Pause or Resume Expansion, Mute or Unmute Frontmost App, New Snippet from Selection, New Snippet from Clipboard, Edit Last Expanded Snippet, and Focus Activity HUD. Use Muted Apps (denylist) to pause expansion in specific apps, switch to Allowlist mode to expand only in listed apps, and set per-app trigger and delivery overrides (stored in <code>app-rules.json</code>) in Preferences → General. Preferences → General also controls whether Backspace reverses a recent expansion.</p><!-- CAPABILITIES:END:html-faq-shortcuts-filtering -->
 </details>
 <details>
 <summary>Does DevType download updates automatically?</summary><p>No. Automatic update checks are on by default (opt-out in Preferences → General) and check GitHub Releases at most once a day with zero telemetry. DevType never installs updates without your confirmation — when you choose to install an update in-app, it verifies the release SHA-256 digest and Apple notarization and keeps the previous version for rollback.</p>

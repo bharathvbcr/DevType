@@ -694,9 +694,13 @@ final class InlineSpeechSessionController {
     private var activeSpokenText: String = ""
     private var currentPlaybackState: SpeechPlaybackState = .idle
     private var isContentEligible = false
+    private var contentVisible = false
+    private var contentPlayable = false
+    private var speechEnabledObserver: NSObjectProtocol?
 
     var onPlayRequested: (() -> Void)?
     var onPlaybackStateChanged: ((SpeechPlaybackState) -> Void)?
+    var onVisibilityChanged: ((Bool) -> Void)?
 
     var activeHandle: SpeechPlaybackHandle? { activeCleaner?.handle }
     var isActive: Bool { currentPlaybackState.isActive }
@@ -719,6 +723,22 @@ final class InlineSpeechSessionController {
         controlBar.onStop = { [weak self] in
             self?.stop()
         }
+
+        speechEnabledObserver = speechController.notificationCenter.addObserver(
+            forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.reapplyContentEligibility()
+            }
+        }
+    }
+
+    deinit {
+        if let speechEnabledObserver {
+            speechController.notificationCenter.removeObserver(speechEnabledObserver)
+        }
     }
 
     func attachTextView(_ textView: NSTextView?) {
@@ -726,17 +746,27 @@ final class InlineSpeechSessionController {
     }
 
     func setContentEligibility(isVisible: Bool, isPlayable: Bool) {
+        contentVisible = isVisible
+        contentPlayable = isPlayable
+        let wasHidden = controlBar.isHidden
         let enabled = isVisible && speechController.isSpeechSynthesisEnabled
         isContentEligible = enabled && isPlayable
         if !enabled {
             stop()
             controlBar.isHidden = true
-            return
+        } else {
+            controlBar.isHidden = false
+            if !currentPlaybackState.isActive {
+                controlBar.reset(isEnabled: isPlayable)
+            }
         }
-        controlBar.isHidden = false
-        if !currentPlaybackState.isActive {
-            controlBar.reset(isEnabled: isPlayable)
+        if wasHidden != controlBar.isHidden {
+            onVisibilityChanged?(!controlBar.isHidden)
         }
+    }
+
+    private func reapplyContentEligibility() {
+        setContentEligibility(isVisible: contentVisible, isPlayable: contentPlayable)
     }
 
     @discardableResult

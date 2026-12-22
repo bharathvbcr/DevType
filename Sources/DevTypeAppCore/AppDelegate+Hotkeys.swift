@@ -27,6 +27,11 @@ extension AppDelegate {
     func wireRepetitionSuggestions() {
         EventTapEngine.shared.onRepetitionNoticed = { [weak self] candidate in
             guard let self else { return }
+            WritingStyleMemoryStore.shared.recordRepeatedPhrase(
+                candidate.text,
+                bundleID: candidate.bundleID,
+                occurrences: candidate.occurrences
+            )
             let preview = candidate.text.count > 60
                 ? String(candidate.text.prefix(60)) + "…"
                 : candidate.text
@@ -114,6 +119,9 @@ extension AppDelegate {
                 self.refreshStatusItemUI()
             }
         }
+        EventTapEngine.shared.onPauseStateChanged = { [weak self] _ in
+            self?.refreshStatusItemUI()
+        }
         TextInjectionPipeline.shared.onUndoCompleted = { [weak self] succeeded in
             self?.expansionAnnouncer.announceUndoCompleted(succeeded: succeeded)
         }
@@ -122,6 +130,14 @@ extension AppDelegate {
                 title: title,
                 fields: fields,
                 preview: preview,
+                completion: completion
+            )
+        }
+        EventTapEngine.shared.presentTriggerConflictPicker = { triggerText, candidates, armedFocusPID, completion in
+            _ = TriggerConflictPickerPanel.present(
+                triggerText: triggerText,
+                candidates: candidates,
+                armedFocusPID: armedFocusPID,
                 completion: completion
             )
         }
@@ -152,6 +168,11 @@ extension AppDelegate {
         EventTapEngine.shared.onEscapeKey = {
             ExpansionFeedbackCoordinator.shared.handleEscapeKey()
         }
+        wireProactiveCompletion()
+        EventTapEngine.shared.onPassiveOverlayEvent = { event in
+            InteractiveOverlayCoordinator.shared.handlePassiveOverlayEvent(event)
+        }
+        PassiveCaretOverlayCoordinator.shared.installTapHooks(on: EventTapEngine.shared)
     }
 
     func registerHotkeys() {

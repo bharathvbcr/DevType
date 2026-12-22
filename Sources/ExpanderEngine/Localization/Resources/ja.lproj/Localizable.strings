@@ -69,7 +69,7 @@
 "alert.import.body" = "%3$@ から %1$d 件のスニペットを %2$d グループにインポートしました。";
 "alert.import.failed.title" = "インポートに失敗しました";
 "alert.import.prompt" = "インポート";
-"alert.import.message" = "DevType パッケージ (.devtype・.devtype.zip)、DevType アーカイブ (.devtypelib)、TextExpander の設定フォルダ・.textexpander グループファイル、Espanso のフォルダ・.yml ファイル、Typinator の Sets フォルダ・.tyset/.typinator ファイル、DevType・Raycast の .json ファイル、.csv ファイル、Alfred のスニペットフォルダ・.alfredsnippets アーカイブ、または macOS テキスト置換の .plist ファイルを選択してください";
+"alert.import.message" = "DevType パッケージ (.devtype・.devtype.zip)、DevType アーカイブ (.devtypelib)、TextExpander の設定フォルダ・.textexpander グループファイル、Espanso のフォルダ・.yml ファイル、Typinator の Sets フォルダ・.tyset/.typinator ファイル、aText のデータフォルダ・.atext ファイル、DevType・Raycast の .json ファイル、.csv ファイル、Alfred のスニペットフォルダ・.alfredsnippets アーカイブ、または macOS テキスト置換の .plist ファイルを選択してください";
 "import.source.file" = "ファイルからインポート…";
 "import.source.macOSTextReplacements" = "macOS テキスト置換をインポート";
 "alert.import.summary" = "追加 %d · 更新 %d · 変更なし %d";
@@ -81,7 +81,7 @@
 "alert.import.progress.committing.title" = "インポートを保存中";
 "alert.import.progress.committing.message" = "準備済みのインポートを現在のスニペットライブラリに適用しています…";
 "alert.import.failed.unavailable" = "選択した項目は利用できなくなりました。もう一度選択して再試行してください。";
-"alert.import.failed.unsupported" = "対応するスニペットライブラリとして認識できませんでした。DevType パッケージ (.devtype・.devtype.zip)、DevType アーカイブ (.devtypelib)、TextExpander の設定フォルダ・.textexpander グループファイル、Espanso のフォルダ・YAML ファイル、Typinator の Sets フォルダ・.tyset/.typinator ファイル、DevType・Raycast の JSON ファイル、CSV ファイル、Alfred のスニペットフォルダ・.alfredsnippets アーカイブ、または macOS テキスト置換の .plist ファイルを選択してください。";
+"alert.import.failed.unsupported" = "対応するスニペットライブラリとして認識できませんでした。DevType パッケージ (.devtype・.devtype.zip)、DevType アーカイブ (.devtypelib)、TextExpander の設定フォルダ・.textexpander グループファイル、Espanso のフォルダ・YAML ファイル、Typinator の Sets フォルダ・.tyset/.typinator ファイル、aText のデータフォルダ・.atext ファイル、DevType・Raycast の JSON ファイル、CSV ファイル、Alfred のスニペットフォルダ・.alfredsnippets アーカイブ、または macOS テキスト置換の .plist ファイルを選択してください。";
 "alert.import.failed.empty" = "インポートできるスニペットが見つかりませんでした。選択したソースに対応形式の有効なスニペットが含まれているか確認してください。";
 "alert.import.failed.liveMacOSEmpty" = "この Mac の環境設定に macOS のテキスト置換が見つかりませんでした。最近の macOS では DevType が直接読み取れない場所に保存されています。読み込むには、システム設定 > キーボード > テキスト置換 で項目を選択してデスクトップにドラッグし、保存された .plist ファイルをインポートしてください。";
 "alert.import.failed.schema" = "このスニペットファイルは新しいバージョンの DevType で作成されています。インポートする前に DevType を更新してください。";
@@ -161,3 +161,17 @@
 
 /* PR #224: devtype-macrod */
 "alert.import.note.providerMacro.other" = "%d 件のシェルまたはスクリプトスニペットを外部マクロプロバイダートークンに変換しました。使用する前に環境設定でローカルマクロプロバイダーを有効にし、devtype-macrod の許可リストにコマンドを追加してください。";
+
+/* Temporary pause controls */
+"menu.pauseTemporarily" = "一時的に停止";
+"menu.pause.5min" = "5分間一時停止";
+"menu.pause.15min" = "15分間一時停止";
+"menu.pause.1hour" = "1時間一時停止";
+"menu.pause.untilAppSwitch" = "アプリを切り替えるまで一時停止";
+"menu.pause.skipNext" = "次の展開をスキップ";
+"status.paused.timed" = "一時停止 (%d分)";
+"status.paused.untilAppSwitch" = "一時停止 (アプリ切替まで)";
+"status.skipNext" = "次をスキップ";
+"status.tooltip.paused.timed" = "DevType は一時停止中です（残り %d 分）。";
+"status.tooltip.paused.untilAppSwitch" = "DevType は別のアプリに切り替えるまで一時停止中です。";
+"status.tooltip.skipNext" = "DevType は次に一致した展開を1回スキップします。";

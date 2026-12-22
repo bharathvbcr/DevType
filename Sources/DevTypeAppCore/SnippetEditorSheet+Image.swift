@@ -69,7 +69,10 @@ extension SnippetEditorController {
             if let pickedImageURL {
                 image = ImageAttachmentStore.shared.loadImage(at: pickedImageURL)
             } else {
-                image = ImageAttachmentStore.shared.loadImage(path: attachedImagePath)
+                image = ImageAttachmentStore.shared.loadImage(
+                    path: attachedImagePath,
+                    in: seed?.mountOrigin?.imagesDirectory
+                )
             }
             let name = pickedImageURL?.lastPathComponent ?? attachedImagePath
             imagePreviewView.image = image

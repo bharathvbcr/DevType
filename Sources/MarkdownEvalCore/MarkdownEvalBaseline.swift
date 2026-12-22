@@ -298,6 +298,12 @@ public enum MarkdownEvalGateEvaluator {
         }
 
         if let webView = mermaidWebView {
+            if webView.diagrams.isEmpty {
+                failures.append(MarkdownGateFailure(
+                    category: "mermaid_webview",
+                    reason: "Mermaid WKWebView verification ran with 0 diagrams"
+                ))
+            }
             for diagram in webView.diagrams where !diagram.passed {
                 failures.append(MarkdownGateFailure(
                     category: "mermaid_webview.\(diagram.id)",

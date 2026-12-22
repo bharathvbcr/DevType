@@ -21,14 +21,17 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     private let operationCenter: AsyncOperationCenter
     private let loc: LocalizationManager
     private let feedbackCoordinator: ExpansionFeedbackCoordinator
-    private let frontmostApplicationProvider: () -> NSRunningApplication?
-    private let appActivator: (NSRunningApplication) -> Void
+    private let focusController: NonActivatingHUDFocusController
     private let accessibilityCoordinator = FloatingPanelAccessibilityCoordinator()
     private var observerToken: UUID?
     private var escapeKeyMonitor: Any?
     private var lastAnnouncedOperationIDs: Set<UUID> = []
     private var isExplicitFocusActive = false
-    private var priorFrontmostApplication: NSRunningApplication?
+
+    /// Exposes the captured prior frontmost app for focus restoration tests.
+    var priorFrontmostApplicationForTesting: NSRunningApplication? {
+        focusController.priorFrontmostApplication
+    }
 
     /// Exposes the underlying `WindowFocusManager` for reactive loop and teardown verification.
     var focusManagerForTesting: WindowFocusManager {
@@ -101,8 +104,11 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         self.operationCenter = operationCenter
         self.loc = loc
         self.feedbackCoordinator = feedbackCoordinator
-        self.frontmostApplicationProvider = frontmostApplicationProvider
-        self.appActivator = appActivator
+        self.focusController = NonActivatingHUDFocusController(
+            logContext: "ActivityStatusHUD",
+            frontmostApplicationProvider: frontmostApplicationProvider,
+            appActivator: appActivator
+        )
         self.surfaceContainer = AdaptivePanelContainer(
             cornerRadius: DevTypeTheme.Radius.card,
             material: .hudWindow,
@@ -142,7 +148,8 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         accessibilityCoordinator.onActiveViewsDidChange = { [weak self] active in
             guard let self, self.isExplicitFocusActive else { return }
             if active.isEmpty {
-                self.releaseKeyFocusAndRestorePriorApp()
+                self.isExplicitFocusActive = false
+                self.focusController.releaseKeyFocusAndRestorePriorApp(from: self)
                 return
             }
             // While the HUD holds explicit focus, keep it on an eligible cancel button in
@@ -581,18 +588,12 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         guard isVisible else { return false }
         let buttons = updateKeyViewLoop()
         guard !buttons.isEmpty else { return false }
-        capturePriorFrontmostApplicationIfNeeded()
         isExplicitFocusActive = true
-        WindowOrdering.logCaught(DTOrderFrontRegardlessCatchingException(self), context: "ActivityStatusHUD.focus")
-        WindowOrdering.logCaught(DTMakeKeyCatchingException(self), context: "ActivityStatusHUD.focus")
-        if let initial = initialFirstResponder {
-            makeFirstResponder(initial)
-        }
-        return true
+        return focusController.focusPanel(self)
     }
 
     override func becomeKey() {
-        capturePriorFrontmostApplicationIfNeeded()
+        focusController.capturePriorFrontmostApplicationIfNeeded()
         super.becomeKey()
         _ = updateKeyViewLoop()
         if firstResponder == nil || firstResponder === self, let initial = initialFirstResponder {
@@ -603,10 +604,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     override func resignKey() {
         super.resignKey()
         isExplicitFocusActive = false
-        if let frontmost = frontmostApplicationProvider(),
-           frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            priorFrontmostApplication = nil
-        }
+        focusController.handleResignKey()
     }
 
     override func cancelOperation(_ sender: Any?) {
@@ -614,14 +612,16 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
             operationCenter.cancel(id: cancellable.id)
             return
         }
-        releaseKeyFocusAndRestorePriorApp()
+        isExplicitFocusActive = false
+        focusController.releaseKeyFocusAndRestorePriorApp(from: self)
     }
 
     override func close() {
         isExplicitFocusActive = false
         accessibilityCoordinator.detach()
-        super.close()
-        restorePriorFrontmostApplication()
+        focusController.performDismissal {
+            super.close()
+        }
     }
 
     @discardableResult
@@ -637,42 +637,6 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
                 [self?.focusableCancelButtonsForTesting ?? []]
             }
         )
-    }
-
-    private func capturePriorFrontmostApplicationIfNeeded() {
-        guard priorFrontmostApplication == nil else { return }
-        let frontmost = frontmostApplicationProvider()
-        if let frontmost, frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            priorFrontmostApplication = frontmost
-        }
-    }
-
-    /// Gives up the opt-in keyboard focus. Calling `resignKey()` directly only runs the
-    /// notification override and leaves the panel key, so keystrokes would keep landing in the
-    /// HUD. Ordering the panel out is what actually moves key status away; a panel that is
-    /// still showing operations is ordered straight back in front without becoming key.
-    private func releaseKeyFocusAndRestorePriorApp() {
-        isExplicitFocusActive = false
-        if isKeyWindow {
-            let wasVisible = isVisible
-            orderOut(nil)
-            if wasVisible {
-                WindowOrdering.logCaught(
-                    DTOrderFrontRegardlessCatchingException(self),
-                    context: "ActivityStatusHUD.releaseFocus"
-                )
-            }
-        }
-        restorePriorFrontmostApplication()
-    }
-
-    private func restorePriorFrontmostApplication() {
-        guard let prior = priorFrontmostApplication else { return }
-        priorFrontmostApplication = nil
-        guard let frontmost = frontmostApplicationProvider(),
-              frontmost.processIdentifier == ProcessInfo.processInfo.processIdentifier,
-              prior.processIdentifier != frontmost.processIdentifier else { return }
-        appActivator(prior)
     }
 
     /// The HUD never becomes key, so its local Escape monitor sees Escape aimed at DevType's own
@@ -777,7 +741,8 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         removeEscapeKeyMonitor()
         accessibilityCoordinator.detach()
         if isExplicitFocusActive {
-            releaseKeyFocusAndRestorePriorApp()
+            isExplicitFocusActive = false
+            focusController.releaseKeyFocusAndRestorePriorApp(from: self)
         }
         guard isVisible else { return }
         if DevTypeAccessibility.reduceMotion {

@@ -11,6 +11,8 @@ public enum AIProviderMode: String, Sendable, Equatable, CaseIterable {
     case embeddedLocalLLM
     /// Always use the configured loopback local LLM server (Ollama or OpenAI-compatible).
     case localLLM
+    /// Always use the configured direct-to-provider cloud AI backend (opt-in BYOK).
+    case cloudProvider
 
     public var localizationKey: String {
         switch self {
@@ -18,7 +20,68 @@ public enum AIProviderMode: String, Sendable, Equatable, CaseIterable {
         case .appleIntelligence: return "prefs.ai.provider.appleIntelligence"
         case .embeddedLocalLLM: return "prefs.ai.backend.embedded"
         case .localLLM: return "prefs.ai.provider.localLLM"
+        case .cloudProvider: return "prefs.ai.provider.cloudProvider"
         }
+    }
+
+    /// Intrinsic data locality for this provider mode when no cloud backend is configured.
+    public var defaultDataLocality: AIDataLocality {
+        switch self {
+        case .automatic, .appleIntelligence, .embeddedLocalLLM, .localLLM:
+            return .onDevice
+        case .cloudProvider:
+            return .cloud
+        }
+    }
+}
+
+/// Supported direct-to-provider cloud AI APIs for opt-in BYOK text transforms.
+public enum CloudAIProvider: String, Sendable, Equatable, CaseIterable {
+    case openai
+    case anthropic
+    case gemini
+    case openrouter
+
+    public var localizationKey: String {
+        switch self {
+        case .openai: return "prefs.ai.cloud.provider.openai"
+        case .anthropic: return "prefs.ai.cloud.provider.anthropic"
+        case .gemini: return "prefs.ai.cloud.provider.gemini"
+        case .openrouter: return "prefs.ai.cloud.provider.openrouter"
+        }
+    }
+
+    /// Fixed HTTPS host allowlisted for this provider.
+    public var allowedHost: String {
+        switch self {
+        case .openai: return "api.openai.com"
+        case .anthropic: return "api.anthropic.com"
+        case .gemini: return "generativelanguage.googleapis.com"
+        case .openrouter: return "openrouter.ai"
+        }
+    }
+
+    public var allowedHosts: Set<String> {
+        [allowedHost]
+    }
+
+    /// Recommended default model identifier for each provider.
+    public var defaultModel: String {
+        switch self {
+        case .openai: return "gpt-4o-mini"
+        case .anthropic: return "claude-3-5-haiku-latest"
+        case .gemini: return "gemini-2.5-flash"
+        case .openrouter: return "openai/gpt-4o-mini"
+        }
+    }
+
+    /// Dedicated macOS Keychain service name for this provider's API key.
+    public var keychainServiceName: String {
+        "com.devtype.cloud-ai.\(rawValue)-api-key"
+    }
+
+    public var keychainAccountName: String {
+        "CloudAIAPIKey"
     }
 }
 
@@ -254,6 +317,62 @@ public enum AIPreferences {
         localModelOverride ?? VoicePreferences.localLLMModel
     }
 
+    // MARK: - Cloud AI Provider (opt-in BYOK)
+
+    public static let cloudProviderKey = "devtype.ai.cloudProvider"
+    public static let cloudModelKey = "devtype.ai.cloudModel"
+    public static let hasCloudTextConsentKey = "devtype.ai.hasCloudTextConsent"
+
+    public static let defaultCloudProvider: CloudAIProvider = .openai
+
+    /// Selected cloud AI provider when `providerMode == .cloudProvider`.
+    public static var cloudProvider: CloudAIProvider {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: cloudProviderKey),
+                  let provider = CloudAIProvider(rawValue: raw) else {
+                return defaultCloudProvider
+            }
+            return provider
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: cloudProviderKey)
+        }
+    }
+
+    /// Optional custom model identifier override for cloud AI transforms.
+    /// When `nil`, falls back to `cloudProvider.defaultModel`.
+    public static var cloudModel: String? {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: cloudModelKey) else {
+                return nil
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        set {
+            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmed.isEmpty {
+                UserDefaults.standard.removeObject(forKey: cloudModelKey)
+            } else {
+                UserDefaults.standard.set(trimmed, forKey: cloudModelKey)
+            }
+        }
+    }
+
+    /// Resolved model identifier sent to the active cloud provider.
+    public static func effectiveCloudModel(for provider: CloudAIProvider = cloudProvider) -> String {
+        cloudModel ?? provider.defaultModel
+    }
+
+    /// Explicit opt-in consent required before any text is uploaded to a remote cloud AI provider.
+    ///
+    /// Decoupled from provider selection and Keychain key storage so revoking this toggle stops
+    /// all remote uploads immediately without deleting the user's saved API key. Defaults **off**.
+    public static var hasCloudTextConsent: Bool {
+        get { UserDefaults.standard.bool(forKey: hasCloudTextConsentKey) }
+        set { UserDefaults.standard.set(newValue, forKey: hasCloudTextConsentKey) }
+    }
+
     // MARK: - Semantic routing (C4 Stage 2)
 
     public static let semanticRoutingEnabledKey = "devtype.ai.semanticRoutingEnabled"
@@ -315,6 +434,190 @@ public enum AIPreferences {
             UserDefaults.standard.set(clamped, forKey: embeddedIdleUnloadSecondsKey)
         }
     }
+
+    // MARK: - Proactive completion
+
+    public static let proactiveCompletionEnabledKey = "devtype.ai.proactiveCompletion.enabled"
+    public static let proactiveCompletionDebounceMsKey = "devtype.ai.proactiveCompletion.debounceMs"
+    public static let proactiveCompletionAllowlistKey = "devtype.ai.proactiveCompletion.allowlist"
+    public static let proactiveCompletionBlocklistKey = "devtype.ai.proactiveCompletion.blocklist"
+
+    /// Default pause debounce before triggering a proactive completion (400 ms).
+    public static let defaultProactiveCompletionDebounceMs = 400
+    /// Valid range for the pause debounce delay in milliseconds.
+    public static let proactiveCompletionDebounceMsRange = 150...2_000
+
+    /// Opt-in toggle for pause-debounced proactive inline completion.
+    /// Defaults **off** (`false`) so fresh installs never run background completion until opted in.
+    public static var isProactiveCompletionEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: proactiveCompletionEnabledKey) }
+        set { UserDefaults.standard.set(newValue, forKey: proactiveCompletionEnabledKey) }
+    }
+
+    /// Pause debounce delay in milliseconds before proactive completion runs.
+    /// Defaults to `defaultProactiveCompletionDebounceMs` (400 ms), clamped to `150...2000`.
+    public static var proactiveCompletionDebounceMs: Int {
+        get {
+            guard UserDefaults.standard.object(forKey: proactiveCompletionDebounceMsKey) != nil else {
+                return defaultProactiveCompletionDebounceMs
+            }
+            let raw = UserDefaults.standard.integer(forKey: proactiveCompletionDebounceMsKey)
+            return min(
+                proactiveCompletionDebounceMsRange.upperBound,
+                max(proactiveCompletionDebounceMsRange.lowerBound, raw)
+            )
+        }
+        set {
+            let clamped = min(
+                proactiveCompletionDebounceMsRange.upperBound,
+                max(proactiveCompletionDebounceMsRange.lowerBound, newValue)
+            )
+            UserDefaults.standard.set(clamped, forKey: proactiveCompletionDebounceMsKey)
+        }
+    }
+
+    /// Pause debounce interval in seconds derived from `proactiveCompletionDebounceMs`.
+    public static var proactiveCompletionDebounceInterval: TimeInterval {
+        Double(proactiveCompletionDebounceMs) / 1_000.0
+    }
+
+    /// Bundle IDs allowed to use proactive completion. Empty = all non-blocked apps, except that
+    /// an undecodable stored value fails closed in `isProactiveCompletionAllowed(bundleID:)`.
+    public static var proactiveCompletionAllowlist: [String] {
+        get {
+            if case .value(let decoded) = PersistedFileLoader.readDefaultsValue(
+                [String].self,
+                store: "AI proactive completion allowlist",
+                key: proactiveCompletionAllowlistKey
+            ) {
+                return decoded.filter { !$0.isEmpty }.sorted()
+            }
+            return []
+        }
+        set {
+            let cleaned = Array(Set(newValue.filter { !$0.isEmpty })).sorted()
+            guard let data = try? JSONEncoder().encode(cleaned) else { return }
+            UserDefaults.standard.set(data, forKey: proactiveCompletionAllowlistKey)
+        }
+    }
+
+    /// True when a stored proactive completion allowlist exists but cannot be decoded.
+    public static var proactiveCompletionAllowlistIsUnreadable: Bool {
+        if case .undecodable = PersistedFileLoader.readDefaultsValue(
+            [String].self,
+            store: "AI proactive completion allowlist",
+            key: proactiveCompletionAllowlistKey
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /// Bundle IDs explicitly excluded from proactive completion.
+    public static var proactiveCompletionBlocklist: [String] {
+        get {
+            if case .value(let decoded) = PersistedFileLoader.readDefaultsValue(
+                [String].self,
+                store: "AI proactive completion blocklist",
+                key: proactiveCompletionBlocklistKey
+            ) {
+                return decoded.filter { !$0.isEmpty }.sorted()
+            }
+            return []
+        }
+        set {
+            let cleaned = Array(Set(newValue.filter { !$0.isEmpty })).sorted()
+            guard let data = try? JSONEncoder().encode(cleaned) else { return }
+            UserDefaults.standard.set(data, forKey: proactiveCompletionBlocklistKey)
+        }
+    }
+
+    /// True when a stored proactive completion blocklist exists but cannot be decoded.
+    public static var proactiveCompletionBlocklistIsUnreadable: Bool {
+        if case .undecodable = PersistedFileLoader.readDefaultsValue(
+            [String].self,
+            store: "AI proactive completion blocklist",
+            key: proactiveCompletionBlocklistKey
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /// Evaluates per-app allowlist/blocklist access for proactive completion.
+    /// Fails closed whenever either stored list is undecodable or the bundle ID is DevType itself.
+    public static func isProactiveCompletionAllowed(bundleID: String) -> Bool {
+        guard !isSelfBundleIdentifier(bundleID) else { return false }
+
+        let blocklist: [String]
+        switch PersistedFileLoader.readDefaultsValue(
+            [String].self,
+            store: "AI proactive completion blocklist",
+            key: proactiveCompletionBlocklistKey
+        ) {
+        case .undecodable:
+            return false
+        case .unset:
+            blocklist = []
+        case .value(let decoded):
+            blocklist = decoded.filter { !$0.isEmpty }
+        }
+
+        if !bundleID.isEmpty,
+           blocklist.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) {
+            return false
+        }
+
+        let allowlist: [String]
+        switch PersistedFileLoader.readDefaultsValue(
+            [String].self,
+            store: "AI proactive completion allowlist",
+            key: proactiveCompletionAllowlistKey
+        ) {
+        case .undecodable:
+            return false
+        case .unset:
+            allowlist = []
+        case .value(let decoded):
+            allowlist = decoded.filter { !$0.isEmpty }
+        }
+
+        if allowlist.isEmpty { return true }
+        guard !bundleID.isEmpty else { return false }
+        return allowlist.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
+    }
+
+    public static func addProactiveCompletionAllowlistApp(_ bundleID: String) {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSelfBundleIdentifier(trimmed) else { return }
+        var list = proactiveCompletionAllowlist
+        if list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) { return }
+        list.append(trimmed)
+        proactiveCompletionAllowlist = list
+    }
+
+    public static func removeProactiveCompletionAllowlistApps(_ bundleIDs: [String]) {
+        let remove = Set(bundleIDs.map { $0.lowercased() })
+        proactiveCompletionAllowlist = proactiveCompletionAllowlist.filter {
+            !remove.contains($0.lowercased())
+        }
+    }
+
+    public static func addProactiveCompletionBlocklistApp(_ bundleID: String) {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var list = proactiveCompletionBlocklist
+        if list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) { return }
+        list.append(trimmed)
+        proactiveCompletionBlocklist = list
+    }
+
+    public static func removeProactiveCompletionBlocklistApps(_ bundleIDs: [String]) {
+        let remove = Set(bundleIDs.map { $0.lowercased() })
+        proactiveCompletionBlocklist = proactiveCompletionBlocklist.filter {
+            !remove.contains($0.lowercased())
+        }
+    }
 }
 
 // MARK: - Localization keys for AI errors / availability
@@ -342,6 +645,9 @@ public extension AIModelAvailability.Reason {
         case .localServerUnreachable: return "ai.availability.localServerUnreachable"
         case .localServerStillChecking: return "ai.availability.localServerStillChecking"
         case .localEndpointInvalid: return "ai.availability.localEndpointInvalid"
+        case .cloudConsentRequired: return "ai.availability.cloudConsentRequired"
+        case .cloudAPIKeyMissing: return "ai.availability.cloudAPIKeyMissing"
+        case .cloudKeychainUnavailable: return "ai.availability.cloudKeychainUnavailable"
         }
     }
 }
@@ -392,8 +698,38 @@ public extension AITransformError {
             return "ai.error.localEndpointInvalid"
         case .localResponseTooLarge:
             return "ai.error.localResponseTooLarge"
+        case .cloudConsentRequired:
+            return "ai.error.cloudConsentRequired"
+        case .cloudAPIKeyMissing:
+            return "ai.error.cloudAPIKeyMissing"
+        case .cloudKeychainUnavailable:
+            return "ai.error.cloudKeychainUnavailable"
+        case .cloudAuthenticationFailed:
+            return "ai.error.cloudAuthenticationFailed"
+        case .cloudQuotaExhausted:
+            return "ai.error.cloudQuotaExhausted"
+        case .cloudRequestTimedOut:
+            return "ai.error.cloudRequestTimedOut"
+        case .cloudProviderUnreachable:
+            return "ai.error.cloudProviderUnreachable"
+        case .cloudResponseTooLarge:
+            return "ai.error.cloudResponseTooLarge"
+        case .egressBlocked(let reason):
+            return reason.localizationKey
         case .unknown:
             return "ai.error.unknown"
+        }
+    }
+}
+
+public extension AIEgressBlockReason {
+    var localizationKey: String {
+        switch self {
+        case .recentTouchIDSecret: return "ai.error.egressBlocked.recentTouchIDSecret"
+        case .privateKey: return "ai.error.egressBlocked.privateKey"
+        case .highEntropyCredential: return "ai.error.egressBlocked.highEntropyCredential"
+        case .appPolicyLocalOnly: return "ai.error.egressBlocked.appPolicyLocalOnly"
+        case .appPolicyBlocked: return "ai.error.egressBlocked.appPolicyBlocked"
         }
     }
 }

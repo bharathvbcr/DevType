@@ -439,6 +439,7 @@ extension SnippetStore {
 
         merged.isCaseSensitive = candidate.isCaseSensitive
         merged.propagateCase = candidate.propagateCase
+        merged.caseModeOverride = candidate.caseModeOverride
         merged.delimiterModeOverride = candidate.delimiterModeOverride
         merged.requireWordBoundary = candidate.delimiterModeOverride?.requiresDelimiter ?? candidate.requireWordBoundary
 

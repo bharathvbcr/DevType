@@ -215,6 +215,12 @@ final class ClipboardCopyUXTests: XCTestCase {
             )
         )
 
+        // The HUD sits on the main screen and the toast follows the pointer: put both on one.
+        if let frame = hud.screen?.frame {
+            ToastPanel.pointerLocationForTesting = NSPoint(x: frame.midX, y: frame.midY)
+        }
+        defer { ToastPanel.pointerLocationForTesting = nil }
+
         let message = "Stacked below HUD"
         ToastPanel.show(message, duration: 5.0)
         let toast = try XCTUnwrap(visibleToast(message: message, excluding: hud))

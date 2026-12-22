@@ -122,12 +122,17 @@ struct AIActionPaletteProjection: Equatable {
 /// Modeled on `InlineSearchPanel`: suspend matching on open, resume on close,
 /// capture `sourceApp` for reactivation after a pick.
 enum AIActionPanel {
+    static let baseMinimumContentSize = NSSize(width: 460, height: 520)
+    static let preferredSizeDefaultsKey = "devtype.aiActionPanel.preferredContentSize"
+    static var sizeDefaultsForTesting: UserDefaults?
+
     private static var panel: FormKeyablePanel?
     private static var controller: AIActionController?
     private static var activeSessionID: UUID?
     private static var pendingOnCancel: (() -> Void)?
 
     static var isOpen: Bool { panel?.isVisible == true }
+    static var activePaletteItemsForTesting: [AIActionPaletteItem] { controller?.allItemsForTesting ?? [] }
 
     /// - Parameter modelUnavailable: why the on-device model cannot be used, when it
     ///   cannot. The panel then lists only the actions that do not need it and says so,
@@ -135,9 +140,13 @@ enum AIActionPanel {
     static func present(
         input: String,
         source: SelectionReader.Source,
+        sourceAppBundleID: String? = nil,
+        routeLocality: AIDataLocality? = nil,
         loc: LocalizationManager = .shared,
         modelUnavailable: AIModelAvailability.Reason? = nil,
         savedCommands: [SnippetModel]? = nil,
+        intentContext: AppIntentContext = .neutral,
+        actionOrderOverride: [AITransformKind]? = nil,
         onSaveCustomPrompt: ((String) -> Void)? = nil,
         aboveWindow: NSWindow? = nil,
         onPick: @escaping (AIActionSelection, NSRunningApplication?) -> Void,
@@ -158,12 +167,19 @@ enum AIActionPanel {
                 modelAvailable: modelAvailable
             )
         }
+        let resolvedLocality = routeLocality
+            ?? (modelUnavailable != nil
+                ? .onDevice
+                : AITransformRouter.shared.resolvedDataLocality(appBundleID: sourceAppBundleID))
         open(
             input: input,
             source: source,
+            routeLocality: resolvedLocality,
             loc: loc,
             modelUnavailable: modelUnavailable,
             savedCommands: resolvedSavedCommands,
+            intentContext: intentContext,
+            actionOrderOverride: actionOrderOverride,
             onSaveCustomPrompt: onSaveCustomPrompt,
             aboveWindow: aboveWindow,
             onPick: onPick,
@@ -192,9 +208,12 @@ enum AIActionPanel {
     private static func open(
         input: String,
         source: SelectionReader.Source,
+        routeLocality: AIDataLocality,
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
         savedCommands: [SnippetModel],
+        intentContext: AppIntentContext,
+        actionOrderOverride: [AITransformKind]?,
         onSaveCustomPrompt: ((String) -> Void)?,
         aboveWindow: NSWindow?,
         onPick: @escaping (AIActionSelection, NSRunningApplication?) -> Void,
@@ -205,16 +224,26 @@ enum AIActionPanel {
 
         // No point warming a session for a panel that is about to offer only local work.
         if modelUnavailable == nil {
-            Task { await AITransformRouter.shared.prewarm(kind: .proofread) }
+            Task {
+                await AITransformRouter.shared.prewarm(
+                    kind: .proofread,
+                    customInstructions: nil,
+                    intentContext: intentContext
+                )
+            }
         }
+
+        let resolvedOrderOverride = actionOrderOverride
+            ?? intentContext.bundleID.flatMap { AppRuleStore.shared.aiActionOrderOverride(for: $0) }
 
         let panelTitle = loc.s("ai.palette.title")
         let panel = InteractiveOverlayCoordinator.shared.makePanel(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 520),
+            contentRect: NSRect(origin: .zero, size: baseMinimumContentSize),
             keyboardPolicy: .aiActionPalette,
             title: panelTitle,
             accessibilityLabel: panelTitle,
-            aboveWindow: aboveWindow
+            aboveWindow: aboveWindow,
+            isResizable: true
         )
 
         var presentedSessionID: UUID?
@@ -222,9 +251,12 @@ enum AIActionPanel {
         let controller = AIActionController(
             input: input,
             source: source,
+            routeLocality: routeLocality,
             loc: loc,
             modelUnavailable: modelUnavailable,
             savedCommands: savedCommands,
+            intentContext: intentContext,
+            actionOrderOverride: resolvedOrderOverride,
             onSaveCustomPrompt: onSaveCustomPrompt,
             onPick: { selection in
                 let sourceApp = capturedSourceApp
@@ -245,6 +277,11 @@ enum AIActionPanel {
             onAnnouncement: onAnnouncement
         )
         panel.contentView = controller.view
+        panel.dtBindResizableMinimumContentSize(
+            baseMinimumContentSize,
+            defaults: sizeDefaultsForTesting ?? .standard,
+            persistenceKey: preferredSizeDefaultsKey
+        )
         panel.submitHandler = { [weak controller] in
             controller?.confirmReturn()
         }
@@ -304,6 +341,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     private let inputPreview: String
     private let rawInput: String
     private let source: SelectionReader.Source
+    private let routeLocality: AIDataLocality
     private let loc: LocalizationManager
     private let onPick: (AIActionSelection) -> Void
     private let onCancel: () -> Void
@@ -311,6 +349,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     private let onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     private let modelUnavailable: AIModelAvailability.Reason?
     private let allItems: [AIActionPaletteItem]
+    var allItemsForTesting: [AIActionPaletteItem] { allItems }
     private var filteredItems: [AIActionPaletteItem] = []
     private var selection = 0
     private var hasLoadedInitialProjection = false
@@ -330,6 +369,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
     private let searchField = DevTypeTheme.makeSearchField()
     private let customField = ThemedTextField(style: .footnote, minimumHeight: 24)
+    private let routeBadgePill = PillBadgeView(text: "", tint: DevTypeTheme.accent, showsDot: true)
     private var saveCommandButton: NSButton?
     private let tableView = NSTableView()
     private var scrollView = NSScrollView()
@@ -339,9 +379,12 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     init(
         input: String,
         source: SelectionReader.Source,
+        routeLocality: AIDataLocality,
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
         savedCommands: [SnippetModel],
+        intentContext: AppIntentContext = .neutral,
+        actionOrderOverride: [AITransformKind]? = nil,
         onSaveCustomPrompt: ((String) -> Void)?,
         onPick: @escaping (AIActionSelection) -> Void,
         onCancel: @escaping () -> Void,
@@ -349,8 +392,12 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     ) {
         self.modelUnavailable = modelUnavailable
         let savedItems = savedCommands.map(AIActionPaletteItem.savedSnippet)
-        let builtInItems = AITransformKind.palette(modelAvailable: modelUnavailable == nil)
-            .map(AIActionPaletteItem.builtIn)
+        let builtInItems = AITransformKind.palette(
+            modelAvailable: modelUnavailable == nil,
+            intentProfile: intentContext.profile,
+            orderOverride: actionOrderOverride
+        )
+        .map(AIActionPaletteItem.builtIn)
         self.allItems = savedItems + builtInItems
         self.rawInput = input
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -360,6 +407,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             ? String(preview.prefix(117)) + "…"
             : preview
         self.source = source
+        self.routeLocality = routeLocality
         self.loc = loc
         self.onSaveCustomPrompt = onSaveCustomPrompt
         self.onPick = onPick
@@ -409,7 +457,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             tint: DevTypeTheme.accent.withAlphaComponent(0.10),
             material: .popover
         )
-        glass.frame = NSRect(x: 0, y: 0, width: 460, height: 520)
+        glass.frame = NSRect(origin: .zero, size: AIActionPanel.baseMinimumContentSize)
         let root = glass.contentView
 
         let badge = IconBadgeView(symbol: "sparkles", tint: DevTypeTheme.accent, size: 32, pointSize: 14)
@@ -440,7 +488,23 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             subtitleLabel.toolTip = subtitleText
         }
 
-        let headerText = NSStackView(views: [titleLabel, subtitleLabel])
+        let routeText = routeLocality == .cloud
+            ? loc.s("ai.route.cloud")
+            : loc.s("ai.route.local")
+        let routeTint = routeLocality == .cloud
+            ? DevTypeTheme.statusOrange
+            : DevTypeTheme.accent
+        routeBadgePill.update(text: routeText, tint: routeTint)
+        routeBadgePill.translatesAutoresizingMaskIntoConstraints = false
+        routeBadgePill.setAccessibilityLabel(routeText)
+
+        let titleRow = NSStackView(views: [titleLabel, routeBadgePill])
+        titleRow.orientation = .horizontal
+        titleRow.alignment = .centerY
+        titleRow.spacing = 6
+        titleRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let headerText = NSStackView(views: [titleRow, subtitleLabel])
         headerText.orientation = .vertical
         headerText.alignment = .leading
         headerText.spacing = 1
@@ -475,6 +539,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         )
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
         previewLabel.lineBreakMode = .byTruncatingTail
+        previewLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         previewBox.addSubview(previewLabel)
         root.addSubview(previewBox)
 
@@ -605,13 +670,17 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         )
         pickLabel.lineBreakMode = .byTruncatingTail
         pickLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let footerStack = NSStackView(views: [quickCap, quickLabel, navigateCap, navigateLabel, pickCap, pickLabel])
-        footerStack.orientation = .horizontal
-        footerStack.alignment = .centerY
-        footerStack.spacing = 6
-        footerStack.translatesAutoresizingMaskIntoConstraints = false
-        footerStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        root.addSubview(footerStack)
+        let footerRow = AdaptiveFlowRow(
+            views: [
+                makeFooterHint(cap: quickCap, label: quickLabel),
+                makeFooterHint(cap: navigateCap, label: navigateLabel),
+                makeFooterHint(cap: pickCap, label: pickLabel)
+            ],
+            horizontalSpacing: 12,
+            rowSpacing: 4
+        )
+        footerRow.identifier = NSUserInterfaceItemIdentifier("ai.palette.footerRow")
+        root.addSubview(footerRow)
 
         NSLayoutConstraint.activate([
             badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
@@ -655,11 +724,11 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
             footerDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            footerDivider.bottomAnchor.constraint(equalTo: footerStack.topAnchor, constant: -8),
+            footerDivider.bottomAnchor.constraint(equalTo: footerRow.topAnchor, constant: -8),
 
-            footerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            footerStack.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -16),
-            footerStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10)
+            footerRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            footerRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            footerRow.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10)
         ])
         if showSaveSelection {
             NSLayoutConstraint.activate([
@@ -670,6 +739,17 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         }
 
         view = glass
+    }
+
+    private func makeFooterHint(cap: KeyCapView, label: NSTextField) -> NSStackView {
+        let stack = NSStackView(views: [cap, label])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.setContentHuggingPriority(.required, for: .horizontal)
+        stack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return stack
     }
 
     private func setupEmptyState(in root: NSView) {
@@ -874,9 +954,22 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
     private func moveSelection(_ delta: Int) {
         guard !filteredItems.isEmpty else { return }
-        selection = min(max(0, selection + delta), filteredItems.count - 1)
+        let nextSelection = min(max(0, selection + delta), filteredItems.count - 1)
+        let selectionChanged = nextSelection != selection || tableView.selectedRow != nextSelection
+        selection = nextSelection
         tableView.selectRowIndexes(IndexSet(integer: selection), byExtendingSelection: false)
         tableView.scrollRowToVisible(selection)
+        guard selectionChanged else { return }
+        postSelectionAccessibilityNotifications(forRow: selection)
+    }
+
+    private func postSelectionAccessibilityNotifications(forRow row: Int) {
+        guard filteredItems.indices.contains(row) else { return }
+        DevTypeAccessibility.postNotification(.selectedRowsChanged, for: tableView)
+        if let rowElement = tableView.view(atColumn: 0, row: row, makeIfNecessary: true)
+            ?? tableView.rowView(atRow: row, makeIfNecessary: true) {
+            DevTypeAccessibility.postNotification(.focusedUIElementChanged, for: rowElement)
+        }
     }
 
     /// ⏎: the instruction field wins while it is being edited, otherwise the highlighted row.

@@ -27,8 +27,12 @@ import tempfile
 # DevTypeBenchmarkTests for targeted single-metric/suite retries.
 SUITE_TO_TEST_FILTER: dict[str, str] = {
     "AIMarkdownStripperTests": "AIMarkdownStripperBenchmarkTests",
+    "AppRulePacingBenchmarkTests": "AppRulePacingBenchmarkTests",
     "AuditBenchmarkTests": "AuditBenchmarkTests",
+    "BrowserAXURLBenchmarkTests": "BrowserAXURLBenchmarkTests",
+    "DeadKeyTapBenchmarkTests": "DeadKeyTapBenchmarkTests",
     "ExpansionHotPathBenchmarkTests": "ExpansionHotPathBenchmarkTests",
+    "FillInMacroBenchmarkTests": "FillInMacroBenchmarkTests",
     "FollowThroughBenchmarkTests": "FollowThroughBenchmarkTests",
     "LibraryDirectoryBenchmarkTests": "LibraryDirectoryBenchmarkTests",
     "LocalAITransformBenchmarkTests": "LocalAITransformBenchmarkTests",
@@ -44,6 +48,7 @@ SUITE_TO_TEST_FILTER: dict[str, str] = {
     "TriggerConflictTests": "TriggerConflictBenchmarkTests",
     "VoiceDictationFinishBenchmarkTests": "VoiceDictationFinishBenchmarkTests",
     "VoiceStreamingBenchmarkTests": "VoiceStreamingBenchmarkTests",
+    "VoiceSynthesisBenchmarkTests": "VoiceSynthesisBenchmarkTests",
 }
 
 
@@ -63,8 +68,13 @@ def _is_retryable_failure(evaluation: object) -> bool:
     reason = getattr(evaluation, "reason", "")
     if status != "FAIL":
         return False
-    # Missing or unbaselined metrics are structural contract failures, never transient jitter.
-    if "missing from current report" in reason or "--strict-new" in reason:
+    # Missing, unbaselined, or forbidden-provisional metrics are structural contract failures,
+    # never transient jitter.
+    if (
+        "missing from current report" in reason
+        or "--strict-new" in reason
+        or "provisional baseline forbidden" in reason
+    ):
         return False
     return True
 
@@ -173,12 +183,25 @@ def build_paired_baseline(
     return paired_doc
 
 
+def _build_suites_filter_regex(suites_filter: frozenset[str] | None) -> str | None:
+    if suites_filter is None:
+        return None
+    unknown = sorted(suites_filter - set(SUITE_TO_TEST_FILTER))
+    if unknown:
+        raise ValueError(
+            f"unknown benchmark suite(s) in --suites: {', '.join(unknown)}"
+        )
+    targets = [SUITE_TO_TEST_FILTER[suite] for suite in sorted(suites_filter)]
+    return "|".join(targets)
+
+
 def format_paired_markdown_table(
     evaluations: list[object],
     *,
     base_sha: str,
     head_sha: str,
     retried_metric_ids: list[str],
+    suites_filter: frozenset[str] | None = None,
 ) -> str:
     failures = [item for item in evaluations if getattr(item, "status", "") == "FAIL"]
     lines = [
@@ -188,10 +211,18 @@ def format_paired_markdown_table(
         f"- Head commit: `{head_sha[:12]}`",
         f"- Metrics evaluated: **{len(evaluations)}**",
         f"- Failures: **{len(failures)}**",
-        "",
-        "| Metric | Suite | Base (ms) | Head (ms) | Allowed (ms) | Ceiling (ms) | Ratio | Status |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
+    if suites_filter is not None:
+        lines.append(
+            f"- Suites: {', '.join(f'`{suite}`' for suite in sorted(suites_filter))}"
+        )
+    lines.extend(
+        [
+            "",
+            "| Metric | Suite | Base (ms) | Head (ms) | Allowed (ms) | Ceiling (ms) | Ratio | Status |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
+        ]
+    )
     for item in evaluations:
         baseline_ms = getattr(item, "baseline_ms", None)
         measured_ms = getattr(item, "measured_ms", None)
@@ -247,6 +278,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Benchmark tier to execute (default: full).",
     )
     parser.add_argument(
+        "--suites",
+        default=None,
+        help=(
+            "Optional comma-separated list of baseline suite names to execute and evaluate "
+            "(overrides --tier suite selection for both paired and static runs)."
+        ),
+    )
+    parser.add_argument(
         "--baseline",
         required=True,
         type=pathlib.Path,
@@ -290,6 +329,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Fail if current report contains metrics not present in the baseline.",
     )
     parser.add_argument(
+        "--forbid-provisional",
+        action="store_true",
+        help="Fail if any evaluated baseline metric is marked provisional: true.",
+    )
+    parser.add_argument(
+        "--forbid-provisional-suites",
+        default=None,
+        help="Optional comma-separated list of suites whose baseline metrics must not be marked provisional: true.",
+    )
+    parser.add_argument(
         "--markdown-summary",
         type=pathlib.Path,
         default=None,
@@ -314,7 +363,13 @@ def _run_paired_mode(args: argparse.Namespace, checker: object) -> int:
         base_sha = _resolve_git_commit(repo_root, base_ref)
         head_sha = _resolve_git_commit(repo_root, "HEAD")
         static_baseline_doc = checker._load_json(baseline_path, "baseline")
-        suites_filter = checker.resolve_suites_filter(args.tier, None)
+        suites_filter = checker.resolve_suites_filter(args.tier, args.suites)
+        custom_filter_regex = (
+            _build_suites_filter_regex(suites_filter) if args.suites is not None else None
+        )
+        forbid_provisional_suites = checker.resolve_forbid_provisional_suites(
+            args.forbid_provisional_suites
+        )
     except (TypeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -349,27 +404,34 @@ def _run_paired_mode(args: argparse.Namespace, checker: object) -> int:
 
         try:
             base_runner = _resolve_worktree_runner(runner_script, repo_root, worktree_path)
+            scope_desc = (
+                f"suites={','.join(sorted(suites_filter))}"
+                if args.suites is not None and suites_filter is not None
+                else f"tier={args.tier}"
+            )
             print(
-                f"==> Paired benchmark: running base commit {base_sha[:12]} (tier={args.tier})",
+                f"==> Paired benchmark: running base commit {base_sha[:12]} ({scope_desc})",
                 file=sys.stderr,
             )
             base_run = _run_benchmarks_script(
                 base_runner,
                 output_path=base_report_path,
                 tier=args.tier,
+                filter_regex=custom_filter_regex,
                 cwd=worktree_path,
             )
             if base_run.returncode != 0:
                 return base_run.returncode
 
             print(
-                f"==> Paired benchmark: running head commit {head_sha[:12]} (tier={args.tier})",
+                f"==> Paired benchmark: running head commit {head_sha[:12]} ({scope_desc})",
                 file=sys.stderr,
             )
             head_run = _run_benchmarks_script(
                 runner_script,
                 output_path=output_path,
                 tier=args.tier,
+                filter_regex=custom_filter_regex,
                 cwd=repo_root,
             )
             if head_run.returncode != 0:
@@ -388,6 +450,8 @@ def _run_paired_mode(args: argparse.Namespace, checker: object) -> int:
                     head_doc,
                     strict_new=args.strict_new,
                     suites_filter=suites_filter,
+                    forbid_provisional=args.forbid_provisional,
+                    forbid_provisional_suites=forbid_provisional_suites,
                 )
             except (TypeError, ValueError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
@@ -452,14 +516,19 @@ def _run_paired_mode(args: argparse.Namespace, checker: object) -> int:
                         head_doc,
                         strict_new=args.strict_new,
                         suites_filter=suites_filter,
+                        forbid_provisional=args.forbid_provisional,
+                        forbid_provisional_suites=forbid_provisional_suites,
                     )
 
-            head_doc["paired_comparison"] = {
+            paired_comparison: dict[str, object] = {
                 "base_ref": base_ref,
                 "base_sha": base_sha,
                 "head_sha": head_sha,
                 "base_metrics": base_doc.get("metrics", {}),
             }
+            if args.suites is not None and suites_filter is not None:
+                paired_comparison["suites_filter"] = sorted(suites_filter)
+            head_doc["paired_comparison"] = paired_comparison
             if retried_metric_ids:
                 head_doc["retried_metrics"] = sorted(retried_metric_ids)
             output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -491,6 +560,7 @@ def _run_paired_mode(args: argparse.Namespace, checker: object) -> int:
             base_sha=base_sha,
             head_sha=head_sha,
             retried_metric_ids=retried_metric_ids,
+            suites_filter=suites_filter if args.suites is not None else None,
         )
         markdown_summary.parent.mkdir(parents=True, exist_ok=True)
         with markdown_summary.open("a", encoding="utf-8") as handle:
@@ -521,10 +591,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.compare_base_ref is not None:
         return _run_paired_mode(args, checker)
 
+    try:
+        suites_filter = checker.resolve_suites_filter(args.tier, args.suites)
+        custom_filter_regex = (
+            _build_suites_filter_regex(suites_filter) if args.suites is not None else None
+        )
+    except (TypeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
     initial_run = _run_benchmarks_script(
         args.runner_script,
         output_path=args.output,
         tier=args.tier,
+        filter_regex=custom_filter_regex,
     )
     if initial_run.returncode != 0:
         return initial_run.returncode
@@ -532,12 +612,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         baseline_doc = checker._load_json(args.baseline, "baseline")
         current_doc = checker._load_json(args.output, "current")
-        suites_filter = checker.resolve_suites_filter(args.tier, None)
+        forbid_provisional_suites = checker.resolve_forbid_provisional_suites(
+            args.forbid_provisional_suites
+        )
         evaluations = checker.evaluate_report(
             baseline_doc,
             current_doc,
             strict_new=args.strict_new,
             suites_filter=suites_filter,
+            forbid_provisional=args.forbid_provisional,
+            forbid_provisional_suites=forbid_provisional_suites,
         )
     except (TypeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -578,6 +662,8 @@ def main(argv: list[str] | None = None) -> int:
                     current_doc,
                     strict_new=args.strict_new,
                     suites_filter=suites_filter,
+                    forbid_provisional=args.forbid_provisional,
+                    forbid_provisional_suites=forbid_provisional_suites,
                 )
 
     print(checker.format_text_table(evaluations))

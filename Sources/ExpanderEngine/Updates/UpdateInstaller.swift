@@ -134,7 +134,7 @@ public enum UpdateInstallError: Error, Equatable, Sendable {
         case .invalidCodeSignature:
             return "The downloaded application failed code signature verification."
         case .signingIdentityMismatch:
-            return "The downloaded application is not signed by the same developer as the installed DevType."
+            return "The downloaded application is not signed by DevType's developer."
         case .targetNotInstalledBundle:
             return "In-app updates require running a packaged DevType.app bundle."
         case .destinationNotWritable:
@@ -215,6 +215,11 @@ public actor UpdateInstaller {
 
     public static let expectedBundleIdentifier = "com.devtype.app"
     public static let expectedExecutableName = "DevType"
+    /// Apple developer team that signs every DevType build. Changing teams needs a release signed
+    /// by the old team that accepts the new one, or installed copies cannot update.
+    public static let developerTeamIdentifier = "HAUHVD8M37"
+    static let developerRequirement = "anchor apple generic and identifier \"\(expectedBundleIdentifier)\" "
+        + "and certificate leaf[subject.OU] = \"\(developerTeamIdentifier)\""
     public static let maximumDMGBytes: Int64 = 250 * 1_024 * 1_024
     public static let maximumChecksumBytes: Int64 = Int64(UpdateChecker.maximumChecksumBytes)
 
@@ -224,7 +229,7 @@ public actor UpdateInstaller {
     private let runningAppURL: URL?
 
     /// - Parameter runningAppURL: the bundle whose signing identity a new build must match
-    ///   (see `verifySigningIdentityMatchesRunningApp`); `nil` outside a packaged app.
+    ///   (see `verifyDeveloperSignature`); `nil` outside a packaged app.
     public init(
         session: URLSession? = nil,
         processRunner: ProcessRunner? = nil,
@@ -570,7 +575,7 @@ public actor UpdateInstaller {
             }
 
             try await validateAppBundle(at: appURL, expectedVersion: release.version)
-            try await verifySigningIdentityMatchesRunningApp(appURL)
+            try await verifyDeveloperSignature(appURL)
             let trustStatus = await assessGatekeeperTrust(at: appURL)
 
             return StagedUpdate(
@@ -642,7 +647,7 @@ public actor UpdateInstaller {
 
         do {
             try await validateAppBundle(at: stagingURL, expectedVersion: expectedVersion)
-            try await verifySigningIdentityMatchesRunningApp(stagingURL)
+            try await verifyDeveloperSignature(stagingURL)
         } catch {
             try? fm.removeItem(at: stagingURL)
             throw error
@@ -1111,16 +1116,26 @@ public actor UpdateInstaller {
         }
     }
 
-    /// When the running DevType is signed with a Developer ID, requires `candidateURL` to carry
-    /// the identical designated requirement (same identifier, same Developer ID team).
-    ///
-    /// Opportunistic by design: an ad-hoc or development build has a CDHash-pinned requirement
-    /// that no other build can match, so the check is skipped there and the mandatory
-    /// unnotarized-release confirmation in `UpdateFlow` remains the guard. Once the running app
-    /// is Developer ID signed, an update signed by anyone else (or whose requirement cannot be
-    /// read) is refused before it touches the installed bundle; `codesign --verify` alone only
-    /// proves the bundle is intact, not who signed it.
-    public func verifySigningIdentityMatchesRunningApp(_ candidateURL: URL) async throws {
+    /// Requires `candidateURL` to be signed by DevType's own Apple developer team, whatever the
+    /// running copy is signed with. The checksum comes from the same GitHub release as the
+    /// download, so it cannot show who built it; this can. An ad-hoc signed or unsigned build is
+    /// refused.
+    public func verifyDeveloperSignature(_ candidateURL: URL) async throws {
+        let result = try await runProcess(
+            "/usr/bin/codesign",
+            ["--verify", "--strict", "-R", "=\(Self.developerRequirement)", candidateURL.path]
+        )
+        guard result.exitCode == 0 else {
+            DevTypeLog.updates.error("update bundle is not signed by the DevType developer team")
+            throw UpdateInstallError.signingIdentityMismatch
+        }
+        try await verifySigningIdentityMatchesRunningApp(candidateURL)
+    }
+
+    /// When the running DevType is signed with a Developer ID, also requires `candidateURL` to
+    /// carry the identical designated requirement, so a Developer ID copy is never replaced by a
+    /// development build of the same team. A development build skips this second check.
+    private func verifySigningIdentityMatchesRunningApp(_ candidateURL: URL) async throws {
         guard let runningAppURL,
               let runningRequirement = await designatedRequirement(at: runningAppURL),
               Self.isDeveloperIDDesignatedRequirement(runningRequirement) else {

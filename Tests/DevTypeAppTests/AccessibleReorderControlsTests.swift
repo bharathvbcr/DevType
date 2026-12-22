@@ -411,6 +411,9 @@ final class AccessibleReorderControlsTests: XCTestCase {
         waitUntil { controller.groupTree.effectiveParentID(for: leafWithTrigger.id) == nil }
         XCTAssertNil(controller.groupTree.effectiveParentID(for: leafWithTrigger.id))
 
+        // The store's change notice can refresh the tree a run loop turn before the move's
+        // completion registers its undo.
+        waitUntil { controller.snippetUndoManager.canUndo }
         controller.snippetUndoManager.undo()
         waitUntil { controller.groupTree.effectiveParentID(for: leafWithTrigger.id) == rootB.id }
         XCTAssertEqual(controller.groupTree.effectiveParentID(for: leafWithTrigger.id), rootB.id)

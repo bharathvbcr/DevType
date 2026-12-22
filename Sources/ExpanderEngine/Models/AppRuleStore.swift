@@ -9,9 +9,37 @@ public enum AppFilterMode: String, Codable, CaseIterable, Equatable, Sendable {
     case onlyListed
 }
 
+/// Per-application writing-style learning policy controlling whether DevType captures
+/// vocabulary or phrasing habits from an application.
+public enum AppStyleLearningPolicy: String, Codable, CaseIterable, Equatable, Sendable {
+    /// Inherit the global Writing Memory setting (paused when global learning is paused).
+    case inherit
+    /// Temporarily pause habit learning in this application while still allowing expansion.
+    case pause
+    /// Permanently mute habit learning and style adaptation in this application.
+    case mute
+}
+
+/// Per-application policy controlling whether AI transforms may send text to cloud backends.
+public enum AIEgressPolicy: String, Codable, CaseIterable, Equatable, Sendable {
+    /// Inherit built-in safety defaults (password managers, terminals, and sensitive banking/medical
+    /// browser domains default to `.localOnly`; other apps allow the configured AI backend).
+    case inherit
+    /// Explicitly allow cloud AI backends for this app (overrides built-in `.localOnly` defaults).
+    case allowCloud
+    /// Restrict AI transforms to on-device backends only; block external cloud egress.
+    case localOnly
+    /// Block all AI transforms in this app.
+    case blockAI
+}
+
 /// Consolidated per-application rule combining enablement, optional trigger/delimiter override,
-/// and optional text-injection delivery override.
+/// optional text-injection delivery override, optional AI intent/action-ranking overrides,
+/// optional per-app writing-style preferences, and optional AI cloud egress policy.
 public struct AppRule: Codable, Equatable, Sendable {
+    /// Maximum character length for a per-app tone hint stored in `app-rules.json`.
+    public static let maximumStyleToneHintLength = 80
+
     /// Whether expansion is enabled in this application.
     /// In `.allExcept` mode, `false` mutes/blocks the app.
     /// In `.onlyListed` mode, `true` allows the app.
@@ -21,23 +49,120 @@ public struct AppRule: Codable, Equatable, Sendable {
     public var expansionPolicy: ExpansionPolicy?
     /// Optional per-app delivery override. `nil` inherits the global `AppInjectionPolicy`.
     public var injectionPolicy: AppInjectionPolicy?
+    /// Optional per-app writing-surface intent override shared across Voice and AI transforms.
+    public var aiIntentProfile: AppIntentProfile?
+    /// Optional per-app built-in AI action ranking override for `AIActionPanel`.
+    public var aiActionOrderOverride: [AITransformKind]?
+    /// Optional per-app writing-style learning policy. `nil` behaves as `.inherit`.
+    public var styleLearningPolicy: AppStyleLearningPolicy?
+    /// Optional per-app tone hint (e.g. "concise and casual" for chat, "formal" for email).
+    public var styleToneHint: String?
+    /// Optional per-app AI egress policy. `nil` (or `.inherit`) inherits built-in safety defaults.
+    public var aiEgressPolicy: AIEgressPolicy?
 
     public init(
         enabled: Bool = true,
         expansionPolicy: ExpansionPolicy? = nil,
-        injectionPolicy: AppInjectionPolicy? = nil
+        injectionPolicy: AppInjectionPolicy? = nil,
+        aiIntentProfile: AppIntentProfile? = nil,
+        aiActionOrderOverride: [AITransformKind]? = nil,
+        styleLearningPolicy: AppStyleLearningPolicy? = nil,
+        styleToneHint: String? = nil,
+        aiEgressPolicy: AIEgressPolicy? = nil
     ) {
         self.enabled = enabled
         self.expansionPolicy = expansionPolicy
         self.injectionPolicy = injectionPolicy?.sanitized()
+        self.aiIntentProfile = aiIntentProfile
+        self.aiActionOrderOverride = Self.sanitizeActionOrder(aiActionOrderOverride)
+        self.styleLearningPolicy = styleLearningPolicy
+        self.styleToneHint = Self.sanitizedToneHint(styleToneHint)
+        self.aiEgressPolicy = aiEgressPolicy
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled
+        case expansionPolicy
+        case injectionPolicy
+        case aiIntentProfile
+        case aiActionOrderOverride
+        case styleLearningPolicy
+        case styleToneHint
+        case aiEgressPolicy
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        expansionPolicy = try container.decodeIfPresent(ExpansionPolicy.self, forKey: .expansionPolicy)
+        injectionPolicy = try container.decodeIfPresent(AppInjectionPolicy.self, forKey: .injectionPolicy)?.sanitized()
+        // A newer build may write values this one does not know. Failing the decode would drop every
+        // rule in the file, so an unknown preference falls back to inheriting, and an unknown privacy
+        // policy falls back to its strictest choice.
+        aiIntentProfile = try container.decodeIfPresent(String.self, forKey: .aiIntentProfile)
+            .flatMap(AppIntentProfile.init(rawValue:))
+        let rawOrder = try container.decodeIfPresent([String].self, forKey: .aiActionOrderOverride)
+        aiActionOrderOverride = Self.sanitizeActionOrder(rawOrder?.compactMap(AITransformKind.init(rawValue:)))
+        styleLearningPolicy = try container.decodeIfPresent(String.self, forKey: .styleLearningPolicy)
+            .map { AppStyleLearningPolicy(rawValue: $0) ?? .mute }
+        let rawToneHint = try container.decodeIfPresent(String.self, forKey: .styleToneHint)
+        styleToneHint = Self.sanitizedToneHint(rawToneHint)
+        aiEgressPolicy = try container.decodeIfPresent(String.self, forKey: .aiEgressPolicy)
+            .map { AIEgressPolicy(rawValue: $0) ?? .blockAI }
+    }
+
+    var hasStyleOverride: Bool {
+        (styleLearningPolicy != nil && styleLearningPolicy != .inherit) || styleToneHint != nil
+    }
+
+    var hasOverrides: Bool {
+        expansionPolicy != nil
+            || injectionPolicy != nil
+            || aiIntentProfile != nil
+            || aiActionOrderOverride != nil
+            || hasStyleOverride
+            || hasExplicitAIEgressPolicy
+    }
+
+    private static func sanitizedToneHint(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let collapsed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !collapsed.isEmpty else { return nil }
+        if collapsed.count <= maximumStyleToneHintLength {
+            return collapsed
+        }
+        return String(collapsed.prefix(maximumStyleToneHintLength))
     }
 
     func sanitized() -> AppRule {
         AppRule(
             enabled: enabled,
             expansionPolicy: expansionPolicy,
-            injectionPolicy: injectionPolicy?.sanitized()
+            injectionPolicy: injectionPolicy?.sanitized(),
+            aiIntentProfile: aiIntentProfile,
+            aiActionOrderOverride: Self.sanitizeActionOrder(aiActionOrderOverride),
+            styleLearningPolicy: styleLearningPolicy == .inherit ? nil : styleLearningPolicy,
+            styleToneHint: styleToneHint,
+            aiEgressPolicy: aiEgressPolicy
         )
+    }
+
+    var hasExplicitAIEgressPolicy: Bool {
+        guard let aiEgressPolicy else { return false }
+        return aiEgressPolicy != .inherit
+    }
+
+    private static func sanitizeActionOrder(_ order: [AITransformKind]?) -> [AITransformKind]? {
+        guard let order else { return nil }
+        var seen = Set<AITransformKind>()
+        let cleaned = order.filter { kind in
+            kind != .custom && seen.insert(kind).inserted
+        }
+        return cleaned.isEmpty ? nil : cleaned
     }
 }
 
@@ -401,6 +526,80 @@ public final class AppRuleStore {
         rule(for: bundleID)?.injectionPolicy
     }
 
+    /// Returns the per-app `AppIntentProfile` override for `bundleID`, if set.
+    public func aiIntentProfile(for bundleID: String?) -> AppIntentProfile? {
+        guard let bundleID,
+              !bundleID.isEmpty,
+              !isSelfBundleIdentifier(bundleID),
+              let canonical = Self.normalizeBundleID(bundleID) else {
+            return nil
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return lockedRule(forCanonical: canonical)?.aiIntentProfile
+    }
+
+    /// Returns the per-app built-in AI action ranking override for `bundleID`, if set.
+    public func aiActionOrderOverride(for bundleID: String?) -> [AITransformKind]? {
+        guard let bundleID,
+              !bundleID.isEmpty,
+              !isSelfBundleIdentifier(bundleID),
+              let canonical = Self.normalizeBundleID(bundleID) else {
+            return nil
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return lockedRule(forCanonical: canonical)?.aiActionOrderOverride
+    }
+
+    /// Resolves the effective writing-style learning policy for `bundleID`.
+    /// Blocked/muted apps always resolve to `.mute` (fail-closed).
+    public func styleLearningPolicy(for bundleID: String?) -> AppStyleLearningPolicy {
+        guard let bundleID,
+              !bundleID.isEmpty,
+              !isSelfBundleIdentifier(bundleID),
+              let canonical = Self.normalizeBundleID(bundleID) else {
+            return .inherit
+        }
+        if isBlocked(canonical) {
+            return .mute
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return lockedRule(forCanonical: canonical)?.styleLearningPolicy ?? .inherit
+    }
+
+    /// Returns the per-app writing-style tone hint for `bundleID`, or `nil` when unset or muted.
+    public func styleToneHint(for bundleID: String?) -> String? {
+        guard let bundleID,
+              !bundleID.isEmpty,
+              !isSelfBundleIdentifier(bundleID),
+              let canonical = Self.normalizeBundleID(bundleID),
+              !isBlocked(canonical) else {
+            return nil
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let rule = lockedRule(forCanonical: canonical),
+              rule.styleLearningPolicy != .mute else {
+            return nil
+        }
+        return rule.styleToneHint
+    }
+
+    /// Returns all per-app rules that carry a non-default writing-style policy or tone hint.
+    public func allStylePreferences() -> [(bundleID: String, policy: AppStyleLearningPolicy, toneHint: String?)] {
+        lock.lock()
+        let snapshot = document.rules
+        lock.unlock()
+        return snapshot
+            .compactMap { key, rule -> (bundleID: String, policy: AppStyleLearningPolicy, toneHint: String?)? in
+                guard rule.hasStyleOverride else { return nil }
+                return (bundleID: key, policy: rule.styleLearningPolicy ?? .inherit, toneHint: rule.styleToneHint)
+            }
+            .sorted { $0.bundleID.localizedCaseInsensitiveCompare($1.bundleID) == .orderedAscending }
+    }
+
     /// Returns all per-app rules that define a delivery policy override.
     public func allInjectionPolicies() -> [(bundleID: String, policy: AppInjectionPolicy)] {
         lock.lock()
@@ -411,6 +610,124 @@ public final class AppRuleStore {
                 rule.injectionPolicy.map { (bundleID: key, policy: $0) }
             }
             .sorted { $0.bundleID.localizedCaseInsensitiveCompare($1.bundleID) == .orderedAscending }
+    }
+
+    /// Canonical bundle identifiers that default to `.localOnly` AI egress (password managers
+    /// and terminal emulators) unless explicitly overridden by a user `AppRule`.
+    public static let defaultLocalOnlyBundleIDs: Set<String> = [
+        // Password managers & credential vaults
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
+        "com.keepassxc.keepassxc",
+        "com.apple.keychainaccess",
+        "com.apple.passwords",
+        "com.dashlane.dashlane",
+        "com.lastpass.lastpass",
+        "com.enpass.enpass",
+        "com.nordpass.macos",
+        // Terminal emulators
+        "com.apple.terminal",
+        "com.googlecode.iterm2",
+        "dev.warp.warp-stable",
+        "net.kovidgoyal.kitty",
+        "io.alacritty",
+        "org.alacritty",
+        "com.github.wez.wezterm",
+        "com.mitchellh.ghostty",
+        "co.zeit.hyper"
+    ]
+
+    /// Sensitive banking and medical browser domain suffixes that default to `.localOnly` AI egress.
+    public static let defaultLocalOnlyDomainSuffixes: [String] = [
+        // Banking & financial institutions
+        "chase.com",
+        "bankofamerica.com",
+        "wellsfargo.com",
+        "citibank.com",
+        "citi.com",
+        "capitalone.com",
+        "americanexpress.com",
+        "fidelity.com",
+        "schwab.com",
+        "vanguard.com",
+        "paypal.com",
+        "stripe.com",
+        "usbank.com",
+        "pnc.com",
+        "td.com",
+        "hsbc.com",
+        "barclays.co.uk",
+        // Medical & patient portals
+        "mychart.com",
+        "myhealth.va.gov",
+        "kp.org",
+        "uhc.com",
+        "aetna.com",
+        "cigna.com",
+        "anthem.com",
+        "mayoclinic.org",
+        "clevelandclinic.org",
+        "humana.com"
+    ]
+
+    /// Built-in default AI egress policy for `bundleID` and optional browser `pageHost` when no
+    /// explicit user override is set.
+    public static func defaultAIEgressPolicy(
+        for bundleID: String?,
+        pageHost: String? = nil
+    ) -> AIEgressPolicy {
+        if let bundleID,
+           let canonical = normalizeBundleID(bundleID),
+           defaultLocalOnlyBundleIDs.contains(canonical.lowercased()) {
+            return .localOnly
+        }
+        if let pageHost, isSensitiveDomain(pageHost) {
+            return .localOnly
+        }
+        return .allowCloud
+    }
+
+    /// True when `host` matches a built-in sensitive banking or medical browser domain.
+    public static func isSensitiveDomain(_ host: String) -> Bool {
+        let normalized = host
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !normalized.isEmpty else { return false }
+        for suffix in defaultLocalOnlyDomainSuffixes {
+            if normalized == suffix || normalized.hasSuffix(".\(suffix)") {
+                return true
+            }
+        }
+        let labels = normalized.split(separator: ".")
+        let sensitiveLabels: Set<Substring> = ["banking", "onlinebanking", "mychart", "patientportal"]
+        return labels.contains { sensitiveLabels.contains($0) }
+    }
+
+    /// Returns the explicit per-app `AIEgressPolicy` override for `bundleID`, if set.
+    public func aiEgressPolicy(for bundleID: String) -> AIEgressPolicy? {
+        rule(for: bundleID)?.aiEgressPolicy
+    }
+
+    /// Resolves the effective AI egress policy for `bundleID` (and optional browser `pageHost`).
+    /// Explicit non-`.inherit` user rules take precedence over built-in `.localOnly` defaults.
+    public func resolvedAIEgressPolicy(
+        for bundleID: String?,
+        pageHost: String? = nil
+    ) -> AIEgressPolicy {
+        if let bundleID,
+           !isSelfBundleIdentifier(bundleID),
+           let canonical = Self.normalizeBundleID(bundleID) {
+            lock.lock()
+            let explicit = lockedRule(forCanonical: canonical)?.aiEgressPolicy
+            lock.unlock()
+            if let explicit, explicit != .inherit {
+                return explicit
+            }
+        }
+        return Self.defaultAIEgressPolicy(for: bundleID, pageHost: pageHost)
     }
 
     /// Resolves the effective injection policy for `bundleID` after merging per-app and global defaults.
@@ -533,26 +850,7 @@ public final class AppRuleStore {
             return
         }
         persistSynchronized { doc in
-            let existing = Self.popMatching(canonical, in: &doc.rules)
-            let updated = AppRule(
-                enabled: enabled,
-                expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: existing?.injectionPolicy
-            )
-            let isRedundantDefault: Bool
-            switch doc.filterMode {
-            case .allExcept:
-                isRedundantDefault = updated.enabled
-                    && updated.expansionPolicy == nil
-                    && updated.injectionPolicy == nil
-            case .onlyListed:
-                isRedundantDefault = !updated.enabled
-                    && updated.expansionPolicy == nil
-                    && updated.injectionPolicy == nil
-            }
-            if !isRedundantDefault {
-                doc.rules[canonical] = updated
-            }
+            Self.updateRule(canonical, in: &doc) { $0.enabled = enabled }
         }
     }
 
@@ -564,6 +862,17 @@ public final class AppRuleStore {
         return isBlocked(bundleID)
     }
 
+    public func setAIEgressPolicy(_ policy: AIEgressPolicy?, for bundleID: String) {
+        guard let canonical = Self.normalizeBundleID(bundleID),
+              !isSelfBundleIdentifier(canonical) else {
+            return
+        }
+        let normalizedPolicy: AIEgressPolicy? = policy == .inherit ? nil : policy
+        persistSynchronized { doc in
+            Self.updateRule(canonical, in: &doc) { $0.aiEgressPolicy = normalizedPolicy }
+        }
+    }
+
     public func setInjectionPolicy(_ policy: AppInjectionPolicy, for bundleID: String) {
         guard let canonical = Self.normalizeBundleID(bundleID),
               !isSelfBundleIdentifier(canonical) else {
@@ -571,12 +880,24 @@ public final class AppRuleStore {
         }
         let clean = policy.sanitized()
         persistSynchronized { doc in
-            let existing = Self.popMatching(canonical, in: &doc.rules)
-            doc.rules[canonical] = AppRule(
-                enabled: existing?.enabled ?? true,
-                expansionPolicy: existing?.expansionPolicy,
-                injectionPolicy: clean
-            )
+            Self.updateRule(canonical, in: &doc) { $0.injectionPolicy = clean }
+        }
+    }
+
+    public func setStylePreferences(
+        learningPolicy: AppStyleLearningPolicy?,
+        toneHint: String?,
+        for bundleID: String
+    ) {
+        guard let canonical = Self.normalizeBundleID(bundleID),
+              !isSelfBundleIdentifier(canonical) else {
+            return
+        }
+        persistSynchronized { doc in
+            Self.updateRule(canonical, in: &doc) {
+                $0.styleLearningPolicy = learningPolicy
+                $0.styleToneHint = toneHint
+            }
         }
     }
 
@@ -587,10 +908,32 @@ public final class AppRuleStore {
             existing.injectionPolicy = nil
             let isRedundantDefault = doc.filterMode == .allExcept
                 && existing.enabled
-                && existing.expansionPolicy == nil
+                && !existing.hasOverrides
             if !isRedundantDefault {
                 doc.rules[canonical] = existing
             }
+        }
+    }
+
+    /// Sets or clears the per-app `AppIntentProfile` override while preserving other rule fields.
+    public func setAIIntentProfile(_ profile: AppIntentProfile?, for bundleID: String) {
+        guard let canonical = Self.normalizeBundleID(bundleID),
+              !isSelfBundleIdentifier(canonical) else {
+            return
+        }
+        persistSynchronized { doc in
+            Self.updateRule(canonical, in: &doc) { $0.aiIntentProfile = profile }
+        }
+    }
+
+    /// Sets or clears the per-app built-in AI action ranking override while preserving other rule fields.
+    public func setAIActionOrderOverride(_ order: [AITransformKind]?, for bundleID: String) {
+        guard let canonical = Self.normalizeBundleID(bundleID),
+              !isSelfBundleIdentifier(canonical) else {
+            return
+        }
+        persistSynchronized { doc in
+            Self.updateRule(canonical, in: &doc) { $0.aiActionOrderOverride = order }
         }
     }
 
@@ -611,9 +954,7 @@ public final class AppRuleStore {
                 let stillMuted = sanitizedIDs.contains { $0.caseInsensitiveCompare(key) == .orderedSame }
                 if !stillMuted, !rule.enabled {
                     rule.enabled = true
-                    if doc.filterMode == .allExcept,
-                       rule.expansionPolicy == nil,
-                       rule.injectionPolicy == nil {
+                    if doc.filterMode == .allExcept, !rule.hasOverrides {
                         doc.rules.removeValue(forKey: key)
                     } else {
                         doc.rules[key] = rule
@@ -621,12 +962,9 @@ public final class AppRuleStore {
                 }
             }
             for canonical in sanitizedIDs.sorted() {
-                let existing = Self.popMatching(canonical, in: &doc.rules)
-                doc.rules[canonical] = AppRule(
-                    enabled: false,
-                    expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: existing?.injectionPolicy
-                )
+                var rule = Self.popMatching(canonical, in: &doc.rules) ?? AppRule()
+                rule.enabled = false
+                doc.rules[canonical] = rule
             }
         }
     }
@@ -649,11 +987,9 @@ public final class AppRuleStore {
                 if existing?.enabled != false {
                     addedCount += 1
                 }
-                doc.rules[canonical] = AppRule(
-                    enabled: false,
-                    expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: existing?.injectionPolicy
-                )
+                var rule = existing ?? AppRule()
+                rule.enabled = false
+                doc.rules[canonical] = rule
             }
         }
         return addedCount
@@ -662,13 +998,11 @@ public final class AppRuleStore {
     public func replaceInjectionPolicies(_ snapshot: AppInjectionPolicySnapshot) {
         persistSynchronized { doc in
             doc.globalInjectionPolicy = snapshot.globalPolicy.sanitized()
-            // Clear existing delivery overrides while preserving enablement and trigger overrides.
+            // Clear existing delivery overrides while preserving enablement and other overrides.
             for key in Array(doc.rules.keys) {
                 guard var rule = doc.rules[key] else { continue }
                 rule.injectionPolicy = nil
-                if doc.filterMode == .allExcept,
-                   rule.enabled,
-                   rule.expansionPolicy == nil {
+                if doc.filterMode == .allExcept, rule.enabled, !rule.hasOverrides {
                     doc.rules.removeValue(forKey: key)
                 } else {
                     doc.rules[key] = rule
@@ -680,12 +1014,9 @@ public final class AppRuleStore {
                       !isSelfBundleIdentifier(canonical) else {
                     continue
                 }
-                let existing = Self.popMatching(canonical, in: &doc.rules)
-                doc.rules[canonical] = AppRule(
-                    enabled: existing?.enabled ?? true,
-                    expansionPolicy: existing?.expansionPolicy,
-                    injectionPolicy: rawPolicy.sanitized()
-                )
+                var rule = Self.popMatching(canonical, in: &doc.rules) ?? AppRule()
+                rule.injectionPolicy = rawPolicy.sanitized()
+                doc.rules[canonical] = rule
             }
         }
     }
@@ -705,6 +1036,23 @@ public final class AppRuleStore {
     public func reset() {
         persistSynchronized { doc in
             doc = AppRuleSnapshot()
+        }
+    }
+
+    /// The one way to change part of a rule. It edits the stored rule instead of rebuilding it, so
+    /// a field a caller does not mention, including one added later, always survives. A rule left
+    /// with nothing to say in the current filter mode is dropped.
+    private static func updateRule(
+        _ canonical: String,
+        in document: inout AppRuleSnapshot,
+        _ change: (inout AppRule) -> Void
+    ) {
+        var rule = popMatching(canonical, in: &document.rules) ?? AppRule()
+        change(&rule)
+        rule = rule.sanitized()
+        let defaultEnabled = document.filterMode == .allExcept
+        if rule.enabled != defaultEnabled || rule.hasOverrides {
+            document.rules[canonical] = rule
         }
     }
 
@@ -962,9 +1310,9 @@ public final class AppRuleStore {
             guard !data.isEmpty else { return nil }
             return try decodeSnapshot(from: data)
         } catch {
-            DevTypeLog.store.error(
-                "[Store] Failed to read app rules \(DevTypeLog.errorMetadata(error), privacy: .public)"
-            )
+            // Starting empty would let the next save erase the user's mutes and AI blocks, so the
+            // original is moved aside first. If that fails, `permitWrite` refuses the save.
+            PersistedFileLoader.quarantineUnreadableFile(store: "AppRuleStore", fileURL: fileURL, error: error)
             return nil
         }
     }

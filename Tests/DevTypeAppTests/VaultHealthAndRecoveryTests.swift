@@ -182,9 +182,16 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
         try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
         let library = SnippetStore(fileURL: tempDirectory.appendingPathComponent("snippets.json"))
         let monitor = VaultHealthMonitor(store: SecretStore(backing: InMemorySecretBackingStore()))
+        // The setup banner is hidden once the vault is configured, and another test can leave that
+        // flag in the process-wide defaults. This manager reads its own.
+        let suiteName = "vault-health-banner-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let controller = SecretManagerViewController(
             store: library,
             secretStore: SecretStore(backing: InMemorySecretBackingStore()),
+            checklistStore: OnboardingChecklistStore(defaults: defaults),
+            defaults: defaults,
             vaultMonitor: monitor,
             highlightSetup: true,
             onCopy: { _ in },

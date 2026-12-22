@@ -8,7 +8,7 @@ final class FillInBuilderKeyablePanel: FormKeyablePanel {
 /// Visual Fill-In Builder sheet presented from `SnippetEditorSheet` to create or edit
 /// `%filltext%`, `%fillarea%`, `%fillpopup%`, and `%fillpart%` tokens using `FillInBuilder`.
 enum FillInBuilderSheet {
-    static let panelSize = NSSize(width: 460, height: 470)
+    static let panelSize = NSSize(width: 460, height: 500)
 
     private static let presenter = ModalSheetPresenter(context: "FillInBuilder")
 
@@ -108,6 +108,7 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
     let partContentView = FormMultilineTextView()
     let condBranchesView = FormMultilineTextView()
     let condDefaultField = GlassTextField()
+    let rememberLastValueSwitch = NSSwitch()
     let textResolvedDefaultLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2,
@@ -161,6 +162,7 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
             [popupOptionsView, popupDefaultField],
             [partIncludeSwitch, partContentView],
             [condBranchesView, condDefaultField],
+            [rememberLastValueSwitch],
             [cancelButton, saveButton]
         ]
     }
@@ -270,6 +272,29 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
             ])
         }
 
+        let rememberRow = NSView()
+        rememberRow.translatesAutoresizingMaskIntoConstraints = false
+        let rememberLabel = DevTypeTheme.makeLabel(
+            loc.s("fillin.builder.rememberLastValue"),
+            style: .footnote, weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        rememberLabel.translatesAutoresizingMaskIntoConstraints = false
+        rememberLabel.dtSetAccessibilityElement(false)
+
+        rememberLastValueSwitch.translatesAutoresizingMaskIntoConstraints = false
+        rememberLastValueSwitch.controlSize = .small
+        rememberLastValueSwitch.state = initialSpec.rememberLastValue ? .on : .off
+        rememberLastValueSwitch.target = self
+        rememberLastValueSwitch.action = #selector(rememberToggleChanged)
+        rememberLastValueSwitch.toolTip = loc.s("fillin.builder.rememberLastValue.tooltip")
+        rememberLastValueSwitch.setAccessibilityLabel(loc.s("fillin.builder.rememberLastValue"))
+        rememberLastValueSwitch.identifier = NSUserInterfaceItemIdentifier("fillin.builder.rememberLastValueSwitch")
+
+        rememberRow.addSubview(rememberLabel)
+        rememberRow.addSubview(rememberLastValueSwitch)
+        root.addSubview(rememberRow)
+
         warningLabel.translatesAutoresizingMaskIntoConstraints = false
         warningLabel.maximumNumberOfLines = 2
         warningLabel.lineBreakMode = .byWordWrapping
@@ -341,7 +366,17 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
             dynamicHost.topAnchor.constraint(equalTo: nameField.bottomAnchor, constant: 12),
             dynamicHost.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             dynamicHost.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            dynamicHost.bottomAnchor.constraint(equalTo: warningLabel.topAnchor, constant: -6),
+            dynamicHost.bottomAnchor.constraint(equalTo: rememberRow.topAnchor, constant: -10),
+
+            rememberRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            rememberRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            rememberRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
+            rememberRow.bottomAnchor.constraint(equalTo: warningLabel.topAnchor, constant: -6),
+            rememberLabel.leadingAnchor.constraint(equalTo: rememberRow.leadingAnchor, constant: 2),
+            rememberLabel.centerYAnchor.constraint(equalTo: rememberRow.centerYAnchor),
+            rememberLabel.trailingAnchor.constraint(lessThanOrEqualTo: rememberLastValueSwitch.leadingAnchor, constant: -10),
+            rememberLastValueSwitch.trailingAnchor.constraint(equalTo: rememberRow.trailingAnchor),
+            rememberLastValueSwitch.centerYAnchor.constraint(equalTo: rememberRow.centerYAnchor),
 
             warningLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
             warningLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
@@ -431,7 +466,8 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
             options: selectedKind == .conditional ? parsedBranches.map(\.label) : parsedOptions,
             includeByDefault: partIncludeSwitch.state == .on,
             content: partContentView.string,
-            branches: parsedBranches
+            branches: parsedBranches,
+            rememberLastValue: rememberLastValueSwitch.state == .on
         )
     }
 
@@ -801,7 +837,7 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
         if let defaultPreviewEvaluator {
             return defaultPreviewEvaluator(raw)
         }
-        let clipboard = NSPasteboard.general.string(forType: .string) ?? ""
+        let clipboard = PasteboardBroker.shared.readUserClipboardString() ?? ""
         return MacroRenderer.evaluateDefaultValue(raw, clipboardText: clipboard)
     }
 
@@ -921,6 +957,10 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
     }
 
     @objc private func partToggleChanged() {
+        refreshState()
+    }
+
+    @objc private func rememberToggleChanged() {
         refreshState()
     }
 

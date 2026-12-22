@@ -76,6 +76,19 @@ final class RTFDRichTextTests: XCTestCase {
         return count
     }
 
+    func testHTMLConvertsImagesWebHostsCannotShow() throws {
+        let png = try makePNGData()
+        let tiff = try XCTUnwrap(NSBitmapImageRep(data: png)?.representation(using: .tiff, properties: [:]))
+        let doc = NSAttributedString(attachment: makeImageAttachment(pngData: tiff, filename: "scan.tiff"))
+
+        let html = try XCTUnwrap(
+            String(bytes: RTFDRichTextCompiler.compile(attributedString: doc).html, encoding: .utf8)
+        )
+
+        XCTAssertTrue(html.contains("data:image/png;base64,"), html)
+        XCTAssertFalse(html.contains("data:image/tiff"), html)
+    }
+
     // MARK: - SnippetModel Codable & Backward Compatibility
 
     func testSnippetModelRTFDCodableRoundTripAndLegacyDecode() throws {
@@ -507,6 +520,154 @@ final class RTFDRichTextTests: XCTestCase {
         let prefixFont = decoded.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
         XCTAssertNotNil(prefixFont)
         XCTAssertTrue(NSFontManager.shared.traits(of: prefixFont!).contains(.boldFontMask))
+    }
+
+    func testCompilerDeduplicatesRepeatedNamedFillTextFieldsAndSupportsBlankSubmission() {
+        let doc = NSAttributedString(
+            string: "Dear %filltext:name=Client%, welcome %filltext:name= Client %! Ref: %filltext:name=Ticket%",
+            attributes: [.font: NSFont.systemFont(ofSize: 13)]
+        )
+
+        let fields = RTFDRichTextCompiler.fillFields(in: doc)
+        let plainFields = MacroParser.fillFields(in: MacroParser.parse(doc.string))
+        XCTAssertEqual(fields, plainFields)
+        XCTAssertEqual(fields.count, 2)
+        XCTAssertEqual(fields[0].id, 0)
+        XCTAssertEqual(fields[0].name, "Client")
+        XCTAssertEqual(fields[1].id, 1)
+        XCTAssertEqual(fields[1].name, "Ticket")
+
+        let compiled = RTFDRichTextCompiler.compile(
+            attributedString: doc,
+            fillValues: [0: "Ada", 1: "DT-42"]
+        )
+        XCTAssertFalse(compiled.needsFillIn)
+        XCTAssertEqual(compiled.fillFields, plainFields)
+        XCTAssertEqual(compiled.plainText, "Dear Ada, welcome Ada! Ref: DT-42")
+
+        // Intentional blank submission ("") must satisfy both linked occurrences without triggering needsFillIn.
+        let blankCompiled = RTFDRichTextCompiler.compile(
+            attributedString: doc,
+            fillValues: [0: "", 1: ""]
+        )
+        XCTAssertFalse(blankCompiled.needsFillIn)
+        XCTAssertEqual(blankCompiled.plainText, "Dear , welcome ! Ref: ")
+    }
+
+    func testCompilerRefusesUntilEveryFieldHasASubmittedValue() {
+        let doc = NSAttributedString(
+            string: "Dear %filltext:name=Client% (%filltext:name=Role:default=Owner%)"
+        )
+        XCTAssertTrue(RTFDRichTextCompiler.compile(attributedString: doc).needsFillIn)
+        XCTAssertTrue(RTFDRichTextCompiler.compile(attributedString: doc, fillValues: [0: "Ada"]).needsFillIn)
+        let complete = RTFDRichTextCompiler.compile(attributedString: doc, fillValues: [0: "Ada", 1: "Lead"])
+        XCTAssertFalse(complete.needsFillIn)
+        XCTAssertEqual(complete.plainText, "Dear Ada (Lead)")
+    }
+
+    func testCompilerDeduplicatesLinkedFieldsAcrossAttachment() throws {
+        let png = try makePNGData(width: 10, height: 10, color: .systemBlue)
+        let doc = makeStyledDocumentWithAttachment(
+            prefix: "Hi %filltext:name=Client%, ",
+            suffix: " thanks again %filltext:name=Client% (%filltext:name=Role%)",
+            pngData: png
+        )
+
+        let plainFallback = RTFDRichTextCompiler.plainTextFallback(from: doc)
+        let plainFields = MacroParser.fillFields(in: MacroParser.parse(plainFallback))
+        let rtfdFields = RTFDRichTextCompiler.fillFields(in: doc)
+        XCTAssertEqual(rtfdFields, plainFields)
+        XCTAssertEqual(rtfdFields.count, 2)
+        XCTAssertEqual(rtfdFields[0].id, 0)
+        XCTAssertEqual(rtfdFields[0].name, "Client")
+        XCTAssertEqual(rtfdFields[1].id, 1)
+        XCTAssertEqual(rtfdFields[1].name, "Role")
+
+        let compiled = RTFDRichTextCompiler.compile(
+            attributedString: doc,
+            fillValues: [0: "Grace", 1: "Staff Engineer"]
+        )
+        XCTAssertFalse(compiled.needsFillIn)
+        XCTAssertEqual(compiled.fillFields, plainFields)
+        XCTAssertEqual(compiled.plainText, "Hi Grace,  thanks again Grace (Staff Engineer)")
+
+        let decoded = try XCTUnwrap(NSAttributedString(rtfd: compiled.rtfd, documentAttributes: nil))
+        XCTAssertEqual(countAttachments(in: decoded), 1)
+    }
+
+    func testCompilerKeepsSameNameDifferentKindsAndUnnamedFieldsDistinct() {
+        let doc = NSAttributedString(
+            string: "%filltext:name=Item% / %fillpopup:name=Item:Alpha:Beta% / %filltext:name=% / %filltext:name=   %",
+            attributes: [.font: NSFont.systemFont(ofSize: 13)]
+        )
+
+        let plainFields = MacroParser.fillFields(in: MacroParser.parse(doc.string))
+        let rtfdFields = RTFDRichTextCompiler.fillFields(in: doc)
+        XCTAssertEqual(rtfdFields, plainFields)
+        XCTAssertEqual(rtfdFields.count, 4)
+        XCTAssertEqual(rtfdFields.map(\.id), [0, 1, 2, 3])
+        XCTAssertEqual(rtfdFields[0].kind, .text)
+        XCTAssertEqual(rtfdFields[1].kind, .popup(options: ["Alpha", "Beta"]))
+
+        let compiled = RTFDRichTextCompiler.compile(
+            attributedString: doc,
+            fillValues: [0: "Widget", 1: "Beta", 2: "One", 3: "Two"]
+        )
+        XCTAssertFalse(compiled.needsFillIn)
+        XCTAssertEqual(compiled.fillFields, plainFields)
+        XCTAssertEqual(compiled.plainText, "Widget / Beta / One / Two")
+    }
+
+    func testCompilerDeduplicatesLinkedFieldsInsideFillPartBlocksAndMergesVisibilityPaths() {
+        // 1. Linked field appearing inside two separate %fillpart% blocks merges both visibility paths.
+        let dualPartDoc = NSAttributedString(
+            string: "%fillpart:name=Intro%Hello %filltext:name=Client%%fillpartend% "
+                + "%fillpart:name=Outro%Goodbye %filltext:name=Client%%fillpartend%",
+            attributes: [.font: NSFont.systemFont(ofSize: 13)]
+        )
+        let dualPlainFields = MacroParser.fillFields(in: MacroParser.parse(dualPartDoc.string))
+        let dualRTFDFields = RTFDRichTextCompiler.fillFields(in: dualPartDoc)
+        XCTAssertEqual(dualRTFDFields, dualPlainFields)
+        XCTAssertEqual(dualRTFDFields.count, 3)
+        XCTAssertEqual(dualRTFDFields[0].id, 0)
+        XCTAssertEqual(dualRTFDFields[0].name, "Intro")
+        XCTAssertEqual(dualRTFDFields[1].id, 1)
+        XCTAssertEqual(dualRTFDFields[1].name, "Client")
+        XCTAssertEqual(
+            dualRTFDFields[1].visibilityPaths,
+            [[.partEnabled(fieldID: 0)], [.partEnabled(fieldID: 2)]]
+        )
+        XCTAssertEqual(dualRTFDFields[2].id, 2)
+        XCTAssertEqual(dualRTFDFields[2].name, "Outro")
+
+        let dualCompiled = RTFDRichTextCompiler.compile(
+            attributedString: dualPartDoc,
+            fillValues: [0: "yes", 1: "Linus", 2: "yes"]
+        )
+        XCTAssertFalse(dualCompiled.needsFillIn)
+        XCTAssertEqual(dualCompiled.fillFields, dualPlainFields)
+        XCTAssertEqual(dualCompiled.plainText, "Hello Linus Goodbye Linus")
+
+        // 2. Linked field appearing inside a %fillpart% block and also at top level becomes unconditional.
+        let mixedScopeDoc = NSAttributedString(
+            string: "%fillpart:name=Greeting%Hi %filltext:name=Client%! %fillpartend%Regards, %filltext:name=Client%",
+            attributes: [.font: NSFont.systemFont(ofSize: 13)]
+        )
+        let mixedPlainFields = MacroParser.fillFields(in: MacroParser.parse(mixedScopeDoc.string))
+        let mixedRTFDFields = RTFDRichTextCompiler.fillFields(in: mixedScopeDoc)
+        XCTAssertEqual(mixedRTFDFields, mixedPlainFields)
+        XCTAssertEqual(mixedRTFDFields.count, 2)
+        XCTAssertEqual(mixedRTFDFields[1].id, 1)
+        XCTAssertEqual(mixedRTFDFields[1].name, "Client")
+        XCTAssertTrue(mixedRTFDFields[1].visibilityPaths.isEmpty)
+
+        let mixedCompiled = RTFDRichTextCompiler.compile(
+            attributedString: mixedScopeDoc,
+            fillValues: [0: "yes", 1: "Katherine"]
+        )
+        XCTAssertFalse(mixedCompiled.needsFillIn)
+        XCTAssertEqual(mixedCompiled.fillFields, mixedPlainFields)
+        XCTAssertEqual(mixedCompiled.plainText, "Hi Katherine! Regards, Katherine")
     }
 
     // MARK: - PasteboardBroker & TextInjectionPipeline

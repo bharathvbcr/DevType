@@ -66,16 +66,27 @@ done
 
 codesign --verify --strict --verbose=2 "${APP}"
 
-# Embedded whisper.framework: required when the executable links it, signed, and at the same
-# Hardened Runtime state as the bundle.
+# Embedded whisper.framework and llama.framework: required when the executable links them,
+# signed individually, and at the same Hardened Runtime state as the bundle.
 EXECUTABLE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${PLIST}")"
 REQUIRE_WHISPER_FW=0
 if devtype_binary_links_whisper_framework "${APP}/Contents/MacOS/${EXECUTABLE_NAME}"; then
   REQUIRE_WHISPER_FW=1
+fi
+REQUIRE_LLAMA_FW=0
+if devtype_binary_links_llama_framework "${APP}/Contents/MacOS/${EXECUTABLE_NAME}"; then
+  REQUIRE_LLAMA_FW=1
 fi
 BUNDLE_HARDENED=0
 if devtype_bundle_hardened_runtime_matches "${APP}" 1; then
   BUNDLE_HARDENED=1
 fi
 devtype_verify_whisper_framework "${APP}" "${REQUIRE_WHISPER_FW}" "${BUNDLE_HARDENED}"
+
+REQUIRE_XPC_SERVICE="${DEVTYPE_REQUIRE_XPC_SERVICE:-0}"
+if [[ "${BUNDLE_ID}" == "com.devtype.app" ]]; then
+  REQUIRE_XPC_SERVICE=1
+fi
+devtype_verify_xpc_service "${APP}" "${REQUIRE_XPC_SERVICE}" "${BUNDLE_HARDENED}"
+devtype_verify_llama_framework "${APP}" "${REQUIRE_LLAMA_FW}" "${BUNDLE_HARDENED}"
 echo "ok: ${APP} passed bundle verification"

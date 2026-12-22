@@ -1,21 +1,61 @@
 import Foundation
 
+/// Live routing and pre-egress privacy metadata emitted by `AITransformRouter` for UI badges
+/// and preview warnings. Never carries plaintext secrets or PII.
+public struct AITransformRouteMetadata: Equatable, Sendable {
+    public let locality: AIDataLocality
+    public let redactedItemCount: Int
+    public let placeholderIntegrityWarning: Bool
+    public let didFallbackToOnDevice: Bool
+
+    public init(
+        locality: AIDataLocality,
+        redactedItemCount: Int = 0,
+        placeholderIntegrityWarning: Bool = false,
+        didFallbackToOnDevice: Bool = false
+    ) {
+        self.locality = locality
+        self.redactedItemCount = redactedItemCount
+        self.placeholderIntegrityWarning = placeholderIntegrityWarning
+        self.didFallbackToOnDevice = didFallbackToOnDevice
+    }
+}
+
 /// Unified macOS 14+ AI transform router that selects between Apple Foundation Models
-/// (macOS 26+), `EmbeddedLocalLLMBackend` (in-process GGUF runtime), and
-/// `LocalHTTPTransformBackend` (Ollama / OpenAI-compatible loopback servers)
-/// based on `AIPreferences.providerMode`.
+/// (macOS 26+), `EmbeddedLocalLLMBackend` (in-process GGUF runtime),
+/// `LocalHTTPTransformBackend` (Ollama / OpenAI-compatible loopback servers), and
+/// optional cloud backends based on `AIPreferences.providerMode`, while enforcing
+/// `PreEgressPrivacyGuard` and `AppRuleStore` egress policies.
 public actor AITransformRouter: AITransformBackend {
     public static let shared = AITransformRouter()
 
     public nonisolated let backendID = "devtype.ai.router"
+    public nonisolated var executionLocality: AITransformBackendLocality { .verifiedLocal }
+
+    public nonisolated var dataLocality: AIDataLocality {
+        resolvedDataLocality()
+    }
 
     private let appleBackend: (any AITransformBackend)?
     private let embeddedBackend: (any AITransformBackend)?
     private let localBackend: any AITransformBackend
+    private let cloudBackend: any AITransformBackend
+    private let cloudAvailabilityProvider: @Sendable () -> AIModelAvailability
     private let isEnabledProvider: @Sendable () -> Bool
     private let providerModeProvider: @Sendable () -> AIProviderMode
     private let endpointProvider: @Sendable () -> URL
     private let embeddedStorage: LocalModelStorageManager
+    private let embeddedLibraryAvailableProvider: @Sendable () -> Bool
+    private let nowProvider: @Sendable () -> Date
+    private let prewarmCooldown: TimeInterval
+    private let speculativePreemptionTimeout: TimeInterval
+    private let fallbackCooldownTTL: TimeInterval
+    private let diagnosticsStore: AIDiagnosticsStore
+    private let laneCoordinator = TransformLaneCoordinator()
+    private let styleMemoryStore: WritingStyleMemoryStore
+    private let frontmostBundleIDProvider: @Sendable () -> String?
+    private let secretLedger: RecentSecretFingerprintLedger
+    let appRuleStore: AppRuleStore
 
     /// Thread-safe cache of the most recent local endpoint availability probe so synchronous
     /// callers (`AITextTransformSupport.availability`) can observe live local readiness without
@@ -24,6 +64,12 @@ public actor AITransformRouter: AITransformBackend {
 
     /// Coalesces concurrent local availability probes for the same endpoint and cache generation.
     private var inFlightLocalProbe: InFlightLocalProbe?
+
+    /// Single-flight handle for the active proactive completion request, superseded on every new request.
+    var activeProactiveCompletionHandle: AITransformDiscardHandle?
+
+    /// Bounded cooldown deadlines per backend ID after transient deferral or rate limiting.
+    private var backendCooldownUntil: [String: Date] = [:]
 
     private struct InFlightLocalProbe {
         let endpointKey: String
@@ -39,10 +85,26 @@ public actor AITransformRouter: AITransformBackend {
     /// Default TTL for cached `.unavailable` local availability snapshots before a fresh probe runs.
     public static let defaultUnavailableCacheTTL: TimeInterval = 5.0
 
+    /// Default cooldown window after `.deferredBySystem` or `.rateLimited` before re-probing
+    /// a deferred backend in `.automatic` mode.
+    public static let defaultFallbackCooldownTTL: TimeInterval = 30.0
+
+    /// Names the page a browser is showing, so the built-in banking and medical site rule applies
+    /// to every request without each caller having to pass the page along.
+    private nonisolated let pageHostResolver: AISourcePageHostResolver
+
     /// Maximum time an interactive UI entry point (hotkey picker, direct hotkey, snippet,
     /// or Home sandbox) waits on a cold local availability probe before falling back while
     /// the coalesced probe finishes asynchronously in the background.
     public static let defaultInteractiveProbeBudget: TimeInterval = 0.4
+
+    /// Minimum spacing between proactive `prewarm(promptPrefix:)` invocations so rapid keystrokes
+    /// do not rebuild `warmSession` repeatedly.
+    public static let defaultPrewarmCooldown: TimeInterval = 1.0
+
+    /// Upper bound on waiting for a discarded `.speculative` transform's `settled()` checkpoint
+    /// during preemption so a slow cancellation cannot stall an `.explicit` rewrite indefinitely.
+    public static let defaultSpeculativePreemptionTimeout: TimeInterval = 0.75
 
     public init() {
         #if canImport(FoundationModels)
@@ -54,12 +116,26 @@ public actor AITransformRouter: AITransformBackend {
         #else
         self.appleBackend = nil
         #endif
-        self.embeddedBackend = EmbeddedLocalLLMBackend()
+        let embedded = EmbeddedLocalLLMBackend()
+        self.embeddedBackend = embedded
         self.localBackend = LocalHTTPTransformBackend.shared
+        self.cloudBackend = CloudHTTPTransformBackend.shared
+        self.cloudAvailabilityProvider = { CloudHTTPTransformBackend.shared.synchronousAvailability() }
         self.isEnabledProvider = { AIPreferences.isEnabled }
         self.providerModeProvider = { AIPreferences.providerMode }
         self.endpointProvider = { VoicePreferences.localLLMEndpoint }
         self.embeddedStorage = .shared
+        self.embeddedLibraryAvailableProvider = { embedded.isRuntimeLibraryAvailable }
+        self.nowProvider = Date.init
+        self.prewarmCooldown = Self.defaultPrewarmCooldown
+        self.speculativePreemptionTimeout = Self.defaultSpeculativePreemptionTimeout
+        self.fallbackCooldownTTL = Self.defaultFallbackCooldownTTL
+        self.diagnosticsStore = .shared
+        self.styleMemoryStore = .shared
+        self.frontmostBundleIDProvider = { nil }
+        self.secretLedger = .shared
+        self.appRuleStore = .shared
+        self.pageHostResolver = .browser
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: Self.defaultUnavailableCacheTTL,
             now: Date.init
@@ -71,24 +147,118 @@ public actor AITransformRouter: AITransformBackend {
         appleBackend: (any AITransformBackend)?,
         embeddedBackend: (any AITransformBackend)? = nil,
         localBackend: any AITransformBackend = LocalHTTPTransformBackend.shared,
+        cloudBackend: any AITransformBackend = CloudHTTPTransformBackend.shared,
+        cloudAvailabilityProvider: @escaping @Sendable () -> AIModelAvailability = {
+            CloudHTTPTransformBackend.shared.synchronousAvailability()
+        },
         providerModeProvider: @escaping @Sendable () -> AIProviderMode,
         endpointProvider: @escaping @Sendable () -> URL = { VoicePreferences.localLLMEndpoint },
         isEnabledProvider: @escaping @Sendable () -> Bool = { AIPreferences.isEnabled },
         unavailableCacheTTL: TimeInterval = AITransformRouter.defaultUnavailableCacheTTL,
+        fallbackCooldownTTL: TimeInterval = AITransformRouter.defaultFallbackCooldownTTL,
         nowProvider: @escaping @Sendable () -> Date = Date.init,
-        embeddedStorage: LocalModelStorageManager = .shared
+        embeddedStorage: LocalModelStorageManager = .shared,
+        prewarmCooldown: TimeInterval = AITransformRouter.defaultPrewarmCooldown,
+        speculativePreemptionTimeout: TimeInterval = AITransformRouter.defaultSpeculativePreemptionTimeout,
+        diagnosticsStore: AIDiagnosticsStore = .shared,
+        embeddedLibraryAvailableProvider: (@Sendable () -> Bool)? = nil,
+        styleMemoryStore: WritingStyleMemoryStore = .shared,
+        frontmostBundleIDProvider: @escaping @Sendable () -> String? = { nil },
+        secretLedger: RecentSecretFingerprintLedger = .shared,
+        appRuleStore: AppRuleStore = .shared,
+        pageHostResolver: AISourcePageHostResolver = .none
     ) {
         self.appleBackend = appleBackend
         self.embeddedBackend = embeddedBackend
         self.localBackend = localBackend
+        self.cloudBackend = cloudBackend
+        self.cloudAvailabilityProvider = cloudAvailabilityProvider
         self.isEnabledProvider = isEnabledProvider
         self.providerModeProvider = providerModeProvider
         self.endpointProvider = endpointProvider
         self.embeddedStorage = embeddedStorage
+        if let embeddedLibraryAvailableProvider {
+            self.embeddedLibraryAvailableProvider = embeddedLibraryAvailableProvider
+        } else if let embedded = embeddedBackend as? EmbeddedLocalLLMBackend {
+            self.embeddedLibraryAvailableProvider = { embedded.isRuntimeLibraryAvailable }
+        } else {
+            self.embeddedLibraryAvailableProvider = { embeddedBackend != nil }
+        }
+        self.nowProvider = nowProvider
+        self.prewarmCooldown = max(0, prewarmCooldown)
+        self.speculativePreemptionTimeout = max(0, speculativePreemptionTimeout)
+        self.fallbackCooldownTTL = max(0, fallbackCooldownTTL)
+        self.diagnosticsStore = diagnosticsStore
+        self.styleMemoryStore = styleMemoryStore
+        self.frontmostBundleIDProvider = frontmostBundleIDProvider
+        self.secretLedger = secretLedger
+        self.appRuleStore = appRuleStore
+        self.pageHostResolver = pageHostResolver
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: unavailableCacheTTL,
             now: nowProvider
         )
+    }
+
+    /// Fail-closed local-only provenance gate: personal writing-style memory attaches ONLY to
+    /// verified local backends (Apple Foundation Models, embedded local LLM, and loopback
+    /// `LocalHTTPTransformBackend`) and is stripped completely for any external/cloud backend
+    /// or non-loopback endpoint.
+    public static func sanitizedStyleContext(
+        for backend: any AITransformBackend,
+        endpoint: URL?,
+        styleContext: String?
+    ) -> String? {
+        guard backend.executionLocality == .verifiedLocal else {
+            return nil
+        }
+        if backend.backendID == "local.http" || backend is LocalHTTPTransformBackend {
+            guard let endpoint,
+                  (try? LocalLLMEndpointRoute.resolve(endpoint)) != nil else {
+                return nil
+            }
+        }
+        return AITransformPipeline.boundedStyleInstructions(styleContext)
+    }
+
+    /// Synchronously predicts the effective data locality (`.onDevice` vs `.cloud`) for the
+    /// configured provider mode and optional source app / browser domain, respecting
+    /// `AppRuleStore` `.localOnly` and `.blockAI` rules.
+    public nonisolated func resolvedDataLocality(
+        forMode mode: AIProviderMode? = nil,
+        appBundleID: String? = nil,
+        pageHost: String? = nil
+    ) -> AIDataLocality {
+        let activeMode = mode ?? providerModeProvider()
+        let candidate: AIDataLocality
+        switch activeMode {
+        case .appleIntelligence:
+            candidate = appleBackend?.dataLocality ?? .onDevice
+        case .embeddedLocalLLM:
+            candidate = embeddedBackend?.dataLocality ?? .onDevice
+        case .cloudProvider:
+            candidate = cloudBackend.dataLocality
+        case .localLLM:
+            candidate = localBackend.dataLocality
+        case .automatic:
+            if case .available = AITextTransformSupport.appleAvailability, let appleBackend {
+                candidate = appleBackend.dataLocality
+            } else if let embeddedBackend, embeddedStorage.resolvedInstalledModel() != nil {
+                candidate = embeddedBackend.dataLocality
+            } else {
+                candidate = localBackend.dataLocality
+            }
+        }
+        if candidate == .cloud {
+            let policy = appRuleStore.resolvedAIEgressPolicy(
+                for: appBundleID,
+                pageHost: pageHost ?? pageHostResolver.cached(appBundleID)
+            )
+            if policy == .localOnly || policy == .blockAI {
+                return .onDevice
+            }
+        }
+        return candidate
     }
 
     /// Unloads resident embedded model weights immediately (e.g. after deleting a model).
@@ -98,13 +268,19 @@ public actor AITransformRouter: AITransformBackend {
         }
     }
 
+    private nonisolated func isEmbeddedSynchronouslyAvailable() -> Bool {
+        embeddedBackend != nil
+            && embeddedLibraryAvailableProvider()
+            && embeddedStorage.resolvedInstalledModel() != nil
+    }
+
     /// Synchronous availability snapshot for non-async callers.
     public nonisolated func synchronousAvailability() -> AIModelAvailability {
         switch providerModeProvider() {
         case .appleIntelligence:
             return AITextTransformSupport.appleAvailability
         case .embeddedLocalLLM:
-            return embeddedStorage.resolvedInstalledModel() != nil
+            return isEmbeddedSynchronouslyAvailable()
                 ? .available
                 : .unavailable(.modelNotReady)
         case .localLLM:
@@ -113,12 +289,14 @@ public actor AITransformRouter: AITransformBackend {
                 return .unavailable(.localEndpointInvalid)
             }
             return availabilityCache.get(for: endpoint) ?? .unavailable(.localServerUnreachable)
+        case .cloudProvider:
+            return cloudAvailabilityProvider()
         case .automatic:
             let apple = AITextTransformSupport.appleAvailability
             if case .available = apple {
                 return .available
             }
-            if embeddedBackend != nil, embeddedStorage.resolvedInstalledModel() != nil {
+            if isEmbeddedSynchronouslyAvailable() {
                 return .available
             }
             let endpoint = endpointProvider()
@@ -148,7 +326,10 @@ public actor AITransformRouter: AITransformBackend {
     /// runs off the main thread at `.utility` priority and never surfaces alerts if offline.
     public nonisolated func warmUpLocalAvailabilityInBackground() {
         let mode = providerModeProvider()
-        guard isEnabledProvider(), mode != .appleIntelligence, mode != .embeddedLocalLLM else {
+        guard isEnabledProvider(),
+              mode != .appleIntelligence,
+              mode != .embeddedLocalLLM,
+              mode != .cloudProvider else {
             return
         }
         Task.detached(priority: .utility) {
@@ -159,11 +340,11 @@ public actor AITransformRouter: AITransformBackend {
     /// Probes `localBackend.availability()` to warm `LocalAvailabilityCache` when AI is enabled
     /// and the active provider mode is `.localLLM` or `.automatic` (with Apple Foundation Models
     /// and embedded local LLM unavailable). Skips probing when AI is disabled or
-    /// `.appleIntelligence` / `.embeddedLocalLLM` is selected.
+    /// `.appleIntelligence` / `.embeddedLocalLLM` / `.cloudProvider` is selected.
     public func warmUpLocalAvailability() async {
         guard isEnabledProvider() else { return }
         switch providerModeProvider() {
-        case .appleIntelligence, .embeddedLocalLLM:
+        case .appleIntelligence, .embeddedLocalLLM, .cloudProvider:
             return
         case .localLLM:
             _ = await probeLocalAvailability(retryWhenSuperseded: false)
@@ -231,6 +412,8 @@ public actor AITransformRouter: AITransformBackend {
                 honorUnavailableCache: honorUnavailableCache,
                 interactiveBudget: interactiveBudget
             )
+        case .cloudProvider:
+            return await cloudBackend.availability()
         case .automatic:
             if let appleBackend {
                 let apple = await appleBackend.availability()
@@ -473,30 +656,172 @@ public actor AITransformRouter: AITransformBackend {
         return outcome
     }
 
+    /// Schedules a rate-limited proactive prewarm asynchronously on a `.utility` task when AI is
+    /// enabled and no `.explicit` transform is active. Safe to invoke from off-main hot paths
+    /// without blocking or performing synchronous actor hops.
+    public nonisolated func scheduleProactivePrewarm(
+        kind: AITransformKind = .proofread,
+        customInstructions: String? = nil,
+        trigger: String = "typingStart"
+    ) {
+        guard isEnabledProvider() else { return }
+        guard !laneCoordinator.hasActiveExplicit else { return }
+        guard laneCoordinator.canPrewarm(now: nowProvider(), cooldown: prewarmCooldown) else {
+            return
+        }
+        Task.detached(priority: .utility) {
+            await self.prewarm(
+                kind: kind,
+                customInstructions: customInstructions,
+                trigger: trigger
+            )
+        }
+    }
+
+    /// Cancels any active `.speculative` transform (for example on a new keystroke) and advances
+    /// the speculative revision token so queued/stale speculative work will not enter a backend.
+    ///
+    /// Returns the discarded handle (if any) so callers or benchmarks can await `settled()`.
+    @discardableResult
+    public nonisolated func cancelSpeculativeTransforms(
+        reason: String = "keystroke"
+    ) -> AITransformDiscardHandle? {
+        guard let previous = laneCoordinator.cancelActiveSpeculative() else {
+            return nil
+        }
+        let cancelStartNs = DispatchTime.now().uptimeNanoseconds
+        previous.discard()
+        let timeout = speculativePreemptionTimeout
+        let diagnostics = diagnosticsStore
+        Task.detached(priority: .utility) {
+            let settled = await Self.awaitSettledBounded(previous, timeout: timeout)
+            diagnostics.recordSpeculativePreemption(
+                AIDiagnosticsStore.PreemptionEvent(
+                    reason: reason,
+                    cancellationLatencyMilliseconds: Self.elapsedMilliseconds(since: cancelStartNs),
+                    timedOut: !settled
+                )
+            )
+        }
+        return previous
+    }
+
     public func prewarm(
         kind: AITransformKind = .proofread,
         customInstructions: String? = nil
     ) async {
+        await prewarm(kind: kind, customInstructions: customInstructions, intentContext: nil, trigger: "router")
+    }
+
+    public func prewarm(
+        kind: AITransformKind = .proofread,
+        customInstructions: String? = nil,
+        intentContext: AppIntentContext? = nil,
+        trigger: String = "router"
+    ) async {
+        guard isEnabledProvider() else {
+            diagnosticsStore.recordPrewarmEvent(
+                AIDiagnosticsStore.PrewarmEvent(
+                    trigger: trigger,
+                    didPrewarm: false,
+                    skipReason: "disabled"
+                )
+            )
+            return
+        }
+        guard !laneCoordinator.hasActiveExplicit else {
+            diagnosticsStore.recordPrewarmEvent(
+                AIDiagnosticsStore.PrewarmEvent(
+                    trigger: trigger,
+                    didPrewarm: false,
+                    skipReason: "explicitInFlight"
+                )
+            )
+            return
+        }
+        guard laneCoordinator.tryClaimPrewarmSlot(now: nowProvider(), cooldown: prewarmCooldown) else {
+            diagnosticsStore.recordPrewarmEvent(
+                AIDiagnosticsStore.PrewarmEvent(
+                    trigger: trigger,
+                    didPrewarm: false,
+                    skipReason: "cooldown"
+                )
+            )
+            return
+        }
+
         switch providerModeProvider() {
         case .appleIntelligence:
             if let appleBackend, case .available = await appleBackend.availability() {
-                await appleBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                await appleBackend.prewarm(kind: kind, customInstructions: customInstructions, intentContext: intentContext)
+                diagnosticsStore.recordPrewarmEvent(
+                    AIDiagnosticsStore.PrewarmEvent(trigger: trigger, didPrewarm: true)
+                )
+                return
             }
         case .embeddedLocalLLM:
             if let embeddedBackend, case .available = await embeddedBackend.availability() {
-                await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions, intentContext: intentContext)
+                diagnosticsStore.recordPrewarmEvent(
+                    AIDiagnosticsStore.PrewarmEvent(trigger: trigger, didPrewarm: true)
+                )
+                return
             }
         case .localLLM:
+            break
+        case .cloudProvider:
             return
         case .automatic:
             if let appleBackend, case .available = await appleBackend.availability() {
-                await appleBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                await appleBackend.prewarm(kind: kind, customInstructions: customInstructions, intentContext: intentContext)
+                diagnosticsStore.recordPrewarmEvent(
+                    AIDiagnosticsStore.PrewarmEvent(trigger: trigger, didPrewarm: true)
+                )
                 return
             }
             if let embeddedBackend, case .available = await embeddedBackend.availability() {
-                await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions)
+                await embeddedBackend.prewarm(kind: kind, customInstructions: customInstructions, intentContext: intentContext)
+                diagnosticsStore.recordPrewarmEvent(
+                    AIDiagnosticsStore.PrewarmEvent(trigger: trigger, didPrewarm: true)
+                )
+                return
             }
         }
+
+        diagnosticsStore.recordPrewarmEvent(
+            AIDiagnosticsStore.PrewarmEvent(
+                trigger: trigger,
+                didPrewarm: false,
+                skipReason: "unavailable"
+            )
+        )
+    }
+
+    public nonisolated func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
+        bundleID: String?,
+        after previous: AITransformDiscardHandle? = nil,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: writingContext,
+            intentContext: intentContext,
+            styleContext: nil,
+            bundleID: bundleID,
+            after: previous,
+            priority: .explicit,
+            onPartial: nil,
+            completionQueue: completionQueue,
+            completion: completion
+        )
     }
 
     public nonisolated func transform(
@@ -511,7 +836,101 @@ public actor AITransformRouter: AITransformBackend {
             kind: kind,
             input: input,
             customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: nil,
+            styleContext: nil,
+            bundleID: nil,
             after: previous,
+            priority: .explicit,
+            onPartial: nil,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        intentContext: AppIntentContext?,
+        after previous: AITransformDiscardHandle? = nil,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: intentContext,
+            after: previous,
+            onPartial: nil,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        writingContext: AIWritingContext?,
+        after previous: AITransformDiscardHandle? = nil,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: writingContext,
+            after: previous,
+            priority: .explicit,
+            onPartial: nil,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        priority: AIRequestPriority,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: previous,
+            priority: priority,
+            onPartial: nil,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        sourceAppBundleID: String?,
+        sourcePageHost: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            sourceAppBundleID: sourceAppBundleID,
+            sourcePageHost: sourcePageHost,
+            after: previous,
+            onMetadata: nil,
             onPartial: nil,
             completionQueue: completionQueue,
             completion: completion
@@ -527,12 +946,200 @@ public actor AITransformRouter: AITransformBackend {
         completionQueue: DispatchQueue = .main,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: nil,
+            styleContext: nil,
+            bundleID: nil,
+            sourceAppBundleID: nil,
+            sourcePageHost: nil,
+            after: previous,
+            priority: .explicit,
+            onMetadata: nil,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        priority: AIRequestPriority,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: nil,
+            styleContext: nil,
+            bundleID: nil,
+            sourceAppBundleID: nil,
+            sourcePageHost: nil,
+            after: previous,
+            priority: priority,
+            onMetadata: nil,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        styleContext: String?,
+        after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: nil,
+            styleContext: styleContext,
+            bundleID: nil,
+            sourceAppBundleID: nil,
+            sourcePageHost: nil,
+            after: previous,
+            priority: .explicit,
+            onMetadata: nil,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        intentContext: AppIntentContext?,
+        after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: intentContext,
+            styleContext: nil,
+            bundleID: nil,
+            sourceAppBundleID: nil,
+            sourcePageHost: nil,
+            after: previous,
+            priority: .explicit,
+            onMetadata: nil,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
+        styleContext: String? = nil,
+        bundleID: String? = nil,
+        sourceAppBundleID: String? = nil,
+        sourcePageHost: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        priority: AIRequestPriority = .explicit,
+        onMetadata: (@Sendable (AITransformRouteMetadata) -> Void)? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
         let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
         let handle = AITransformDiscardHandle(once: once)
         let partialQueue = completionQueue
+
+        let explicitID: UInt64?
+        let speculativeRevision: UInt64?
+        let preemptedSpeculative: AITransformDiscardHandle?
+        let preemptionReason: String
+
+        switch priority {
+        case .speculative:
+            switch laneCoordinator.reserveSpeculative() {
+            case .rejectedExplicitActive:
+                once.complete(.failure(.discarded))
+                return handle
+            case .reserved(let revision, let previousSpeculative):
+                explicitID = nil
+                speculativeRevision = revision
+                preemptedSpeculative = previousSpeculative
+                preemptionReason = "newerSpeculative"
+            }
+        case .explicit:
+            let claim = laneCoordinator.beginExplicit()
+            explicitID = claim.id
+            speculativeRevision = nil
+            preemptedSpeculative = claim.preemptedSpeculative
+            preemptionReason = "explicitTakeover"
+        }
+
+        let preemptStartNs: UInt64?
+        if let preemptedSpeculative {
+            preemptStartNs = DispatchTime.now().uptimeNanoseconds
+            preemptedSpeculative.discard()
+        } else {
+            preemptStartNs = nil
+        }
+
         let task = Task {
+            defer {
+                if let explicitID {
+                    self.laneCoordinator.endExplicit(id: explicitID)
+                }
+                if let speculativeRevision {
+                    self.laneCoordinator.clearSpeculative(revision: speculativeRevision)
+                }
+            }
+
             await previous?.settled()
+
+            if let preemptedSpeculative {
+                let settled = await Self.awaitSettledBounded(
+                    preemptedSpeculative,
+                    timeout: self.speculativePreemptionTimeout
+                )
+                if let preemptStartNs {
+                    self.diagnosticsStore.recordSpeculativePreemption(
+                        AIDiagnosticsStore.PreemptionEvent(
+                            reason: preemptionReason,
+                            cancellationLatencyMilliseconds: Self.elapsedMilliseconds(since: preemptStartNs),
+                            timedOut: !settled
+                        )
+                    )
+                }
+            }
+
             guard !Task.isCancelled else {
+                once.complete(.failure(.discarded))
+                return
+            }
+            if let speculativeRevision,
+               !self.laneCoordinator.isSpeculativeCurrent(revision: speculativeRevision) {
                 once.complete(.failure(.discarded))
                 return
             }
@@ -543,9 +1150,29 @@ public actor AITransformRouter: AITransformBackend {
                 return
             }
 
+            let effectiveBundleID = sourceAppBundleID ?? bundleID ?? self.frontmostBundleIDProvider()
+            let mode = self.providerModeProvider()
+            var pageHost = sourcePageHost
+            if pageHost == nil, mode == .cloudProvider, kind.requiresModel {
+                pageHost = await self.pageHostResolver.liveHost(for: effectiveBundleID)
+            }
+            let egressPolicy = self.appRuleStore.resolvedAIEgressPolicy(
+                for: effectiveBundleID,
+                pageHost: pageHost
+            )
+            if egressPolicy == .blockAI {
+                DevTypeLog.store.info("[AI] pre-egress blocked reason=appPolicyBlocked")
+                once.complete(.failure(.egressBlocked(.appPolicyBlocked)))
+                return
+            }
+
             if let local = AILocalTransform.run(kind: kind, input: input) {
+                if let onMetadata {
+                    let metadata = AITransformRouteMetadata(locality: .onDevice)
+                    partialQueue.async { onMetadata(metadata) }
+                }
                 if case .success(let text) = local {
-                    AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
+                    self.diagnosticsStore.recordSuccess(kind: kind.rawValue)
                     if let onPartial {
                         partialQueue.async { onPartial(text) }
                     }
@@ -559,57 +1186,59 @@ public actor AITransformRouter: AITransformBackend {
                 return
             }
 
-            let resolution = await self.resolveBackend()
-            guard !Task.isCancelled else {
+            if let speculativeRevision,
+               !self.laneCoordinator.isSpeculativeCurrent(revision: speculativeRevision) {
                 once.complete(.failure(.discarded))
                 return
             }
-
-            let backend: any AITransformBackend
-            switch resolution {
-            case .backend(let selected):
-                backend = selected
-            case .unavailable(let reason):
-                once.complete(.failure(.unavailable(reason)))
-                return
-            }
-
-            let requestEndpoint = self.endpointProvider()
-            let requestGeneration = self.availabilityCache.currentGeneration()
-            let childBox = ChildHandleBox()
-            let result: Result<String, AITransformError> = await withTaskCancellationHandler {
-                await withCheckedContinuation { continuation in
-                    let child = backend.transformStreaming(
+            let candidateStyle = styleContext
+                ?? self.styleMemoryStore.buildPromptContext(for: effectiveBundleID)?.summary
+            let finalResult: Result<String, AITransformError>
+            if mode == .automatic {
+                finalResult = await self.executeAutomaticWithFallback(
+                    kind: kind,
+                    input: input,
+                    customInstructions: customInstructions,
+                    writingContext: writingContext,
+                    intentContext: intentContext,
+                    candidateStyleContext: candidateStyle,
+                    egressPolicy: egressPolicy,
+                    onMetadata: onMetadata,
+                    onPartial: onPartial,
+                    completionQueue: completionQueue
+                )
+            } else {
+                let resolution = await self.resolveExplicitBackend(for: mode)
+                guard !Task.isCancelled else {
+                    once.complete(.failure(.discarded))
+                    return
+                }
+                switch resolution {
+                case .backend(let selected):
+                    finalResult = await self.runBackendAttempt(
+                        selected,
                         kind: kind,
                         input: input,
                         customInstructions: customInstructions,
-                        after: nil,
+                        writingContext: writingContext,
+                        intentContext: intentContext,
+                        candidateStyleContext: candidateStyle,
+                        egressPolicy: egressPolicy,
+                        onMetadata: onMetadata,
                         onPartial: onPartial,
-                        completionQueue: completionQueue,
-                        completion: { outcome in
-                            continuation.resume(returning: outcome)
-                        }
+                        completionQueue: completionQueue
                     )
-                    childBox.attach(child)
+                case .unavailable(let reason):
+                    finalResult = .failure(.unavailable(reason))
                 }
-            } onCancel: {
-                childBox.discard()
             }
-            // Wait for the child backend to unwind and release its single-flight latch
-            // before this outer handle's `settled()` resolves.
-            await childBox.settled()
-            if case .success = result,
-               backend.backendID == self.localBackend.backendID,
-               self.endpointProvider().absoluteString == requestEndpoint.absoluteString {
-                self.availabilityCache.set(
-                    .available,
-                    for: requestEndpoint,
-                    expectedGeneration: requestGeneration
-                )
-            }
-            once.complete(result)
+            once.complete(finalResult)
         }
         handle.attach(task)
+        if let speculativeRevision,
+           !laneCoordinator.attachSpeculative(revision: speculativeRevision, handle: handle) {
+            handle.discard()
+        }
         return handle
     }
 
@@ -618,30 +1247,503 @@ public actor AITransformRouter: AITransformBackend {
         input: String,
         customInstructions: String? = nil
     ) async -> Result<String, AITransformError> {
+        await transform(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: nil,
+            styleContext: nil,
+            bundleID: nil,
+            priority: .explicit
+        )
+    }
+
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        priority: AIRequestPriority
+    ) async -> Result<String, AITransformError> {
+        await transform(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: nil,
+            styleContext: nil,
+            bundleID: nil,
+            priority: priority
+        )
+    }
+
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        styleContext: String?
+    ) async -> Result<String, AITransformError> {
+        await transform(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: nil,
+            intentContext: nil,
+            styleContext: styleContext,
+            bundleID: nil,
+            priority: .explicit
+        )
+    }
+
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
+        styleContext: String? = nil,
+        bundleID: String? = nil,
+        priority: AIRequestPriority = .explicit
+    ) async -> Result<String, AITransformError> {
         await withCheckedContinuation { continuation in
             _ = transformStreaming(
                 kind: kind,
                 input: input,
                 customInstructions: customInstructions,
+                writingContext: writingContext,
+                intentContext: intentContext,
+                styleContext: styleContext,
+                bundleID: bundleID,
                 after: nil,
+                priority: priority,
                 onPartial: nil,
-                completionQueue: .global(qos: .userInitiated),
-                completion: { result in
-                    continuation.resume(returning: result)
-                }
-            )
+                completionQueue: .global(qos: .userInitiated)
+            ) { result in
+                continuation.resume(returning: result)
+            }
         }
+    }
+
+    private static func awaitSettledBounded(
+        _ handle: AITransformDiscardHandle,
+        timeout: TimeInterval
+    ) async -> Bool {
+        guard timeout > 0 else {
+            return false
+        }
+        let timeoutNanoseconds = UInt64(timeout * 1_000_000_000.0)
+        let gate = SettledRaceGate()
+
+        let observerTask = Task.detached(priority: .userInitiated) {
+            await handle.settled()
+            gate.resolve(true)
+        }
+        let timerTask = Task.detached(priority: .utility) {
+            do {
+                try await Task.sleep(nanoseconds: timeoutNanoseconds)
+                gate.resolve(false)
+            } catch {
+                // Cancelled once the discarded handle settled.
+            }
+        }
+
+        let settled = await gate.wait()
+        timerTask.cancel()
+        if !settled {
+            observerTask.cancel()
+        }
+        return settled
     }
 
     // MARK: - Resolution
 
-    private enum Resolution {
+    // MARK: - Resolution & On-Device Fallback
+
+    enum Resolution {
         case backend(any AITransformBackend)
         case unavailable(AIModelAvailability.Reason)
     }
 
-    private func resolveBackend() async -> Resolution {
-        switch providerModeProvider() {
+    func resolveBackendForProactiveCompletion(modeOverride: AIProviderMode?) async -> Resolution {
+        await resolveExplicitBackend(for: modeOverride ?? providerModeProvider())
+    }
+
+    /// Errors eligible for mid-request fallback to the next ready on-device backend in `.automatic` mode.
+    /// Never includes user cancellation, invalid input, or safety refusals.
+    static func isFallbackEligible(_ error: AITransformError) -> Bool {
+        switch error {
+        case .deferredBySystem,
+             .rateLimited,
+             .inputTooLarge,
+             .exceededContextWindowSize,
+             .unsupportedLanguageOrLocale,
+             .unavailable,
+             .assetsUnavailable,
+             .localServerUnreachable,
+             .localEndpointInvalid:
+            return true
+        case .discarded,
+             .emptyInput,
+             .missingInstructions,
+             .guardrailViolation,
+             .refusal,
+             .busy,
+             .concurrentRequests,
+             .decodingFailure,
+             .unsupportedGuide,
+             .languageDrift,
+             .unexpectedRewrite,
+             .promptEcho,
+             .localResponseTooLarge,
+             .cloudConsentRequired,
+             .cloudAPIKeyMissing,
+             .cloudKeychainUnavailable,
+             .cloudAuthenticationFailed,
+             .cloudQuotaExhausted,
+             .cloudRequestTimedOut,
+             .cloudProviderUnreachable,
+             .cloudResponseTooLarge,
+             .egressBlocked,
+             .unknown:
+            return false
+        }
+    }
+
+    /// Errors indicating transient backend pressure or throttling that warrant deprioritizing
+    /// the backend for `fallbackCooldownTTL` before re-probing.
+    static func triggersCooldown(_ error: AITransformError) -> Bool {
+        switch error {
+        case .deferredBySystem, .rateLimited:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func isCoolingDown(_ backend: any AITransformBackend) -> Bool {
+        guard let until = backendCooldownUntil[backend.backendID] else {
+            return false
+        }
+        if nowProvider() < until {
+            return true
+        }
+        backendCooldownUntil.removeValue(forKey: backend.backendID)
+        return false
+    }
+
+    private func recordCooldown(for backend: any AITransformBackend) {
+        guard fallbackCooldownTTL > 0 else { return }
+        backendCooldownUntil[backend.backendID] = nowProvider().addingTimeInterval(fallbackCooldownTTL)
+    }
+
+    private func clearCooldown(for backend: any AITransformBackend) {
+        backendCooldownUntil.removeValue(forKey: backend.backendID)
+    }
+
+    private func orderedAutomaticCandidates() -> (
+        active: [any AITransformBackend],
+        coolingDown: [any AITransformBackend]
+    ) {
+        var all: [any AITransformBackend] = []
+        if let appleBackend {
+            all.append(appleBackend)
+        }
+        if let embeddedBackend {
+            all.append(embeddedBackend)
+        }
+        all.append(localBackend)
+
+        var active: [any AITransformBackend] = []
+        var coolingDown: [any AITransformBackend] = []
+        for backend in all {
+            if isCoolingDown(backend) {
+                coolingDown.append(backend)
+            } else {
+                active.append(backend)
+            }
+        }
+        return (active, coolingDown)
+    }
+
+    private func executeAutomaticWithFallback(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
+        candidateStyleContext: String? = nil,
+        egressPolicy: AIEgressPolicy = .inherit,
+        onMetadata: (@Sendable (AITransformRouteMetadata) -> Void)? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue
+    ) async -> Result<String, AITransformError> {
+        let (active, coolingDown) = orderedAutomaticCandidates()
+        var lastError: AITransformError?
+
+        if let settled = await tryAutomaticCandidates(
+            active,
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: writingContext,
+            intentContext: intentContext,
+            candidateStyleContext: candidateStyleContext,
+            egressPolicy: egressPolicy,
+            onMetadata: onMetadata,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            lastError: &lastError
+        ) {
+            return settled
+        }
+
+        // Only fall back to a cooling-down backend if no healthy on-device backend was available.
+        if lastError == nil,
+           let settled = await tryAutomaticCandidates(
+               coolingDown,
+               kind: kind,
+               input: input,
+               customInstructions: customInstructions,
+               writingContext: writingContext,
+               intentContext: intentContext,
+               candidateStyleContext: candidateStyleContext,
+               egressPolicy: egressPolicy,
+               onMetadata: onMetadata,
+               onPartial: onPartial,
+               completionQueue: completionQueue,
+               lastError: &lastError
+           ) {
+            return settled
+        }
+
+        if let lastError {
+            return .failure(lastError)
+        }
+
+        guard !Task.isCancelled else {
+            return .failure(.discarded)
+        }
+        return await runBackendAttempt(
+            localBackend,
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            writingContext: writingContext,
+            intentContext: intentContext,
+            candidateStyleContext: candidateStyleContext,
+            egressPolicy: egressPolicy,
+            onMetadata: onMetadata,
+            onPartial: onPartial,
+            completionQueue: completionQueue
+        )
+    }
+
+    private func tryAutomaticCandidates(
+        _ candidates: [any AITransformBackend],
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
+        candidateStyleContext: String? = nil,
+        egressPolicy: AIEgressPolicy = .inherit,
+        onMetadata: (@Sendable (AITransformRouteMetadata) -> Void)? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        lastError: inout AITransformError?
+    ) async -> Result<String, AITransformError>? {
+        for backend in candidates {
+            guard !Task.isCancelled else {
+                return .failure(.discarded)
+            }
+            guard case .available = await backend.availability() else {
+                continue
+            }
+            guard !Task.isCancelled else {
+                return .failure(.discarded)
+            }
+
+            let attemptResult = await runBackendAttempt(
+                backend,
+                kind: kind,
+                input: input,
+                customInstructions: customInstructions,
+                writingContext: writingContext,
+                intentContext: intentContext,
+                candidateStyleContext: candidateStyleContext,
+                egressPolicy: egressPolicy,
+                onMetadata: onMetadata,
+                onPartial: onPartial,
+                completionQueue: completionQueue
+            )
+            switch attemptResult {
+            case .success:
+                clearCooldown(for: backend)
+                return attemptResult
+            case .failure(let error):
+                if Self.triggersCooldown(error) {
+                    recordCooldown(for: backend)
+                }
+                if !Self.isFallbackEligible(error) || Task.isCancelled {
+                    return .failure(error)
+                }
+                lastError = error
+            }
+        }
+        return nil
+    }
+
+    private func runBackendAttempt(
+        _ selectedBackend: any AITransformBackend,
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        writingContext: AIWritingContext? = nil,
+        intentContext: AppIntentContext? = nil,
+        candidateStyleContext: String? = nil,
+        egressPolicy: AIEgressPolicy = .inherit,
+        onMetadata: (@Sendable (AITransformRouteMetadata) -> Void)? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue
+    ) async -> Result<String, AITransformError> {
+        var backend = selectedBackend
+        var redactionContext: PreEgressPrivacyGuard.RedactionContext?
+        var didFallbackToOnDevice = false
+
+        // Enforce per-app cloud blocklists and PreEgressPrivacyGuard strictly on `.cloud` backends.
+        // On-device backends bypass scrubbing completely so local latency is unchanged.
+        if backend.dataLocality == .cloud {
+            if egressPolicy == .localOnly {
+                if let fallback = await resolveOnDeviceFallbackBackend() {
+                    backend = fallback
+                    didFallbackToOnDevice = true
+                    DevTypeLog.store.info("[AI] cloud egress restricted by app policy; fell back to on-device")
+                } else {
+                    DevTypeLog.store.info("[AI] pre-egress blocked reason=appPolicyLocalOnly")
+                    return .failure(.egressBlocked(.appPolicyLocalOnly))
+                }
+            } else {
+                switch PreEgressPrivacyGuard.evaluate(
+                    input: input,
+                    customInstructions: customInstructions,
+                    ledger: secretLedger
+                ) {
+                case .blocked(let reason):
+                    if let fallback = await resolveOnDeviceFallbackBackend() {
+                        backend = fallback
+                        didFallbackToOnDevice = true
+                        DevTypeLog.store.info(
+                            "[AI] pre-egress blocked cloud dispatch reason=\(reason.rawValue, privacy: .public); fell back to on-device"
+                        )
+                    } else {
+                        DevTypeLog.store.info(
+                            "[AI] pre-egress blocked reason=\(reason.rawValue, privacy: .public)"
+                        )
+                        return .failure(.egressBlocked(reason))
+                    }
+                case .allowed(let context):
+                    redactionContext = context
+                    if context.redactedCount > 0 {
+                        DevTypeLog.store.info(
+                            "[AI] pre-egress redacted items=\(context.redactedCount, privacy: .public)"
+                        )
+                    }
+                }
+            }
+        }
+
+        let initialMetadata = AITransformRouteMetadata(
+            locality: backend.dataLocality,
+            redactedItemCount: redactionContext?.redactedCount ?? 0,
+            placeholderIntegrityWarning: false,
+            didFallbackToOnDevice: didFallbackToOnDevice
+        )
+        if let onMetadata {
+            completionQueue.async { onMetadata(initialMetadata) }
+        }
+
+        let dispatchInput = redactionContext?.redactedText ?? input
+        let dispatchInstructions = redactionContext?.redactedCustomInstructions ?? customInstructions
+        let activeRedaction = redactionContext
+        let wrappedOnPartial: (@Sendable (String?) -> Void)?
+        if let onPartial, let activeRedaction, activeRedaction.redactedCount > 0 {
+            wrappedOnPartial = { partial in
+                let restored = partial.map { activeRedaction.restore($0, isFinal: false).text }
+                onPartial(restored)
+            }
+        } else {
+            wrappedOnPartial = onPartial
+        }
+
+        let requestEndpoint = endpointProvider()
+        let requestGeneration = availabilityCache.currentGeneration()
+        let gatedStyleContext = Self.sanitizedStyleContext(
+            for: backend,
+            endpoint: requestEndpoint,
+            styleContext: candidateStyleContext
+        )
+        let childBox = ChildHandleBox()
+        let rawResult: Result<String, AITransformError> = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let child = backend.transformStreaming(
+                    kind: kind,
+                    input: dispatchInput,
+                    customInstructions: dispatchInstructions,
+                    writingContext: writingContext,
+                    intentContext: intentContext,
+                    styleContext: gatedStyleContext,
+                    after: nil,
+                    onPartial: wrappedOnPartial,
+                    completionQueue: completionQueue,
+                    completion: { outcome in
+                        continuation.resume(returning: outcome)
+                    }
+                )
+                childBox.attach(child)
+            }
+        } onCancel: {
+            childBox.discard()
+        }
+        // Wait for the child backend to unwind and release its single-flight latch
+        // before this outer handle's `settled()` resolves or a fallback begins.
+        await childBox.settled()
+
+        let finalResult: Result<String, AITransformError>
+        if case .success(let text) = rawResult,
+           let activeRedaction,
+           activeRedaction.redactedCount > 0 {
+            let restored = activeRedaction.restore(text, isFinal: true)
+            if restored.placeholderIntegrityWarning {
+                DevTypeLog.store.warning("[AI] pre-egress placeholder integrity warning detected")
+                if let onMetadata {
+                    let warningMetadata = AITransformRouteMetadata(
+                        locality: backend.dataLocality,
+                        redactedItemCount: activeRedaction.redactedCount,
+                        placeholderIntegrityWarning: true,
+                        didFallbackToOnDevice: didFallbackToOnDevice
+                    )
+                    completionQueue.async { onMetadata(warningMetadata) }
+                }
+            }
+            finalResult = .success(restored.text)
+        } else {
+            finalResult = rawResult
+        }
+
+        if case .success = finalResult,
+           backend.backendID == localBackend.backendID,
+           endpointProvider().absoluteString == requestEndpoint.absoluteString {
+            availabilityCache.set(
+                .available,
+                for: requestEndpoint,
+                expectedGeneration: requestGeneration
+            )
+        }
+        return finalResult
+    }
+
+    private func resolveExplicitBackend(for mode: AIProviderMode) async -> Resolution {
+        switch mode {
         case .appleIntelligence:
             guard let appleBackend else {
                 if case .unavailable(let reason) = AITextTransformSupport.appleAvailability {
@@ -662,6 +1764,8 @@ public actor AITransformRouter: AITransformBackend {
                 return .unavailable(.modelNotReady)
             }
             return .backend(embeddedBackend)
+        case .cloudProvider:
+            return .backend(cloudBackend)
         case .localLLM:
             return .backend(localBackend)
         case .automatic:
@@ -673,6 +1777,26 @@ public actor AITransformRouter: AITransformBackend {
             }
             return .backend(localBackend)
         }
+    }
+
+    /// Finds an available `.onDevice` backend when cloud egress is blocked by a secret or
+    /// per-app `.localOnly` policy.
+    private func resolveOnDeviceFallbackBackend() async -> (any AITransformBackend)? {
+        if let appleBackend,
+           appleBackend.dataLocality == .onDevice,
+           case .available = await appleBackend.availability() {
+            return appleBackend
+        }
+        if let embeddedBackend,
+           embeddedBackend.dataLocality == .onDevice,
+           case .available = await embeddedBackend.availability() {
+            return embeddedBackend
+        }
+        if localBackend.dataLocality == .onDevice,
+           case .available = await localBackend.availability() {
+            return localBackend
+        }
+        return nil
     }
 }
 
@@ -826,6 +1950,157 @@ private final class ProbeRaceGate: @unchecked Sendable {
 
     func resolve(_ outcome: ProbeRaceOutcome) {
         let cont: CheckedContinuation<ProbeRaceOutcome, Never>? = lock.withLock {
+            guard !completed else { return nil }
+            completed = true
+            if let continuation {
+                self.continuation = nil
+                return continuation
+            }
+            pendingOutcome = outcome
+            return nil
+        }
+        cont?.resume(returning: outcome)
+    }
+}
+
+private final class TransformLaneCoordinator: @unchecked Sendable {
+    enum SpeculativeReservation {
+        case rejectedExplicitActive
+        case reserved(revision: UInt64, previousSpeculative: AITransformDiscardHandle?)
+    }
+
+    struct ExplicitClaim {
+        let id: UInt64
+        let preemptedSpeculative: AITransformDiscardHandle?
+    }
+
+    private struct ActiveSpeculative {
+        let revision: UInt64
+        let handle: AITransformDiscardHandle
+    }
+
+    private let lock = UnfairLock()
+    private var nextExplicitID: UInt64 = 0
+    private var activeExplicitIDs: Set<UInt64> = []
+    private var speculativeRevision: UInt64 = 0
+    private var activeSpeculative: ActiveSpeculative?
+    private var lastPrewarmAt: Date?
+
+    var hasActiveExplicit: Bool {
+        lock.withLock { !activeExplicitIDs.isEmpty }
+    }
+
+    func reserveSpeculative() -> SpeculativeReservation {
+        lock.withLock {
+            guard activeExplicitIDs.isEmpty else {
+                return .rejectedExplicitActive
+            }
+            speculativeRevision &+= 1
+            let revision = speculativeRevision
+            let previous = activeSpeculative?.handle
+            activeSpeculative = nil
+            return .reserved(revision: revision, previousSpeculative: previous)
+        }
+    }
+
+    func attachSpeculative(revision: UInt64, handle: AITransformDiscardHandle) -> Bool {
+        lock.withLock {
+            guard activeExplicitIDs.isEmpty, speculativeRevision == revision else {
+                return false
+            }
+            activeSpeculative = ActiveSpeculative(revision: revision, handle: handle)
+            return true
+        }
+    }
+
+    func isSpeculativeCurrent(revision: UInt64) -> Bool {
+        lock.withLock {
+            activeExplicitIDs.isEmpty && speculativeRevision == revision
+        }
+    }
+
+    func clearSpeculative(revision: UInt64) {
+        lock.withLock {
+            if activeSpeculative?.revision == revision {
+                activeSpeculative = nil
+            }
+        }
+    }
+
+    func cancelActiveSpeculative() -> AITransformDiscardHandle? {
+        lock.withLock {
+            speculativeRevision &+= 1
+            let previous = activeSpeculative?.handle
+            activeSpeculative = nil
+            return previous
+        }
+    }
+
+    func beginExplicit() -> ExplicitClaim {
+        lock.withLock {
+            nextExplicitID &+= 1
+            let id = nextExplicitID
+            activeExplicitIDs.insert(id)
+            speculativeRevision &+= 1
+            let previous = activeSpeculative?.handle
+            activeSpeculative = nil
+            return ExplicitClaim(id: id, preemptedSpeculative: previous)
+        }
+    }
+
+    func endExplicit(id: UInt64) {
+        lock.withLock {
+            activeExplicitIDs.remove(id)
+        }
+    }
+
+    func canPrewarm(now: Date, cooldown: TimeInterval) -> Bool {
+        lock.withLock {
+            guard let lastPrewarmAt else { return true }
+            let elapsed = now.timeIntervalSince(lastPrewarmAt)
+            return elapsed < 0 || elapsed >= cooldown
+        }
+    }
+
+    func tryClaimPrewarmSlot(now: Date, cooldown: TimeInterval) -> Bool {
+        lock.withLock {
+            if let lastPrewarmAt {
+                let elapsed = now.timeIntervalSince(lastPrewarmAt)
+                if elapsed >= 0, elapsed < cooldown {
+                    return false
+                }
+            }
+            lastPrewarmAt = now
+            return true
+        }
+    }
+}
+
+private final class SettledRaceGate: @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var pendingOutcome: Bool?
+    private var completed = false
+
+    func wait() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let immediate: Bool? = lock.withLock {
+                if let pending = pendingOutcome {
+                    completed = true
+                    pendingOutcome = nil
+                    return pending
+                }
+                self.continuation = continuation
+                return nil
+            }
+            if let immediate {
+                continuation.resume(returning: immediate)
+            }
+        }
+    }
+
+    func resolve(_ outcome: Bool) {
+        let cont: CheckedContinuation<Bool, Never>? = lock.withLock {
             guard !completed else { return nil }
             completed = true
             if let continuation {

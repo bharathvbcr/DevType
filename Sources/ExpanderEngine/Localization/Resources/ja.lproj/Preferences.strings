@@ -137,6 +137,7 @@
 "prefs.snippets.library.progress.materializing" = "iCloud ファイルをダウンロード中（残り %d / %d 件）…";
 "prefs.snippets.library.progress.stagingImages" = "画像添付ファイルをコピー中（%d / %d 件）…";
 "prefs.snippets.library.progress.committing" = "新しい場所にライブラリを保存しています…";
+"prefs.snippets.library.progress.spinnerAccessibility" = "ライブラリの場所を更新中";
 "prefs.snippets.library.cancelled.title" = "ライブラリの移動をキャンセルしました";
 "prefs.snippets.library.cancelled.body" = "ファイルは変更されておらず、ライブラリは元の場所のままです。";
 "prefs.snippets.library.failed.health" = "現在のライブラリを読み込めませんでした。移動や同期停止の前に読み込みエラーを解決してください。";
@@ -155,6 +156,7 @@
 "prefs.snippets.restore.item.unreadable" = "%@ — 復元できません — %@";
 "prefs.snippets.restore.confirm" = "復元";
 "prefs.snippets.restore.reveal" = "バックアップを表示";
+"prefs.snippets.restore.backupPopupAccessibility" = "復元するバックアップ";
 "prefs.snippets.restore.done.title" = "ライブラリを復元しました";
 "prefs.snippets.restore.done.body" = "%@ に作成したバックアップから復元しました。";
 "prefs.snippets.restore.done.omittedSecrets" = "値が削除されているため、%d 件のシークレットスニペットは復元されませんでした。";
@@ -173,7 +175,10 @@
 "prefs.snippets.restore.kind.pre-migration" = "ディレクトリ移行前";
 "prefs.snippets.restore.kind.corrupted" = "読み込めないライブラリファイル";
 "prefs.snippets.conflicts" = "トリガーの競合";
+"prefs.snippets.conflicts.picker" = "同じトリガーのスニペットが複数あるときに選択ピッカーを表示";
+"prefs.snippets.conflicts.picker.hint" = "有効にすると、同じトリガーを持つ有効なスニペットが複数ある場合に、最初の一致を自動展開する代わりにキーボード専用の選択ピッカーを開きます。";
 "prefs.snippets.conflicts.none" = "競合するトリガーはありません。";
+"prefs.snippets.conflicts.found.other" = "%d 件のトリガーの競合が見つかりました。";
 "prefs.snippets.conflict.empty" = "トリガーが空のため、このスニペットは実行されません (%@)。";
 "prefs.snippets.conflict.duplicate" = "「%@」が複数定義されています — 最初の一致が優先されます (%@)。";
 "prefs.snippets.conflict.caseShadow" = "「%@」が大文字小文字を区別する形と区別しない形の両方にあり、一方が隠れています (%@)。";
@@ -239,6 +244,7 @@
 "prefs.ai.enable.card" = "オンデバイス AI";
 "prefs.ai.enable" = "オンデバイス AI 変換を有効にする";
 "prefs.ai.privacy" = "この Mac 上でローカルに実行されます。ショートカット、パレット、ホームのサンドボックス操作はすぐに利用できます。";
+"prefs.ai.privacy.cloud" = "テキストをクラウドプロバイダに送信します。送信前に認証情報をブロックし、メールアドレス・電話番号・カード番号・公的 ID を自動でマスクします。";
 "prefs.ai.typedTriggers" = "入力型トリガー用のバックグラウンド選択キャッシュ";
 "prefs.ai.typedTriggers.hint" = "任意。アクセシビリティ経由で選択テキストを監視し、入力型 AI トリガーが選択中のテキストを変換できるようにします。";
 "prefs.ai.localOnly.hint" = "Markdown の削除などのローカル変換はこの Mac ですぐに使えます。AI ショートカットとパレット操作を無効にするにはオフにしてください。";
@@ -247,10 +253,23 @@
 "prefs.ai.provider.automatic" = "自動（Apple Intelligence → ローカル LLM）";
 "prefs.ai.provider.appleIntelligence" = "Apple Intelligence";
 "prefs.ai.provider.localLLM" = "ローカル LLM（Ollama / LM Studio）";
+"prefs.ai.provider.cloudProvider" = "クラウドプロバイダ（BYOK）";
 "prefs.ai.localLLM.modelLabel" = "AI 変換モデル";
 "prefs.ai.localLLM.useSharedModel" = "音声モデルを使用（%@）";
 "prefs.ai.pill.localLLM" = "ローカル LLM";
+"prefs.ai.pill.cloudProvider" = "クラウド AI（オプトイン）";
+"prefs.ai.cloud.provider" = "クラウドプロバイダ";
+"prefs.ai.cloud.provider.openai" = "OpenAI";
+"prefs.ai.cloud.provider.anthropic" = "Anthropic";
+"prefs.ai.cloud.provider.gemini" = "Google Gemini";
+"prefs.ai.cloud.provider.openrouter" = "OpenRouter";
+"prefs.ai.cloud.model" = "モデル ID";
+"prefs.ai.cloud.apiKey" = "API キー";
+"prefs.ai.cloud.hint" = "プロバイダごとに macOS ログインキーチェーンに保存されます。リクエストはプロキシやディスクキャッシュなしで HTTPS 経由で直接送信されます。";
+"prefs.ai.cloud.disclosure" = "クラウドモードでは選択したテキストと変換指示が選択プロバイダへ送信されます。下の同意をオフにすると、保存したキーを削除せずに送信を即時停止します。";
+"prefs.ai.cloud.consent" = "選択したテキストのクラウド AI プロバイダへの送信を許可する";
 "prefs.ai.pill.onDevice" = "オンデバイス";
+"prefs.ai.pill.cloud" = "クラウド";
 "prefs.ai.unsupported.hint" = "オンデバイス AI 変換には Apple Intelligence 対応の macOS 26 以降が必要です。";
 "prefs.ai.hotkey" = "AI パレットのショートカット";
 "prefs.ai.hotkey.hint" = "現在の選択の上に AI アクションパレットを開きます。既定は ⌘⌥A です。";
@@ -284,6 +303,24 @@
 "prefs.ai.tagSuggestions.hint" = "新しいスニペットを書くと、オンデバイスモデルがタグと合いそうなグループを提案します。提案は他のオプションの隣にチップとして表示され、オンにした場合のみ適用されます。無視した提案は何も変更しません。シークレットは送信されません。新しいスニペットごとにモデルの時間を使うため、既定ではオフです。";
 "prefs.ai.allowlist" = "入力パスのアプリ許可リスト";
 "prefs.ai.allowlist.hint" = "空のときはすべてのアプリで入力型 AI トリガーが動作します。バンドル ID を追加すると、入力パス（および選択の監視）をそれらのアプリに限定します。ショートカット経路には影響しません。";
+"prefs.ai.writingMemory.card" = "ライティングメモリ";
+"prefs.ai.writingMemory.enable" = "文章スタイルをローカルで学習";
+"prefs.ai.writingMemory.privacy" = "この Mac の writing-style.enc にローカル暗号化して保存されます。オンデバイスのローカルモデルにのみ適用され、外部クラウドや同期パッケージには送信されません。";
+"prefs.ai.writingMemory.summary.active" = "学習中 · 保存済み %d 件";
+"prefs.ai.writingMemory.summary.paused" = "学習を一時停止中 · 保存済み %d 件";
+"prefs.ai.writingMemory.inspect" = "項目を確認";
+"prefs.ai.writingMemory.hide" = "項目を隠す";
+"prefs.ai.writingMemory.empty" = "学習済みのスタイル項目はまだありません。音声辞書、採用した AI 変換、繰り返し入力した語句がここに表示されます。";
+"prefs.ai.writingMemory.delete" = "削除";
+"prefs.ai.writingMemory.delete.accessibility" = "%@ を削除";
+"prefs.ai.writingMemory.reset" = "ライティングメモリをリセット…";
+"prefs.ai.writingMemory.reset.title" = "ライティングメモリをリセットしますか？";
+"prefs.ai.writingMemory.reset.message" = "writing-style.enc を完全に削除し、学習済みの語彙・語句・アプリ別トーン設定をすべて消去してローカルソルトを更新します。";
+"prefs.ai.writingMemory.reset.confirm" = "メモリをリセット";
+"prefs.ai.writingMemory.reset.done" = "ライティングメモリを消去し、ローカルソルトを更新しました。";
+"prefs.ai.writingMemory.kind.vocabulary" = "語彙";
+"prefs.ai.writingMemory.kind.phrase" = "語句";
+"prefs.ai.writingMemory.kind.appTone" = "アプリトーン";
 "prefs.ai.allowlist.empty" = "すべてのアプリを許可（リストは空）。";
 "prefs.ai.allowlist.bundleID" = "バンドル ID（例: com.apple.TextEdit）";
 "prefs.ai.allowlist.addFrontmost" = "最前面のアプリを許可";
@@ -485,6 +522,9 @@
 "prefs.voice.speech.status.disabled" = "無効";
 "prefs.voice.speech.disabledNotice" = "読み上げはオフになっています。音声と読み上げ速度を設定するには上で有効にしてください。";
 "prefs.voice.speech.hint" = "オンデバイス音声出力に使用するローカル macOS 音声と話し方を設定します。ネットワークには何も送信されません。";
+"prefs.voice.speech.provider" = "音声プロバイダ";
+"prefs.voice.speech.provider.appleSpeech" = "Apple 音声";
+"prefs.voice.speech.provider.localNeuralTTS" = "ローカルニューラル TTS";
 "prefs.voice.speech.voice" = "音声";
 "prefs.voice.speech.voice.systemDefault" = "システムデフォルト";
 "prefs.voice.speech.voice.unavailableItem" = "%@（未インストール）";
@@ -510,6 +550,9 @@
 "prefs.voice.speech.preview" = "音声をプレビュー";
 "prefs.voice.speech.stopPreview" = "プレビューを停止";
 "prefs.voice.speech.reset" = "デフォルトに戻す";
+"prefs.voice.speech.announce.enabled" = "音声出力を有効にしました";
+"prefs.voice.speech.announce.disabled" = "音声出力を無効にしました";
+"prefs.voice.speech.announce.reset" = "音声出力をデフォルトに戻しました";
 "prefs.voice.speech.samplePhrase" = "DevType は選択した音声と設定を使ってローカルで読み上げます。";
 "prefs.ai.disclaimer.macos27" = "免責事項: オンデバイスAIツールおよびApple Foundation ModelsはmacOS 27以降でのみ正常に機能します (macOS 26でのテストでは動作不可)。";
 "prefs.voice.status.notDownloaded" = "未ダウンロード";
@@ -541,6 +584,8 @@
 "prefs.hotkeys.cancelActiveTask.hint" = "キーボード監視が一時停止中でも、どのアプリからでもフローティング HUD の最上位タスクをキャンセルします（デフォルト: ⌃⌥⌘X）。Escape キーは DevType またはフォーカスされたアクティビティ HUD が最前面のときのみ機能します。メニューバーやアクティビティ HUD へのフォーカスを使う場合はこのショートカットをクリアしてください。";
 "prefs.hotkeys.focusActivityHUD" = "アクティビティ HUD にフォーカス";
 "prefs.hotkeys.focusActivityHUD.hint" = "アプリを切り替えずにフローティングアクティビティ HUD にキーボードフォーカスを移動し、Tab キーでキャンセルボタンを移動したり Escape キーを押したりできます。メニューバーを使う場合は未設定のままにしてください。";
+"ax.hotkeys.reset" = "%@のショートカットをデフォルトに戻す";
+"ax.hotkeys.clear" = "%@のショートカットをクリア";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "ディクテーション履歴とストレージ";
@@ -627,7 +672,16 @@
 "prefs.general.appRules.customDelimiters" = "カスタム区切り文字";
 "prefs.general.appRules.customDelimiters.placeholder" = "例: .,:;";
 "prefs.general.appRules.error.emptyCustomDelimiters" = "カスタム区切り文字を 1 文字以上入力してください。";
+"prefs.general.appRules.error.existingRuleLoaded" = "%@ のルールはすでに存在します。保存済みの設定を表示しました。変更してもう一度保存してください。";
 "prefs.general.appRules.saveRule" = "ルールを保存";
+"prefs.general.appRules.announced.saved" = "%@ のルールを保存しました。";
+"prefs.general.appRules.announced.removed" = "%@ のルールを削除しました。";
+"prefs.general.appRules.aiEgress" = "AI クラウドポリシー";
+"prefs.general.appRules.aiEgress.help" = "このアプリでの AI 変換について、クラウドモデルの許可、ローカル AI のみに制限、または AI のブロックを設定します。";
+"prefs.general.appRules.aiEgress.inherit" = "デフォルトを継承";
+"prefs.general.appRules.aiEgress.allowCloud" = "クラウドを許可（マスク付き）";
+"prefs.general.appRules.aiEgress.localOnly" = "ローカル AI のみ";
+"prefs.general.appRules.aiEgress.blockAI" = "AI をブロック";
 "prefs.general.deliveryRules.error.emptyBundleID" = "ルールを保存する前にバンドル ID を入力してください。";
 "prefs.general.deliveryRules.postPasteActions" = "貼り付け後の動作";
 "prefs.general.deliveryRules.globalPostPasteActions" = "全体の貼り付け後の動作";
@@ -688,7 +742,7 @@
 "prefs.ai.idleUnload.30m" = "30 分";
 "prefs.ai.idleUnload.never" = "自動解放しない";
 "prefs.ai.models.title" = "ローカルモデル";
-"prefs.ai.models.hint" = "ダウンロードした重みは SHA-256 で検証され、Application Support に保存されます。外部サーバーなしで 100% デバイス上で推論します。";
+"prefs.ai.models.hint" = "ダウンロードした重みは SHA-256 で検証され、Application Support に保存されます。外部サーバーなしで、すべてデバイス上で推論します。";
 "prefs.ai.models.recommended" = "推奨";
 "prefs.ai.models.status.notDownloaded" = "未ダウンロード";
 "prefs.ai.models.status.downloading" = "ダウンロード中 %d%%";
@@ -700,6 +754,19 @@
 "prefs.ai.models.action.cancel" = "キャンセル";
 "prefs.ai.models.action.use" = "このモデルを使用";
 "prefs.ai.models.action.delete" = "削除";
+"prefs.ai.models.ax.progress.download" = "%@ のダウンロードの進行状況";
+"prefs.ai.models.ax.progress.verifying" = "%@ の検証の進行状況";
+"prefs.ai.models.ax.action.download" = "%@ をダウンロード";
+"prefs.ai.models.ax.action.cancel" = "%@ のダウンロードをキャンセル";
+"prefs.ai.models.ax.action.use" = "%@ を使用";
+"prefs.ai.models.ax.action.delete" = "%@ を削除";
+"prefs.ai.models.ax.rowTitle" = "%1$@、%2$@";
+"prefs.ai.models.announce.downloading" = "%@ をダウンロードしています。";
+"prefs.ai.models.announce.verifying" = "%@ を検証しています。";
+"prefs.ai.models.announce.installed" = "%@ をインストールしました。";
+"prefs.ai.models.announce.switched" = "%@ がアクティブなローカルモデルになりました。";
+"prefs.ai.models.announce.failed" = "%1$@ のダウンロードに失敗しました: %2$@";
+"prefs.ai.models.announce.deleted" = "%@ を削除しました。";
 "prefs.ai.localHTTP.hint" = "この Mac 上のループバック専用 Ollama または OpenAI 互換サーバーに接続します (localhost、127.0.0.1、::1)。";
 "prefs.ai.localHTTP.endpoint" = "エンドポイント URL";
 "prefs.ai.localHTTP.model" = "モデル名";
@@ -708,6 +775,7 @@
 "prefs.ai.localHTTP.invalidEndpoint" = "有効なループバック URL (localhost、127.0.0.1、または ::1) を入力してください。";
 /* Local Neural TTS */
 "prefs.voice.localTTS.card" = "ローカルニューラル音声合成 (TTS)";
+"prefs.voice.localTTS.useForReadAloud" = "読み上げに使用";
 "prefs.voice.localTTS.hint" = "127.0.0.1 上のローカルループバック TTS サーバー（Kokoro や Piper など）に接続し、クラウド送信なしでオフライン読み上げを行います。";
 "prefs.voice.localTTS.endpointLabel" = "ループバックエンドポイント URL";
 "prefs.voice.localTTS.modelLabel" = "モデル";
@@ -720,4 +788,19 @@
 "prefs.voice.localTTS.endpointInvalid.title" = "ループバックエンドポイントが必要です";
 "prefs.voice.localTTS.endpointInvalid.message" = "ローカルニューラル TTS は認証情報を含まない http:// または https:// のループバック URL（127.0.0.1、localhost、[::1]）のみ許可します。";
 "prefs.voice.localTTS.privacyNote" = "スニペットの平文テキストは 127.0.0.1 経由でこのポートで待機中のローカルプロセスに送信されます。シークレットとパスワード欄は常に拒否されます。";
+
+/* MARK: - Shared & Subscribed Folders */
+"prefs.mounts.card" = "共有・購読フォルダ";
+"prefs.mounts.note" = "ローカル、クラウド同期、または Git 管理下のスニペットフォルダ（.devtype パッケージ、グループ別ディレクトリ、または JSON ファイル）を個人ライブラリと並べてマウントします。マウント済みフォルダからはシークレットを読み書きしません。";
+"prefs.mounts.add" = "フォルダをマウント…";
+"prefs.mounts.empty" = "マウントされた共有・購読フォルダはまだありません。";
+"prefs.mounts.counts" = "%d グループ · %d スニペット";
+"prefs.mounts.enable.ax" = "マウント済みフォルダ %@ を有効にする";
+"prefs.mounts.mode.readOnly" = "読み取り専用（購読）";
+"prefs.mounts.mode.readWrite" = "読み書き可能（共有）";
+"prefs.mounts.retry" = "再読み込み";
+"prefs.mounts.panel.title" = "共有または購読フォルダをマウント";
+"prefs.mounts.panel.message" = ".devtype パッケージ、グループ別ライブラリディレクトリ、または単体スニペット JSON ファイルを選択してください。";
+"prefs.mounts.panel.prompt" = "マウント";
+"prefs.mounts.panel.modeLabel" = "アクセスモード:";
 

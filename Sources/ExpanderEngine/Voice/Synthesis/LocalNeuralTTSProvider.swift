@@ -377,7 +377,7 @@ public final class LocalNeuralTTSProvider: SpeechSynthesizer, @unchecked Sendabl
             )
         }
 
-        let latencyMs = Date().timeIntervalSince(startTime) * 1000
+        let latencyMs = Date().timeIntervalSince(startTime) * 1_000
         return SynthesizedAudio(
             data: data,
             format: request.expectedFormat,
@@ -437,6 +437,7 @@ public final class LocalNeuralTTSProvider: SpeechSynthesizer, @unchecked Sendabl
                 let name: String?
                 let language: String?
             }
+
             let voices: [VoiceItem]?
         }
         struct VoicesStringArrayResponse: Decodable {

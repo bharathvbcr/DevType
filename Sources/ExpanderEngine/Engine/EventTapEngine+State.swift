@@ -128,6 +128,9 @@ extension EventTapEngine {
         }
         set {
             lock.lock()
+            let changed = _isEnabled != newValue || _temporaryPauseMode != nil
+            cancelTemporaryPauseTimerLocked()
+            _temporaryPauseMode = nil
             _isEnabled = newValue
             lock.unlock()
             if !newValue {
@@ -135,10 +138,168 @@ extension EventTapEngine {
                 // hold armed moments ago still has a live debounce timer, and firing it would
                 // expand text while the user believes DevType is off.
                 heldCoordinator.cancelAll(reason: .unobservedInput)
+                clearProactiveContextBuffer(reason: .disabled)
                 pipeline.cancelCurrentInjection()
             }
             UserDefaults.standard.set(!newValue, forKey: ProcessIdentity.userPausedDefaultsKey)
+            if changed {
+                notifyPauseStateChanged(nil)
+            }
         }
+    }
+
+    /// Active temporary pause mode, if any (`.timed`, `.untilAppSwitch`, or `.skipNextExpansion`).
+    public var temporaryPauseMode: TemporaryPauseMode? {
+        lock.withLock { _temporaryPauseMode }
+    }
+
+    /// Pauses expansion for `duration` seconds, then resumes automatically.
+    /// Does not persist `ProcessIdentity.userPausedDefaultsKey` so relaunching DevType starts enabled.
+    public func pauseTemporarily(for duration: TimeInterval) {
+        guard duration > 0 else {
+            cancelTemporaryPause(resumeIfPaused: true)
+            return
+        }
+        let deadline = now().addingTimeInterval(duration)
+        let mode = TemporaryPauseMode.timed(until: deadline)
+        lock.lock()
+        cancelTemporaryPauseTimerLocked()
+        let token = _temporaryPauseToken
+        _isEnabled = false
+        _temporaryPauseMode = mode
+        let timer = DispatchSource.makeTimerSource(queue: processingQueue)
+        timer.schedule(deadline: .now() + duration, leeway: .milliseconds(10))
+        timer.setEventHandler { [weak self] in
+            self?.handleTemporaryPauseTimerFired(token: token)
+        }
+        _temporaryPauseTimer = timer
+        timer.resume()
+        lock.unlock()
+
+        heldCoordinator.cancelAll(reason: .unobservedInput)
+        pipeline.cancelCurrentInjection()
+        notifyPauseStateChanged(mode)
+    }
+
+    /// Pauses expansion until the user activates a different non-DevType application.
+    /// Does not persist `ProcessIdentity.userPausedDefaultsKey` so relaunching DevType starts enabled.
+    public func pauseUntilAppSwitch(originBundleID: String? = nil, originPID: pid_t? = nil) {
+        let resolvedBundleID: String?
+        let resolvedPID: pid_t?
+        if originBundleID != nil || originPID != nil {
+            resolvedBundleID = originBundleID
+            resolvedPID = originPID
+        } else if isDevTypeFrontmost() {
+            resolvedBundleID = LastExternalAppTracker.shared.lastExternalApp?.bundleIdentifier
+            resolvedPID = nil
+        } else {
+            let context = frontmostContext
+            resolvedBundleID = context.bundleID
+            resolvedPID = context.processID
+        }
+        let mode = TemporaryPauseMode.untilAppSwitch(
+            originBundleID: resolvedBundleID,
+            originPID: resolvedPID
+        )
+        lock.lock()
+        cancelTemporaryPauseTimerLocked()
+        _isEnabled = false
+        _temporaryPauseMode = mode
+        lock.unlock()
+
+        heldCoordinator.cancelAll(reason: .unobservedInput)
+        pipeline.cancelCurrentInjection()
+        notifyPauseStateChanged(mode)
+    }
+
+    /// Keeps expansion enabled, but suppresses the next matched trigger once and then clears itself.
+    public func armSkipNextExpansion() {
+        lock.lock()
+        cancelTemporaryPauseTimerLocked()
+        _isEnabled = true
+        _temporaryPauseMode = .skipNextExpansion
+        lock.unlock()
+        notifyPauseStateChanged(.skipNextExpansion)
+    }
+
+    /// Clears any active temporary pause mode and cancels any pending auto-resume timer.
+    public func cancelTemporaryPause(resumeIfPaused: Bool = true) {
+        var didChange = false
+        lock.lock()
+        if let previousMode = _temporaryPauseMode {
+            cancelTemporaryPauseTimerLocked()
+            _temporaryPauseMode = nil
+            if resumeIfPaused, previousMode != .skipNextExpansion {
+                _isEnabled = true
+            }
+            didChange = true
+        }
+        lock.unlock()
+        if didChange {
+            notifyPauseStateChanged(nil)
+        }
+    }
+
+    func cancelTemporaryPauseTimerLocked() {
+        _temporaryPauseToken &+= 1
+        _temporaryPauseTimer?.cancel()
+        _temporaryPauseTimer = nil
+    }
+
+    private func handleTemporaryPauseTimerFired(token: UInt64) {
+        var resumed = false
+        lock.lock()
+        if _temporaryPauseToken == token, case .timed = _temporaryPauseMode {
+            cancelTemporaryPauseTimerLocked()
+            _temporaryPauseMode = nil
+            _isEnabled = true
+            resumed = true
+        }
+        lock.unlock()
+        if resumed {
+            notifyPauseStateChanged(nil)
+        }
+    }
+
+    func resumeFromAppSwitchIfNeeded(newBundleID: String?, newPID: pid_t?) {
+        var resumed = false
+        lock.lock()
+        if case .untilAppSwitch(let originBundleID, let originPID) = _temporaryPauseMode {
+            let isSameOrigin: Bool
+            if originBundleID != nil && originPID != nil {
+                isSameOrigin = newBundleID == originBundleID && newPID == originPID
+            } else if let originBundleID {
+                isSameOrigin = newBundleID == originBundleID
+            } else if let originPID {
+                isSameOrigin = newPID == originPID
+            } else {
+                isSameOrigin = false
+            }
+            if !isSameOrigin {
+                cancelTemporaryPauseTimerLocked()
+                _temporaryPauseMode = nil
+                _isEnabled = true
+                resumed = true
+            }
+        }
+        lock.unlock()
+        if resumed {
+            notifyPauseStateChanged(nil)
+        }
+    }
+
+    func consumeSkipNextExpansionIfArmed() -> Bool {
+        var consumed = false
+        lock.lock()
+        if _temporaryPauseMode == .skipNextExpansion {
+            _temporaryPauseMode = nil
+            consumed = true
+        }
+        lock.unlock()
+        if consumed {
+            notifyPauseStateChanged(nil)
+        }
+        return consumed
     }
 
     /// Whether a CGEvent tap is currently installed (independent of user pause).

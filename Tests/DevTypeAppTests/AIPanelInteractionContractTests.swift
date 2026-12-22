@@ -40,6 +40,15 @@ final class AIPanelInteractionContractTests: XCTestCase {
         [view] + view.subviews.flatMap { descendants(of: $0) }
     }
 
+    /// Runs the main loop until an async delivery lands, then one more turn for its focus work.
+    private func spin(until delivered: () -> Bool) {
+        let deadline = Date().addingTimeInterval(3)
+        while !delivered(), Date() < deadline {
+            spin(0.01)
+        }
+        spin(0.05)
+    }
+
     private func spin(_ seconds: TimeInterval) {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
@@ -733,12 +742,12 @@ final class AIPanelInteractionContractTests: XCTestCase {
             "Footer must not advertise bare 1-9 keycap"
         )
 
-        let footerStack = try XCTUnwrap(
-            views.compactMap { $0 as? NSStackView }
-                .first { $0.arrangedSubviews.contains(footerQuickCap) }
+        let footerRow = try XCTUnwrap(
+            views.compactMap { $0 as? AdaptiveFlowRow }
+                .first { $0.identifier == NSUserInterfaceItemIdentifier("ai.palette.footerRow") }
         )
-        XCTAssertEqual(footerStack.contentCompressionResistancePriority(for: .horizontal), .defaultLow)
-        let footerLabels = footerStack.arrangedSubviews.compactMap { $0 as? NSTextField }
+        XCTAssertEqual(footerRow.contentCompressionResistancePriority(for: .horizontal), .defaultLow)
+        let footerLabels = descendants(of: footerRow).compactMap { $0 as? NSTextField }
         XCTAssertTrue(
             footerLabels.contains { $0.stringValue == loc.s("search.hint.expand") },
             "Footer must use concise search.hint.expand label"
@@ -747,16 +756,23 @@ final class AIPanelInteractionContractTests: XCTestCase {
             footerLabels.contains { $0.stringValue == loc.s("ai.palette.hint.pick") },
             "Footer must not embed verbose ai.palette.hint.pick copy"
         )
-        for label in footerLabels {
+        // Keycap glyphs never truncate (they resist compression); the hint text beside them does.
+        let capLabels = descendants(of: footerRow)
+            .compactMap { $0 as? KeyCapView }
+            .flatMap { descendants(of: $0).compactMap { $0 as? NSTextField } }
+        XCTAssertEqual(capLabels.count, 3)
+        let hintLabels = footerLabels.filter { label in !capLabels.contains { $0 === label } }
+        XCTAssertEqual(hintLabels.count, 3)
+        for label in hintLabels {
             XCTAssertEqual(label.lineBreakMode, .byTruncatingTail)
         }
-        let footerSuperview = try XCTUnwrap(footerStack.superview)
+        let footerSuperview = try XCTUnwrap(footerRow.superview)
         footerSuperview.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThan(footerStack.frame.width, 0)
+        XCTAssertGreaterThan(footerRow.frame.width, 0)
         XCTAssertLessThanOrEqual(
-            footerStack.frame.maxX,
+            footerRow.frame.maxX,
             footerSuperview.bounds.maxX - 16 + 0.5,
-            "footerStack must stay within the panel trailing margin"
+            "footerRow must stay within the panel trailing margin"
         )
 
         // Custom instruction field shows clean ai.panel.customPrompt placeholder
@@ -785,6 +801,144 @@ final class AIPanelInteractionContractTests: XCTestCase {
             XCTAssertTrue(tenthRowKeyCap.isHidden)
             XCTAssertEqual(tenthRowCell.accessibilityHelp(), loc.s("ai.palette.row.axHelpNoShortcut"))
         }
+    }
+
+    func testActionPanelIsResizableScalesMinimumAt15xPersistsSizeAndPreservesShortcuts() throws {
+        let suiteName = "com.devtype.tests.aiActionPanelResize.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let savedTextScale = DevTypeAccessibility.textScaleOverride
+        let savedVisibleFrame = WindowContentSizeLock.visibleFrameOverride
+        defer {
+            AIActionPanel.close()
+            AIActionPanel.sizeDefaultsForTesting = nil
+            defaults.removePersistentDomain(forName: suiteName)
+            WindowContentSizeLock.visibleFrameOverride = savedVisibleFrame
+            DevTypeAccessibility.textScaleOverride = savedTextScale
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: savedTextScale ?? 1.0))
+        }
+
+        AIActionPanel.sizeDefaultsForTesting = defaults
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_600, height: 1_000)
+        DevTypeAccessibility.textScaleOverride = 1.5
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+
+        var picked: [AIActionSelection] = []
+        var cancelCount = 0
+        AIActionPanel.present(
+            input: "Selected paragraph for resizing test",
+            source: .live,
+            onPick: { selection, _ in picked.append(selection) },
+            onCancel: { cancelCount += 1 }
+        )
+
+        spin(0.05)
+        let panel = try openFormKeyablePanel()
+        XCTAssertTrue(panel.styleMask.contains(.resizable), "AIActionPanel must enable .resizable")
+        XCTAssertEqual(panel.keyboardPolicy, .aiActionPalette)
+
+        let expectedMinWidth = ceil(AIActionPanel.baseMinimumContentSize.width * 1.5)
+        let expectedMinHeight = ceil(AIActionPanel.baseMinimumContentSize.height * 1.5)
+        XCTAssertEqual(panel.contentMinSize.width, expectedMinWidth, accuracy: 1.0)
+        XCTAssertEqual(panel.contentMinSize.height, expectedMinHeight, accuracy: 1.0)
+        XCTAssertGreaterThanOrEqual(panel.contentLayoutRect.width, expectedMinWidth - 1.0)
+        XCTAssertGreaterThanOrEqual(panel.contentLayoutRect.height, expectedMinHeight - 1.0)
+
+        // Simulate user drag-resizing larger and verify persistence across presentations.
+        let resized = NSSize(width: expectedMinWidth + 120, height: expectedMinHeight + 90)
+        panel.setContentSize(resized)
+        NotificationCenter.default.post(name: NSWindow.didResizeNotification, object: panel)
+        spin(0.05)
+
+        let content = try XCTUnwrap(panel.contentView)
+        content.layoutSubtreeIfNeeded()
+        let footerRow = try XCTUnwrap(
+            descendants(of: content).compactMap { $0 as? AdaptiveFlowRow }
+                .first { $0.identifier == NSUserInterfaceItemIdentifier("ai.palette.footerRow") }
+        )
+        XCTAssertTrue(content.bounds.contains(footerRow.frame), "Footer hints must remain visible after resize")
+
+        // Cmd+1 shortcut still works while .resizable is enabled.
+        let cmd1 = try keyEvent(
+            keyCode: UInt16(kVK_ANSI_1),
+            characters: "1",
+            modifiers: .command,
+            windowNumber: panel.windowNumber
+        )
+        XCTAssertTrue(panel.performKeyEquivalent(with: cmd1))
+        XCTAssertEqual(picked.count, 1)
+        XCTAssertFalse(AIActionPanel.isOpen)
+
+        // Re-opening restores persisted dimensions and still handles Escape.
+        AIActionPanel.present(
+            input: "Selected paragraph for resizing test",
+            source: .live,
+            onPick: { selection, _ in picked.append(selection) },
+            onCancel: { cancelCount += 1 }
+        )
+        spin(0.05)
+        let reopened = try openFormKeyablePanel()
+        XCTAssertEqual(reopened.contentLayoutRect.width, resized.width, accuracy: 1.0)
+        XCTAssertEqual(reopened.contentLayoutRect.height, resized.height, accuracy: 1.0)
+
+        let escape = try keyEvent(
+            keyCode: UInt16(kVK_Escape),
+            characters: "\u{1b}",
+            windowNumber: reopened.windowNumber
+        )
+        XCTAssertTrue(reopened.performKeyEquivalent(with: escape))
+        XCTAssertEqual(cancelCount, 1)
+        XCTAssertFalse(AIActionPanel.isOpen)
+    }
+
+    func testActionPanelArrowNavigationKeepsSearchFocusAndPostsSelectionAccessibilityNotifications() throws {
+        var postedNotifications: [(Any, NSAccessibility.Notification)] = []
+        DevTypeAccessibility.accessibilityNotificationObserverForTesting = { element, notification in
+            postedNotifications.append((element, notification))
+        }
+        defer {
+            DevTypeAccessibility.accessibilityNotificationObserverForTesting = nil
+            AIActionPanel.close()
+        }
+
+        AIActionPanel.present(
+            input: "Sample text for navigation",
+            source: .live,
+            onPick: { _, _ in }
+        )
+
+        spin(0.05)
+        let panel = try openFormKeyablePanel()
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let searchField = try XCTUnwrap(views.compactMap { $0 as? NSSearchField }.first)
+        let tableView = try XCTUnwrap(views.compactMap { $0 as? NSTableView }.first)
+        XCTAssertGreaterThan(tableView.numberOfRows, 1)
+        XCTAssertTrue(panel.makeFirstResponder(searchField))
+
+        postedNotifications.removeAll()
+        let moveHandler = try XCTUnwrap(panel.moveSelectionHandler)
+        XCTAssertTrue(moveHandler(1))
+
+        XCTAssertEqual(tableView.selectedRow, 1)
+        XCTAssertNotNil(
+            searchField.currentEditor(),
+            "searchField must remain first responder during arrow navigation"
+        )
+        XCTAssertTrue(
+            postedNotifications.contains { element, notification in
+                (element as? NSTableView) === tableView && notification == .selectedRowsChanged
+            },
+            "Arrow navigation must post .selectedRowsChanged on the action table"
+        )
+        XCTAssertTrue(
+            postedNotifications.contains { element, notification in
+                guard notification == .focusedUIElementChanged,
+                      let view = element as? NSView else {
+                    return false
+                }
+                return view.accessibilityRole() == .row && !(view.accessibilityLabel() ?? "").isEmpty
+            },
+            "Arrow navigation must post .focusedUIElementChanged for the newly selected row cell"
+        )
     }
 
     // MARK: - InlineSearchPanel popover Return activation, key trapping, and AX attributes
@@ -991,7 +1145,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
 
         // Transition .loading -> .emptyFailure must show centered failureView and focus retryButton.
         try XCTUnwrap(deliverCompletion)(.failure(.rateLimited))
-        spin(0.05)
+        spin(until: { !failureView.isHidden })
 
         XCTAssertFalse(failureView.isHidden)
         XCTAssertTrue(retryButton.isEnabled)
@@ -1025,7 +1179,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
         XCTAssertTrue(refusalFailureView.isHidden)
 
         try XCTUnwrap(deliverCompletion)(.failure(.refusal))
-        spin(0.05)
+        spin(until: { !refusalFailureView.isHidden })
         XCTAssertFalse(refusalFailureView.isHidden)
         XCTAssertTrue(
             refusalPanel.firstResponder === refusalRetry,

@@ -4,13 +4,19 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 
 ## [Unreleased]
 
+## [1.5.0]
+
+**DevType 1.5.0 — local and opt-in cloud AI, richer snippets, voice, library packages, and reliable delivery**
+
+Full notes: `docs/releases/v1.5.0.md`.
+
 ### Library & sync
 
-- **`.devtype` library packages.** Save As, Move and "Migrate to package" write the library as a `DevTypeLibrary.devtype` Finder package holding `snippets.json`, `Images/`, `muted-apps.json`, `preferences.json` and, only when opted in, `secrets.syncvault`. The mute list and the allowlisted portable preferences travel only inside a package. While the library is the local default or a loose synced `.json` file, both stay in Application Support exactly as before, so an upgrade keeps the existing mute list. Leaving a package (Stop Syncing, or linking a loose `.json`) copies the package's mute list back to Application Support.
+- **`.devtype` library packages.** Save As, Move and "Migrate to package" write the library as a `DevTypeLibrary.devtype` Finder package holding `snippets.json` (or, in the per-group layout, a manifest and one file per group), `Images/`, `muted-apps.json`, `preferences.json` and, only when opted in, `secrets.syncvault`. The mute list and the allowlisted portable preferences travel only inside a package. While the library is the local default or a loose synced `.json` file, both stay in Application Support exactly as before, so an upgrade keeps the existing mute list. Leaving a package (Stop Syncing, or linking a loose `.json`) copies the package's mute list back to Application Support.
 - **Delivery rules and macro counters travel in packages.** A `.devtype` package also carries `injection-policies.json` (per-app delivery rules) and the `%counter%` values inside `preferences.json`. The first launch with a package library that has no `injection-policies.json` copies the existing rules from Application Support into it. Counter changes are written to the package at most every half second, not on every expansion.
 - **Package sidecars are restored only when chosen.** Importing a `.devtype` package offers its muted apps, portable preferences and per-app delivery rules as separate checkboxes in the import preview. Delivery rules are never pre-selected, because they replace the local rules. All of them are applied only after the snippets are saved. An unreadable `injection-policies.json` is reported in the import summary.
-- **Full-library package exports include the encrypted secret vault.** When secret sync is on, exporting the whole library as `.devtype` or `.devtype.zip` copies `secrets.syncvault` into the export, and the export summary says so.
-- **Downgrade-safe location.** `devtype.storeFileURL` stores the `snippets.json` inside the package, not the package directory. A build without package support then still opens the same library. This build accepts either form.
+- **Full-library package exports include the encrypted secret vault.** When secret sync is on, exporting the whole library as `.devtype` or `.devtype.zip` copies `secrets.syncvault` into the export unless you untick it, and the export summary says so.
+- **Downgrade-safe location.** `devtype.storeFileURL` stores the `snippets.json` inside the package, not the package directory. A build without package support then still opens the same library. This holds for the single-file layout only: older builds cannot open a per-group package. This build accepts either form.
 - **Security impact: opt-in encrypted secret sync.** Turning on secret sync exports Keychain-backed secret values into `secrets.syncvault` in the synced folder. The vault is sealed with AES-GCM (CryptoKit). The header (format, version, KDF algorithm, iteration count, salt) is authenticated as AAD. The key is derived from a user passphrase with PBKDF2-HMAC-SHA256 (`SecretVaultBackup.deriveKey`), 600,000 iterations by default; vaults claiming fewer than 100,000 or more than 5,000,000 are refused. The passphrase is never written to the package, the synced folder or `UserDefaults`. Unlocking requires the biometric gate. Anyone who obtains the synced folder can mount an offline guessing attack limited only by passphrase strength. The feature is off unless the user enables it.
 - **Per-group directory libraries never delete what they did not write.** Saving a per-group directory library removes a stale `groups/*.json` only when it is byte-identical to the version DevType last wrote or read. A group file another Mac synced in meanwhile is kept and loaded. A missing or evicted directory location is reported as missing, not treated as an empty library.
 
@@ -19,33 +25,65 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 - **Window-title scope.** A snippet or group can be limited to, or kept out of, windows whose title matches a pattern (substring or `*` glob). The title is read through Accessibility and cached per window, so matching never waits on it.
 - **Regex window-title and executable rules.** A window-title pattern that starts with `regex:` is now a case-insensitive regular expression (evaluated by the linear-time `LinearRegex`, compiled once per library snapshot). This changes the meaning of an existing pattern that already began with `regex:`: it used to match that literal text as a substring. Espanso `filter_title` and `filter_exec` rules import as these regex and executable-path rules, and the import preview's App Rules tab maps Espanso app filters to bundle IDs.
 - **Mixed-version sync drops the new scope fields.** The regex window-title and executable-path scope lists are optional fields with no `schemaVersion` bump, the same convention as earlier scope fields. A Mac running an older build that saves the shared library writes it without them, so those rules are lost for every Mac. Update every synced Mac before adding them.
-- **Browser-URL rules are not offered yet.** The engine can match a snippet against the active tab's URL in Safari, Chrome, Arc, Brave and Edge, but the scope sheet does not offer URL rules. Reading a tab's URL needs Apple Events, which needs an entitlement and a usage string that DevType does not have yet. URL rules that arrive by import are kept. Without that access they fail closed: the snippet does not fire.
-- **Security impact.** This release requests no new permission and no new entitlement. Apple Events run only when an enabled snippet carries a URL rule for the frontmost supported browser, one script at a time with a bounded backlog. A cold-cache check waits at most 0.25 s before the trigger is erased. Turning URL rules on needs `com.apple.security.automation.apple-events`, `NSAppleEventsUsageDescription`, and an update to `PermissionsSecurityRegressionTests`.
+- **Browser-URL rules.** The scope sheet offers URL rules for Safari, Chrome, Arc, Brave, Edge, Vivaldi, Opera, Orion, Firefox and Zen, and for installed web apps. The address is read through Accessibility. If it cannot be read, a URL rule fails closed: the snippet does not fire.
+- **Security impact.** URL rules need no new permission: DevType sends no Apple Events to browsers. A cold-cache check waits at most 0.25 s before the trigger is erased. Provisioned Developer ID builds gain one entitlement, a Keychain access group for opt-in iCloud Keychain vault sync; local builds and the current release workflow do not have it.
 
 ### Delivery
 
 - **Per-app delivery rules.** General > Delivery Rules picks the delivery backend (Auto, Unicode Typing, Clipboard Paste) and the paste shortcut, globally or per app. An app rule is authoritative for the backend, Auto included. A rule with no shortcut uses the global one. A rich snippet (formatting or images) always pastes through the clipboard, even under a Unicode Typing rule.
 - **Inline key macros run in order.** A typed snippet such as `Jane%key:tab%Doe` now types `Jane`, presses Tab and types `Doe` into the next field, instead of being refused. Supported keys: Return, Tab, Shift-Tab, Escape, Space, the arrows, Delete, Forward Delete, Home, End, Page Up and Page Down; at most 32 per expansion. Command, Control, Option and Fn chords and function keys are never pressed, and imports flag them as unsupported. A key that follows text DevType could not confirm (Unicode typing, or a paste the app does not let it read back) is pressed only when that app's **Post-Paste Actions** delivery rule is **Cursor & Trailing Keys**; otherwise the expansion stops there. A Tab that lands on something other than an editable text field, or on a password field, also stops it. A stopped expansion is announced to VoiceOver and is not undoable.
 - **Security impact: secrets never run inline keys.** Secret snippets, Inline Search, the palette and hotkeys still press keys only at the end of a snippet and refuse an inline key before typing anything, so a password cannot land in whatever field a Tab moves to.
-- **No keys after a paste DevType cannot confirm.** After a paste Accessibility cannot read (Chrome, Electron, terminals), DevType still moves the caret or presses trailing `%key:` macros only if `devtype.inject.actionsAfterUnverifiedPaste` is on. It is a hidden default, off by default, matching earlier builds. The per-host settle delays it waits (`DevTypePostPasteSettleSeconds`, `DevTypePostPasteSettleOverrides`, and per-bundle profiles in `inject-timing.json`) are hidden tuning knobs with no UI.
+- **No keys after a paste DevType cannot confirm.** After a paste Accessibility cannot read (Chrome, Electron, terminals), DevType moves the caret or presses trailing `%key:` macros only if the **Post-Paste Actions** delivery rule allows it, globally or for that app. It is off by default, matching earlier builds. The hidden default `devtype.inject.actionsAfterUnverifiedPaste` overrides the rule. The per-host settle delays it waits (`DevTypePostPasteSettleSeconds`, `DevTypePostPasteSettleOverrides`, and per-bundle profiles in `inject-timing.json`) are hidden tuning knobs with no UI.
 - **`inject-timing.json` schema 2.** The file now also stores per-bundle settle profiles. An older build sees a newer schema, moves the file aside, and starts measuring paste latency from scratch. Nothing else is lost.
 
 ### Expansion
 
 - **At most 128 parameterized triggers fire per library.** Parameterized triggers (`:pr{num:digits}`-style) now compile into the matcher only up to `ParameterizedTriggerMatcher.maxCompiledParameterizedTriggers` (128), in library order, because each one is scanned on the event-tap thread after every literal miss. This is a behaviour change: the 129th and later enabled parameterized triggers no longer fire. They are not shown in the editor; they are named only in `silentNoExpandDiagnostics` (reason `parameterized-trigger-budget`, hashed). Invalid parameterized triggers are still skipped as invalid and do not count against the cap.
-- **Inline `%key:` macros are refused instead of pressed at the end.** A snippet with a `%key:` macro before its text, caret or another macro (form-fill style such as `Jane%key:tab%Doe`) used to type all of its text and then press the keys at the end. It is now refused with a localized message, and nothing is typed or erased. Only `%key:` macros at the very end of a snippet are pressed. Every importer (TextExpander, Espanso, DevType JSON, Raycast, CSV, Alfred) flags such snippets, and keys DevType cannot press, as "Downgraded" in the import preview. Move the keys to the end, or split the snippet, to keep using it.
 
-## [1.6.1]
+### Engineering detail: speech, import, editing and command line
 
-**DevType 1.6.1 — backlog consolidation: speech output, import workbench, fill-in preview, and safety fixes**
+#### Voice and speech
+- **Speech output.** An on-device AVSpeechSynthesizer engine (#91) with pause and resume, a Speech Output card in Voice preferences for voice, rate, pitch and volume (#78), a menu-bar speaking status with one-click Stop Speaking (#79), and a Speak Selection hotkey (⌥⌘S) plus Command Palette and Snippet Editor triggers (#92).
+- **Dictation control.** Modifier push-to-talk on the event tap (#53); a bare Escape cancels an active dictation (#100); dictation is cancelled on sleep, lock, user switch and quit (#101); sound cues no longer overlap an open microphone (#87).
+- **Recovery and tone.** A recovery popover for dictations that were saved but not inserted (#42); output tone, verbatim mode and per-app tone overrides are wired into the request (#20); VoiceOver announcements in the HUD (#99); spoken dictionary rules are preserved across the pipeline (#64).
 
-Full notes: `docs/releases/v1.6.1.md`. Fifty reviewed pull requests from the backlog land together with the Waylode terminal fix. Highlights: on-device speech output with Stop Speaking and Speak Selection; push-to-talk, Escape cancel and cancel on sleep or quit for dictation; DevType JSON, Raycast, CSV and Alfred importers and an Espanso/TextExpander migration workbench; a live-preview fill-in panel; Markdown rich text; group expansion policy; onboarding and Home checklist; off-main-thread store work. Integration fixes: CRLF CSV import, permission restore on unreadable libraries, opt-in selection monitor, plain-text default for existing snippets, group save no longer changing expansion behaviour, and fill-in copy.
+#### Snippets, import and editing
+- **Import.** Auto-detecting importers for DevType JSON, Raycast JSON, CSV and Alfred archives (#41), and a migration workbench that translates Espanso forms, vars and `global_vars`, keeps TextExpander case adaptation, and reports per-item diagnostics (#46).
+- **Fill-in.** A split live-preview fill-in panel and visual builder (#49); fill-in drafts resume, panels can be pinned, and multiline fields route keys correctly (#69).
+- **Rich text.** Markdown-authored rich text compiled at expansion (#71).
+- **Expansion policy.** Group-inherited expansion policy with custom delimiter sets (#62).
+- **Palette and conflicts.** Snippet actions in the palette (⌘K), create-from-clipboard and fill-in copy (#40); inline trigger edit in the conflict resolver (#65).
 
-### Delivery
+#### App shell and preferences
+- Plain-language onboarding with collapsible diagnostics (#45), an onboarding sandbox and a Getting Started checklist on Home (#38), cleaner window navigation and menu (#58), split AI preferences with the experimental Lappi switches gated (#72), a shared app selector (#67), a shared async activity coordinator with progress and cancel (#61), AI undo that survives source-app reactivation (#63), and theme-reactive surfaces (#17).
+
+#### Performance and safety
+- Store mutations and image staging run off the main thread (#94); single-candidate trigger conflict checks (#88); precomputed Markdown constructs for streaming AI output (#77); incremental prefix caching in live voice (#98); a shared local HTTP correction pipeline (#96).
+- Symlink-safe image store confinement (#15), bounded image loading (#6), O_NOFOLLOW file-permission and trace writes (#7), and secure-text-field guards for selection reading (#76).
+
+#### Delivery
+- **Waylode terminals are recognised as terminals.** A focused xterm.js input in Waylode (formerly GitPulse) takes the clipboard path instead of an Accessibility write that reported success without reaching the session.
+
+#### Build, CI and site
+- CI cancels only superseded pull-request runs (#12); shell, Python and workflow static analysis (#28); a pinned SwiftLint/SwiftFormat baseline gate (#59); a native pre-commit hook and installer (#16); spec-gate auto-detection (#13); SHA-256 checksums published beside the release DMG (#27).
+- Site accessibility: dark-mode accent contrast, semantic feature cards, wrapping mobile navigation, a non-sticky header, tinted controls with stronger borders, and a rem type scale for 200% text (#4, #9, #8, #47, #14, #19).
+
+#### Fixes found during integration
+- **CSV import read CRLF files as one row**, so DevType could not import its own CSV export.
+- **Restoring permissions on an unreadable library file failed** after the O_NOFOLLOW change; the mode is now restored by path without opening the file, keeping the symlink refusal.
+- **The background selection monitor stays opt-in.** The speech-trigger setting no longer turns it on for every user.
+- **Existing snippets keep plain-text expansion.** A snippet without a stored format is plain text, not Markdown; bare URLs in substituted values are not turned into links.
+- **Saving a group no longer changes how its snippets fire** unless the policy was changed.
+- **Copy after the fill-in panel works.**
+- **The pre-commit hook no longer runs its fixtures inside the commit's index.**
+- **Speech Output settings now drive playback**, and push-to-talk state is cleared when a session is cancelled by Escape or at quit.
+- An interior backslash in an image file name is a file-name character again, and the "Choose App" button uses an SF Symbol that exists.
+
+#### Delivery
 
 - **Waylode (formerly GitPulse) terminals are recognised as terminals.** `dev.vbcr.waylode` (and its Labs build), `dev.vbcr.gitpulse` and `com.gitpulse.desktop` join the IDE list in `AXContextChecker`, so a focused xterm.js input (`AXTextArea` labelled "Terminal input") takes the clipboard path directly instead of first attempting an Accessibility write that reports success without reaching the session. Waylode's other fields, including its prompt box under agent terminals, are not classified as terminals, because the decision follows the focused field and its label, not the whole app.
 
-### Continuous integration & build tooling
+#### Continuous integration & build tooling
 
 - **Swift build caches are strictly isolated by runner and Xcode.** A macOS 14 restore prefix could load a macOS 26 build cache. `Scripts/ci-cache-key.sh` keys caches by runner OS, architecture, runner label, and Xcode version in `.github/actions/swift-build-cache/action.yml`, `.github/workflows/ci.yml`, and `release.yml`.
 - **Shared hygiene and bundle verification across local CI and workflows.** Script syntax (`sh -n`), plist linting (`plutil -lint`), and file hygiene are unified into `Scripts/ci-hygiene.sh`. `Scripts/purge-stale-module-cache.sh` purges cross-SDK compiler module caches before test runs, and `Scripts/verify-packaged-bundle.sh` validates the packaged `.build/DevType.app` bundle structure, codesign validity, and embedded resources.
@@ -53,26 +91,20 @@ Full notes: `docs/releases/v1.6.1.md`. Fifty reviewed pull requests from the bac
 - **Automated commit and PR attribution disabled for Claude Code.** Added tracked `.claude/settings.json` configured with `"attribution": { "commit": "", "pr": "", "sessionUrl": false }` to suppress automated co-authorship trailers across Claude Code versions (including < 2.1.281), and updated `.gitignore` to keep machine-local `.claude/*` state uncommitted.
 - **Repository hygiene and `.gitignore` exclusions.** Expanded `.gitignore` to comprehensively exclude internal working reports (build reports, wave reports, audit reports, branch and release reports), GitPulse local state and task board definitions (`.gitpulse/`, `tasks/`, `*.tasks.json`), git worktrees, benchmark caches, and agent plan scratchpads.
 
-### Documentation & acknowledgements
+#### Documentation & acknowledgements
 
 - **Third-party component acknowledgements.** Added explicit attributions in `LICENSE` and `README.md` for SnipKey Kit (abbreviation matching, macro rendering, keyboard layout buffer, Hangul composition, sync helpers), Google Gemini Jot (macOS dictation workflow inspiration), whisper.cpp (local speech-to-text), and Yams (Espanso YAML parsing).
 - **Updated copyright holder** in `LICENSE`.
 
-### Command line
+#### Command line
 
 - **Checkout command for the snippet library.** `devtype-cli` reads and writes the library the app uses, through `SnippetStore` and `MacroRenderer`. `./Scripts/devtype` runs the built binary. The product is not named `devtype`, and packaging does not put it in `DevType.app` or the disk image.
 - **Secrets stay in the keychain.** `secret list` prints metadata. Set, remove, and expand refuse a secret id. The command does not accept or print a value.
 - **A missing library is not created by a read.** The first `snippet add` on a new file also writes the built-in examples (`:eml`, `:tdate`, `:hello`, `:func`).
 
-## [1.5.0]
+### Engineering detail: Safari, clipboard and dictation hardening
 
-**DevType 1.5.0 — Safari delivery hardening, voice dictation recovery, and verified replace**
-
-The GitHub artifact follows the project's existing ad-hoc signed, unnotarized distribution policy. Gatekeeper may reject it. Notarization stays off (9c73c04). Local packages use the available Apple Development identity.
-
-Safari delivery hardening (field report 2026-10-25, 1.3.0 build 389, macOS 27.0.1: a Safari proofread was refused because the paste target resolved to Safari's window, and typed expansions in Safari were mostly delivered unverified), voice dictation hardening on macOS 27, eager clipboard publication with marker precedence, and the live Safari test harness.
-
-### Typed expansions
+#### Typed expansions
 
 - **Input arriving mid-expansion is seen again.** A real event tap on Apple silicon delivers `CGEvent.timestamp` in mach ticks (build 438 logged `ratio=0.0240`), and the engine read it as nanoseconds, so the guard that aborts an expansion when you type after it armed could never fire. The input clock now measures the unit on the first real event, converts, and logs both ratios once per launch.
 - **A field WebKit replaces is followed only when it is the same control.** One owner (`ControlIdentity`) decides for the erase, the paste, the delivery check and the AI confirm. Same process, text role and frame, and no contradicting host identity (`AXDOMIdentifier`, `AXIdentifier`, placeholder, parent role). A different control re-rendered at the same frame is refused.
@@ -82,13 +114,13 @@ Safari delivery hardening (field report 2026-10-25, 1.3.0 build 389, macOS 27.0.
 - **Fewer silent misses.** A Secure Input release is read live instead of waiting up to 350 ms for the poll; a key swallowed into type-ahead no longer aborts the expansion it waits on; paused, suspended and autorepeat input clear a half-typed trigger; Fn/Globe resets it; a key with no character (a dead key) counts as input.
 - **Every abort is counted.** Matched-but-not-expanded now carries a reason for user input after arm, focus moved, gate refused, render failed, fill-in aborted, and AI refused (including the planner's refusal).
 
-### AI rewrite (proofread and friends)
+#### AI rewrite (proofread and friends)
 
 - **The source app's window is not a paste target.** Waiting for focus to return treats a window, sheet, drawer, popover or application element as focus that has not arrived. The selection's own element is kept from the read, focus is put back on it only when the host's answer confirms it and only if you have not acted since, and focus is read again before ⌘V. A refusal logs where the settle stopped and how long it took.
 - **A replace is checked after it pastes.** If the field still holds the original after the miss window, the result stays on the clipboard with a "didn't land" notice and is never pasted twice. The result stays on the board for the whole window, and no miss is called once the clipboard has changed hands. In Safari the check uses its proven read mirror; Chromium/Electron mirrors that lag stay untrusted.
 - **Autorepeat of the accept key does not cancel the delivery it started.**
 
-### Clipboard
+#### Clipboard
 
 - **Snippets are published directly again.** A lazily provided payload (tried and reverted on this branch) made the reading app wait on DevType's main thread (1.57 s in a 1.5 s blocked-main-thread test) and left nothing behind on a crash.
 - **The clipboard markers come first.** Concealed/Transient markers now precede the payload inside one item, so a clipboard manager never sees a secret unmarked (2.4% of samples before).
@@ -96,7 +128,7 @@ Safari delivery hardening (field report 2026-10-25, 1.3.0 build 389, macOS 27.0.
 - **⌘V is found on Dvorak-QWERTY-⌘ and similar layouts** (the key is resolved under Command).
 - **A copy you make while a paste is publishing is not lost**, and image snippets go through the same checked publication.
 
-### Voice dictation
+#### Voice dictation
 
 - **Dictation records again on macOS 27.** The microphone tap ignores the requested buffer size and delivers 100 ms (4,800 frames at 48 kHz); the capture pool refused every such buffer, so each session recorded nothing and said "No speech detected". The pool is now sized from the hardware format (verified on the built-in mic: 48,000 frames in 3 s).
 - **A failed capture says what failed.** A refused buffer, a full ring, a switched or stalled microphone, and a missing input device each have their own message; "No audio was captured" is kept for a stop before the first buffer, and "No speech detected" only for audio that held no speech.
@@ -105,21 +137,85 @@ Safari delivery hardening (field report 2026-10-25, 1.3.0 build 389, macOS 27.0.
 - **The end of every recording is kept.** The resampler's withheld tail is flushed for the recording and the Gemini upload, and clips shorter than one FLAC block are no longer uploaded as an empty file.
 - **Apple Speech no longer asks to download a model that is installed.** The locale's asset is reserved before its status is read.
 - **The live preview survives a pause**: only immediately failing recognition tasks count toward giving up.
-- **Newer diagnostics no longer erase history.** Voice terminal records and activity history skip and count an entry they cannot read instead of discarding the file. Builds up to 1.3.0 still discard on first read of a file written by this version.
+- **Newer diagnostics no longer erase history.** Voice terminal records and activity history skip and count an entry they cannot read instead of discarding the file. Older builds still discard on first read of a file written by this version.
 - The macOS 27 `installAudioTap` is used where available; `DEVTYPE_HARDWARE_MIC=1` and `DEVTYPE_HARDWARE_MIC_SWITCH=1` run the opt-in real-microphone tests (the latter briefly switches the default input and sample rate, and restores them).
 
-### Diagnostics and tooling
+#### Diagnostics and tooling
 
 - `Scripts/safari-harness.sh` drives the installed DevType against a local test page in Safari (plain input, textarea, contenteditable, node-swapping and SPA fields, fast typing, Secure Input, held modifiers, AI proofread) and reports field contents, clipboard restore and the relevant log lines. It types on your machine: run it yourself, `--dry-run` first.
 - AX elements carried across threads go through one `AXElementHandle`, which clears the Swift 6 `Sendable` warnings.
 
-## [1.3.0]
+### Engineering detail: images, backups, case matching and selection reads
 
-See [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md).
+#### Highlights
 
-## [1.2.1]
+- **Image snippets keep their file bytes.** Expanding a stored PNG, JPEG, GIF, or TIFF publishes that file's own bytes under one native pasteboard type, within the import cap. Animated GIF is no longer flattened by re-encoding. bmp, webp, heic, unknown extensions, and unreadable or over-cap files still fall back to TIFF+PNG. Copy is unchanged (3e073cd). An attachment is validated once per import (6a69648).
+- **Espanso image export round-trips.** A directory export writes `images/<safe name>` beside the match files with a relative path, and fails closed when the attachment is missing or leaves the store (6f4f1e9).
+- **Restore from Backup.** Snippet saves keep the 20 newest library copies plus the newest per day for 30 days. Replace with Defaults, Restore from Backup, Save As / Move Library, and Stop Syncing write a safety backup first and fail closed when that backup cannot be written. Safety copies are capped per kind: the newest 10, every copy younger than 30 days, and always the newest (21ed769, a101f73). Preferences → Snippets gains Restore from Backup…, with the date, snippet count, and trigger kind.
+- **`devtype://` opens a closed set of screens.** The allowlist is new, palette, preferences, dictation/toggle, and copy. Those URLs do not expand text and do not read a secret. The macro catalog used by the palette now lives in the engine (7f8ed1e).
+- **Preview can format a table and show a word diff.** A bounded column-and-row result becomes Markdown. `toTable` is available to the on-device AI transform and the palette. Every transform kind uses one grapheme-safe word diff (7a434d0).
+- **An AI replace pastes only over the original selection.** Proofread, rewrite, and the other selection deliveries read the text, take focus for the panel, then paste with ⌘V. Nothing used to check that the selection survived that round trip, so a host that collapsed it left the result beside the original. The delivery now carries the original text. Still selected: paste, as before. Moved or collapsed: re-select the original, read it back, then paste. Gone, ambiguous, or unreadable: refuse, leave the result on the clipboard, and toast "Selection changed — result copied. Select the original text and press ⌘V." A ⌘C capture, which Accessibility cannot see, stays an unverified paste. Typing a trigger is still an insert (75557ae).
 
-See [docs/releases/v1.2.1.md](docs/releases/v1.2.1.md).
+#### Match Trigger Case (sig / Sig / SIG)
+
+- **New snippet option:** case-insensitive snippets gain a **Match Trigger Case** switch in the editor (shown only while Case Sensitive is off). Typing the trigger Capitalized or in ALL CAPS shapes the expansion the same way (6ad2094).
+- **Espanso-compatible shape rules:** only the first two letters of the typed trigger are read and non-letters are skipped. Upper+Upper or a lone capital means ALL CAPS, Upper+lower means first letter upper, and anything that starts lowercase (including mixed `sIG`) or has no letter stays as written.
+- **Narrower than Espanso, on purpose:** only text written in the snippet template is reshaped. Fill-in values, clipboard text, dates and generated values keep their own case, as do spans an explicit `{{upper:…}}`-style transform already shaped. Cursor markers are remapped when uppercasing changes length (`ß` → `SS`).
+- **Importer:** Espanso `propagate_case` matches now import with the option on. The old "output case adaptation is unavailable" note is gone; a new note counts matches that use `uppercase_style: capitalize | capitalize_words`, which DevType imports with the default case shapes.
+
+#### Selection reads no longer block the main thread
+
+- **No beachball on AI hotkey, palette, or voice command:** selection reads run on a dedicated serial queue and hand their result back on main (e77b5bf).
+- **Latest press wins:** the AI hotkey, palette AI actions, and the inline search panel only act on the most recent press. A second palette press while the first is still reading closes it instead of queueing a second panel, and a stale read cannot raise a stale alert.
+- **AX retries never sleep on main:** focus-query retries and the Chromium accessibility rescue use one bounded policy (`AXSettleRetry`) that waits only off main and reports when a poll was skipped rather than passing it off as zero polls (c7e1400).
+- **One focused element per expansion:** an expansion resolves the focused element once and threads it through the entry re-check, IME probe, erase guard, AX writes, delivery check, caret placement and trigger restore. No collaborator inside an inject queries focus through a default argument (68d4412). The frontmost app is resolved on the main queue before that read is dispatched (ced9d82).
+
+#### Local Lappi routing (opt-in, off by default)
+
+- **Ask Lappi which tool fits:** when on-device palette routing runs, DevType can also ask a local Lappi agent over a Unix socket on this Mac (300 ms limit). An answer only annotates the routed row as agreeing or differing; it never inserts text or runs anything (24cc8d8).
+- **Local routing records:** optionally records which tool routing chose and which row you picked, to `Application Support/Lappi/heldout` — the phrase's length and shape, never its text. Records are bounded per day and in total, stay on this Mac, and are never used for training. `LAPPI_COLLECT=0` disables collection.
+- Nothing is sent or written while secure input is on. Both switches live in Preferences → AI and default off.
+
+#### UI strings move to resource tables
+
+- English, Korean and Japanese UI strings ship as `.strings` resource tables (`Sources/ExpanderEngine/Localization/Resources/<lang>.lproj/`, eight tables per language) instead of Swift dictionary literals (3c50ecd).
+- The user-chosen UI language still wins over the system language. Malformed tables, missing languages and keys defined twice are reported at load.
+- **Pseudolocale for layout checks:** `DEVTYPE_PSEUDOLOCALE=1` (or `-devtype.debug.pseudolocale YES`) accents, brackets and pads every string by about 40%, keeping format specifiers intact.
+
+#### Engine internals
+
+- Text injection's undo policy, route choice, entry-gate refusals, swallowed-key and completion-guard types, the image-snippet path and text resolution each have their own owner. The inject/undo ledger owns its single lock (93a21d1).
+
+#### Fixes
+
+- **A blank reading is taken again before a replace is refused.** The field can answer empty for a moment when the host comes back to the front. The guard re-reads up to four times, 50 ms apart, and names the focused role in the refusal log. A copy-captured original is not waited on. A reading with no selected text and no range uses the selection reader's ladder; a caret range still means the selection moved (5e8c5f8).
+- **A blank window is not that field.** Safari proofread left focus on the browser window while the page restored, and the settle re-read that window until it refused. A blank application, window, sheet, drawer, or popover is resolved again, and the rest of the inject confirms on the element that appears. A blank text element, web area, or element whose role cannot be read stays put. A container that already shows the original is trusted. A window that never yields a field still refuses, on the same budget (5410662).
+- **Accessibility trees that time out get one more probe.** A cold Chromium launch often answers `.cannotComplete` inside the 50 ms write. DevType probes once more after the cooldown with the longer retry budget, and that follow-up does not schedule another (a8e00b9).
+- **A refusal no longer sticks in the preview.** A streamed snapshot that already matches refusal prose is not published. A refusal failure clears insertable text and disables Replace, Copy, and Replace-and-Copy. Other failures keep a useful partial (6cc33d5), including the newest partial that was still queued when the failure overtook it (d7cda42). Partials and completions are applied on the main queue in call order, so a partial published just before completion still reaches the text view (f0488d8).
+- **The update alert's Close button ends the modal** even when it runs before AppKit publishes `NSApp.modalWindow` (c77485c).
+- **Secrets archive transactions wait with `sync`.** The body runs before the lease call returns, and it stays non-escaping. The main thread still refuses a busy lock without waiting. This does not widen who can read or write a secret (883fde5, 87f2303). A stalled clock does not take the lock (7f5c622).
+- **An unclean exit is recorded** when the launch sentinel file is still there on the next launch (e628dd6). Crash-report thread indexes 0 and 1 are both read (7832f28).
+- **Voice.** The link detector does not run on a transcript that cannot contain a link (79eb049). Protected-span extraction is bounded so a repeated-letter transcript cannot stall ICU (0376972), matches case-folded email letters without an overlap walk that does not stop (174640c), and skips duplicate dictionary terms (84c856e). Microphone buffers are copied before the tap reuses them (cd7eff5), including float64 samples, which have no `floatChannelData` (c7f724f). A spawned whisper-server is probed on 127.0.0.1, and stop returns without sleeping out the SIGTERM grace (ad5396c). On macOS 14 that probe stays on the root URL it is bound to instead of climbing to `/../` (52c4d9a). A dead child is not reported ready (442a65d), and a hung probe is cancelled (a487676). Gemini redirects are refused and a failed FLAC scratch file is removed (575548a).
+- **Palette and correction.** A phrase neither date parser accepts does not insert today, and an unknown text-op id does not echo the input (9543de0). Macro ids match only after ASCII case-fold (cf43023). A local model that stops because it hit its length cap is not inserted (61d4350). A search is tokenized on the trimmed query the cache is keyed on, so an unclosed quote with a trailing space does not reuse the shorter query's answer (6f2714e).
+- **Selection and paste.** An oversized Accessibility selection is released and refused as too large (719f70d). Unrestorable pasteboard representations are not materialized (a839525). The windowed paste-hold count is trusted only for hosts that count UTF-16 (da22479).
+- **Libraries.** An unreadable library stays in place until an overwrite commits (2af88a8, 0e0f561). Saves are refused while an unreadable settings file could not be quarantined (ee8b9cc). Undecodable persisted data is preserved and the failure is surfaced (94e8af0). Export destinations are checked, and a failed restore can be recovered (c3a4a15). A directory moved aside as a backup keeps mode 0700, so it stays searchable (c031aaa). A stale language resolution is not published (6fa1337).
+- **Windows.** `makeKeyAndOrderFront` and `orderFrontRegardless` go through an Objective-C `@try`, so a leftover remote-view exception does not abort the process. The toast and the voice HUD still do not become key (a9df1a2). Production windows no longer call `showWindow`, which ordered the window on the Swift caller before that catch (3a81a2c).
+- **Lappi.** A socket that is not mode 0600, not our uid, or not a socket is refused before any request bytes are written (94fedc6, e488aae).
+
+#### Hardening
+
+- **A packaged bundle that still says 0.1.7 (build 2) fails CI.** That pair is the source `Info.plist` placeholder. The old gate looked for 1.0.0 / 1, which this repository does not stamp. Git-describe builds, including `+dirty`, still pass (9915186).
+- **A release whose public download does not match the built DMG is put back into draft.** `/releases/latest` does not keep offering it. Replacing an already-public release with `DEVTYPE_ALLOW_REPUBLISH=1` does not re-draft that release (9652c98).
+- **GitHub Actions are pinned to the current v4 commits, checkout does not persist credentials, and only the publish job has `contents: write`** (9c73c04).
+- **The local Lappi socket and the secret archive lock stay narrow.** See the fixes above. Performance work caches hot-path scans, palette queries, voice transcripts, and the streaming HUD, and moves notification-driven Accessibility reads off the main thread (1418067, 90db0a7, 6cf3b8c, 6d84383, 1f5d176, 01d639d). The benchmark self-test uses an injected clock, so a slow scheduler cannot pass or fail the min-of-N rule (07a6b6e). Secret-archive waiters block on the lock instead of sampling it every 10 ms, so a waiter is not starved into the 5 second refusal. This does not widen who can read or write a secret (86a21c7).
+- **Keyboard-layout calls stay on the main queue.** Other queues read a snapshot. That is what keeps a selection read off main from tripping the macOS 27 text-input assert (c772b4c).
+- **The hosted macOS 14 and macOS 26 compilers can build the suite.** Swift 5.10 could not type-check the backup retention tables, and Swift 6.3.3 rejected a socket listener captured before its declaration. Both are split so those runners compile (9e03615). The macOS 14 whisper probe is in the fixes above (52c4d9a).
+- **A package whose toolchain was not read fails.** `xcodebuild` or `xcrun` producing nothing used to stamp `unknown`, and the gate only checked that the keys existed. Those placeholders are now refused before they are written (a848e02).
+
+#### Breaking changes
+
+- A corrupt typed-path allowlist now denies every app. It used to decode as an empty list, which meant every app (8951428).
+- An undecodable or newer-schema timing or capability file is moved aside and kept, rather than overwritten (8951428).
 
 ## [1.2.0]
 

@@ -824,8 +824,18 @@ final class SourceContractTests: XCTestCase {
     func testClipboardFallbackPreviewNamesItsAmbiguousProvenance() throws {
         let flow = try source("Sources/DevTypeAppCore/AITransformFlow.swift")
         let panel = try source("Sources/DevTypeAppCore/AIActionPanel.swift")
-        XCTAssertTrue(
-            flow.contains("source: selection.source"),
+        XCTAssertNotNil(
+            flow.range(
+                of: #"presentWithContext\(\s*resolved\.text,\s*resolved\.source,"#,
+                options: .regularExpression
+            ),
+            "The hotkey flow must carry the captured selection's provenance forward."
+        )
+        XCTAssertNotNil(
+            flow.range(
+                of: #"AIActionPanel\.present\(\s*input: inputText,\s*source: source,"#,
+                options: .regularExpression
+            ),
             "The hotkey flow must carry selection provenance into the pre-action preview."
         )
         XCTAssertTrue(
@@ -1348,7 +1358,8 @@ final class SourceContractTests: XCTestCase {
     /// which left `positionNearTop` centring a width the panel never had.
     func testAnimatedPreviewPanelBoundsItsOwnContentSize() throws {
         let preview = try source("Sources/DevTypeAppCore/AIPreviewPanel.swift")
-        XCTAssertTrue(preview.contains("panel.dtLockContentSize(panelSize)"), "the preview must lock its content size")
+        XCTAssertTrue(preview.contains("panel.dtLockContentSize("), "the preview must lock its content size")
+        XCTAssertTrue(preview.contains("fitting: initialPolicy"), "the preview must use two-state FittingPolicy")
         XCTAssertTrue(preview.contains("errorLabel.preferredMaxLayoutWidth = max(200, targetWidth - 36)"))
         XCTAssertTrue(preview.contains("errorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)"))
         for yielding in [
@@ -1710,17 +1721,27 @@ final class SourceContractTests: XCTestCase {
             5,
             "Four list/table cards plus the helper declaration must flow through makeTableArea."
         )
-        // Muted Apps (General) and the AI allowlist moved to the shared AppListEditorView
-        // (PR #67), which owns the same in-context empty state through its emptyMessage.
+        // The AI allowlist uses the shared AppListEditorView (PR #67), which owns the same
+        // in-context empty state through its emptyMessage. Muted Apps (General) became
+        // per-app rules in AppRulesEditorView (1f23c7a49), with its own empty state.
         XCTAssertEqual(
             preferences.components(separatedBy: "AppListEditorView(").count - 1,
-            2,
-            "Muted Apps and the AI allowlist must use the shared app-list editor."
+            1,
+            "The AI allowlist must use the shared app-list editor."
         )
         XCTAssertEqual(
             preferences.components(separatedBy: "emptyMessage: loc.s(").count - 1,
-            2,
-            "Both app-list editors must pass an empty-state message."
+            1,
+            "The app-list editor must pass an empty-state message."
+        )
+        XCTAssertEqual(
+            preferences.components(separatedBy: "appRulesEditor = AppRulesEditorView(").count - 1,
+            1,
+            "General must keep muted apps reachable through the app-rules editor."
+        )
+        XCTAssertTrue(
+            preferences.contains("\"prefs.general.appRules.empty\""),
+            "The app-rules editor must explain its empty state too."
         )
         XCTAssertTrue(
             preferences.contains("macroEmptyLabel"),

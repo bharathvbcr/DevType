@@ -18,6 +18,8 @@ struct GroupDraft: Equatable {
     var scope: SnippetAppScope = .unscoped
     /// Group-level default expansion policy inherited by snippets without an explicit override.
     var expansionPolicy: ExpansionPolicy?
+    /// Group-level default case-matching mode inherited by snippets without an explicit override.
+    var caseMode: CaseMatchingMode?
     /// Dynamic trigger prefix inherited by snippets in this group and its descendant subgroups.
     var triggerPrefix: String = ""
     /// Dynamic trigger suffix inherited by snippets in this group and its descendant subgroups.
@@ -481,6 +483,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
 
     private var selectedSymbol: String
     private var selectedColorHex: String
+    private var headerBadge: IconBadgeView?
     let symbolField = ThemedTextField(style: .caption2, minimumHeight: 20)
     private let colorWell = NSColorWell()
     private var groupScope: SnippetAppScope = .unscoped
@@ -494,6 +497,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
+    private let caseModeControl = DevTypeTheme.makeSegmentedControl()
     private var iconButtons: [IconChoiceButton] = []
     private var swatchButtons: [ColorSwatchButton] = []
     private var cancelButton: CapsuleButton?
@@ -502,6 +506,9 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
     /// The policy the controls were seeded with. A group with no stored policy is shown
     /// `.default`, but that must not be written back unless the user changes the controls.
     private var shownExpansionPolicy: ExpansionPolicy = .default
+    /// The case mode the control was seeded with. A group with no stored `caseMode` is shown
+    /// `.caseSensitive`, but that must not be written back unless the user changes the control.
+    private var shownCaseMode: CaseMatchingMode = .caseSensitive
     private var initialDraft: GroupDraft?
 
     init(
@@ -524,12 +531,10 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         self.validate = validate
         self.validateDraft = validateDraft
         self.onFinish = onFinish
-        self.selectedSymbol = existing?.symbol ?? Self.iconChoices[0]
+        let trimmedSymbol = existing?.symbol.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.selectedSymbol = trimmedSymbol.isEmpty ? Self.iconChoices[0] : trimmedSymbol
         self.selectedColorHex = existing?.colorHex ?? ""
         super.init(nibName: nil, bundle: nil)
-        if !Self.iconChoices.contains(selectedSymbol) {
-            selectedSymbol = Self.iconChoices[0]
-        }
     }
 
     @available(*, unavailable)
@@ -551,11 +556,12 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         // Header
         let isNew = existing == nil
         let badge = IconBadgeView(
-            symbol: isNew ? "folder.badge.plus" : "folder.fill",
-            tint: DevTypeTheme.accent,
+            symbol: selectedSymbol,
+            tint: DevTypeTheme.tint(forGroupColorHex: selectedColorHex),
             size: 34,
             pointSize: 15
         )
+        headerBadge = badge
         let headerLabel = DevTypeTheme.makeLabel(
             loc.s(isNew ? "groupeditor.add" : "groupeditor.edit"),
             style: .headline, weight: .bold,
@@ -641,6 +647,9 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         symbolField.action = #selector(customSymbolEntered)
         symbolField.setAccessibilityLabel(loc.s("groupeditor.symbol.placeholder"))
         symbolField.toolTip = loc.s("groupeditor.symbol.help")
+        if !Self.iconChoices.contains(selectedSymbol) {
+            symbolField.stringValue = selectedSymbol
+        }
         body.addSubview(symbolField)
 
         // Color swatches ("none" + palette)
@@ -810,6 +819,28 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         }
         refreshExpansionPolicyControls()
 
+        let caseModeCaption = caption(loc.s("groupeditor.caseMode"))
+        body.addSubview(caseModeCaption)
+
+        caseModeControl.segmentCount = 3
+        caseModeControl.trackingMode = .selectOne
+        caseModeControl.segmentDistribution = .fillEqually
+        caseModeControl.controlSize = .small
+        caseModeControl.setLabel(loc.s("groupeditor.caseMode.caseSensitive"), forSegment: 0)
+        caseModeControl.setLabel(loc.s("groupeditor.caseMode.ignoreCase"), forSegment: 1)
+        caseModeControl.setLabel(loc.s("groupeditor.caseMode.adaptToCase"), forSegment: 2)
+        caseModeControl.translatesAutoresizingMaskIntoConstraints = false
+        caseModeControl.setAccessibilityLabel(loc.s("ax.groupeditor.caseMode"))
+        body.addSubview(caseModeControl)
+
+        let initialCaseMode = existing?.caseMode ?? .caseSensitive
+        shownCaseMode = initialCaseMode
+        switch initialCaseMode {
+        case .caseSensitive: caseModeControl.selectedSegment = 0
+        case .ignoreCase: caseModeControl.selectedSegment = 1
+        case .adaptToCase: caseModeControl.selectedSegment = 2
+        }
+
         // Trigger affixes section
         let affixesHairline = DevTypeTheme.makeHairline()
         body.addSubview(affixesHairline)
@@ -963,7 +994,13 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             delimiterDetailsStack.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
             customDelimitersField.widthAnchor.constraint(equalTo: delimiterDetailsStack.widthAnchor),
 
-            affixesHairline.topAnchor.constraint(equalTo: delimiterDetailsStack.bottomAnchor, constant: 12),
+            caseModeCaption.topAnchor.constraint(equalTo: delimiterDetailsStack.bottomAnchor, constant: 10),
+            caseModeCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
+            caseModeControl.topAnchor.constraint(equalTo: caseModeCaption.bottomAnchor, constant: 5),
+            caseModeControl.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
+            caseModeControl.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
+
+            affixesHairline.topAnchor.constraint(equalTo: caseModeControl.bottomAnchor, constant: 12),
             affixesHairline.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
             affixesHairline.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
 
@@ -1006,7 +1043,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         let iconSection: [NSView] = iconButtons + [symbolField]
         let colorSection: [NSView] = swatchButtons + [colorWell]
         let toggleSection: [NSView] = [enabledSwitch, scopeButton, quickSearchSwitch].compactMap { $0 }
-        let policySection: [NSView] = [expansionModeControl, delimiterSetControl, customDelimitersField]
+        let policySection: [NSView] = [expansionModeControl, delimiterSetControl, customDelimitersField, caseModeControl]
         let affixSection: [NSView] = [prefixField, suffixField]
         let footerSection: [NSView] = [cancelButton, saveButton]
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
@@ -1029,6 +1066,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
 
     private func refreshPickers() {
         let tint = DevTypeTheme.tint(forGroupColorHex: selectedColorHex)
+        headerBadge?.setSymbol(selectedSymbol, tint: tint)
         for button in iconButtons {
             button.setSelected(button.symbolName == selectedSymbol, tint: tint)
         }
@@ -1046,6 +1084,8 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
 
     @objc private func iconTapped(_ sender: IconChoiceButton) {
         selectedSymbol = sender.symbolName
+        symbolField.stringValue = ""
+        validationFeedback.clear()
         refreshPickers()
     }
 
@@ -1072,18 +1112,22 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         }
     }
 
+    private var pendingSymbolFieldText: String? {
+        let trimmed = symbolField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     /// Return in the symbol field. Refused unless macOS can actually render the name — a
     /// mistyped symbol would otherwise be stored and draw as nothing in the sidebar, with no
     /// way to tell that from an icon that simply has not loaded.
     @objc private func customSymbolEntered() {
-        let name = symbolField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
+        guard let name = pendingSymbolFieldText else { return }
         guard NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil else {
             showError(loc.s("groupeditor.error.unknownSymbol", name))
             return
         }
         selectedSymbol = name
-        symbolField.stringValue = ""
+        symbolField.stringValue = Self.iconChoices.contains(name) ? "" : name
         validationFeedback.clear()
         // Deselects every grid button on its own when the symbol is not one of them.
         refreshPickers()
@@ -1125,6 +1169,14 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         case 1: return .whitespaceOnly
         case 2: return .custom(customDelimitersField.stringValue)
         default: return .allNonWord
+        }
+    }
+
+    private func selectedCaseMode() -> CaseMatchingMode {
+        switch caseModeControl.selectedSegment {
+        case 1: return .ignoreCase
+        case 2: return .adaptToCase
+        default: return .caseSensitive
         }
     }
 
@@ -1193,6 +1245,11 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             shown: shownExpansionPolicy,
             existing: existing?.expansionPolicy
         )
+        let caseMode = Self.caseModeToSave(
+            selected: selectedCaseMode(),
+            shown: shownCaseMode,
+            existing: existing?.caseMode
+        )
         return GroupDraft(
             name: nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
             symbol: selectedSymbol,
@@ -1201,6 +1258,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             includeInQuickSearch: quickSearchSwitch.state == .on,
             scope: groupScope,
             expansionPolicy: policy,
+            caseMode: caseMode,
             triggerPrefix: prefixField.stringValue,
             triggerSuffix: suffixField.stringValue,
             parentID: selectedParentID
@@ -1209,6 +1267,9 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
 
     var hasUnsavedChanges: Bool {
         guard isViewLoaded, let initialDraft else { return false }
+        if let pendingSymbol = pendingSymbolFieldText, pendingSymbol != selectedSymbol {
+            return true
+        }
         return currentDraft != initialDraft
     }
 
@@ -1228,6 +1289,16 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             showError(conflict)
             return
         }
+        if let pendingSymbol = pendingSymbolFieldText, pendingSymbol != selectedSymbol {
+            guard NSImage(systemSymbolName: pendingSymbol, accessibilityDescription: nil) != nil else {
+                showError(loc.s("groupeditor.error.unknownSymbol", pendingSymbol))
+                return
+            }
+            selectedSymbol = pendingSymbol
+            symbolField.stringValue = Self.iconChoices.contains(pendingSymbol) ? "" : pendingSymbol
+            validationFeedback.clear()
+            refreshPickers()
+        }
         let policy = Self.expansionPolicyToSave(
             selected: ExpansionPolicy(
                 delimiterMode: selectedDelimiterMode(),
@@ -1235,6 +1306,11 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             ),
             shown: shownExpansionPolicy,
             existing: existing?.expansionPolicy
+        )
+        let caseMode = Self.caseModeToSave(
+            selected: selectedCaseMode(),
+            shown: shownCaseMode,
+            existing: existing?.caseMode
         )
         let draft = GroupDraft(
             name: name,
@@ -1244,6 +1320,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             includeInQuickSearch: quickSearchSwitch.state == .on,
             scope: groupScope,
             expansionPolicy: policy,
+            caseMode: caseMode,
             triggerPrefix: prefixField.stringValue,
             triggerSuffix: suffixField.stringValue,
             parentID: selectedParentID
@@ -1264,6 +1341,17 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         shown: ExpansionPolicy,
         existing: ExpansionPolicy?
     ) -> ExpansionPolicy? {
+        selected == shown ? existing : selected
+    }
+
+    /// A stored group `caseMode` overrides every inheriting snippet's legacy `isCaseSensitive` and
+    /// `propagateCase` flags. So the editor only writes a case mode when the user changed the
+    /// control; otherwise the group keeps what it had, including `nil`.
+    static func caseModeToSave(
+        selected: CaseMatchingMode,
+        shown: CaseMatchingMode,
+        existing: CaseMatchingMode?
+    ) -> CaseMatchingMode? {
         selected == shown ? existing : selected
     }
 

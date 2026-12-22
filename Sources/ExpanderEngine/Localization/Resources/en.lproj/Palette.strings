@@ -5,10 +5,14 @@
 "fillin.pin" = "Pin panel";
 "fillin.unpin" = "Unpin panel";
 "fillin.draft.restored" = "Draft restored";
+"fillin.remembered.applied" = "Remembered values applied";
+"fillin.remembered.clear" = "Reset All";
 "fillin.hint.newline" = "New line";
 "fillin.preview" = "Live Preview";
 "fillin.dynamicDefault.tooltip" = "Dynamic default: %@";
+"fillin.remembered.tooltip" = "Pre-filled from last submission";
 "fillin.resetField.tooltip" = "Reset to dynamic default (%@)";
+"fillin.resetRememberedField.tooltip" = "Reset to default value";
 "fillin.builder.title" = "Insert Fill-In Field";
 "fillin.builder.editTitle" = "Edit Fill-In Field";
 "fillin.builder.subtitle" = "Configure the field below to generate a fill-in macro.";
@@ -37,6 +41,8 @@
 "fillin.builder.partWarning" = "Section content cannot contain reserved markers (%@).";
 "fillin.builder.branches" = "Branches (Label: Content, one per line)";
 "fillin.builder.defaultBranch" = "Default Branch";
+"fillin.builder.rememberLastValue" = "Remember last value";
+"fillin.builder.rememberLastValue.tooltip" = "Pre-fill this field with its last submitted value on future expansions";
 "fillin.builder.preview" = "Generated macro";
 "fillin.builder.update" = "Update";
 "editor.fillin" = "Fill-In";
@@ -175,6 +181,7 @@
 "macro.category.fill" = "Fill-ins";
 "macro.category.transform" = "Text Transforms";
 "macro.category.dynamic" = "Dynamic";
+"macro.category.context" = "App & Browser Context";
 "macro.category.keys" = "Keys";
 "macro.category.nested" = "Nested Snippets";
 "macro.date.preset.detail" = "Current date or time, %@ format.";
@@ -229,6 +236,22 @@
 "macro.counterStep.detail" = "A named counter that advances by the step you type.";
 "macro.calc" = "Calculation";
 "macro.calc.detail" = "Evaluates a small arithmetic expression.";
+"macro.context.url" = "Active Browser URL";
+"macro.context.url.detail" = "Inserts the active tab URL from the frontmost supported browser, resolved lazily on expansion.";
+"macro.context.urlHost" = "Active Browser Host";
+"macro.context.urlHost.detail" = "Inserts the domain host from the active browser tab URL.";
+"macro.context.urlPath" = "Active Browser Path";
+"macro.context.urlPath.detail" = "Inserts the path component from the active browser tab URL.";
+"macro.context.app" = "Frontmost App Name";
+"macro.context.app.detail" = "Inserts the localized name of the frontmost application.";
+"macro.context.appID" = "Frontmost App Bundle ID";
+"macro.context.appID.detail" = "Inserts the bundle identifier of the frontmost application.";
+"macro.context.window" = "Active Window Title";
+"macro.context.window.detail" = "Inserts the title of the active frontmost window.";
+"macro.context.user" = "macOS User Full Name";
+"macro.context.user.detail" = "Inserts the full name of the current macOS user account.";
+"macro.context.username" = "macOS Username";
+"macro.context.username.detail" = "Inserts the short username of the current macOS user account.";
 "macro.keyShiftTab" = "Key: Shift+Tab";
 "macro.keyEscape" = "Key: Escape";
 "macro.keySpace" = "Key: Space";
@@ -332,5 +355,20 @@
 "fillin.inspector.options" = "Options (one per line)";
 "fillin.inspector.content" = "Section Content";
 "fillin.inspector.includeByDefault" = "Include by default";
-"fillin.inspector.invalidPartContent" = "Content cannot include %fillpartend%, %fillpart:, %case:, or %caseend%.";
+"fillin.inspector.rememberLastValue" = "Remember last value";
+"fillin.inspector.invalidPartContent" = "Content cannot include fill-part or case markers (the fillpart, fillpartend, case and caseend macros).";
 "fillin.inspector.apply" = "Apply";
+"fillin.tokenBar.label" = "Fill-in macros";
+"fillin.tokenBar.itemLabel" = "%@, %@";
+"fillin.tokenBar.itemHint" = "Edit %@ (%@) fill-in macro";
+
+/* Trigger Conflict Picker */
+"conflictPicker.title" = "Choose Snippet";
+"conflictPicker.subtitle" = "%@ · %d matches";
+"conflictPicker.list.accessibilityLabel" = "Matching snippets";
+"conflictPicker.hint.pick" = "Pick";
+"conflictPicker.hint.navigate" = "Navigate";
+"conflictPicker.hint.expand" = "Expand";
+"conflictPicker.hint.close" = "Cancel";
+"conflictPicker.row.accessibilityLabel" = "Option %d: %@";
+"conflictPicker.row.accessibilityLabelNoNumber" = "%@";

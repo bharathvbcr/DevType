@@ -252,7 +252,11 @@ class PreferencesPaneViewController: NSViewController,
         removalButtons[ObjectIdentifier(tableView)]?.isEnabled = !tableView.selectedRowIndexes.isEmpty
     }
 
-    func makeCard(title: String, symbol: String) -> GlassCardView {
+    func makeCard(
+        title: String,
+        symbol: String,
+        trailingAccessory: NSView? = nil
+    ) -> GlassCardView {
         let card = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.05))
         card.translatesAutoresizingMaskIntoConstraints = false
         let badge = IconBadgeView(symbol: symbol, tint: DevTypeTheme.accent, size: 26, pointSize: 12)
@@ -262,14 +266,36 @@ class PreferencesPaneViewController: NSViewController,
             color: DevTypeTheme.textPrimary
         )
         header.translatesAutoresizingMaskIntoConstraints = false
+        header.lineBreakMode = .byTruncatingTail
+        header.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         card.contentView.addSubview(badge)
         card.contentView.addSubview(header)
-        NSLayoutConstraint.activate([
+        var constraints: [NSLayoutConstraint] = [
             badge.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 12),
             badge.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 14),
             header.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 8),
             header.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
-        ])
+        ]
+        if let trailingAccessory {
+            trailingAccessory.translatesAutoresizingMaskIntoConstraints = false
+            trailingAccessory.setContentCompressionResistancePriority(.required, for: .horizontal)
+            trailingAccessory.setContentHuggingPriority(.required, for: .horizontal)
+            card.contentView.addSubview(trailingAccessory)
+            constraints.append(contentsOf: [
+                // Anchors bind alignment rects; a label's frame reaches past its own by the insets.
+                header.trailingAnchor.constraint(
+                    lessThanOrEqualTo: trailingAccessory.leadingAnchor,
+                    constant: -(8 + header.alignmentRectInsets.right)
+                ),
+                trailingAccessory.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -14),
+                trailingAccessory.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
+            ])
+        } else {
+            constraints.append(
+                header.trailingAnchor.constraint(lessThanOrEqualTo: card.contentView.trailingAnchor, constant: -14)
+            )
+        }
+        NSLayoutConstraint.activate(constraints)
         card.setAccessibilityLabel(title)
         return card
     }
@@ -297,7 +323,7 @@ class PreferencesPaneViewController: NSViewController,
                 || subview is PreferenceRowView
                 || subview is PreferenceTableAreaView
                 || subview is AppListEditorView
-                || subview is DeliveryRulesEditorView
+                || subview is AppRulesEditorView
                 || subview is AdaptiveButtonBar
                 || subview is AdaptiveFlowRow
                 || (subview as? NSStackView)?.orientation == .horizontal {
@@ -358,6 +384,9 @@ class PreferencesPaneViewController: NSViewController,
         )
         label.translatesAutoresizingMaskIntoConstraints = false
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        if control is NSTextField, control.accessibilityTitleUIElement() == nil {
+            control.setAccessibilityTitleUIElement(label)
+        }
         row.addSubview(label)
         row.addSubview(control)
         NSLayoutConstraint.activate([

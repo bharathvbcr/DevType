@@ -399,27 +399,33 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertEqual(panel.frame.width, SnippetEditorSheet.panelWidth, accuracy: 0.5)
         XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight, accuracy: 0.5)
 
-        // Plain Text ON, Case Sensitive ON (propagateCaseChip hidden), empty body (listenButton disabled).
+        // Plain Text ON, caseModePopup in loop, empty body (listenButton disabled).
         let plainLoop = walkLoop(from: controller.titleField)
         XCTAssertEqual(plainLoop.count, controller.keyViewLoopCoordinator.activeViews.count)
         assertClosedLoop(plainLoop)
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.replacementView }))
         XCTAssertFalse(plainLoop.contains(where: { $0 === controller.markdownPreviewView }))
         XCTAssertFalse(plainLoop.contains(where: { $0 === controller.markdownPreviewToggle }))
-        XCTAssertFalse(plainLoop.contains(where: { $0 === controller.propagateCaseChip }))
+        XCTAssertTrue(plainLoop.contains(where: { $0 === controller.caseModePopup }))
         XCTAssertFalse(plainLoop.contains(where: { $0 === controller.removeImageButton }))
-        XCTAssertTrue(plainLoop.contains(where: { $0 === controller.aliasTokenField }))
+        // A blank trigger has nothing to alias (search-only, e83f707a5), so the strip is collapsed.
+        XCTAssertFalse(plainLoop.contains(where: { $0 === controller.aliasTokenField }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.appScopeChip }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.tagTokenField }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.macroButton }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.fillInButton }))
         XCTAssertTrue(plainLoop.contains(where: { $0 === controller.imageButton }))
 
-        // Toggle Case Sensitive OFF -> propagateCaseChip enters the loop.
-        controller.chipTapped(controller.caseChip)
-        let caseLoop = walkLoop(from: controller.titleField)
-        assertClosedLoop(caseLoop)
-        XCTAssertTrue(caseLoop.contains(where: { $0 === controller.propagateCaseChip }))
+        // Typing a trigger reveals the alias field, between the trigger field and the composer.
+        controller.triggerField.stringValue = ":loop"
+        controller.triggerDidChange()
+        let triggeredLoop = walkLoop(from: controller.titleField)
+        assertClosedLoop(triggeredLoop)
+        let triggerIdx = try XCTUnwrap(triggeredLoop.firstIndex(where: { $0 === controller.triggerField }))
+        let aliasIdx = try XCTUnwrap(triggeredLoop.firstIndex(where: { $0 === controller.aliasTokenField }))
+        let bodyIdx = try XCTUnwrap(triggeredLoop.firstIndex(where: { $0 === controller.replacementView }))
+        XCTAssertLessThan(triggerIdx, aliasIdx)
+        XCTAssertLessThan(aliasIdx, bodyIdx)
 
         // Toggle Plain Text OFF -> Markdown toolbar buttons and Preview toggle enter the loop before replacementView.
         controller.chipTapped(controller.plainChip)
@@ -1225,19 +1231,23 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         panel.dtLockContentSize(NSSize(width: SnippetEditorSheet.panelWidth, height: SnippetEditorSheet.panelHeight))
         controller.rebuildKeyViewLoop(in: panel)
 
-        // Delimiter-bearing pending tag blocks Save, keeps text, keeps focus, and announces rejection.
+        // Delimiter-bearing pending tag blocks Save, keeps text, keeps focus, shows inline error, and announces rejection.
         try typeUncommitted("bad;tag", into: controller.tagTokenField, in: panel)
         controller.saveTapped()
         XCTAssertEqual(persistCount, 0)
         XCTAssertFalse(controller.formState.isSaving)
         XCTAssertTrue(controller.tagTokenField.uncommittedEditorText.contains("bad;tag"))
-        XCTAssertEqual(announcements.last, loc.s("ax.announce.editor.tagRejected"))
+        let punctuationError = loc.s("editor.error.tag.forbiddenPunctuation")
+        XCTAssertEqual(announcements.last, punctuationError)
+        XCTAssertEqual(controller.tagErrorStrip?.isHidden, false)
+        XCTAssertEqual(controller.tagErrorLabel.stringValue, punctuationError)
+        XCTAssertTrue(controller.tagTokenField.isInvalid)
         XCTAssertTrue(
             isEditing(controller.tagTokenField, in: panel),
             "Invalid pending tag on Save must keep focus in tagTokenField"
         )
 
-        // Overlong pending tag also blocks Save, keeps text, and announces rejection.
+        // Overlong pending tag also blocks Save, keeps text, shows inline error, and announces rejection.
         announcements.removeAll()
         let overlongTag = String(repeating: "t", count: SnippetTagSuggester.maximumTagLength + 1)
         let editor = try XCTUnwrap(controller.tagTokenField.currentEditor())
@@ -1249,7 +1259,11 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         controller.saveTapped()
         XCTAssertEqual(persistCount, 0)
         XCTAssertTrue(controller.tagTokenField.uncommittedEditorText.contains(overlongTag))
-        XCTAssertEqual(announcements.last, loc.s("ax.announce.editor.tagRejected"))
+        let tooLongError = loc.s("editor.error.tag.tooLong", SnippetTagSuggester.maximumTagLength)
+        XCTAssertEqual(announcements.last, tooLongError)
+        XCTAssertEqual(controller.tagErrorStrip?.isHidden, false)
+        XCTAssertEqual(controller.tagErrorLabel.stringValue, tooLongError)
+        XCTAssertTrue(controller.tagTokenField.isInvalid)
         XCTAssertTrue(isEditing(controller.tagTokenField, in: panel))
 
         // Exact duplicate of an already kept tag clears the pending text and allows Save.
@@ -1275,5 +1289,84 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         dupController.saveTapped()
         wait(for: [savedExpectation], timeout: 2.0)
         XCTAssertTrue(dupController.tagTokenField.uncommittedEditorText.isEmpty)
+    }
+
+    func testInvalidTagAllowsBlurShowsInlineErrorRoutesFocusOnSaveAndClearsOnEdit() throws {
+        let existing = SnippetModel(
+            title: "Greeting",
+            triggerKeyword: ":hi",
+            replacementText: "Hello",
+            tags: ["work"]
+        )
+        let group = SnippetGroup(name: "General", snippets: [existing])
+        var announcements: [String] = []
+        var persistCount = 0
+        let panel = makePanel()
+        defer { panel.close() }
+        let controller = SnippetEditorController(
+            existing: existing,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            announcement: { announcements.append($0) },
+            persist: { _, _ in
+                persistCount += 1
+                return SnippetEditorPersistenceReceipt(outcome: .saved, rollback: { .saved }, finalize: {})
+            },
+            onDismiss: {}
+        )
+        panel.contentView = controller.view
+        panel.dtLockContentSize(NSSize(width: SnippetEditorSheet.panelWidth, height: SnippetEditorSheet.panelHeight))
+        controller.rebuildKeyViewLoop(in: panel)
+        panel.layoutIfNeeded()
+
+        try typeUncommitted("bad;tag", into: controller.tagTokenField, in: panel)
+        let editor = try XCTUnwrap(controller.tagTokenField.currentEditor())
+        XCTAssertTrue(
+            controller.control(controller.tagTokenField, textShouldEndEditing: editor),
+            "Blurring tagTokenField with an invalid tag must not trap focus"
+        )
+
+        // Leaving tagTokenField to titleField succeeds and surfaces the inline error + border tint.
+        XCTAssertTrue(panel.makeFirstResponder(controller.titleField))
+        XCTAssertTrue(isEditing(controller.titleField, in: panel))
+        XCTAssertTrue(controller.tagTokenField.committedTokens.contains("bad;tag"))
+        let expectedError = loc.s("editor.error.tag.forbiddenPunctuation")
+        XCTAssertEqual(controller.tagErrorStrip?.isHidden, false)
+        XCTAssertEqual(controller.tagErrorLabel.stringValue, expectedError)
+        XCTAssertTrue(controller.tagTokenField.isInvalid)
+        XCTAssertGreaterThan(controller.tagErrorHeightConstraint?.constant ?? 0, 0)
+
+        // Scroll chipsScroll away from tagTokenField, then attempt Save from titleField.
+        controller.chipsScrollView?.documentView?.scroll(.zero)
+        announcements.removeAll()
+        controller.saveTapped()
+
+        XCTAssertEqual(persistCount, 0)
+        XCTAssertFalse(controller.formState.isSaving)
+        XCTAssertTrue(
+            isEditing(controller.tagTokenField, in: panel),
+            "Save blocked by a committed invalid tag must route focus back to tagTokenField"
+        )
+        XCTAssertEqual(controller.tagErrorStrip?.isHidden, false)
+        XCTAssertTrue(controller.tagTokenField.isInvalid)
+        XCTAssertEqual(announcements.last, expectedError)
+
+        // Editing tagTokenField clears the inline error and border tint.
+        controller.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: controller.tagTokenField)
+        )
+        XCTAssertEqual(controller.tagErrorStrip?.isHidden, true)
+        XCTAssertTrue(controller.tagErrorLabel.stringValue.isEmpty)
+        XCTAssertFalse(controller.tagTokenField.isInvalid)
+        XCTAssertEqual(controller.tagErrorHeightConstraint?.constant, 0)
+
+        // Deleting all tokens and ending editing keeps the error collapsed without altering panel height.
+        controller.tagTokenField.objectValue = []
+        controller.normalizeCommittedTagTokens()
+        XCTAssertEqual(controller.tagErrorStrip?.isHidden, true)
+        XCTAssertFalse(controller.tagTokenField.isInvalid)
+        XCTAssertEqual(controller.tagErrorHeightConstraint?.constant, 0)
+        XCTAssertEqual(panel.contentLayoutRect.height, SnippetEditorSheet.panelHeight, accuracy: 0.5)
     }
 }

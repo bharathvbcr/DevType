@@ -1694,9 +1694,9 @@ final class ThemeEngineTests: XCTestCase {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let policyStore = AppInjectionPolicyStore(fileURL: tempDir.appendingPathComponent("policies.json"))
-        let editor = DeliveryRulesEditorView(
-            policyStore: policyStore,
+        let ruleStore = AppRuleStore(fileURL: tempDir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        let editor = AppRulesEditorView(
+            ruleStore: ruleStore,
             excludedSelfBundleID: { "com.devtype.DevType" },
             announcement: { _ in },
             feedbackSound: {}

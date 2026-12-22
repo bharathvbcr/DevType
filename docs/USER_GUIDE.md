@@ -62,7 +62,7 @@ Click the **DevType icon** in your macOS menu bar and select **Snippet Manager�
 ### Creating a New Snippet
 1. Click the **`+`** button in the bottom toolbar.
 2. **Label / Title**: A descriptive name (e.g. `Work Email Signature`).
-3. **Trigger / Abbreviation**: The keyword you type to activate the snippet (e.g. `;sig` or `:email`).
+3. **Trigger / Abbreviation**: The keyword you type to activate the snippet (e.g. `;sig` or `:email`), or leave it empty / choose **Search-Only** invocation mode so the snippet never expands on typing and is inserted strictly from the Command Palette (`⌘/`).
 4. **Snippet Content**: The replacement text.
 
 ```mermaid
@@ -80,6 +80,7 @@ flowchart LR
 - **Dynamic Template**: Text containing Mustache (`{{...}}`) or TextExpander (`%...%`) macro tags.
 - **Image Snippets**: Paste a rich image directly from a trigger keyword.
 - **AI Action Snippets**: Triggers that run an on-device AI transform over your current text selection (created from the built-in template catalog or the editor).
+- **Search-Only Snippets**: Empty-trigger (or `Search-Only` invocation mode) snippets that never expand while typing and do not participate in trigger-conflict checks or group affixes, remaining searchable and insertable from the Command Palette (`⌘/`).
 
 Secrets are managed separately in **menu bar → Copy Secret → Manage Secrets…**; they are not a snippet type in the editor.
 
@@ -277,10 +278,12 @@ Values are AES-GCM encrypted with a master key in Keychain. Secret metadata occu
 
 Easily migrate your entire snippet library:
 1. Open **Preferences → Snippets** (or use the Snippet Manager or Command Palette) and choose **Import Snippets…**.
-2. Select your export file or folder from any of the 11 supported formats:
+<!-- CAPABILITIES:START:user-guide-importers -->
+2. Select your export file or folder from any of the 12 supported formats:
    - **TextExpander**: a settings bundle (`.textexpandersettings`) or backup (`.textexpanderbackup`) — DevType auto-detects common sync locations.
    - **Espanso**: a config folder, `match` directory, package, or any `.yml` match file.
    - **Typinator**: a `Sets` folder (`~/Library/Application Support/Typinator/Sets/`), `.tyset` set, or `.typinator` archive — DevType auto-detects local Typinator libraries, adapts Typinator macros, and preserves set hierarchy and app rules.
+   - **aText**: aText snippet library.
    - **DevType Package**: a DevType library package (`.devtype` or `.devtype.zip`).
    - **DevType Archive**: a DevType library archive (`.devtypelib`).
    - **DevType JSON**: a native DevType library export (`.json`).
@@ -289,11 +292,13 @@ Easily migrate your entire snippet library:
    - **Alfred**: Alfred snippet collections (`.alfredsnippets` or exported folders).
    - **macOS Text Replacements**: a Text Replacements `.plist` dragged out of System Settings, or the live list on this Mac.
    - **Multiple Sources**: select several files or folders at once; each is detected on its own and all of them land in one import review.
+<!-- CAPABILITIES:END:user-guide-importers -->
 3. DevType automatically translates triggers, macro tags, image attachments (`image_path`), per-app filters, and case propagation. Unsupported constructs are reported cleanly rather than silently dropped.
 
 ### Exporting
+<!-- CAPABILITIES:START:user-guide-exporters -->
 Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Command Palette) to save your library in any of the 8 supported formats:
-- **DevType Package** (`.devtype`): Lossless macOS package bundle holding `snippets.json`, `Images/`, `muted-apps.json`, portable `preferences.json`, and `injection-policies.json`.
+- **DevType Package** (`.devtype`): Lossless macOS package bundle holding `snippets.json`, `Images/`, `muted-apps.json`, `app-rules.json`, portable `preferences.json`, and `injection-policies.json`.
 - **DevType Package Archive** (`.devtype.zip`): Portable ZIP archive of a `.devtype` package bundle.
 - **DevType Archive** (`.devtypelib`): Lossless ZIP archive holding `library.json` and validated image attachments.
 - **DevType JSON**: Snippet groups and their metadata without bundled image files or device preferences.
@@ -301,8 +306,9 @@ Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Comm
 - **Espanso Folder**: A `match/`-style directory containing one YAML file per group plus referenced images, written atomically.
 - **CSV**: Spreadsheet-friendly export with columns for title, trigger, replacement, and group.
 - **macOS Text Replacements** (`.plist`): A Text Replacements property list (`Text Substitutions.plist`). It omits images, rich text formatting, and DevType-only settings such as AI transforms, case propagation, and group policies.
+<!-- CAPABILITIES:END:user-guide-exporters -->
 
-Snippet exports exclude secret records and values. When secret sync is active, full-library **DevType Package** (`.devtype`) and **DevType Package Archive** (`.devtype.zip`) exports include the encrypted `secrets.syncvault` (still protected by your sync passphrase) by default, with a notice in the save panel and the export summary; untick the save-panel checkbox to omit it. Partial exports and all other formats never embed `secrets.syncvault`.
+Snippet exports exclude secret records and values. When opt-in passphrase-encrypted `secrets.syncvault` sync is active inside a `.devtype` package, **Move Library…** and package layout conversions preserve `secrets.syncvault`, and full-library **DevType Package** (`.devtype`) and **DevType Package Archive** (`.devtype.zip`) exports include the encrypted `secrets.syncvault` (still protected by your sync passphrase) by default, with a notice in the save panel and the export summary; untick the save-panel checkbox to omit it. Partial exports and all other formats never embed `secrets.syncvault`.
 
 Preferences → Snippets also shows the active library location. **Move Library…** copies the
 library to a folder such as iCloud Drive or Dropbox, **Link to Existing…** adopts an existing
@@ -316,7 +322,7 @@ the local store. A failed relocation is reported without changing the active lib
 Open **DevType Preferences** from the menu bar or press **`⌘,`**. The window features 8 dedicated tabs:
 
 1. 🏠 **Home**: First-class getting started dashboard displaying engine status, quick actions (New Snippet, Templates, Import), live scratchpad test field, active shortcuts summary, and top/recent snippets.
-2. ⚙️ **General**: Startup settings (Launch at login), the Backspace expansion-undo switch, application language (System, English, 한국어, 日本語), automatic update checks (on by default, opt-out in Preferences → General, at most once a day with zero telemetry; DevType never installs updates without your confirmation), and the **Muted Apps** list (apps where DevType pauses expansion).
+2. ⚙️ **General**: Startup settings (Launch at login), the Backspace expansion-undo switch, application language (System, English, 한국어, 日本語), automatic update checks (on by default, opt-out in Preferences → General, at most once a day with zero telemetry; DevType never installs updates without your confirmation), **Muted Apps** (denylist) / **Allowlist** app-filtering mode, and per-app trigger and delivery overrides.
 3. 📚 **Snippets**: Secrets security configuration (Touch ID requirement), library location controls, import/export buttons, and trigger-conflict detection.
 4. 📊 **Stats**: Track expansion counts, keystrokes saved, and snippet usage across your library.
 5. ⌨️ **Hotkeys**: Customizable shortcut recorders for all 12 global hotkeys — Command Palette (`⌘/`), AI Action Palette (`⌘⌥A`), Smart Dictation (`⌘⌥V`), Speak Selection (`⌘⌥S`), Cancel Active Task (`⌃⌥⌘X`), and, unbound by default, Pause or Resume Speech, Pause or Resume Expansion, Mute or Unmute Frontmost App, New Snippet from Selection, New Snippet from Clipboard, Edit Last Expanded Snippet, and Focus Activity HUD — plus hotkey macro actions.
@@ -324,7 +330,9 @@ Open **DevType Preferences** from the menu bar or press **`⌘,`**. The window f
 7. ✨ **AI** (macOS 26+): Enable on-device transforms, configure per-action output delivery (direct replace vs diff preview), manage application allowlists, and toggle optional semantic search routing.
 8. 🔧 **Advanced**: Engine options including dedicated event-tap thread toggle, memory logging, live diagnostic readout, and maintenance actions.
 
-Muted apps are also reachable straight from the menu bar (**Mute Frontmost App**, **Muted Apps…**).
+<!-- CAPABILITIES:START:user-guide-app-filtering-summary -->
+App filtering and per-app overrides are persisted in `app-rules.json` (and travel inside `.devtype` packages). In **Muted Apps** (denylist) mode, DevType expands everywhere except listed apps; in **Allowlist** mode, DevType expands only in listed apps. The menu bar adapts automatically (**Mute Frontmost App** / **Allow Frontmost App**, **Muted Apps…**), and per-app rules let you override trigger/delimiter policies and delivery backends for individual apps.
+<!-- CAPABILITIES:END:user-guide-app-filtering-summary -->
 
 ### Recent Activity
 
@@ -351,7 +359,7 @@ When enabled, DevType checks that the original process and field still match bef
 - **Expansion cancelled after moving the cursor**: Refocus the intended field and retype the trigger. DevType rechecks the target field, input and live permissions before delayed paste and cursor actions. Switching to a different field or app can cancel the pending operation. A fluctuating accessibility caret range in Chromium/Electron editors after the trigger is erased is not treated as a moved caret.
 - **Paste reported as unverified**: DevType posted the paste but could not confirm a relevant text change. Check the target before repeating the expansion; the app does not automatically replay an ambiguous paste.
 - **Library conflict recovery**: Recovery validates the selected library and saves verified recovery copies before removing alternate versions. An adoption failure keeps recovery alternatives. If the library was adopted but cleanup is pending, the dialog shows that status and the recovery folder; retry cleanup after the underlying file-access problem is resolved.
-- **Accidental expansion in games or terminals**: Add the app to your **Muted Apps** list in Preferences → General or choose **Mute Frontmost App** from the menu bar.
+- **Accidental expansion in games or terminals**: Add the app to your **Muted Apps** list (or switch to **Allowlist** mode to allow expansion only in chosen apps) in Preferences → General, configure per-app trigger or delivery overrides (`app-rules.json`), or toggle the frontmost app from the menu bar (**Mute Frontmost App** / **Allow Frontmost App**).
 - **Shortcut conflicts**: Re-record your global hotkeys in **Preferences → Hotkeys**.
 - **Need help?**: Check our [Support Guide](../SUPPORT.md) or open an issue on GitHub.
 

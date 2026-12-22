@@ -149,8 +149,8 @@ final class LocalNeuralTTSProviderTests: XCTestCase {
 
     func testRejectsResponsesExceedingByteCeiling() async {
         let endpoint = URL(string: "http://127.0.0.1:8880/v1/audio/speech")!
-        let ceiling = 1024
-        let oversizedPCM = Data(repeating: 0x01, count: 2048)
+        let ceiling = 1_024
+        let oversizedPCM = Data(repeating: 0x01, count: 2_048)
         let oversizedWAV = WavTestData.createWavData(
             fromPCM: oversizedPCM,
             sampleRate: 24_000,

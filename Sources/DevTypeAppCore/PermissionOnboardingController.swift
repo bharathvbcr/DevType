@@ -139,10 +139,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     }
 
     private let titleLabel = NSTextField(labelWithString: "")
-    private let bodyLabel = NSTextField(wrappingLabelWithString: "")
+    private let bodyLabel = AutoWrappingLabel()
     // Theme-reactive surfaces (ThemedSurfaceView) so Light/Dark and display-option
     // changes repaint them, matching the rest of the wizard chrome.
-    private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    private let statusLabel = AutoWrappingLabel()
     private let limitedModeBanner = ThemedSurfaceView(
         background: { DevTypeTheme.editorWellBackgroundStrong },
         border: { DevTypeTheme.statusOrange.withAlphaComponent(0.32) },
@@ -150,7 +150,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         cornerRadius: 10,
         observesDisplayOptions: true
     )
-    private let limitedModeLabel = NSTextField(wrappingLabelWithString: "")
+    private let limitedModeIcon = NSImageView()
+    private let limitedModeLabel = AutoWrappingLabel()
     private let limitedModeActionButton = CapsuleButton(title: "", style: .secondary)
     private let anomalyBanner = ThemedSurfaceView(
         background: { DevTypeTheme.statusOrange.withAlphaComponent(0.12) },
@@ -159,14 +160,16 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         cornerRadius: 10,
         observesDisplayOptions: true
     )
-    private let anomalyLabel = NSTextField(wrappingLabelWithString: "")
+    private let anomalyLabel = AutoWrappingLabel()
     private let anomalyMoveButton = CapsuleButton(title: "", style: .secondary)
     private let anomalyRevealButton = CapsuleButton(title: "", style: .secondary)
     private let anomalyActionsStack = NSStackView()
-    private let troubleshootingDisclosureButton = DevTypeTheme.makeButton(
-        title: LocalizationManager.shared.s("onboarding.troubleshooting.title"),
-        target: nil,
-        action: nil
+    private let troubleshootingDisclosureButton = ThemedDisclosureButton(
+        title: { LocalizationManager.shared.s("onboarding.troubleshooting.title") },
+        collapsedSymbol: "chevron.right",
+        expandedSymbol: "chevron.down",
+        style: .secondary,
+        isExpanded: false
     )
     private let identityBlock = ThemedSurfaceView(
         background: { DevTypeTheme.editorWellBackgroundStrong },
@@ -175,8 +178,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         cornerRadius: 10,
         observesDisplayOptions: true
     )
-    private let identityLabel = NSTextField(wrappingLabelWithString: "")
-    private var isTroubleshootingExpanded = false
+    private let identityLabel = AutoWrappingLabel()
 
     private let sandboxContainer = ThemedSurfaceView(
         background: { DevTypeTheme.editorWellBackground },
@@ -186,11 +188,12 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         observesDisplayOptions: true
     )
     private let sandboxTitleLabel = NSTextField(labelWithString: "")
-    private let sandboxHintLabel = NSTextField(wrappingLabelWithString: "")
+    private let sandboxHintLabel = AutoWrappingLabel()
     private let sandboxChipsStack = NSStackView()
     private let sandboxField = NSTextField()
     private let sandboxInactiveBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange)
     private let sandboxVerifiedBadge = NSStackView()
+    private var sandboxCheckIcon: NSImageView?
     private let sandboxVerifiedLabel = NSTextField(labelWithString: "")
     private let sandboxActionsStack = NSStackView()
     private let permissionActionBar = PermissionActionBar()
@@ -221,7 +224,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private var backButton: CapsuleButton?
     private var footerButtonBar: AdaptiveButtonBar?
     private var stepPill: PillBadgeView?
-    private var progressSegments: [ThemedSurfaceView] = []
+    private var stepProgressBar: AccessibleStepProgressBar?
 
     private var cdHash: String?
     private var cdHashLoadFinished = false
@@ -419,20 +422,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         stepPill = pill
         mainView.addSubview(pill)
 
-        progressSegments = (0..<Step.allCases.count).map { _ in
-            let segment = ThemedSurfaceView(
-                background: { DevTypeTheme.subtleControlFill },
-                cornerRadius: 2
-            )
-            segment.translatesAutoresizingMaskIntoConstraints = false
-            return segment
-        }
-        let progressStack = NSStackView(views: progressSegments)
-        progressStack.orientation = .horizontal
-        progressStack.spacing = 6
-        progressStack.distribution = .fillEqually
-        progressStack.translatesAutoresizingMaskIntoConstraints = false
-        mainView.addSubview(progressStack)
+        let progressBar = AccessibleStepProgressBar(maxSteps: Step.allCases.count)
+        stepProgressBar = progressBar
+        mainView.addSubview(progressBar)
 
         // MARK: Content card (scrollable — step text varies in length)
         let scrollView = NSScrollView()
@@ -456,10 +448,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         titleLabel.textColor = DevTypeTheme.textPrimary
         bodyLabel.dtBindFont(style: .footnote)
         bodyLabel.textColor = DevTypeTheme.textSecondary
-        bodyLabel.preferredMaxLayoutWidth = 500
         statusLabel.dtBindFont(style: .caption, weight: .semibold)
         statusLabel.textColor = DevTypeTheme.textSecondary
-        statusLabel.preferredMaxLayoutWidth = 500
 
         // Recessed deferral/bypass strip — shown on Step 2 after an Input Monitoring attempt when
         // Keyboard Listening is still denied, and on Step 3/4 after an Accessibility attempt when
@@ -467,7 +457,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         limitedModeBanner.translatesAutoresizingMaskIntoConstraints = false
         limitedModeBanner.isHidden = true
 
-        let limitedModeIcon = NSImageView()
         limitedModeIcon.image = DevTypeTheme.tintedSymbol(
             "info.circle",
             size: 15,
@@ -476,10 +465,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         )
         limitedModeIcon.imageScaling = .scaleProportionallyDown
         limitedModeIcon.translatesAutoresizingMaskIntoConstraints = false
+        limitedModeIcon.dtSetAccessibilityElement(false)
 
         limitedModeLabel.dtBindFont(style: .caption)
         limitedModeLabel.textColor = DevTypeTheme.textSecondary
-        limitedModeLabel.preferredMaxLayoutWidth = 450
         limitedModeLabel.translatesAutoresizingMaskIntoConstraints = false
 
         limitedModeActionButton.title = loc.s("onboarding.openHomeLimitedMode")
@@ -523,7 +512,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
 
         anomalyLabel.dtBindFont(style: .caption, weight: .medium)
         anomalyLabel.textColor = DevTypeTheme.statusOrange
-        anomalyLabel.preferredMaxLayoutWidth = 476
         anomalyLabel.translatesAutoresizingMaskIntoConstraints = false
 
         anomalyMoveButton.target = self
@@ -568,15 +556,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         // Hairline separator + collapsed "Troubleshooting details" disclosure row.
         let troubleshootingSeparator = DevTypeTheme.makeHairline()
 
-        troubleshootingDisclosureButton.target = self
-        troubleshootingDisclosureButton.action = #selector(toggleTroubleshootingDetails)
-        troubleshootingDisclosureButton.isBordered = false
-        troubleshootingDisclosureButton.alignment = .left
-        troubleshootingDisclosureButton.imagePosition = .imageLeading
-        troubleshootingDisclosureButton.dtBindFont(style: .footnote, weight: .medium)
-        troubleshootingDisclosureButton.contentTintColor = DevTypeTheme.textSecondary
+        troubleshootingDisclosureButton.targetView = identityBlock
         troubleshootingDisclosureButton.translatesAutoresizingMaskIntoConstraints = false
-        troubleshootingDisclosureButton.setAccessibilityRole(.button)
 
         // Technical identity & diagnostic readout inside a recessed inset block, collapsed by default.
         identityBlock.translatesAutoresizingMaskIntoConstraints = false
@@ -584,7 +565,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
 
         identityLabel.dtBindFont(style: .micro, family: .monospaced)
         identityLabel.textColor = DevTypeTheme.accentBright
-        identityLabel.preferredMaxLayoutWidth = 476
         identityLabel.translatesAutoresizingMaskIntoConstraints = false
         identityBlock.addSubview(identityLabel)
 
@@ -703,12 +683,11 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             pill.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -22),
             pill.centerYAnchor.constraint(equalTo: header.centerYAnchor),
 
-            progressStack.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 14),
-            progressStack.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 22),
-            progressStack.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -22),
-            progressStack.heightAnchor.constraint(equalToConstant: 4),
+            progressBar.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 14),
+            progressBar.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 22),
+            progressBar.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -22),
 
-            scrollView.topAnchor.constraint(equalTo: progressStack.bottomAnchor, constant: 14),
+            scrollView.topAnchor.constraint(equalTo: progressBar.bottomAnchor, constant: 14),
             scrollView.leadingAnchor.constraint(equalTo: mainView.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: mainView.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: buttonBar.topAnchor, constant: -12),
@@ -953,41 +932,11 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             text: loc.s("onboarding.step", currentIndex + 1, activeSteps.count),
             tint: DevTypeTheme.accent
         )
-        for (index, segment) in progressSegments.enumerated() {
-            let isInActiveFlow = index < activeSteps.count
-            segment.isHidden = !isInActiveFlow
-            guard isInActiveFlow else { continue }
-            let isCompletedOrActive = index <= currentIndex
-            // §5.3: dynamic overlay — the white track vanished in Light Mode.
-            segment.backgroundColorProvider = {
-                isCompletedOrActive
-                    ? DevTypeTheme.accent
-                    : DevTypeTheme.contrastOverlay(0.14)
-            }
-        }
+        stepProgressBar?.update(activeStepCount: activeSteps.count, currentStepIndex: currentIndex)
     }
 
     private func updateTroubleshootingDisclosure() {
-        let symbolName = isTroubleshootingExpanded ? "chevron.down" : "chevron.right"
-        let description = loc.s(
-            isTroubleshootingExpanded ? "ax.symbol.disclosureOpen" : "ax.symbol.disclosureClosed"
-        )
-        troubleshootingDisclosureButton.title = loc.s("onboarding.troubleshooting.title")
-        troubleshootingDisclosureButton.image = DevTypeTheme.tintedSymbol(
-            symbolName,
-            size: 11,
-            weight: .semibold,
-            color: DevTypeTheme.textSecondary,
-            description: description
-        )
-        troubleshootingDisclosureButton.setAccessibilityLabel(loc.s("onboarding.troubleshooting.title"))
-        troubleshootingDisclosureButton.setAccessibilityExpanded(isTroubleshootingExpanded)
-        identityBlock.isHidden = !isTroubleshootingExpanded
-    }
-
-    @objc private func toggleTroubleshootingDetails() {
-        isTroubleshootingExpanded.toggle()
-        updateTroubleshootingDisclosure()
+        troubleshootingDisclosureButton.refreshPresentation()
     }
 
     private func render() {
@@ -1716,7 +1665,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             "[Permission] onboarding closed to menu bar (source=windowCloseSheet)"
         )
         ProcessIdentity.markOnboardingDeferred(defaults: defaults)
-        onDeferred?()
+        // `onDeferred` opens Preferences on the Home tab after close and must not run for menu bar dismissal.
         onFinished(false)
         closeWindowProgrammatically()
     }
@@ -1835,6 +1784,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         ) ?? NSImage()
         let checkIcon = NSImageView(image: checkImage)
         checkIcon.translatesAutoresizingMaskIntoConstraints = false
+        checkIcon.dtSetAccessibilityElement(false)
+        sandboxCheckIcon = checkIcon
 
         sandboxVerifiedLabel.dtBindFont(style: .caption, weight: .semibold)
         sandboxVerifiedLabel.textColor = DevTypeTheme.statusGreen
@@ -1862,7 +1813,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
 
         sandboxHintLabel.dtBindFont(style: .caption2)
         sandboxHintLabel.textColor = DevTypeTheme.textSecondary
-        sandboxHintLabel.preferredMaxLayoutWidth = 476
         sandboxHintLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         sandboxHintLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -2401,8 +2351,16 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         stepPill?.subviews.compactMap { $0 as? NSTextField }.first?.stringValue ?? ""
     }
     var visibleProgressSegmentCountForTesting: Int {
-        progressSegments.filter { !$0.isHidden }.count
+        stepProgressBar?.visibleSegmentCount ?? 0
     }
+    var stepProgressBarForTesting: AccessibleStepProgressBar? { stepProgressBar }
+    var limitedModeIconForTesting: NSImageView { limitedModeIcon }
+    var sandboxCheckIconForTesting: NSImageView? { sandboxCheckIcon }
+    var bodyLabelForTesting: AutoWrappingLabel { bodyLabel }
+    var statusLabelForTesting: AutoWrappingLabel { statusLabel }
+    var limitedModeLabelForTesting: AutoWrappingLabel { limitedModeLabel }
+    var anomalyLabelForTesting: AutoWrappingLabel { anomalyLabel }
+    var identityLabelForTesting: AutoWrappingLabel { identityLabel }
     var isAutoAdvancePausedForTesting: Bool { autoAdvancePausedStep == step }
     var cancelButtonForTesting: NSButton { cancelButton }
     var utilityButtonForTesting: NSButton? { utilityButton }
@@ -2417,7 +2375,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var troubleshootingToggleButtonForTesting: NSButton { troubleshootingDisclosureButton }
     var troubleshootingBlockForTesting: NSView { identityBlock }
     var troubleshootingTextForTesting: String { identityLabel.stringValue }
-    var isTroubleshootingExpandedForTesting: Bool { isTroubleshootingExpanded }
+    var isTroubleshootingExpandedForTesting: Bool { troubleshootingDisclosureButton.isExpanded }
     var sandboxFieldForTesting: NSTextField { sandboxField }
     var sandboxHintLabelForTesting: NSTextField { sandboxHintLabel }
     var sandboxChipsForTesting: [StarterTriggerChipButton] {

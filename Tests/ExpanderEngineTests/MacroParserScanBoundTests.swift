@@ -92,7 +92,7 @@ final class MacroParserScanBoundTests: XCTestCase {
         }
         guard case .text(let lead) = tokens[0] else { return XCTFail("expected leading text") }
         XCTAssertEqual(lead, "Hi ")
-        guard case .fillText(let name, _) = tokens[1] else { return XCTFail("expected fill field") }
+        guard case .fillText(let name, _, _) = tokens[1] else { return XCTFail("expected fill field") }
         XCTAssertEqual(name, "first")
         guard case .date(let format) = tokens[3] else { return XCTFail("expected date") }
         XCTAssertEqual(format, "yyyy-MM-dd")
@@ -104,7 +104,7 @@ final class MacroParserScanBoundTests: XCTestCase {
     func testEscapedPercentInsideABodyStillResolves() {
         let tokens = MacroParser.parse("%filltext:name=rate:default=50%% off%")
 
-        guard tokens.count == 1, case .fillText(let name, let value) = tokens[0] else {
+        guard tokens.count == 1, case .fillText(let name, let value, _) = tokens[0] else {
             return XCTFail("expected a single fill field, got \(tokens)")
         }
         XCTAssertEqual(name, "rate")
@@ -116,7 +116,7 @@ final class MacroParserScanBoundTests: XCTestCase {
         let body = String(repeating: "x", count: 50_000)
         let tokens = MacroParser.parse("%filltext:name=n:default=\(body)%")
 
-        guard tokens.count == 1, case .fillText(_, let value) = tokens[0] else {
+        guard tokens.count == 1, case .fillText(_, let value, _) = tokens[0] else {
             return XCTFail("a long body must still parse, got \(tokens.count) tokens")
         }
         XCTAssertEqual(value.count, body.count)
