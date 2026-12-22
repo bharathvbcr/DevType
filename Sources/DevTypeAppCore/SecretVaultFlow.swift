@@ -407,6 +407,18 @@ enum SecretVaultFlow {
 
     // MARK: - Explicit Reset
 
+    /// A reset deletes the vault key, so the confirmation says what that costs in this state.
+    private static func resetMessage(for health: SecretVaultHealth, loc: LocalizationManager) -> String {
+        switch health {
+        case .healthy:
+            return loc.s("secrets.vault.reset.message.healthy")
+        case .vaultKeyUnreadable:
+            return loc.s("secrets.vault.reset.message.recoverable")
+        case .vaultKeyMissing, .vaultKeyMismatch, .vaultKeyMalformed, .archiveUnreadable, .archiveUnavailable:
+            return loc.s("secrets.vault.reset.message")
+        }
+    }
+
     static func beginReset(
         from window: NSWindow?,
         secretStore: SecretStore,
@@ -416,7 +428,7 @@ enum SecretVaultFlow {
     ) {
         DevTypeAlert.confirm(
             title: loc.s("secrets.vault.reset.title"),
-            message: loc.s("secrets.vault.reset.message"),
+            message: resetMessage(for: secretStore.vaultHealth(), loc: loc),
             confirmTitle: loc.s("secrets.vault.reset.confirm"),
             destructive: true,
             style: .warning,

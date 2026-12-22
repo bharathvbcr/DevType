@@ -81,6 +81,11 @@
 "status.setupIncomplete" = "セットアップ未完了";
 "status.tapFailed" = "タップ失敗";
 "status.injectIssue" = "挿入の問題";
+"status.vaultNeedsRepair" = "ボールトの修復が必要";
+"status.vaultNeedsAttention" = "ボールトの確認が必要";
+"status.libraryNeedsAttention" = "ライブラリの確認が必要";
+"status.insertionLimited" = "挿入制限中";
+"status.tooltip.libraryRecovery" = "DevType メニューの「スニペット管理…」を開いて復旧方法を確認してください。";
 "status.tooltip.needsPermissions.generic" = "入力監視を開始するには、権限の復旧（⌘⇧P）で入力監視とアクセシビリティを許可してください。";
 "status.tooltip.needsPermissions" = "%@。権限の復旧（⌘⇧P）を開いてください。";
 "status.tooltip.setupIncomplete.generic" = "セットアップが未完了です。DevType メニューから「セットアップを完了…」を開き、入力監視とアクセシビリティの許可を完了してください。";

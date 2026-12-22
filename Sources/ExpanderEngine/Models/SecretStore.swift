@@ -625,7 +625,7 @@ public struct VaultHealthSnapshot: Equatable {
     }
 
     public var isBlocking: Bool {
-        vaultKeyACLMismatch || unreadableLiveArchive
+        vaultKeyACLMismatch || unreadableLiveArchive || keyEpoch.needsRecovery
     }
 
     public var needsInteractiveRepair: Bool {
@@ -698,6 +698,9 @@ public enum ArchiveKeyEpochStatus: Equatable {
     case matched
     case legacyUntagged
     case missingKeyWithSealedEntries
+    /// The key exists and macOS will not let this build read it. A repair fixes it; a reset would
+    /// delete it.
+    case keyUnreadable
     case keyFingerprintMismatch
     case unreadableArchive
 
@@ -707,6 +710,7 @@ public enum ArchiveKeyEpochStatus: Equatable {
         case .matched: return "matched"
         case .legacyUntagged: return "legacy-v1"
         case .missingKeyWithSealedEntries: return "missing-key"
+        case .keyUnreadable: return "key-unreadable"
         case .keyFingerprintMismatch: return "MISMATCH"
         case .unreadableArchive: return "unavailable"
         }
@@ -714,7 +718,7 @@ public enum ArchiveKeyEpochStatus: Equatable {
 
     public var isWarning: Bool {
         switch self {
-        case .missingKeyWithSealedEntries, .keyFingerprintMismatch, .unreadableArchive:
+        case .missingKeyWithSealedEntries, .keyUnreadable, .keyFingerprintMismatch, .unreadableArchive:
             return true
         case .empty, .matched, .legacyUntagged:
             return false
@@ -1272,16 +1276,17 @@ public final class KeychainSecretBackingStore: SecretBackingStore {
 
     /// Copy one just-read legacy value into the current service, then destroy the source.
     /// Destroy only once the copy definitely exists — a failed copy leaves the original alone.
-    private func migrate(_ value: String, account: String) {
-        guard let data = value.data(using: .utf8) else { return }
-        _ = withoutKeychainUI {
+    @discardableResult
+    private func migrate(_ value: String, account: String) -> Bool {
+        guard let data = value.data(using: .utf8) else { return false }
+        return withoutKeychainUI {
             let copied = write(data, service: SecretStore.serviceV2, account: account)
             diagnostics.note("migrate copy", copied, account: account)
             if copied == errSecSuccess {
                 let destroyed = destroy(service: SecretStore.service, account: account)
                 diagnostics.note("migrate destroy legacy", destroyed, account: account)
             }
-            return copied
+            return copied == errSecSuccess
         }
     }
 
@@ -1388,8 +1393,7 @@ public final class KeychainSecretBackingStore: SecretBackingStore {
             let epoch: SecretServiceEpoch = legacyAccounts.contains(account) ? .legacy : .current
             switch readSilently(epoch: epoch, account: account) {
             case .value(let value, _):
-                guard let value else { summary.failed += 1; continue }
-                migrate(value, account: account)
+                guard let value, migrate(value, account: account) else { summary.failed += 1; continue }
                 summary.migrated += 1
                 continue
             case .absent:
@@ -1411,9 +1415,14 @@ public final class KeychainSecretBackingStore: SecretBackingStore {
             let final = fetch(service: epoch.service, account: account)
             diagnostics.note("\(epoch.trailName) fetch with dialog", final.status, account: account)
             if final.status == errSecSuccess, !final.tombstone, let value = final.value {
-                migrate(value, account: account)
-                authorizationNeeded.remove(account)
-                summary.migrated += 1
+                guard migrate(value, account: account) else { summary.failed += 1; continue }
+                // One granted read is not lasting access. Only a silent read proves the item is
+                // repaired; a refused one records the account as still needing authorization.
+                if case .value = readSilently(epoch: .current, account: account) {
+                    summary.migrated += 1
+                } else {
+                    summary.needsUser += 1
+                }
             } else if final.status == errSecUserCanceled {
                 summary.needsUser += 1
             } else {
@@ -1737,6 +1746,14 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
     /// `automaticConsolidationClock() + archiveLockWaitSeconds`, not wall `Date`.
     private static let archiveLockWaitSeconds: TimeInterval = 5
 
+    /// The login keychain, except under XCTest (see `SupportDirectory.isTestHost`).
+    static func defaultTier(
+        diagnostics: SecretAccessDiagnostics,
+        isTestHost: Bool = SupportDirectory.isTestHost
+    ) -> SecretBackingStore {
+        isTestHost ? InMemorySecretBackingStore() : KeychainSecretBackingStore(diagnostics: diagnostics)
+    }
+
     public init(
         fileURL: URL? = nil,
         tier: SecretBackingStore? = nil,
@@ -1750,7 +1767,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         self.fileURL = fileURL
             ?? SnippetStore.defaultLocalSupportDirectory
                 .appendingPathComponent(Self.archiveFileName)
-        self.tier = tier ?? KeychainSecretBackingStore(diagnostics: diagnostics)
+        self.tier = tier ?? Self.defaultTier(diagnostics: diagnostics)
         self.syncBacking = syncBacking ?? DataProtectionKeychainVaultKeyBacking()
         self.defaults = defaults
         self.diagnostics = diagnostics
@@ -2281,7 +2298,12 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         let quarantined = quarantinedArchives()
 
         let unreadableLiveArchive: Bool
+        // `true` only for a key that is present and that this build may not read. A malformed key
+        // reads fine, so no Keychain authorization can repair it; `keyEpoch` reports that one.
         let vaultKeyIsUnreadable: Bool
+        let hasUsableVaultKey: Bool
+        // A locked keychain hides the master key; that is `keychainLocked`, not a lost epoch.
+        let keyEpoch: SecretVaultHealth
         lock.lock()
         switch loadArchive() {
         case .unreadable, .unavailable:
@@ -2289,27 +2311,24 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         case .entries, .missing:
             unreadableLiveArchive = false
         }
-        if cachedKey != nil {
+        if locked {
+            hasUsableVaultKey = cachedKey != nil
             vaultKeyIsUnreadable = false
-        } else if locked {
-            vaultKeyIsUnreadable = false
-        } else if let stored = tier.value(account: masterAccount) {
-            if let decoded = Self.decodeMasterKey(stored) {
-                cachedKey = decoded
-                vaultKeyIsUnreadable = false
-            } else {
-                vaultKeyIsUnreadable = true
-            }
+            keyEpoch = .healthy
         } else {
-            vaultKeyIsUnreadable = tier.contains(account: masterAccount)
+            let inspected = inspectHealthLocked()
+            cachedKey = inspected.activeKey
+            hasUsableVaultKey = inspected.activeKey != nil
+            vaultKeyIsUnreadable = inspected.activeKey == nil
+                && !inspected.keyMalformed && inspected.keyPresentInTier
+            keyEpoch = inspected.health
         }
-        // A locked keychain hides the master key; that is `keychainLocked`, not a lost epoch.
-        let keyEpoch: SecretVaultHealth = locked ? .healthy : inspectHealthLocked().health
         lock.unlock()
 
         let needingAuth = tier.accountsNeedingAuthorization()
         let legacyCount = tier.legacyAccountsPendingMigration().filter { $0 != masterAccount }.count
-        let vaultKeyNeedsAuth = vaultKeyIsUnreadable || needingAuth.contains(masterAccount)
+        let vaultKeyNeedsAuth = vaultKeyIsUnreadable
+            || (!hasUsableVaultKey && needingAuth.contains(masterAccount))
 
         return VaultHealthSnapshot(
             vaultKeyACLMismatch: vaultKeyNeedsAuth,
@@ -2830,6 +2849,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
                 return .empty
             }
             if case .vaultKeyMismatch = snapshot.health { return .keyFingerprintMismatch }
+            if case .vaultKeyUnreadable = snapshot.health { return .keyUnreadable }
             guard snapshot.activeKey != nil else { return .missingKeyWithSealedEntries }
             return document.keyFingerprint == nil ? .legacyUntagged : .matched
         }
@@ -3129,10 +3149,16 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
     }
 
     public func migrateLegacy(allowInteraction: Bool) -> SecretMigrationSummary {
-        let summary = tier.migrateLegacy(allowInteraction: allowInteraction)
+        var summary = tier.migrateLegacy(allowInteraction: allowInteraction)
         // Freshly migrated values are v2 keychain items; sweep them straight into the archive
         // so the migration flow ends with everything in its final home.
         _ = consolidateIntoFile()
+        // Report what is true now, not what the pass attempted: a master key that still cannot be
+        // read leaves every sealed secret unavailable, so it is never counted as repaired.
+        if summary.needsUser + summary.failed == 0, probeVaultHealth().vaultKeyACLMismatch {
+            summary.migrated = max(0, summary.migrated - 1)
+            summary.needsUser = 1
+        }
         return summary
     }
 

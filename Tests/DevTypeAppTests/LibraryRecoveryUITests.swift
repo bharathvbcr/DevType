@@ -221,7 +221,7 @@ final class LibraryRecoveryUITests: XCTestCase {
             return XCTFail("Expected .saveFailed(.blockedByNewerSchema) at launch, got \(String(describing: monitor.condition))")
         }
         XCTAssertTrue(monitor.condition?.isBlocking ?? false)
-        XCTAssertEqual(monitor.condition?.bannerText, loc.s("library.save.blockedSchema.banner"))
+        XCTAssertEqual(monitor.condition?.bannerText(), loc.s("library.save.blockedSchema.banner"))
     }
 
     func testNewerSchemaDirectoryLibrarySurfacesReadOnlyBannerAtLaunch() throws {
@@ -252,7 +252,7 @@ final class LibraryRecoveryUITests: XCTestCase {
             return XCTFail("Expected .saveFailed(.blockedByNewerSchema) at launch for directory library, got \(String(describing: monitor.condition))")
         }
         XCTAssertTrue(monitor.condition?.isBlocking ?? false)
-        XCTAssertEqual(monitor.condition?.bannerText, loc.s("library.save.blockedSchema.banner"))
+        XCTAssertEqual(monitor.condition?.bannerText(), loc.s("library.save.blockedSchema.banner"))
     }
 
     func testNewerSchemaAlertOffersCheckForUpdatesAndKeepsSaveGuardLatched() throws {

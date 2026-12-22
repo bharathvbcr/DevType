@@ -4,6 +4,13 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 
 ## [Unreleased]
 
+- **The menu bar names the problem.** The button says "Vault Needs Repair", "Vault Needs Attention", "Library Needs Attention" or "Insertion Limited" instead of "Active" beside a warning badge, which looked like unfinished setup. The tooltip and VoiceOver explain each problem.
+- **A lost or damaged vault key is reported.** A missing, mismatched or malformed vault key now shows in the menu bar and in Vault Recovery, which used to call the vault healthy. Vault Recovery opens Manage Secrets for these, where a backup can be restored or the vault reset.
+- **Repair reports only what it verified.** Repair Secret Storage and Vault Recovery count an item as repaired only after it reads back without a password dialog. An item macOS still withholds afterwards is reported as still needing authorization.
+- **No more reset prompt after a repair.** Manage Secrets kept the key status it had read before a repair, so a successful repair uncovered a banner offering to reset a working vault. A key macOS is only withholding is also no longer called missing, and the reset confirmation says when secrets are still recoverable or the vault is working.
+- **Vault status refreshes sooner.** DevType checks the vault again after the keychain is unlocked, and when the menu opens while a problem is showing.
+- **Security impact: tests cannot reach the user's keychain.** Under XCTest the default secret, writing-style and API-key stores no longer use the app's login-keychain items. Before, they shared the real vault key with the installed app. The shipped app's keychain access is unchanged.
+
 ## [1.5.0]
 
 **DevType 1.5.0 — local and opt-in cloud AI, richer snippets, voice, library packages, and reliable delivery**

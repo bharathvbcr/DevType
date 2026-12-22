@@ -27,6 +27,15 @@ public enum ProviderAPIKeyStore {
         }
     }
 
+    /// The Keychain service to use for `serviceName`. Tests get their own, so a test run can never
+    /// read, replace or delete the user's real API key (see `SupportDirectory.isTestHost`).
+    static func keychainService(
+        _ serviceName: String,
+        isTestHost: Bool = SupportDirectory.isTestHost
+    ) -> String {
+        isTestHost ? "\(serviceName).xctest" : serviceName
+    }
+
     typealias CopyMatching = (
         CFDictionary,
         UnsafeMutablePointer<CFTypeRef?>?
@@ -48,7 +57,7 @@ public enum ProviderAPIKeyStore {
 
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
+            kSecAttrService as String: keychainService(serviceName),
             kSecAttrAccount as String: accountName
         ]
 
@@ -69,7 +78,7 @@ public enum ProviderAPIKeyStore {
         } else if status == errSecItemNotFound {
             let addQuery: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: serviceName,
+                kSecAttrService as String: keychainService(serviceName),
                 kSecAttrAccount as String: accountName,
                 kSecValueData as String: keyData,
                 kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
@@ -98,7 +107,7 @@ public enum ProviderAPIKeyStore {
         accountName: String = defaultAccountName
     ) -> ReadState {
         readState(
-            serviceName: serviceName,
+            serviceName: keychainService(serviceName),
             accountName: accountName,
             copyMatching: SecItemCopyMatching
         )
@@ -154,7 +163,7 @@ public enum ProviderAPIKeyStore {
     ) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
+            kSecAttrService as String: keychainService(serviceName),
             kSecAttrAccount as String: accountName
         ]
 

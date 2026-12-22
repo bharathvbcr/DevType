@@ -277,9 +277,18 @@ public final class WritingStyleMemoryStore: @unchecked Sendable {
     private var document: ProfileDocument
     private var listeners: [UUID: @Sendable () -> Void] = [:]
 
+    /// The login keychain, except under XCTest (see `SupportDirectory.isTestHost`).
+    public static func defaultKeyStore() -> any WritingStyleKeyStore {
+        defaultKeyStore(isTestHost: SupportDirectory.isTestHost)
+    }
+
+    static func defaultKeyStore(isTestHost: Bool) -> any WritingStyleKeyStore {
+        isTestHost ? InMemoryWritingStyleKeyStore() : KeychainWritingStyleKeyStore()
+    }
+
     public init(
         fileURL: URL? = nil,
-        keyStore: any WritingStyleKeyStore = KeychainWritingStyleKeyStore(),
+        keyStore: any WritingStyleKeyStore = WritingStyleMemoryStore.defaultKeyStore(),
         appRuleStore: AppRuleStore = .shared,
         voiceDictionaryProvider: @escaping @Sendable () -> [String: String] = {
             VoicePreferences.customDictionary

@@ -222,6 +222,12 @@ explicit repair can probe it again; per-item fallback secrets still require thei
   If eviction fails, the save reports `errSecIO` and keeps the copies for retry. The shared
   atomic writer establishes `0600` before writing, synchronizes the staged file, then replaces
   the destination with one rename; a failure before publication preserves the old destination.
+- A repair is **counted only after a silent read-back**. An item macOS still withholds afterwards
+  is reported as still needing authorization.
+- A missing, mismatched or malformed master key is reported as its own condition. No keychain
+  dialog can fix it, so DevType offers Restore and Reset in Manage Secrets instead of a repair.
+- **Tests never use these keychain items.** Under XCTest the default stores are in memory or use a
+  separate service name (`SupportDirectory.isTestHost`).
 - Deleting a secret removes it from both homes. Keychain items whose creating build is gone
   (deletes are owner-pinned) are destroyed in place: value overwritten, marked
   `DevType retired secret`, invisible to every API.
