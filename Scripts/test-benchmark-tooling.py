@@ -1796,6 +1796,46 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
                 self.assertNotIn("Not measured", entry["provenance"], mid)
                 self.assertNotIn("provisional", entry, mid)
 
+    def test_calibration_replaces_only_provisional_ceilings(self) -> None:
+        def row(measured: float, ceiling: float) -> dict:
+            return {"suite": "S", "measured_ms": measured, "ceiling_ms": ceiling}
+
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-ceil-") as tmp:
+            root = Path(tmp)
+            sample, existing, out = root / "s.json", root / "b.json", root / "o.json"
+            sample.write_text(
+                json.dumps(
+                    {
+                        "configuration": "release",
+                        "git_sha": "b" * 40,
+                        "metrics": {"guessed": row(2_001, 2_500), "measured": row(10, 99)},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            existing.write_text(
+                json.dumps(
+                    {
+                        "metrics": {
+                            "guessed": {"suite": "S", "baseline_ms": 850, "ceiling_ms": 1_500, "provisional": True},
+                            "measured": {"suite": "S", "baseline_ms": 9, "ceiling_ms": 50},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [
+                    "python3", str(CALIBRATE_SCRIPT), "--samples", str(sample),
+                    "--existing-baseline", str(existing), "--output", str(out),
+                ],
+                capture_output=True, text=True, check=False, timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            metrics = json.loads(out.read_text(encoding="utf-8"))["metrics"]
+        self.assertEqual(metrics["guessed"]["ceiling_ms"], 2_500)
+        self.assertEqual(metrics["measured"]["ceiling_ms"], 50, "a measured ceiling must not drift")
+
     def _full_report(self, overrides: dict[str, float] | None = None) -> dict:
         baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
         metrics = {}

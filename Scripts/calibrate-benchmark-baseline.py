@@ -122,7 +122,9 @@ def calibrate_from_samples(
         noise_floor = compute_empirical_noise_floor(values, med)
 
         prev = existing_metrics.get(metric_id, {}) if isinstance(existing_metrics, dict) else {}
-        ceiling_ms = prev.get("ceiling_ms")
+        # A provisional row was never measured, so its ceiling is as much a guess as its baseline:
+        # take the one the benchmark itself asserts. Measured rows keep theirs.
+        ceiling_ms = None if prev.get("provisional") is True else prev.get("ceiling_ms")
         if ceiling_ms is None:
             ceiling_ms = samples[0]["metrics"][metric_id].get("ceiling_ms")
         if ceiling_ms is None:

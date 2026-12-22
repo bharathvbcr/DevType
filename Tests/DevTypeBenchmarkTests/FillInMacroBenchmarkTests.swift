@@ -73,10 +73,10 @@ final class FillInMacroBenchmarkTests: XCTestCase {
             "Release v2.1.0",
             "%clipboard",
             "Prefix %date:yyyy-MM-dd% suffix",
-            "%uuid",
+            "%uuid%",
             "{{date:yyyy-MM-dd}}",
             "{{calc:21 + 21}}",
-            "{{clipboard | upper}}",
+            "{{upper:{{clipboard}}}}",
             "{{ticket}}",
             "{{cursor}}"
         ]
