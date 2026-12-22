@@ -222,7 +222,7 @@ bash_code_lines() {
 code_contains_token() {
   local file="$1"
   local token="$2"
-  bash_code_lines "${file}" | grep -F -q -- "${token}"
+  grep -F -q -- "${token}" < <(bash_code_lines "${file}")
 }
 
 # The checker has to catch the bypasses the space-joining awk misses, and must
@@ -317,7 +317,7 @@ if [[ "${expansion_names}" != "${expected_names}" ]]; then
   printf '%s\n' "${expansion_names}" >&2
   exit 1
 fi
-if printf '%s\n' "${sign_logical}" | grep -Eq '\$[A-Za-z_]'; then
+if grep -Eq '\$[A-Za-z_]' <<<"${sign_logical}"; then
   echo "error: sign invocation has an unbraced parameter expansion" >&2
   printf '%s\n' "${sign_logical}" >&2
   exit 1

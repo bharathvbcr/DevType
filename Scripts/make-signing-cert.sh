@@ -77,7 +77,7 @@ openssl req -x509 -newkey rsa:2048 -sha256 -days "${DAYS}" -nodes \
   -addext "extendedKeyUsage=critical,codeSigning" \
   -addext "subjectKeyIdentifier=hash" 2>/dev/null
 
-if ! openssl x509 -in "${WORK}/cert.pem" -noout -text | grep -q "Code Signing"; then
+if ! grep -q "Code Signing" < <(openssl x509 -in "${WORK}/cert.pem" -noout -text); then
   echo "error: generated certificate lacks the codeSigning extended key usage" >&2
   exit 1
 fi

@@ -259,6 +259,13 @@ final class SecretSearchWindowTests: XCTestCase {
 
     func testInsertModeSingleClickOnlySelectsAndDoubleClickCommitsClickedRow() throws {
         let fixture = try secretFixture()
+        // Insert mode becomes copy mode when DevType itself is frontmost, and on a bare CI desktop
+        // the test process is. Name another app so the mode under test is the one that opens.
+        let finder = try XCTUnwrap(
+            NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+        )
+        InlineSearchPanel.sourceAppProviderForTesting = { finder }
+        defer { InlineSearchPanel.sourceAppProviderForTesting = nil }
         var selections = 0
         InlineSearchPanel.open(store: fixture.store, mode: .insert) { _, _, _ in selections += 1 }
         let panel = try searchPanel(placeholder: LocalizationManager.shared.s("search.placeholder"))

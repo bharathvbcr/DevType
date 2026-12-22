@@ -13,7 +13,7 @@ harness_subject "${ROOT}/Scripts/verify-release-docs.sh" "${TMP_ROOT}"
 # 1. Live repository must pass. A commit tagged for the release in flight is verified the way the
 # tag build verifies it: its manifest still names the previous published version until promotion.
 LIVE_NEXT="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("nextVersion") or "")' "${ROOT}/docs/capabilities.json")"
-if [[ -n "${LIVE_NEXT}" ]] && git -C "${ROOT}" tag --points-at HEAD 2>/dev/null | grep -Fxq "v${LIVE_NEXT}"; then
+if [[ -n "${LIVE_NEXT}" ]] && grep -Fxq "v${LIVE_NEXT}" < <(git -C "${ROOT}" tag --points-at HEAD 2>/dev/null); then
   expect_ok "live repository passes release doc verification" --tag "v${LIVE_NEXT}" "${ROOT}"
 else
   expect_ok "live repository passes release doc verification" "${ROOT}"

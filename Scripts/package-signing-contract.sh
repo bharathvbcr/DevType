@@ -191,7 +191,7 @@ devtype_whisper_framework_path() {
 # 0 when the Mach-O links whisper.framework (so the packaged app dies in dyld without it).
 devtype_binary_links_whisper_framework() {
   local binary="$1"
-  otool -L "${binary}" 2>/dev/null | grep -q 'whisper\.framework/'
+  grep -q 'whisper\.framework/' < <(otool -L "${binary}" 2>/dev/null)
 }
 
 # Content fingerprint of a framework tree (relative paths + file bytes, symlink targets). A changed
@@ -392,7 +392,7 @@ devtype_llama_framework_path() {
 # 0 when the Mach-O links llama.framework (so the packaged app dies in dyld without it).
 devtype_binary_links_llama_framework() {
   local binary="$1"
-  otool -L "${binary}" 2>/dev/null | grep -q 'llama\.framework/'
+  grep -q 'llama\.framework/' < <(otool -L "${binary}" 2>/dev/null)
 }
 
 # Content fingerprint of llama.framework (relative paths + file bytes, symlink targets).
