@@ -12,12 +12,15 @@ import XCTest
 final class PillClippingRegressionTests: XCTestCase {
     private var previousLanguage: AppLanguage?
     private var guideWasDismissed = false
+    private var previousInspectorPreference: Any?
 
     override func setUp() {
         super.setUp()
         _ = NSApplication.shared
         previousLanguage = LocalizationManager.shared.language
         guideWasDismissed = SnippetEditorGuideView.isDismissed
+        previousInspectorPreference = UserDefaults.standard.object(forKey: SnippetInspectorLayoutPolicy.defaultsKey)
+        SnippetInspectorLayoutPolicy.savePersistedVisibility(true)
         ThemeEngine.shared.resetSimulation()
         WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 2_560, height: 1_600)
     }
@@ -27,6 +30,8 @@ final class PillClippingRegressionTests: XCTestCase {
         ThemeEngine.shared.resetSimulation()
         SnippetEditorGuideView.isDismissed = guideWasDismissed
         SnippetManagerViewController.libraryOverride = nil
+        // Setting nil removes the key.
+        UserDefaults.standard.set(previousInspectorPreference, forKey: SnippetInspectorLayoutPolicy.defaultsKey)
         if let previousLanguage { LocalizationManager.shared.language = previousLanguage }
         super.tearDown()
     }

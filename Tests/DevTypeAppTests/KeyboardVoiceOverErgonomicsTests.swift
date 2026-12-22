@@ -2276,6 +2276,9 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertEqual(announced[2].1, .medium)
 
         announced.removeAll()
+        // The toggle saves the user's preference; leaving it off hides the inspector from later tests.
+        let savedPreference = UserDefaults.standard.object(forKey: SnippetInspectorLayoutPolicy.defaultsKey)
+        defer { UserDefaults.standard.set(savedPreference, forKey: SnippetInspectorLayoutPolicy.defaultsKey) }
         let wasVisible = controller.isInspectorCurrentlyVisible
         controller.toggleInspector()
         XCTAssertEqual(controller.isInspectorCurrentlyVisible, !wasVisible)
