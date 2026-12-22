@@ -92,7 +92,10 @@ final class MainMenuAndActivationPolicyTests: XCTestCase {
             )
             XCTAssertTrue(mainItem.target === delegate)
             XCTAssertTrue(statusItem.target === delegate)
-            XCTAssertEqual(mainItem.title, statusItem.title)
+            // The status menu marks Diagnostics while the engine needs attention, which it does in
+            // any test process without Accessibility access. The main menu never carries the mark.
+            let mark = statusItem === delegate.diagnosticsMenuItem && statusItem.title.hasSuffix(" ⚠") ? " ⚠" : ""
+            XCTAssertEqual(mainItem.title + mark, statusItem.title)
             XCTAssertEqual(mainItem.keyEquivalent, command.keyEquivalent)
             XCTAssertEqual(mainItem.keyEquivalentModifierMask, command.modifierMask)
             XCTAssertEqual(statusItem.keyEquivalent, command.keyEquivalent)
