@@ -23,7 +23,7 @@ permissions:
 jobs:
   prepare-release:
     name: Prepare release benchmarks (${{ inputs.release_tag }})
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     permissions:
       contents: write
@@ -47,7 +47,7 @@ jobs:
       - name: Toolchain and build cache
         uses: ./.github/actions/swift-build-cache
         with:
-          runner: macos-26
+          runner: xcode-27
 
       - name: Run full release benchmark gate
         run: >-
@@ -149,5 +149,5 @@ jobs:
               --base main \
               --head "${PR_BRANCH}" \
               --title "${COMMIT_MSG}" \
-              --body "Automated \`macos-26\` release-prep benchmark refresh for \`${RELEASE_TAG}\` from commit \`${GITHUB_SHA}\` ([workflow run](${RUN_URL})). Updates \`docs/benchmarks/devtype-claims.json\` and \`docs/benchmarks/benchmark-report.json\` without modifying hosted baseline thresholds. Review and merge before tagging \`${RELEASE_TAG}\` — release-prep PRs are never auto-merged. CI does not start for pull requests opened by GITHUB_TOKEN: close and reopen this PR (or push to its branch) to run checks."
+              --body "Automated \`xcode-27\` release-prep benchmark refresh for \`${RELEASE_TAG}\` from commit \`${GITHUB_SHA}\` ([workflow run](${RUN_URL})). Updates \`docs/benchmarks/devtype-claims.json\` and \`docs/benchmarks/benchmark-report.json\` without modifying hosted baseline thresholds. Review and merge before tagging \`${RELEASE_TAG}\` — release-prep PRs are never auto-merged. CI does not start for pull requests opened by GITHUB_TOKEN: close and reopen this PR (or push to its branch) to run checks."
           fi

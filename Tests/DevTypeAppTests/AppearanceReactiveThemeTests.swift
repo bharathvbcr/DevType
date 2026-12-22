@@ -235,6 +235,9 @@ final class AppearanceReactiveThemeTests: XCTestCase {
     func testGlassCardViewSwitchesBetweenGlassAndOpaqueCardOnReduceTransparency() throws {
         DevTypeAccessibility.reduceTransparencyOverride = false
         DevTypeAccessibility.increaseContrastOverride = false
+        // A new card reads the engine's cached snapshot, which still holds the machine's own
+        // settings; hosted CI Macs run with Reduce Transparency on.
+        postDisplayOptionsDidChange()
 
         let card = GlassCardView()
         let window = hostInWindow(card)

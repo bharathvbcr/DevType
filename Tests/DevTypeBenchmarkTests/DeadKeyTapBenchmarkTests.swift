@@ -58,14 +58,18 @@ final class DeadKeyTapBenchmarkTests: XCTestCase {
             CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true)
         )
         event.flags = flags
-        if unicode.isEmpty {
-            event.keyboardSetUnicodeString(stringLength: 0, unicodeString: nil)
-        } else {
-            let units = Array(unicode.utf16)
-            units.withUnsafeBufferPointer {
-                event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress)
-            }
+        // A nil string leaves the event reporting the layout's own character (Option-E reads back
+        // as "e"), which is not a dead key. A zero-length string needs a real pointer.
+        let units = unicode.isEmpty ? [UniChar(0)] : Array(unicode.utf16)
+        units.withUnsafeBufferPointer {
+            event.keyboardSetUnicodeString(
+                stringLength: unicode.isEmpty ? 0 : units.count,
+                unicodeString: $0.baseAddress
+            )
         }
+        var length = 0
+        event.keyboardGetUnicodeString(maxStringLength: 0, actualStringLength: &length, unicodeString: nil)
+        XCTAssertEqual(length, unicode.utf16.count, "The event must carry exactly the requested characters")
         return event
     }
 

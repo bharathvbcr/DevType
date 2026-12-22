@@ -289,6 +289,12 @@ final class AITransformFlowTests: XCTestCase {
 
         AITransformFlow.presentFromSandbox(input: "**hello** sandbox") { _ in }
 
+        // Without a ready Apple Intelligence model the picker opens after a bounded availability
+        // probe instead of synchronously.
+        let openDeadline = Date().addingTimeInterval(AITransformRouter.defaultInteractiveProbeBudget + 5)
+        while !AIActionPanel.isOpen, Date() < openDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
         XCTAssertTrue(AIActionPanel.isOpen, "Fresh installs must open AIActionPanel from Home sandbox without an AI Is Off block")
         XCTAssertNil(visibleToast(message: loc.s("ai.alert.disabled.title")))
     }

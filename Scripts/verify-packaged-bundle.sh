@@ -61,7 +61,7 @@ for TOOLCHAIN_KEY in DTXcode DTXcodeBuild DTSDKName DTPlatformVersion; do
 done
 
 # Unset by default so a developer on an older Xcode is not blocked. The
-# macos-26 packaging job and every tagged release set the gate.
+# xcode-27 packaging job and every tagged release set the gate.
 "${ROOT}/Scripts/verify-release-capabilities.sh" "${APP}"
 
 codesign --verify --strict --verbose=2 "${APP}"

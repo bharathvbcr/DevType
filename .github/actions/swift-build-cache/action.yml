@@ -1,11 +1,11 @@
 name: Swift build cache
 description: >
-  Select Xcode, restore a .build cache scoped to this runner label and Xcode
-  version, and drop module caches compiled in a different checkout.
+  Select the pinned Xcode for this runner label, restore a .build cache scoped to
+  that label and Xcode version, and drop module caches compiled in a different checkout.
 
 inputs:
   runner:
-    description: Runner label (macos-14 or macos-26). This label isolates the cache.
+    description: Runner label (macos-15 or xcode-27). It picks the Xcode and isolates the cache.
     required: true
 
 runs:
@@ -14,9 +14,30 @@ runs:
     - name: Select Xcode
       id: toolchain
       shell: bash
+      env:
+        RUNNER_LABEL: ${{ inputs.runner }}
       run: |
         set -euo pipefail
-        sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+        # Pinned, not the image default: /Applications/Xcode.app on xcode-27 is 27.1, and
+        # it moves when the image does. A pin the image has dropped fails here by name.
+        case "${RUNNER_LABEL}" in
+          xcode-27) xcode_app="/Applications/Xcode_27.3.app" ;;
+          macos-15) xcode_app="/Applications/Xcode_16.4.app" ;;
+          *)
+            echo "error: no pinned Xcode for runner label ${RUNNER_LABEL}" >&2
+            exit 1
+            ;;
+        esac
+        if [[ ! -d "${xcode_app}/Contents/Developer" ]]; then
+          echo "error: ${xcode_app} is not installed on this ${RUNNER_LABEL} image" >&2
+          ls -d /Applications/Xcode*.app >&2 || true
+          exit 1
+        fi
+        sudo xcode-select -s "${xcode_app}/Contents/Developer"
+        # Scripts/test.sh, run-benchmarks.sh and others fall back to /Applications/Xcode.app
+        # when DEVELOPER_DIR is unset, which would quietly undo the selection above.
+        export DEVELOPER_DIR="${xcode_app}/Contents/Developer"
+        echo "DEVELOPER_DIR=${DEVELOPER_DIR}" >> "${GITHUB_ENV}"
         swift --version
         xcodebuild -version
         ver="$(xcodebuild -version | awk 'NR==1 { print $2 }')"

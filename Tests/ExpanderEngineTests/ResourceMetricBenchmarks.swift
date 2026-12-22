@@ -11,7 +11,7 @@ import XCTest
 /// `XCTMemoryMetric` and `XCTCPUMetric` benchmarks for core `ExpanderEngine` paths.
 ///
 /// Gated by `DEVTYPE_XCTMETRIC=1` (automatically set by `ResourceMetrics.xctestplan`) so plain
-/// `./Scripts/test.sh` runs remain fast and deterministic while `xcodebuild test -testPlan ResourceMetrics`
+/// `./Scripts/test.sh` runs remain fast and deterministic while `./Scripts/run-resource-metrics.sh`
 /// records physical memory footprint and CPU metrics into `.xcresult`.
 final class ResourceMetricBenchmarks: XCTestCase {
     private func requireXCTMetricMode() throws {

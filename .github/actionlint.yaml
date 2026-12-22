@@ -1,5 +1,7 @@
-# Custom labels for self-hosted runners used by this repository's workflows.
+# Runner labels actionlint does not know: self-hosted ones, and hosted ones newer than it.
 self-hosted-runner:
   labels:
     # Dedicated GUI benchmark runner for .github/workflows/baseline-benchmark.yml.
     - devtype-gui-bench
+    # GitHub-hosted macOS 27 image with Xcode 27 (actionlint 1.7.12 predates it).
+    - xcode-27

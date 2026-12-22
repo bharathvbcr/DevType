@@ -63,7 +63,7 @@ if [[ -z "${FM_LINES}" ]]; then
 fi
 
 # `otool -L` marks an LC_LOAD_WEAK_DYLIB entry by appending `, weak)` to its line.
-if ! echo "${FM_LINES}" | grep -q "weak"; then
+if ! grep -q "weak" <<<"${FM_LINES}"; then
   echo "error: '${BINARY}' links FoundationModels.framework strongly; it must be weak or the app cannot launch below macOS 26:" >&2
   echo "${FM_LINES}" >&2
   exit 1

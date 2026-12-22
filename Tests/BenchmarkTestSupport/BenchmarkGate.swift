@@ -225,6 +225,10 @@ public enum BenchmarkGate {
         comparisonMs: Double? = nil,
         speedup: Double? = nil
     ) {
+        // XCTest reports on stderr. Buffered stdout that fills mid-line is written in two pieces
+        // with a "Test Case" line between them, and the parser rejects the broken JSON.
+        fflush(stdout)
+        defer { fflush(stdout) }
         print(formatMetricLine(
             id: id,
             suite: suite,

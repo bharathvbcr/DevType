@@ -84,6 +84,12 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
         self.assertIn("FAIL", result.stdout)
         self.assertIn("regressed", result.stdout)
 
+    def _assert_provisional_or_measured(self, metric_id: str, row: dict) -> None:
+        """A row is an openly marked placeholder until a calibration records a measurement."""
+        if row.get("provisional") is not True:
+            self.assertNotIn("provisional", row, metric_id)
+            self.assertRegex(row["provenance"], r"^Measured \d{4}-\d{2}-\d{2} on ", metric_id)
+
     def test_provisional_rows_regress_as_advisory_but_still_fail_their_ceiling(self) -> None:
         provisional_ids = (
             "app_rule_pacing.hid_backspace_zero_vs_paced_200",
@@ -602,7 +608,7 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             for metric_id, suite in expected.items():
                 self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
                 self.assertEqual(metrics[metric_id]["suite"], suite)
-                self.assertIs(metrics[metric_id].get("provisional"), True, metric_id)
+                self._assert_provisional_or_measured(metric_id, metrics[metric_id])
                 self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
                 self.assertGreaterEqual(
                     metrics[metric_id]["ceiling_ms"],
@@ -641,7 +647,7 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             for metric_id in expected:
                 self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
                 self.assertEqual(metrics[metric_id]["suite"], "VoiceSynthesisBenchmarkTests")
-                self.assertIs(metrics[metric_id].get("provisional"), True, metric_id)
+                self._assert_provisional_or_measured(metric_id, metrics[metric_id])
                 self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
                 self.assertGreaterEqual(
                     metrics[metric_id]["ceiling_ms"],
@@ -670,7 +676,7 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             for metric_id, suite in expected.items():
                 self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
                 self.assertEqual(metrics[metric_id]["suite"], suite)
-                self.assertIs(metrics[metric_id].get("provisional"), True, metric_id)
+                self._assert_provisional_or_measured(metric_id, metrics[metric_id])
                 self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
                 self.assertGreaterEqual(
                     metrics[metric_id]["ceiling_ms"],
@@ -686,14 +692,14 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
 
 class HostedBenchmarkJobTests(unittest.TestCase):
     def test_hosted_jobs_run_blocking_paired_pr_and_advisory_full_gate_until_calibrated(self) -> None:
-        # benchmark-pr runs paired base-versus-head comparison on the same macos-26 runner
+        # benchmark-pr runs paired base-versus-head comparison on the same xcode-27 runner
         # without continue-on-error: true; the static-baseline full benchmark job stays advisory
         # until calibrate-benchmarks.yml lands recorded hosted measurements.
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
         pr_body = ci.split("\n  benchmark-pr:\n", 1)[1].split("\n  benchmark:\n", 1)[0]
         pr_header = pr_body.split("\n    steps:\n", 1)[0]
-        self.assertIn("runs-on: macos-26", pr_header)
+        self.assertIn("runs-on: xcode-27", pr_header)
         self.assertIn("timeout-minutes: 25", pr_header)
         self.assertNotIn("continue-on-error: true", pr_header)
         self.assertIn("if: github.event_name == 'pull_request'", pr_header)
@@ -707,7 +713,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
 
         full_body = ci.split("\n  benchmark:\n", 1)[1].split("\n  markdown-eval:\n", 1)[0]
         full_header = full_body.split("\n    steps:\n", 1)[0]
-        self.assertIn("runs-on: macos-26", full_header)
+        self.assertIn("runs-on: xcode-27", full_header)
         self.assertIn("continue-on-error: true", full_header)
         self.assertIn("github.event_name == 'workflow_call'", full_header)
         self.assertIn("github.event_name == 'workflow_dispatch'", full_header)
@@ -731,7 +737,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
             "\n  benchmark-markdown-history:\n", 1
         )[0]
         md_header = md_body.split("\n    steps:\n", 1)[0]
-        self.assertIn("runs-on: macos-26", md_header)
+        self.assertIn("runs-on: xcode-27", md_header)
         self.assertIn("timeout-minutes: 15", md_header)
         self.assertNotIn("continue-on-error: true", md_header)
         self.assertIn("github.event_name == 'pull_request'", md_header)
@@ -781,11 +787,11 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertEqual(set(markdown_entries.keys()), set(expected_ids))
         for metric_id in expected_ids:
             entry = markdown_entries[metric_id]
-            self.assertNotIn("provisional", entry, f"{metric_id} must be non-provisional on macos-26")
+            self.assertNotIn("provisional", entry, f"{metric_id} must be non-provisional on hosted runners")
             self.assertGreater(entry["baseline_ms"], 0)
             self.assertGreaterEqual(entry["ceiling_ms"], entry["baseline_ms"])
             self.assertIn("noise_floor_ms", entry)
-            self.assertIn("macos-26", entry["provenance"])
+            self.assertRegex(entry["provenance"], r"macos-26|xcode-27")
 
     def test_markdown_tier_gate_runs_eight_metrics_and_blocks_regressions(self) -> None:
         baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
@@ -916,7 +922,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/calibrate-benchmarks.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("schedule:", workflow)
-        self.assertIn("runs-on: macos-26", workflow)
+        self.assertIn("runs-on: xcode-27", workflow)
         self.assertIn("Scripts/calibrate-benchmark-baseline.py", workflow)
         self.assertIn("actions/create-github-app-token@", workflow)
         self.assertIn("BENCHMARK_CALIBRATION_APP_ID", workflow)
@@ -1554,14 +1560,16 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         }
 
     def test_bounded_single_retry_recovers_transient_jitter_and_blocks_real_regression(self) -> None:
+        hosted = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))["metrics"]
+        normal_ms = hosted["audit.b6_clip_window"]["baseline_ms"]
         with tempfile.TemporaryDirectory(prefix="devtype-bench-gate-") as tmp:
             root = Path(tmp)
             # Case 1: transient 5x spike on run 1, normal on retry -> PASS.
             transient_runner = self._make_fake_runner(
                 root,
                 [
-                    self._pr_report({"audit.b6_clip_window": 0.25}),
-                    self._pr_report({"audit.b6_clip_window": 0.05}),
+                    self._pr_report({"audit.b6_clip_window": normal_ms * 5}),
+                    self._pr_report({"audit.b6_clip_window": normal_ms}),
                 ],
             )
             out_path = root / "report-pass.json"
@@ -1600,8 +1608,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             regressed_runner = self._make_fake_runner(
                 regressed_dir,
                 [
-                    self._pr_report({"audit.b6_clip_window": 0.25}),
-                    self._pr_report({"audit.b6_clip_window": 0.26}),
+                    self._pr_report({"audit.b6_clip_window": normal_ms * 5}),
+                    self._pr_report({"audit.b6_clip_window": normal_ms * 5.2}),
                 ],
             )
             fail_res = subprocess.run(
@@ -1648,7 +1656,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
 
         for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
             baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(baseline["metrics"]), 103, baseline_path.name)
+            # A calibration may add rows a new benchmark emits, never drop one.
+            self.assertGreaterEqual(len(baseline["metrics"]), 103, baseline_path.name)
             emitted_suites = sorted({entry["suite"] for entry in baseline["metrics"].values()})
             self.assertEqual(len(emitted_suites), 23, baseline_path.name)
             for suite in emitted_suites:
@@ -1783,9 +1792,6 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
-            # 84 prior baseline metrics plus 2 rich-GFM/Mermaid rows, 4 voice_synthesis.* rows,
-            # and 13 hot-path AX/dead-key/pacing/fill-in provisional rows.
-            self.assertEqual(len(baseline["metrics"]), 103)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)
@@ -1795,6 +1801,46 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
                 self.assertIn("Measured", entry["provenance"], mid)
                 self.assertNotIn("Not measured", entry["provenance"], mid)
                 self.assertNotIn("provisional", entry, mid)
+
+    def test_calibration_replaces_only_provisional_ceilings(self) -> None:
+        def row(measured: float, ceiling: float) -> dict:
+            return {"suite": "S", "measured_ms": measured, "ceiling_ms": ceiling}
+
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-ceil-") as tmp:
+            root = Path(tmp)
+            sample, existing, out = root / "s.json", root / "b.json", root / "o.json"
+            sample.write_text(
+                json.dumps(
+                    {
+                        "configuration": "release",
+                        "git_sha": "b" * 40,
+                        "metrics": {"guessed": row(2_001, 2_500), "measured": row(10, 99)},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            existing.write_text(
+                json.dumps(
+                    {
+                        "metrics": {
+                            "guessed": {"suite": "S", "baseline_ms": 850, "ceiling_ms": 1_500, "provisional": True},
+                            "measured": {"suite": "S", "baseline_ms": 9, "ceiling_ms": 50},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [
+                    "python3", str(CALIBRATE_SCRIPT), "--samples", str(sample),
+                    "--existing-baseline", str(existing), "--output", str(out),
+                ],
+                capture_output=True, text=True, check=False, timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            metrics = json.loads(out.read_text(encoding="utf-8"))["metrics"]
+        self.assertEqual(metrics["guessed"]["ceiling_ms"], 2_500)
+        self.assertEqual(metrics["measured"]["ceiling_ms"], 50, "a measured ceiling must not drift")
 
     def _full_report(self, overrides: dict[str, float] | None = None) -> dict:
         baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
@@ -1946,6 +1992,9 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
                 f"mapped class {test_class} for suite {suite} not found in DevTypeBenchmarkTests",
             )
 
+        post_paste = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))["metrics"][
+            "post_paste.coordinator_dispatch_1000"
+        ]
         # End-to-end retry of post_paste.coordinator_dispatch_1000 must pass
         # PostPasteActionCoordinatorBenchmarkTests as --filter.
         with tempfile.TemporaryDirectory(prefix="devtype-bench-post-paste-") as tmp:
@@ -1957,8 +2006,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             payloads_file.write_text(
                 json.dumps(
                     [
-                        self._full_report({"post_paste.coordinator_dispatch_1000": 60.0}),
-                        self._full_report({"post_paste.coordinator_dispatch_1000": 8.0}),
+                        self._full_report({"post_paste.coordinator_dispatch_1000": post_paste["ceiling_ms"] * 1.5}),
+                        self._full_report({"post_paste.coordinator_dispatch_1000": post_paste["baseline_ms"]}),
                     ]
                 ),
                 encoding="utf-8",

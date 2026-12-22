@@ -638,7 +638,7 @@ else
     mkdir -p "${FRAMEWORKS_DIR}"
     rm -rf "${FRAMEWORKS_DIR}/whisper.framework"
     cp -R "${WHISPER_FW_SRC}" "${FRAMEWORKS_DIR}/whisper.framework"
-    if ! otool -l "${PACKAGED_EXE}" 2>/dev/null | grep -q '@executable_path/../Frameworks'; then
+    if ! grep -q '@executable_path/../Frameworks' < <(otool -l "${PACKAGED_EXE}" 2>/dev/null); then
       install_name_tool -add_rpath "@executable_path/../Frameworks" "${PACKAGED_EXE}"
     fi
   fi
@@ -646,7 +646,7 @@ else
     mkdir -p "${FRAMEWORKS_DIR}"
     rm -rf "${FRAMEWORKS_DIR}/llama.framework"
     cp -R "${LLAMA_FW_SRC}" "${FRAMEWORKS_DIR}/llama.framework"
-    if ! otool -l "${PACKAGED_EXE}" 2>/dev/null | grep -q '@executable_path/../Frameworks'; then
+    if ! grep -q '@executable_path/../Frameworks' < <(otool -l "${PACKAGED_EXE}" 2>/dev/null); then
       install_name_tool -add_rpath "@executable_path/../Frameworks" "${PACKAGED_EXE}"
     fi
   fi

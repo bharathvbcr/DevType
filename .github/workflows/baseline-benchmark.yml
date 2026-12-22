@@ -2,8 +2,8 @@
 #
 # Runs ONLY on a dedicated, isolated self-hosted macOS GUI runner account with
 # pre-granted Accessibility and Input Monitoring permissions and a logged-in
-# WindowServer session. Never run this workflow on GitHub-hosted `macos-14` or
-# `macos-26` runners (they lack interactive WindowServer sessions and TCC grants).
+# WindowServer session. Never run this workflow on GitHub-hosted `macos-15` or
+# `xcode-27` runners (they lack interactive WindowServer sessions and TCC grants).
 name: Baseline Benchmark Gate
 
 # Tagged releases call this through workflow_call from release.yml. A separate

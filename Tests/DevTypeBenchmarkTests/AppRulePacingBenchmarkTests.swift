@@ -11,7 +11,9 @@ import XCTest
 /// burst paths with injectable `CommandEventIO` (zero wall-clock sleeps).
 final class AppRulePacingBenchmarkTests: XCTestCase {
     private enum Ceiling {
-        static let ruleStoreHitMiss10kMs: Double = 90
+        // 30,000 lookups, half of them misses that compare all 50 rules case-insensitively:
+        // 171 ms (about 6 us each) on the hosted xcode-27 image, 2026-12-22.
+        static let ruleStoreHitMiss10kMs: Double = 350
         static let pipelinePolicyResolve5kMs: Double = 60
         static let hidUnicodeZeroVsPaced200Ms: Double = 90
         static let hidBackspaceZeroVsPaced200Ms: Double = 90

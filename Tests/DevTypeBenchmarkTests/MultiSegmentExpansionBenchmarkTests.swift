@@ -15,7 +15,9 @@ import XCTest
 final class MultiSegmentExpansionBenchmarkTests: XCTestCase {
     private enum Ceiling {
         static let tabForm3FieldsMs: Double = 800
-        static let keySequence8SegmentsMs: Double = 1_500
+        // Nine pasted segments at about 222 ms each, nearly all of it InjectTiming's deliberate
+        // paste and focus settles: 2,001 ms on the hosted xcode-27 image, 2026-12-22.
+        static let keySequence8SegmentsMs: Double = 2_500
     }
 
     private static let benchmarkSuite = "MultiSegmentExpansionBenchmarkTests"

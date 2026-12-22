@@ -36,8 +36,8 @@ permissions:
 
 jobs:
   resource-metrics:
-    name: XCTMetric benchmarks (macOS 14)
-    runs-on: macos-14
+    name: XCTMetric benchmarks (Xcode 27)
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,7 +47,7 @@ jobs:
       - name: Toolchain and build cache
         uses: ./.github/actions/swift-build-cache
         with:
-          runner: macos-14
+          runner: xcode-27
 
       - name: Run ResourceMetrics.xctestplan
         env:

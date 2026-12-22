@@ -183,6 +183,10 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
         return sections.joined(separator: "\n\n")
     }
 
+    /// Every `docs/**/*.md` file in the 1.5.0 tree, so a partly loaded corpus cannot pass the timing
+    /// gate by having less to compile. Lower it only in the change that removes documents.
+    private static let minimumDocsCorpusCount = 39
+
     private static func loadDocsCorpus() throws -> [String] {
         let docsRoot = SourceTree.root.appendingPathComponent("docs", isDirectory: true)
         let fm = FileManager.default
@@ -362,7 +366,11 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
     func testBenchDocsCorpusPreview() throws {
         try BenchmarkGate.requireBenchMode()
         let docs = try Self.loadDocsCorpus()
-        XCTAssertGreaterThanOrEqual(docs.count, 40, "Expected all repository docs/**/*.md files")
+        XCTAssertGreaterThanOrEqual(
+            docs.count,
+            Self.minimumDocsCorpusCount,
+            "Expected all repository docs/**/*.md files"
+        )
         BenchmarkGate.assertWithin(
             "Markdown full docs corpus preview (\(docs.count) files)",
             metricID: "markdown.docs_corpus_preview_41",
@@ -382,7 +390,11 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
     func testBenchDocsCorpusPreviewHTML() throws {
         try BenchmarkGate.requireBenchMode()
         let docs = try Self.loadDocsCorpus()
-        XCTAssertGreaterThanOrEqual(docs.count, 40, "Expected all repository docs/**/*.md files")
+        XCTAssertGreaterThanOrEqual(
+            docs.count,
+            Self.minimumDocsCorpusCount,
+            "Expected all repository docs/**/*.md files"
+        )
         BenchmarkGate.assertWithin(
             "Markdown full docs corpus preview HTML (\(docs.count) files)",
             metricID: "markdown.docs_corpus_preview_html_42",

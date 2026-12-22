@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       samples:
-        description: Number of clean macos-26 full-suite samples to aggregate (1-10)
+        description: Number of clean xcode-27 full-suite samples to aggregate (1-10)
         required: false
         default: '5'
         type: string
       source:
-        description: Sample source (auto = recent green main artifacts + parallel matrix top-up, artifacts = main artifacts only, matrix = fresh parallel macos-26 matrix)
+        description: Sample source (auto = recent green main artifacts + parallel matrix top-up, artifacts = main artifacts only, matrix = fresh parallel xcode-27 matrix)
         required: false
         default: 'auto'
         type: choice
@@ -23,7 +23,7 @@ on:
         default: true
         type: boolean
   schedule:
-    # Weekly Sunday calibration refresh (aggregates recent green main artifacts or parallel macos-26 samples).
+    # Weekly Sunday calibration refresh (aggregates recent green main artifacts or parallel xcode-27 samples).
     - cron: '0 8 * * 0'
 
 concurrency:
@@ -125,7 +125,7 @@ jobs:
                       (
                           art
                           for art in artifacts
-                          if art.get("name") == "benchmark-report-macos-26" and not art.get("expired")
+                          if art.get("name") == "benchmark-report-xcode-27" and not art.get("expired")
                       ),
                       None,
                   )
@@ -189,10 +189,10 @@ jobs:
           if-no-files-found: error
 
   sample-matrix:
-    name: Collect macos-26 sample (${{ matrix.sample }})
+    name: Collect xcode-27 sample (${{ matrix.sample }})
     needs: [collect-artifacts]
     if: needs.collect-artifacts.outputs.need_matrix == 'true'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -207,7 +207,7 @@ jobs:
       - name: Toolchain and build cache
         uses: ./.github/actions/swift-build-cache
         with:
-          runner: macos-26
+          runner: xcode-27
 
       - name: Run clean pure-release full benchmark sample
         env:
@@ -307,7 +307,7 @@ jobs:
             --samples "${SAMPLE_FILES[@]}" \
             --existing-baseline docs/benchmarks/hosted-macos-26-baseline.json \
             --output docs/benchmarks/hosted-macos-26-baseline.json \
-            --runner macos-26 \
+            --runner xcode-27 \
             --git-sha "${GITHUB_SHA}" \
             --xcode-version "${XCODE_VER}" \
             --macos-version "${MACOS_VER}" \
@@ -379,7 +379,7 @@ jobs:
           fi
 
           PR_BRANCH="chore/calibrate-hosted-benchmarks"
-          COMMIT_MSG="chore(benchmarks): recalibrate hosted macos-26 baseline"
+          COMMIT_MSG="chore(benchmarks): recalibrate hosted xcode-27 baseline"
           ENCODED="$(base64 < docs/benchmarks/hosted-macos-26-baseline.json | tr -d '\n')"
 
           if ! gh api "repos/${GH_REPO}/git/ref/heads/${PR_BRANCH}" > /dev/null 2>&1; then
@@ -416,5 +416,5 @@ jobs:
               --base main \
               --head "${PR_BRANCH}" \
               --title "${COMMIT_MSG}" \
-              --body "Automated \`macos-26\` baseline calibration from ${SAMPLES} clean pure-release sample(s) (${ARTIFACT_SAMPLES} from recent green \`main\` artifacts, remainder from parallel \`macos-26\` matrix runners; [workflow run](${RUN_URL})). Review all median and noise-floor deltas before merging — calibration PRs are never auto-merged. ${CI_NOTE}"
+              --body "Automated \`xcode-27\` baseline calibration from ${SAMPLES} clean pure-release sample(s) (${ARTIFACT_SAMPLES} from recent green \`main\` artifacts, remainder from parallel \`xcode-27\` matrix runners; [workflow run](${RUN_URL})). Review all median and noise-floor deltas before merging — calibration PRs are never auto-merged. ${CI_NOTE}"
           fi
