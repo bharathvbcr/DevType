@@ -10,7 +10,7 @@ on:
   push:
     branches: [main]
     # Release tags are owned by .github/workflows/release.yml, which calls this
-    # workflow. A second `v*` push here raced the reusable suite for macos-26
+    # workflow. A second `v*` push here raced the reusable suite for macOS
     # runners and did not add a distinct gate.
   pull_request:
     types: [opened, synchronize, reopened, labeled]
@@ -28,10 +28,12 @@ permissions:
   contents: read
 
 jobs:
-  # One definition for both images. macos-14 keeps canImport(FoundationModels)
-  # false (stub + .macOS(.v14) guard); macos-26 makes it true so
-  # AITextTransformer is actually built and tested. fail-fast is off so a
-  # failure on one image still reports the other.
+  # One definition for both images. macos-15 with Xcode 16.4 keeps
+  # canImport(FoundationModels) false (stub + .macOS(.v14) guard); xcode-27 makes it
+  # true so AITextTransformer is actually built and tested, with the Xcode that ships
+  # the release. fail-fast is off so a failure on one image still reports the other.
+  # GitHub retired its macOS 14 image in November 2026, so nothing here runs on
+  # macOS 14, DevType's minimum version.
   test:
     name: Build & test (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
@@ -40,10 +42,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14
-            name: macOS 14
-          - runner: macos-26
-            name: macOS 26
+          - runner: macos-15
+            name: macOS 15
+          - runner: xcode-27
+            name: Xcode 27
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,16 +70,16 @@ jobs:
         run: env -u DEVTYPE_BENCH ./Scripts/test.sh
 
       - name: Build (release)
-        # The release configuration compiled on macOS 14 is the only place the stub path
-        # (canImport(FoundationModels) false) is built with optimisation. On macOS 26 the
+        # The release configuration compiled on macOS 15 is the only place the stub path
+        # (canImport(FoundationModels) false) is built with optimisation. On Xcode 27 the
         # `package` job below runs the identical `swift build -c release` and then asserts on the
         # bundle, so repeating it here only added about 2.5 minutes to this job's wall time.
-        if: matrix.runner == 'macos-14'
+        if: matrix.runner == 'macos-15'
         run: swift build -c release
 
   package:
     name: Package .app
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     # No `needs: [test]`. Packaging is an independent compile on its own runner, so waiting for the
     # two test jobs put its roughly 5 minutes behind theirs on every run. A failing test still
@@ -93,7 +95,7 @@ jobs:
       - name: Toolchain and build cache
         uses: ./.github/actions/swift-build-cache
         with:
-          runner: macos-26
+          runner: xcode-27
 
       - name: Package (ad-hoc signed)
         # CI has no login keychain cert, so this exercises the ad-hoc fallback
@@ -104,7 +106,7 @@ jobs:
         run: ./Scripts/package-app.sh release
 
       - name: Verify bundle identity
-        # This job is pinned to macos-26 precisely so the packaged bundle has
+        # This job is pinned to xcode-27 precisely so the packaged bundle has
         # the Foundation Models features. Asserting it here catches a runner
         # or SDK regression on the pull request that causes it, not at tag time.
         env:
@@ -120,7 +122,7 @@ jobs:
 
   lint:
     name: Repo hygiene & Swift lint
-    runs-on: macos-14
+    runs-on: xcode-27
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -153,12 +155,12 @@ jobs:
         run: ./Scripts/ci-swift-lint.sh
 
   benchmark-pr:
-    name: Release benchmarks (macOS 26, PR paired gate)
-    runs-on: macos-26
+    name: Release benchmarks (Xcode 27, PR paired gate)
+    runs-on: xcode-27
     timeout-minutes: 25
     # Blocking paired base-versus-head release gate on every pull request (no label required).
     # Compiles DevTypeBenchmarkTests in pure release mode without -DDEBUG on both a temporary
-    # git worktree for the PR base SHA and the head checkout on the same macos-26 runner,
+    # git worktree for the PR base SHA and the head checkout on the same xcode-27 runner,
     # eliminating cross-runner hardware drift while enforcing relative regression bounds,
     # empirical noise floors, and absolute ceilings from hosted-macos-26-baseline.json.
     # Failing suites are retried once in pairs (base + head) to filter transient runner jitter.
@@ -172,7 +174,7 @@ jobs:
       - name: Toolchain and build cache
         uses: ./.github/actions/swift-build-cache
         with:
-          runner: macos-26
+          runner: xcode-27
 
       - name: Run paired PR release benchmark gate
         run: >-
@@ -189,7 +191,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: benchmark-report-macos-26-pr
+          name: benchmark-report-xcode-27-pr
           path: .build/benchmark-report-pr.json
           retention-days: 30
           if-no-files-found: warn
@@ -230,9 +232,9 @@ jobs:
           fi
 
   benchmark-pr-extended:
-    name: Release benchmarks (macOS 26, PR extended shard)
+    name: Release benchmarks (Xcode 27, PR extended shard)
     needs: [benchmark-pr-filter]
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 25
     # Blocking paired base-versus-head release gate for path-routed extended suites
     # (the 8 full-only suites excluded from benchmark-pr). Runs whenever a PR modifies
@@ -250,7 +252,7 @@ jobs:
       - name: Toolchain and build cache
         uses: ./.github/actions/swift-build-cache
         with:
-          runner: macos-26
+          runner: xcode-27
 
       - name: Run paired PR extended release benchmark shard
         env:
@@ -270,7 +272,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: benchmark-report-macos-26-pr-extended
+          name: benchmark-report-xcode-27-pr-extended
           path: .build/benchmark-report-pr-extended.json
           retention-days: 30
           if-no-files-found: warn
@@ -312,8 +314,8 @@ jobs:
           fi
 
   benchmark:
-    name: Release benchmarks (macOS 26, full gate)
-    runs-on: macos-26
+    name: Release benchmarks (Xcode 27, full gate)
+    runs-on: xcode-27
     timeout-minutes: 30
     # Full 23-suite release benchmark gate on main pushes, release workflow_call, manual
     # dispatch, and pull requests carrying the run-benchmarks label. Advisory until
@@ -335,7 +337,7 @@ jobs:
       - name: Toolchain and build cache
         uses: ./.github/actions/swift-build-cache
         with:
-          runner: macos-26
+          runner: xcode-27
 
       - name: Run full release benchmark gate
         run: >-
@@ -351,14 +353,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: benchmark-report-macos-26
+          name: benchmark-report-xcode-27
           path: .build/benchmark-report.json
           retention-days: 30
           if-no-files-found: warn
 
   markdown-eval:
     name: Markdown conformance scorecard
-    runs-on: macos-14
+    runs-on: xcode-27
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -368,7 +370,7 @@ jobs:
       - name: Toolchain and build cache
         uses: ./.github/actions/swift-build-cache
         with:
-          runner: macos-14
+          runner: xcode-27
 
       - name: Build MarkdownEvalHarness
         run: swift build -c debug --product MarkdownEvalHarness
@@ -405,9 +407,10 @@ jobs:
   markdown-eval-history:
     name: Archive Markdown eval history
     needs: [markdown-eval]
+    # Main only: a manual run on a branch must not enter main's trend.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -468,8 +471,8 @@ jobs:
           fi
 
   benchmark-markdown:
-    name: Release benchmarks (macOS 26, Markdown gate)
-    runs-on: macos-26
+    name: Release benchmarks (Xcode 27, Markdown gate)
+    runs-on: xcode-27
     timeout-minutes: 15
     # Blocking pure-release Markdown benchmark gate on pull requests, main pushes,
     # release workflow_call, and manual dispatch, decoupled from the non-Markdown metrics in
@@ -489,7 +492,7 @@ jobs:
       - name: Toolchain and build cache
         uses: ./.github/actions/swift-build-cache
         with:
-          runner: macos-26
+          runner: xcode-27
 
       - name: Run Markdown release benchmark gate
         run: >-
@@ -506,7 +509,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: benchmark-report-macos-26-markdown
+          name: benchmark-report-xcode-27-markdown
           path: .build/benchmark-report-markdown.json
           retention-days: 30
           if-no-files-found: warn
@@ -529,7 +532,7 @@ jobs:
       - name: Download Markdown benchmark report
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          name: benchmark-report-macos-26-markdown
+          name: benchmark-report-xcode-27-markdown
           path: .build/markdown-benchmark
 
       - name: Checkout benchmark-history branch
@@ -620,7 +623,7 @@ jobs:
       )
     uses: ./.github/workflows/resource-metrics.yml
     # Advisory from CI: a reusable-workflow caller job cannot carry continue-on-error, so
-    # CI asks resource-metrics.yml not to enforce the tightened ceilings until macos-14
+    # CI asks resource-metrics.yml not to enforce the tightened ceilings until xcode-27
     # trend artifacts back them. The weekly schedule and manual dispatch still enforce.
     with:
       enforce_baselines: false

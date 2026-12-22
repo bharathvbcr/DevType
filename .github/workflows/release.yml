@@ -92,7 +92,7 @@ jobs:
       (needs.baseline-benchmark.result == 'success' || needs.baseline-benchmark.result == 'skipped') &&
       (needs.resource-soak.result == 'success' || needs.resource-soak.result == 'skipped') &&
       (needs.ai-eval.result == 'success' || needs.ai-eval.result == 'skipped')
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,10 +136,10 @@ jobs:
       - name: Toolchain and build cache
         uses: ./.github/actions/swift-build-cache
         with:
-          runner: macos-26
+          runner: xcode-27
 
       - name: Run publication fixtures
-        # The reusable CI job already built and tested on macOS 14 and 26.
+        # The reusable CI job already built and tested on macOS 15 and Xcode 27.
         # Re-running `ci-local.sh` here re-executed the engine suite and failed
         # a v0.1.6 publish after that suite had already passed. Fixtures are
         # the remaining publication-specific gate.

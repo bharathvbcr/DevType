@@ -686,14 +686,14 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
 
 class HostedBenchmarkJobTests(unittest.TestCase):
     def test_hosted_jobs_run_blocking_paired_pr_and_advisory_full_gate_until_calibrated(self) -> None:
-        # benchmark-pr runs paired base-versus-head comparison on the same macos-26 runner
+        # benchmark-pr runs paired base-versus-head comparison on the same xcode-27 runner
         # without continue-on-error: true; the static-baseline full benchmark job stays advisory
         # until calibrate-benchmarks.yml lands recorded hosted measurements.
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
         pr_body = ci.split("\n  benchmark-pr:\n", 1)[1].split("\n  benchmark:\n", 1)[0]
         pr_header = pr_body.split("\n    steps:\n", 1)[0]
-        self.assertIn("runs-on: macos-26", pr_header)
+        self.assertIn("runs-on: xcode-27", pr_header)
         self.assertIn("timeout-minutes: 25", pr_header)
         self.assertNotIn("continue-on-error: true", pr_header)
         self.assertIn("if: github.event_name == 'pull_request'", pr_header)
@@ -707,7 +707,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
 
         full_body = ci.split("\n  benchmark:\n", 1)[1].split("\n  markdown-eval:\n", 1)[0]
         full_header = full_body.split("\n    steps:\n", 1)[0]
-        self.assertIn("runs-on: macos-26", full_header)
+        self.assertIn("runs-on: xcode-27", full_header)
         self.assertIn("continue-on-error: true", full_header)
         self.assertIn("github.event_name == 'workflow_call'", full_header)
         self.assertIn("github.event_name == 'workflow_dispatch'", full_header)
@@ -731,7 +731,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
             "\n  benchmark-markdown-history:\n", 1
         )[0]
         md_header = md_body.split("\n    steps:\n", 1)[0]
-        self.assertIn("runs-on: macos-26", md_header)
+        self.assertIn("runs-on: xcode-27", md_header)
         self.assertIn("timeout-minutes: 15", md_header)
         self.assertNotIn("continue-on-error: true", md_header)
         self.assertIn("github.event_name == 'pull_request'", md_header)
@@ -781,11 +781,11 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertEqual(set(markdown_entries.keys()), set(expected_ids))
         for metric_id in expected_ids:
             entry = markdown_entries[metric_id]
-            self.assertNotIn("provisional", entry, f"{metric_id} must be non-provisional on macos-26")
+            self.assertNotIn("provisional", entry, f"{metric_id} must be non-provisional on hosted runners")
             self.assertGreater(entry["baseline_ms"], 0)
             self.assertGreaterEqual(entry["ceiling_ms"], entry["baseline_ms"])
             self.assertIn("noise_floor_ms", entry)
-            self.assertIn("macos-26", entry["provenance"])
+            self.assertRegex(entry["provenance"], r"macos-26|xcode-27")
 
     def test_markdown_tier_gate_runs_eight_metrics_and_blocks_regressions(self) -> None:
         baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
@@ -916,7 +916,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/calibrate-benchmarks.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("schedule:", workflow)
-        self.assertIn("runs-on: macos-26", workflow)
+        self.assertIn("runs-on: xcode-27", workflow)
         self.assertIn("Scripts/calibrate-benchmark-baseline.py", workflow)
         self.assertIn("actions/create-github-app-token@", workflow)
         self.assertIn("BENCHMARK_CALIBRATION_APP_ID", workflow)

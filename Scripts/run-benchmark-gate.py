@@ -4,7 +4,7 @@
 Runs `Scripts/run-benchmarks.sh` for the requested tier (`pr`, `markdown`, or `full`), evaluates the
 resulting JSON report via `Scripts/check-benchmark-baseline.py`, and — if any metrics fail
 due to timing regression or ceiling breach — retries only the failing suites once to filter
-transient `macos-26` CPU throttling while still failing deterministically on real regressions.
+transient hosted-runner CPU throttling while still failing deterministically on real regressions.
 
 When `--compare-base-ref <SHA>` is supplied (pull requests), runs the requested tier on both
 a temporary detached git worktree of the base commit and the head checkout on the same runner,

@@ -58,7 +58,7 @@ class ExtractXCTMetricsTests(unittest.TestCase):
             baselines,
             commit="abc123",
             ref="refs/heads/main",
-            runner="macos-14",
+            runner="xcode-27",
             enforce_baselines=True,
         )
         self.assertEqual(artifact["metricCount"], 2)

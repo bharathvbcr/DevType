@@ -224,12 +224,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--environment",
-        default="GitHub-hosted macos-26 ARM64 pure-release benchmark baseline",
+        default="GitHub-hosted xcode-27 ARM64 pure-release benchmark baseline",
         help="Environment description recorded in baseline JSON.",
     )
     parser.add_argument(
         "--runner",
-        default="macos-26",
+        default="xcode-27",
         help="Runner identifier recorded in provenance.",
     )
     parser.add_argument(

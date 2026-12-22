@@ -132,9 +132,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("workflow_call:", ci)
         # One matrix job, both images. `needs: [test]` waits for every leg, and
-        # fail-fast stays off so a macOS 14 failure still reports macOS 26.
-        self.assertIn("- runner: macos-14", ci)
-        self.assertIn("- runner: macos-26", ci)
+        # fail-fast stays off so a macOS 15 failure still reports Xcode 27.
+        self.assertIn("- runner: macos-15", ci)
+        self.assertIn("- runner: xcode-27", ci)
         self.assertIn("fail-fast: false", ci)
         package = ci.split("\n  package:\n", 1)[1].split("\n  lint:\n", 1)[0]
         self.assertIn("needs: [test]", package)
@@ -278,7 +278,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_tag_push_does_not_start_a_second_ci_suite(self):
         """Release already calls CI. A parallel `on.push.tags` suite contended
-        for macos-26 runners without adding a distinct gate."""
+        for macOS runners without adding a distinct gate."""
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         on_push, _, _ = ci.partition("\n  pull_request:")
         self.assertNotIn("tags:", on_push)
@@ -311,7 +311,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         release_job = workflow.split("\n  release:\n", 1)[1]
         self.assertIn("environment: release", release_job)
-        self.assertIn("runs-on: macos-26", release_job)
+        self.assertIn("runs-on: xcode-27", release_job)
         self.assertIn("DEVTYPE_REQUIRE_FOUNDATION_MODELS: '1'", release_job)
         self.assertIn("id-token: write", release_job)
         self.assertIn("attestations: write", release_job)
@@ -338,7 +338,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_prepare_release_workflow_opens_reviewable_pr_without_auto_merge(self):
         wf = (ROOT / ".github/workflows/prepare-release.yml").read_text()
         self.assertIn("workflow_dispatch:", wf)
-        self.assertIn("runs-on: macos-26", wf)
+        self.assertIn("runs-on: xcode-27", wf)
         self.assertIn("Scripts/run-benchmark-gate.py", wf)
         self.assertIn("--tier full", wf)
         self.assertIn("Scripts/emit-devtype-claims.py", wf)

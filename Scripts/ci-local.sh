@@ -82,7 +82,7 @@ echo "==> 5. Packaging .app bundle (release)"
 
 echo "==> 6. Verifying bundle identity & version stamping"
 # Foundation Models linkage stays off unless the caller set
-# DEVTYPE_REQUIRE_FOUNDATION_MODELS=1. The macos-26 packaging job and every
+# DEVTYPE_REQUIRE_FOUNDATION_MODELS=1. The xcode-27 packaging job and every
 # tagged release set it; a local run on an older Xcode announces the skip.
 "${ROOT}/Scripts/verify-packaged-bundle.sh" "${ROOT}/.build/DevType.app"
 
