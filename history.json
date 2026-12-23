@@ -1,0 +1,23 @@
+{
+  "entries": [
+    {
+      "configuration": "release",
+      "executedTests": 11,
+      "generatedAtISO8601": "2026-12-23T16:55:44.409395Z",
+      "gitSHA": "e5187c4d26043751113f443af74150d8e610d75d",
+      "metrics": {
+        "markdown.docs_corpus_preview_41": 103.5263,
+        "markdown.docs_corpus_preview_html_42": 73.2158,
+        "markdown.large_doc_preview": 19.2668,
+        "markdown.large_doc_preview_html": 12.6807,
+        "markdown.rich_doc_preview_html": 11.3802,
+        "markdown.single_doc_compile": 0.6154,
+        "markdown.webview_mermaid_multi_diagram_render": 75.4268,
+        "markdown.webview_mermaid_preview_render": 29.0085
+      },
+      "retriedMetrics": [],
+      "tier": "markdown"
+    }
+  ],
+  "schemaVersion": 1
+}
