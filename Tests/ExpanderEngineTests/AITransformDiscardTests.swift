@@ -45,7 +45,7 @@ final class AITransformDiscardTests: XCTestCase {
     #if canImport(FoundationModels)
 
     /// Spins until `ready`, or gives up — the completions land on a background queue.
-    private func waitUntil(_ ready: () -> Bool, timeout: TimeInterval = 2) async {
+    private func waitUntil(_ ready: () -> Bool, timeout: TimeInterval = 10) async {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline && !ready() {
             try? await Task.sleep(nanoseconds: 5_000_000)
@@ -129,9 +129,14 @@ final class AITransformDiscardTests: XCTestCase {
     }
 
     /// `after:` sequences the replacement behind the request it replaces.
+    ///
+    /// Both results go to one serial queue, so the order they are recorded in is the order
+    /// the requests finished in. A global queue runs its blocks in parallel and can record
+    /// them the other way round on a busy machine.
     func testRequestsChainedWithAfterRunInOrder() async throws {
         try requireTransformer()
         guard #available(macOS 26.0, *) else { return }
+        let queue = DispatchQueue(label: "devtype.test.chained-requests")
         let transformer = AITextTransformer()
         let order = OrderBox()
 
@@ -139,7 +144,7 @@ final class AITransformDiscardTests: XCTestCase {
             kind: .removeMarkdown,
             input: "**one**",
             onPartial: nil,
-            completionQueue: .global(qos: .userInitiated)
+            completionQueue: queue
         ) { _ in order.append("first") }
 
         let second = transformer.transformStreaming(
@@ -147,7 +152,7 @@ final class AITransformDiscardTests: XCTestCase {
             input: "**two**",
             after: first,
             onPartial: nil,
-            completionQueue: .global(qos: .userInitiated)
+            completionQueue: queue
         ) { _ in order.append("second") }
 
         await second.settled()

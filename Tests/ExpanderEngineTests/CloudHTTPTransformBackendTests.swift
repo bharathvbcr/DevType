@@ -347,6 +347,8 @@ final class CloudHTTPTransformBackendTests: XCTestCase {
         input: String
     ) async -> (partials: [String], final: Result<String, AITransformError>) {
         let partialsBox = AtomicStringArray()
+        // Serial, so every partial is recorded before the final result resumes the test.
+        let queue = DispatchQueue(label: "devtype.test.cloud-streaming")
         let final: Result<String, AITransformError> = await withCheckedContinuation { continuation in
             _ = backend.transformStreaming(
                 kind: .proofread,
@@ -358,7 +360,7 @@ final class CloudHTTPTransformBackendTests: XCTestCase {
                         partialsBox.append(partial)
                     }
                 },
-                completionQueue: .global(qos: .userInitiated),
+                completionQueue: queue,
                 completion: { result in
                     continuation.resume(returning: result)
                 }
