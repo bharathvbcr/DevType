@@ -4,6 +4,14 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 
 ## [Unreleased]
 
+## [1.5.0]
+
+**DevType 1.5.0 — local and opt-in cloud AI, richer snippets, voice, library packages, and reliable delivery**
+
+Full notes: `docs/releases/v1.5.0.md`.
+
+### Status, setup and editing
+
 - **The menu bar names the problem.** The button says "Vault Needs Repair", "Vault Needs Attention", "Library Needs Attention" or "Insertion Limited" instead of "Active" beside a warning badge, which looked like unfinished setup. The tooltip and VoiceOver explain each problem.
 - **A lost or damaged vault key is reported.** A missing, mismatched or malformed vault key now shows in the menu bar and in Vault Recovery, which used to call the vault healthy. Vault Recovery opens Manage Secrets for these, where a backup can be restored or the vault reset.
 - **Repair reports only what it verified.** Repair Secret Storage and Vault Recovery count an item as repaired only after it reads back without a password dialog. An item macOS still withholds afterwards is reported as still needing authorization.
@@ -14,12 +22,7 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 - **Voice permissions in Setup and Recovery.** The last step of Setup and Permission Recovery list Microphone and Speech Recognition, each with the button that works in its current state. Both are optional. Permission descriptions use the full width of their row instead of a narrow column.
 - **Nothing is cut off in the snippet editor.** Behavior options, suggestions, tags and aliases wrap onto more lines instead of running past the edge. The form scrolls when it needs more room, and Cancel and Save stay in place. Trigger conflicts show the full sentence.
 - **Snippets page filters and tags stay readable.** Filters wrap when the list is narrow. Rows show the tags that fit and a "+N" for the rest, and group counts no longer disappear beside long names.
-
-## [1.5.0]
-
-**DevType 1.5.0 — local and opt-in cloud AI, richer snippets, voice, library packages, and reliable delivery**
-
-Full notes: `docs/releases/v1.5.0.md`.
+- **The template picker's group headers scroll with their templates.** On macOS 27, changing the text size while a header floated above the list raised an AppKit exception.
 
 ### Library & sync
 
