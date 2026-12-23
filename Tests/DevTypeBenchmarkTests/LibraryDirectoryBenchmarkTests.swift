@@ -60,9 +60,24 @@ final class LibraryDirectoryBenchmarkTests: XCTestCase {
             warmup: 1,
             rounds: 5,
             {
+                // Every group changes on every pass. `writeDirectory` skips a file whose bytes
+                // already match, even with no previous digests, so changing one group here would
+                // write one file on both sides and leave only the read-back cost to tell them apart.
+                toggle += 1
                 var doc = baseDoc
-                doc.groups[0].snippets[0].replacementText = "full-update-\(toggle)"
-                _ = try? LibraryDirectoryFormat.writeDirectory(at: fullDir, document: doc, previousDigests: [:])
+                for groupIndex in doc.groups.indices {
+                    doc.groups[groupIndex].snippets[0].replacementText = "full-update-\(toggle)"
+                }
+                let result = try? LibraryDirectoryFormat.writeDirectory(
+                    at: fullDir,
+                    document: doc,
+                    previousDigests: [:]
+                )
+                XCTAssertGreaterThanOrEqual(
+                    result?.writtenRelativePaths.count ?? 0,
+                    baseDoc.groups.count,
+                    "the full side must rewrite every group file"
+                )
             },
             {
                 toggle += 1
