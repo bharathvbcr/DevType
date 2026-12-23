@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "commonMarkExcludedCases": 190,
+      "commonMarkPolicyAdjustedPassRate": 0.7813852813852814,
+      "commonMarkRawPassRate": 0.558282208588957,
+      "docsCorpusPassRate": 1,
+      "gatePassed": true,
+      "generatedAtISO8601": "2026-12-23T13:50:30Z",
+      "gitRef": "main",
+      "gitSHA": "e5187c4d26043751113f443af74150d8e610d75d",
+      "mermaidWebViewElapsedMs": 3813.146292,
+      "mermaidWebViewPassRate": 1,
+      "mermaidWebViewPassedCases": 8,
+      "mermaidWebViewTotalCases": 8,
+      "overallPassRate": 0.5705794947994056,
+      "overallPassedCases": 384,
+      "overallTotalCases": 673
+    }
+  ],
+  "schemaVersion": 1
+}
