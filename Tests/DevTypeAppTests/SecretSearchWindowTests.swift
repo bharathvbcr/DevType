@@ -104,18 +104,25 @@ final class SecretSearchWindowTests: XCTestCase {
         table.scrollRowToVisible(row)
         table.layoutSubtreeIfNeeded()
         let rect = table.rect(ofRow: row)
-        try click(table, at: NSPoint(x: rect.midX, y: rect.midY), count: count)
+        let hit = try click(table, at: NSPoint(x: rect.midX, y: rect.midY), count: count)
+        XCTAssertTrue(hit?.isDescendant(of: table) == true, "The click must land on the table, not \(String(describing: hit))")
     }
 
-    private func click(_ table: NSTableView, at point: NSPoint, count: Int = 1) throws {
-        let window = try XCTUnwrap(table.window)
-        // AppKit spends the first click on a panel that is not key on focusing it. The palette is
-        // key whenever a person clicks it, but on a CI host that has lost activation the window
-        // server refuses key status to any panel, so take AppKit's own step for becoming key.
-        if !window.isKeyWindow { window.makeKey() }
-        if !window.isKeyWindow { window.becomeKey() }
-        XCTAssertTrue(window.isKeyWindow, "The palette must be key before it is clicked")
+    /// Clicks whatever view is on top at `point` and returns it.
+    ///
+    /// The palette is key whenever a person clicks it, but in a test process that has lost
+    /// activation the window server refuses it key status. AppKit then treats the click as the one
+    /// that focuses the window: `NSWindow` keeps it from the view, and a table in a window that
+    /// could be key but is not drops it. So the event goes straight to the view, and the panel
+    /// says it cannot be key until the click is over.
+    @discardableResult
+    private func click(_ table: NSTableView, at point: NSPoint, count: Int = 1) throws -> NSView? {
+        let window = try XCTUnwrap(table.window as? FormKeyablePanel)
+        let allowedKey = window.allowsKeyWindowStatus
+        window.allowsKeyWindowStatus = false
+        defer { window.allowsKeyWindowStatus = allowedKey }
         let location = table.convert(point, to: nil)
+        let hit = try XCTUnwrap(window.contentView).hitTest(location)
         let down = try XCTUnwrap(NSEvent.mouseEvent(
             with: .leftMouseDown, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: count, pressure: 1
@@ -125,10 +132,10 @@ final class SecretSearchWindowTests: XCTestCase {
             windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: count, pressure: 0
         ))
         NSApp.postEvent(up, atStart: true)
-        NSApp.sendEvent(down)
-        if let release = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true) {
-            NSApp.sendEvent(release)
-        }
+        hit?.mouseDown(with: down)
+        // The table takes the release while it tracks the click. Do not leave it queued otherwise.
+        _ = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true)
+        return hit
     }
 
     func testSingleClickReachesAuthenticationBeforeCopyingChosenSecret() throws {
