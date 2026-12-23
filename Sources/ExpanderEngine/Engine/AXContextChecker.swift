@@ -1302,8 +1302,12 @@ public final class AXContextChecker {
     /// §2.2: `focus` is required — an IDE's terminal check reads the focused element, and an
     /// inject must hand over the one it resolved rather than have this query behind it.
     public func isFrontmostShellLikeContext(focus: FocusedElementSource) -> Bool {
-        if isFrontmostAppTerminal() { return true }
-        guard let bundleID = frontmostApplicationBundleIdentifier() else { return false }
+        // One frontmost-app read, so the terminal and IDE checks judge the same app (this runs
+        // per expansion). Same answers as `isFrontmostAppTerminal()` followed by
+        // `frontmostApplicationBundleIdentifier()`, including the missing-bundle-ID case.
+        guard let frontApp = NSWorkspace.shared.frontmostApplication else { return false }
+        guard let bundleID = frontApp.bundleIdentifier else { return isTerminalBundleID("") }
+        if isTerminalBundleID(bundleID) { return true }
         guard isIDEBundleID(bundleID) else { return false }
         return focusedElementLooksLikeTerminal(focus: focus)
     }
