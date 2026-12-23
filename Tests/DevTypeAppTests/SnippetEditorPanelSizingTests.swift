@@ -30,12 +30,15 @@ final class SnippetEditorPanelSizingTests: XCTestCase {
         super.setUp()
         _ = NSApplication.shared
         guideWasDismissed = SnippetEditorGuideView.isDismissed
+        // The editor shrinks to fit a small screen, and CI screens differ. These tests need room.
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 2_560, height: 1_600)
         DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
             handler?(0)
         }
     }
 
     override func tearDown() {
+        WindowContentSizeLock.visibleFrameOverride = nil
         DevTypeAlert.presenterOverride = nil
         SnippetEditorSheet.dismiss()
         GroupEditorSheet.dismiss()

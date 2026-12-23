@@ -15,9 +15,12 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         _ = NSApplication.shared
         guideWasDismissed = SnippetEditorGuideView.isDismissed
         SnippetEditorGuideView.isDismissed = true
+        // The editor shrinks to fit a small screen, and CI screens differ. These tests need room.
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 2_560, height: 1_600)
     }
 
     override func tearDown() {
+        WindowContentSizeLock.visibleFrameOverride = nil
         SnippetEditorGuideView.isDismissed = guideWasDismissed
         super.tearDown()
     }

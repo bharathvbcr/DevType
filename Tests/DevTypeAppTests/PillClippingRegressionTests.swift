@@ -183,6 +183,21 @@ final class PillClippingRegressionTests: XCTestCase {
         }
     }
 
+    /// A 768-point-high screen with a menu bar and a Dock leaves less than the editor's full height.
+    func testASmallScreenShrinksTheEditorAndKeepsItsButtonsOnScreen() throws {
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_024, height: 684)
+        let (panel, controller) = makeEditor(guide: true)
+        defer { panel.close() }
+        XCTAssertEqual(panel.frame.width, SnippetEditorSheet.panelWidth, accuracy: 0.5)
+        XCTAssertEqual(panel.frame.height, 652, accuracy: 0.5)
+        let root = try XCTUnwrap(panel.contentView)
+        for candidate in [controller.cancelButton, controller.saveButton] {
+            let button = try XCTUnwrap(candidate)
+            let frame = button.convert(button.bounds, to: root)
+            XCTAssertTrue(root.bounds.contains(frame), "\(button.title) at \(frame) is outside \(root.bounds)")
+        }
+    }
+
     func testAValidationErrorDoesNotFlattenTheFormsCaptions() throws {
         try forEachLanguageAndScale { context in
             let (panel, controller) = makeEditor(guide: true)

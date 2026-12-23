@@ -577,6 +577,9 @@ final class SnippetEditorFormStateTests: XCTestCase {
     @MainActor
     func testEditorContainerMaintainsMinimumHeightWithGuideAndBodyErrorAcrossLanguages() {
         _ = NSApplication.shared
+        // The editor shrinks to fit a small screen, and CI screens differ. This test needs room.
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 2_560, height: 1_600)
+        defer { WindowContentSizeLock.visibleFrameOverride = nil }
         let previousGuideDismissed = SnippetEditorGuideView.isDismissed
         defer { SnippetEditorGuideView.isDismissed = previousGuideDismissed }
         SnippetEditorGuideView.isDismissed = false
@@ -636,6 +639,9 @@ final class SnippetEditorFormStateTests: XCTestCase {
     @MainActor
     func testBuiltInAITransformShowsBannerUpdatesStagePreservesDraftAndSavesUntitledWithKindName() throws {
         _ = NSApplication.shared
+        // The editor shrinks to fit a small screen, and CI screens differ. This test needs room.
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 2_560, height: 1_600)
+        defer { WindowContentSizeLock.visibleFrameOverride = nil }
         let loc = self.loc
         var announcements: [String] = []
         var savedSnippet: SnippetModel?
