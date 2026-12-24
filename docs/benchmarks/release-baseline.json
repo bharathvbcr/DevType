@@ -398,6 +398,30 @@
       "provenance": "Calibrated initial release baseline for full write of 2,000 snippets across 20 group files pending first Apple Silicon DEVTYPE_BENCH=1 measurement.",
       "provisional": true
     },
+    "local_ai.embedded_xpc_cold_worker_startup": {
+      "suite": "LocalAITransformBenchmarkTests",
+      "baseline_ms": 0.5632,
+      "ceiling_ms": 250.0,
+      "noise_floor_ms": 0.8448,
+      "provenance": "Measured 2026-12-24 on local Apple Silicon under heavy load in pure release mode (N=5 runs, median=0.5632 ms, range=0.4477-1.438 ms, sha=971c4999f75f)",
+      "provisional": true
+    },
+    "local_ai.embedded_xpc_streaming_total": {
+      "suite": "LocalAITransformBenchmarkTests",
+      "baseline_ms": 36.33,
+      "ceiling_ms": 300.0,
+      "noise_floor_ms": 54.49,
+      "provenance": "Measured 2026-12-24 on local Apple Silicon under heavy load in pure release mode (N=5 runs, median=36.33 ms, range=11.23-86.82 ms, sha=971c4999f75f)",
+      "provisional": true
+    },
+    "local_ai.embedded_xpc_streaming_ttft": {
+      "suite": "LocalAITransformBenchmarkTests",
+      "baseline_ms": 4.0,
+      "ceiling_ms": 150.0,
+      "noise_floor_ms": 6.0,
+      "provenance": "Measured 2026-12-24 on local Apple Silicon under heavy load in pure release mode (N=5 runs, median=4.0 ms, range=1.0-7.0 ms, sha=971c4999f75f)",
+      "provisional": true
+    },
     "local_ai.healthy_probe_roundtrip": {
       "suite": "LocalAITransformBenchmarkTests",
       "baseline_ms": 5.0,

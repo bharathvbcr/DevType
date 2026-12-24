@@ -1736,6 +1736,13 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             self.assertEqual(len(invocations), 2, invocations)
             self.assertIn("--filter PostPasteActionCoordinatorBenchmarkTests", invocations[1])
 
+    def test_local_and_hosted_baselines_track_the_same_metrics(self) -> None:
+        # Release preparation measures every hosted metric, then verify-doc-claims.py rejects any
+        # that release-baseline.json does not list.
+        local = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))["metrics"]
+        hosted = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))["metrics"]
+        self.assertEqual(sorted(local), sorted(hosted))
+
     def test_whole_millisecond_metric_gets_a_noise_floor_of_one_step(self) -> None:
         import importlib.util
 
