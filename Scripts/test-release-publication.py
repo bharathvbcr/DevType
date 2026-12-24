@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -145,6 +146,58 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", ci)
         self.assertNotIn("cancel-in-progress: true", ci)
         self.assertIn("cancel-in-progress: false", workflow)
+
+    @staticmethod
+    def _permissions(block, indent):
+        """Scopes of the `permissions:` mapping at `indent` in a workflow block, or None."""
+        found = re.search(rf"^{indent}permissions:\n((?:{indent}  .*\n)+)", block, re.M)
+        return dict(re.findall(r"^\s+([a-z-]+): (\w+)", found.group(1), re.M)) if found else None
+
+    def _jobs(self, name):
+        text = (ROOT / ".github/workflows" / name).read_text()
+        head, body = text.split("\njobs:\n", 1)
+        parts = re.split(r"^  ([\w-]+):\n", body, flags=re.M)[1:]
+        return self._permissions(head, "") or {}, dict(zip(parts[::2], parts[1::2]))
+
+    def test_called_workflows_never_ask_for_more_than_their_caller_allows(self):
+        """GitHub refuses to start a workflow when a called job requests more than its caller
+        allows, even a job whose `if` would skip it. That stopped the first v1.5.0 release run."""
+        rank = {"none": 0, "read": 1, "write": 2}
+        checked = []
+
+        def check(name, allowed, trail):
+            default, jobs = self._jobs(name)
+            for job, body in jobs.items():
+                asked = self._permissions(body, "    ")
+                asked = default if asked is None else asked
+                if allowed is not None:
+                    for scope, level in asked.items():
+                        self.assertLessEqual(
+                            rank[level], rank[allowed.get(scope, "none")],
+                            f"{trail}{name}: job '{job}' asks for {scope}: {level}",
+                        )
+                    checked.append(job)
+                called = re.search(r"^    uses: \./\.github/workflows/(\S+)", body, re.M)
+                if called:
+                    check(called.group(1), asked, f"{trail}{name} > ")
+
+        check("release.yml", None, "")
+        self.assertIn("markdown-eval-history", checked)
+        self.assertIn("benchmark-markdown-history", checked)
+
+    def test_only_main_branch_history_jobs_in_ci_can_write(self):
+        """release.yml lets ci.yml ask for contents: write, so every CI job a tag runs has to
+        stay read-only through ci.yml itself."""
+        default, jobs = self._jobs("ci.yml")
+        self.assertEqual(default, {"contents": "read"})
+        writers = {
+            job for job, body in jobs.items()
+            if "write" in (self._permissions(body, "    ") or {}).values()
+        }
+        self.assertEqual(writers, {"markdown-eval-history", "benchmark-markdown-history"})
+        for job in writers:
+            condition = jobs[job].split("runs-on:", 1)[0]
+            self.assertIn("github.ref == 'refs/heads/main'", condition, job)
 
     def test_ai_eval_gates_release_once_its_runner_exists_and_is_attested(self):
         """AI eval runs automatically only when vars.AI_EVAL_RUNNER is 'true': with no registered

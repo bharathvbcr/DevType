@@ -19,8 +19,12 @@ jobs:
   ci:
     if: github.ref_type == 'tag'
     uses: ./.github/workflows/ci.yml
+    # A ceiling, not a grant: GitHub refuses to start this workflow when a called job asks for
+    # more than its caller allows, even a job that would be skipped. ci.yml's two history jobs
+    # ask for contents: write and run only on main; every CI job a tag runs stays read-only
+    # through ci.yml's own top-level permissions.
     permissions:
-      contents: read
+      contents: write
 
   # Live macOS Text Replacement baseline needs a registered [self-hosted, macOS, ARM64,
   # devtype-gui-bench] runner. Until the repository variable BASELINE_BENCH_RUNNER is 'true'
