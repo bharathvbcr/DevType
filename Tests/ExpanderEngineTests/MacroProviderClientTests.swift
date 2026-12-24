@@ -92,7 +92,7 @@ final class MacroProviderClientTests: XCTestCase {
         }
 
         @discardableResult
-        func waitUntilDone(timeout: TimeInterval = 2.0) -> Bool {
+        func waitUntilDone(timeout: TimeInterval = 10) -> Bool {
             done.wait(timeout: .now() + timeout) == .success
         }
     }
@@ -200,7 +200,7 @@ final class MacroProviderClientTests: XCTestCase {
         let release = DispatchSemaphore(value: 0)
         let server = try FakeMacroProviderServer(tag: "hang") { fd, srv in
             srv.readRequest(fd)
-            _ = release.wait(timeout: .now() + 2.0)
+            _ = release.wait(timeout: .now() + 10)
         }
         defer { release.signal() }
 

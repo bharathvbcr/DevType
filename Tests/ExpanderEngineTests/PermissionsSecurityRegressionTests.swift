@@ -79,7 +79,7 @@ final class PermissionsSecurityRegressionTests: XCTestCase {
         )
 
         DispatchQueue.global().async { callbacks.deliverStatus(status) }
-        wait(for: [entered], timeout: 1)
+        wait(for: [entered], timeout: 10)
         DispatchQueue.global().async {
             callbacks.stop()
             stopReturned.signal()
@@ -87,7 +87,7 @@ final class PermissionsSecurityRegressionTests: XCTestCase {
 
         XCTAssertEqual(stopReturned.wait(timeout: .now() + 0.05), .timedOut)
         release.signal()
-        XCTAssertEqual(stopReturned.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(stopReturned.wait(timeout: .now() + 10), .success)
         callbacks.deliverStatus(status)
         XCTAssertEqual(callbackCount.value, 1)
     }

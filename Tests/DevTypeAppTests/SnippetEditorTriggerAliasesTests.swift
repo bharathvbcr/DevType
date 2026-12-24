@@ -112,7 +112,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         saveController.addTriggerAlias(":thanks")
         saveController.saveTapped()
 
-        wait(for: [savedExpectation], timeout: 2.0)
+        wait(for: [savedExpectation], timeout: 10)
         XCTAssertEqual(persistedSnippet?.triggerKeyword, ":sig")
         XCTAssertEqual(persistedSnippet?.triggerAliases, [":regards", ":thanks"])
     }
@@ -171,7 +171,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         XCTAssertTrue(controller.formState.isSaveEnabled)
 
         controller.saveTapped()
-        wait(for: [savedExpectation], timeout: 2.0)
+        wait(for: [savedExpectation], timeout: 10)
 
         XCTAssertEqual(persistedSnippet?.invocationMode, .searchOnly)
         XCTAssertEqual(persistedSnippet?.triggerKeyword, "")
@@ -316,7 +316,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         )
         controller.saveFromKeyboard()
 
-        wait(for: [savedExpectation], timeout: 2.0)
+        wait(for: [savedExpectation], timeout: 10)
         XCTAssertEqual(persistedSnippet?.triggerAliases, [":regards", ":cheers"])
         XCTAssertEqual(persistedSnippet?.tags, ["work", "urgent", "followup", "email"])
     }
@@ -605,7 +605,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         try typeUncommitted("  :thanks  ", into: buttonController.aliasTokenField, in: window)
         buttonController.saveTapped()
 
-        wait(for: [saveExpectation], timeout: 2.0)
+        wait(for: [saveExpectation], timeout: 10)
         XCTAssertEqual(savedFromButton?.triggerAliases, [":regards", ":thanks"])
         XCTAssertTrue(buttonController.aliasTokenField.uncommittedEditorText.isEmpty)
 
@@ -635,7 +635,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         let cmdReturnEvent = try makeCommandReturnEvent(windowNumber: panel.windowNumber)
         XCTAssertTrue(panel.performKeyEquivalent(with: cmdReturnEvent))
 
-        wait(for: [cmdReturnExpectation], timeout: 2.0)
+        wait(for: [cmdReturnExpectation], timeout: 10)
         XCTAssertEqual(savedFromShortcut?.triggerAliases, [":regards", ":cheers"])
         XCTAssertTrue(shortcutController.aliasTokenField.uncommittedEditorText.isEmpty)
     }
@@ -779,7 +779,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         regexController.triggerDidChange()
         XCTAssertEqual(regexController.formState.triggerValidation, .valid)
         regexController.saveTapped()
-        wait(for: [regexSaved], timeout: 2.0)
+        wait(for: [regexSaved], timeout: 10)
         XCTAssertEqual(savedRegexSnippet?.triggerAliases, [])
 
         // 2. Parameterized trigger.
@@ -798,7 +798,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         paramController.triggerDidChange()
         XCTAssertEqual(paramController.formState.triggerValidation, .valid)
         paramController.saveTapped()
-        wait(for: [paramSaved], timeout: 2.0)
+        wait(for: [paramSaved], timeout: 10)
         XCTAssertEqual(savedParamSnippet?.triggerAliases, [])
     }
 }

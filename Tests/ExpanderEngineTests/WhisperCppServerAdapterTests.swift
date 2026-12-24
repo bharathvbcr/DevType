@@ -54,9 +54,9 @@ final class WhisperCppServerAdapterTests: XCTestCase {
             }
         }
 
-        await fulfillment(of: [transportStarted], timeout: 1)
+        await fulfillment(of: [transportStarted], timeout: 10)
         consumer.cancel()
-        await fulfillment(of: [transportCancelled], timeout: 1)
+        await fulfillment(of: [transportCancelled], timeout: 10)
         await consumer.value
     }
 

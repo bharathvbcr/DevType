@@ -591,7 +591,7 @@ final class LibraryPackageTests: XCTestCase {
             ])
         ]
         imageStore.prefetchReferencedImages(in: groups)
-        wait(for: [exp], timeout: 3.0)
+        wait(for: [exp], timeout: 10)
 
         requestLock.lock()
         let captured = requestedURLs

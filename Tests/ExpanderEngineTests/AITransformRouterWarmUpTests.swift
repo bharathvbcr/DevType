@@ -261,7 +261,7 @@ final class AITransformRouterWarmUpTests: XCTestCase {
 
         // Release the stalled stub server and verify the background probe finishes updating the cache.
         await gate.release()
-        let cacheDeadline = Date().addingTimeInterval(2.0)
+        let cacheDeadline = Date().addingTimeInterval(10)
         while router.synchronousAvailability() != .available, Date() < cacheDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -327,7 +327,7 @@ final class AITransformRouterWarmUpTests: XCTestCase {
         XCTAssertEqual(backend.probeCount, 2, "The two slow callers share one probe")
 
         await gate.release()
-        let deadline = Date().addingTimeInterval(2.0)
+        let deadline = Date().addingTimeInterval(10)
         var slowRecords: [AIDiagnosticsStore.AvailabilityProbe] = []
         while Date() < deadline {
             slowRecords = AIDiagnosticsStore.shared.recentAvailabilityProbes().filter { $0.at >= slowStartedAt }

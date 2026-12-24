@@ -261,7 +261,7 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
             InlineSearchPanel.sourceAppProviderForTesting = { finder }
             for mode in [InlineSearchPanel.Mode.insert, .copy, .copySecrets] {
                 InlineSearchPanel.open(store: store, loc: loc, mode: mode) { _, _, _ in }
-                let deadline = Date().addingTimeInterval(2.0)
+                let deadline = Date().addingTimeInterval(10)
                 while !InlineSearchPanel.isOpen, Date() < deadline {
                     RunLoop.main.run(until: Date().addingTimeInterval(0.01))
                 }
@@ -397,7 +397,7 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
         searchField.stringValue = "Alpha"
         let searchDelegate = try XCTUnwrap(searchField.delegate as? NSControlTextEditingDelegate)
         searchDelegate.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: searchField))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         let expectedActionsLabel = "\(loc.s("search.hint.actions")) ⌘K"
         let actionsButton = try XCTUnwrap(

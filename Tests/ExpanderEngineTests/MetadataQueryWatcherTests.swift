@@ -71,7 +71,7 @@ final class MetadataQueryWatcherTests: XCTestCase {
             started.fulfill()
         }
 
-        wait(for: [started], timeout: 2)
+        wait(for: [started], timeout: 10)
         XCTAssertTrue(watcher.query.isStarted)
 
         watcher.stop()

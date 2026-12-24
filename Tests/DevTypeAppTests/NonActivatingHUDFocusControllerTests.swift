@@ -290,7 +290,7 @@ final class NonActivatingHUDFocusControllerTests: XCTestCase {
         defer { hud.hide() }
 
         hud.updateState(.listening(modelName: "Apple Speech", mode: .hold))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         let headerButtons: [ThemedButton] = try [
             hud.pinButtonForTesting,
@@ -318,7 +318,7 @@ final class NonActivatingHUDFocusControllerTests: XCTestCase {
 
         // Update ThemeEngine to 1.5x text scale + Increase Contrast.
         ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5, increaseContrast: true))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         for button in headerButtons {
             XCTAssertEqual(button.scaledWidthConstraintForTesting?.constant, 33)

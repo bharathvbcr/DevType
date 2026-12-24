@@ -1349,7 +1349,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         controller.voiceSpeechEnabledSwitch.state = .off
         controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await coordinator.currentState != .idle && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1421,7 +1421,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         let stopTitle = LocalizationManager.shared.s("prefs.voice.speech.stopPreview")
 
         controller.voiceSpeechPreviewButtonTapped()
-        let firstDeadline = Date().addingTimeInterval(3)
+        let firstDeadline = Date().addingTimeInterval(10)
         while backend.speakCount < 1 && Date() < firstDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1431,7 +1431,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         // The restarted preview preempts the earlier preview handle; that preemption must not be
         // reported as the preview ending.
         controller.restartSpeechPreviewIfActive(debounced: false)
-        let restartDeadline = Date().addingTimeInterval(3)
+        let restartDeadline = Date().addingTimeInterval(10)
         while backend.speakCount < 2 && Date() < restartDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1570,7 +1570,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
             "Applying a remote snapshot must not post .devTypePreferencesChanged back to preferences.json"
         )
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await synthesisCoordinator.currentState != .idle && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -2076,7 +2076,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
 
         controller.voiceSpeechPreviewButtonTapped()
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while controller.speechPreviewErrorLabel.isHidden && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }

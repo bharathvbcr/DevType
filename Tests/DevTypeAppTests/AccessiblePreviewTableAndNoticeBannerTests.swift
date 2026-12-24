@@ -361,7 +361,7 @@ final class AccessiblePreviewTableAndNoticeBannerTests: XCTestCase {
                 case "unchanged.rtfd":
                     return NSAttributedString(string: "No hit here")
                 case "loading.rtfd":
-                    _ = loadingGate.wait(timeout: .now() + 2)
+                    _ = loadingGate.wait(timeout: .now() + 10)
                     return nil
                 default:
                     return nil

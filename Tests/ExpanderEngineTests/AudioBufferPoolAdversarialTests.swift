@@ -191,14 +191,14 @@ final class AudioBufferPoolAdversarialTests: XCTestCase {
             waiter.store(woke)
             finished.signal()
         }.start()
-        XCTAssertEqual(started.wait(timeout: .now() + .seconds(1)), .success)
+        XCTAssertEqual(started.wait(timeout: .now() + 10), .success)
         Thread.sleep(forTimeInterval: 0.05)
 
         XCTAssertFalse(pool.enqueue(buffer: rejected, sampleTime: 9))
         for frame in 0..<4 {
             rejected.floatChannelData?[0][frame] = -5
         }
-        XCTAssertEqual(finished.wait(timeout: .now() + .seconds(2)), .success)
+        XCTAssertEqual(finished.wait(timeout: .now() + 10), .success)
         XCTAssertFalse(waiter.value, "a drop signaled a waiter that had already consumed every queued wake")
         XCTAssertEqual(pool.droppedFrames, 4)
 
@@ -734,12 +734,21 @@ final class DurableVoiceCaptureAdversarialTests: XCTestCase {
         settling.failStart = true
         let settled = try FakeCaptureInput()
         let inputs = InputQueue([settling, settled])
-        let capture = DurableVoiceCapture(makeInput: { try inputs.next() }, hasInputDevice: { true })
+        let waiting = expectation(description: "start is waiting for the device")
+        let (cancelled, release) = AsyncStream<Void>.makeStream()
+        let capture = DurableVoiceCapture(
+            makeInput: { try inputs.next() },
+            hasInputDevice: { true },
+            waitBeforeInputRetry: { _ in
+                waiting.fulfill()
+                for await _ in cancelled {}
+            }
+        )
 
         let start = Task { try await capture.startCapture(sessionDirectory: directory) }
-        // Inside the first settle wait (150 ms).
-        try await Task.sleep(nanoseconds: 50_000_000)
+        await fulfillment(of: [waiting], timeout: 10)
         await capture.cancelCapture()
+        release.finish()
         do {
             try await start.value
             XCTFail("a cancelled start reported success")

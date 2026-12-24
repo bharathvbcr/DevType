@@ -378,7 +378,7 @@ final class RTFDRichTextTests: XCTestCase {
 
         // Non-blocking load returns nil while the package is evicted and kicks off download.
         XCTAssertNil(store.loadAttributedString(path: packageName))
-        wait(for: [expectation], timeout: 3.0)
+        wait(for: [expectation], timeout: 10)
 
         XCTAssertFalse(store.isPackageEvicted(path: packageName))
         let loaded = try XCTUnwrap(store.loadAttributedString(path: packageName))

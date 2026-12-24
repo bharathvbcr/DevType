@@ -324,7 +324,7 @@ final class InProcessWhisperTests: XCTestCase {
         let resident = await runtime.loadedModelIdentifier
         XCTAssertNil(resident)
         // Frees are dispatched onto the inference queue; let them drain.
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while backend.freeCount < backend.loadCount, Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }

@@ -311,7 +311,7 @@ final class CaretContextReaderTests: XCTestCase {
                 captured = context
                 done.fulfill()
             }
-            wait(for: [done], timeout: 2.0)
+            wait(for: [done], timeout: 10)
             return (captured, textReads)
         }
 
@@ -396,7 +396,7 @@ final class CaretContextReaderTests: XCTestCase {
             result = context
             done.fulfill()
         }
-        wait(for: [done], timeout: 2.0)
+        wait(for: [done], timeout: 10)
 
         XCTAssertTrue(frontmostOnMain)
         XCTAssertTrue(probesOffMain)

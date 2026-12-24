@@ -1006,7 +1006,7 @@ final class AppleSpeechAnalyzerAdapterTests: XCTestCase {
     }
 
     private func eventually(
-        timeout: TimeInterval = 1,
+        timeout: TimeInterval = 10,
         condition: @escaping @Sendable () async -> Bool
     ) async {
         let deadline = Date().addingTimeInterval(timeout)

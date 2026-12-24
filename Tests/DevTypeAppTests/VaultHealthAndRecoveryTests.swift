@@ -102,7 +102,7 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
         defer { monitor.removeObserver(token) }
 
         monitor.refresh()
-        wait(for: [expectation], timeout: 3.0)
+        wait(for: [expectation], timeout: 10)
 
         XCTAssertFalse(backing.probeThreadsWereMain.isEmpty)
         XCTAssertTrue(backing.probeThreadsWereMain.allSatisfy { !$0 })
@@ -419,7 +419,7 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
             DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) {
                 DispatchQueue.main.async { settled.fulfill() }
             }
-            wait(for: [settled], timeout: 3)
+            wait(for: [settled], timeout: 10)
             return backing.probeThreadsWereMain.count - before
         }
         XCTAssertEqual(probesAfterMenuOpen(.healthy), 0)

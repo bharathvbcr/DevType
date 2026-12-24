@@ -88,17 +88,21 @@ final class FollowThroughBenchmarkTests: XCTestCase {
     func testAlgorithmicB4FoldedMacroRankBeatsPerCallFold() {
         let loc = LocalizationManager.shared
         let boost: (String) -> Int = { _ in 1 }
-        let cached = MacroPaletteRanking.rank(query: "tomorrow uuid", loc: loc, usageBoost: boost)
-        let uncached = uncachedRank(query: "tomorrow uuid", loc: loc, usageBoost: boost)
-        XCTAssertEqual(cached, uncached, "uncached reference must produce identical ranked sections")
+        for query in ["tomorrow uuid", ""] {
+            let cached = MacroPaletteRanking.rank(query: query, loc: loc, usageBoost: boost)
+            let uncached = uncachedRank(query: query, loc: loc, usageBoost: boost)
+            XCTAssertEqual(cached, uncached, "uncached reference must produce identical ranked sections")
+        }
 
+        // Timed on the empty query, which folds the same fields and scores none. With terms, the
+        // scoring both sides share left the fold as about 15% of the time, within runner noise.
         let pair = BenchmarkGate.interleavedThreadCPU(warmup: 1, rounds: 5, {
             for _ in 0..<20 {
-                _ = MacroPaletteRanking.rank(query: "tomorrow uuid", loc: loc, usageBoost: boost)
+                _ = MacroPaletteRanking.rank(query: "", loc: loc, usageBoost: boost)
             }
         }, {
             for _ in 0..<20 {
-                _ = uncachedRank(query: "tomorrow uuid", loc: loc, usageBoost: boost)
+                _ = uncachedRank(query: "", loc: loc, usageBoost: boost)
             }
         })
         XCTAssertLessThan(

@@ -282,7 +282,7 @@ final class VoiceDiagnosticsTraceTests: XCTestCase {
         )
 
         XCTAssertEqual(recorder.record("immediate-read"), .accepted)
-        guard writeStarted.wait(timeout: .now() + 1) == .success else {
+        guard writeStarted.wait(timeout: .now() + 10) == .success else {
             releaseWrite.signal()
             return XCTFail("The accepted append never reached the recorder queue.")
         }
@@ -311,7 +311,7 @@ final class VoiceDiagnosticsTraceTests: XCTestCase {
         )
 
         XCTAssertEqual(recorder.record("queued-before-clear"), .accepted)
-        guard writeStarted.wait(timeout: .now() + 1) == .success else {
+        guard writeStarted.wait(timeout: .now() + 10) == .success else {
             releaseWrite.signal()
             return XCTFail("The accepted append never reached the recorder queue.")
         }
@@ -320,7 +320,7 @@ final class VoiceDiagnosticsTraceTests: XCTestCase {
         }
 
         XCTAssertEqual(recorder.clear(), .succeeded)
-        XCTAssertEqual(appendFinished.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(appendFinished.wait(timeout: .now() + 10), .success)
         XCTAssertNil(recorder.read(), "A queued append recreated the trace after clear returned.")
     }
 

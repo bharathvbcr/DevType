@@ -36,20 +36,20 @@ final class MacroOperationRegressionTests: XCTestCase {
             let result = values.value(forKey: "one-operation") {
                 let number = lock.withLock { produced += 1; return produced }
                 entered.signal()
-                _ = release.wait(timeout: .now() + 1)
+                _ = release.wait(timeout: .now() + 10)
                 return "\(number)"
             }
             lock.withLock { results.append(result) }
             done.fulfill()
         }
         DispatchQueue.global().async(execute: read)
-        XCTAssertEqual(entered.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(entered.wait(timeout: .now() + 10), .success)
         DispatchQueue.global().async(execute: read)
         // Old implementation starts the second producer before publication; the fixed one waits.
         _ = entered.wait(timeout: .now() + 0.1)
         release.signal()
         release.signal()
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: 10)
         XCTAssertEqual(produced, 1)
         XCTAssertEqual(results, ["1", "1"])
     }

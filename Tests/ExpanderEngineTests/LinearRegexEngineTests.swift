@@ -1,3 +1,4 @@
+import BenchmarkTestSupport
 import XCTest
 @testable import ExpanderEngine
 
@@ -111,9 +112,8 @@ final class LinearRegexEngineTests: XCTestCase {
         let input64 = Array(String(repeating: "a", count: 63) + "!")
         for pattern in pathologicalPatterns {
             let compiled = try LinearRegex(pattern: pattern)
-            let start = CFAbsoluteTimeGetCurrent()
-            let match = compiled.matchSuffix(in: input64)
-            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1_000
+            var match = compiled.matchSuffix(in: input64)
+            let elapsedMs = BenchmarkGate.threadCPUMilliseconds { match = compiled.matchSuffix(in: input64) }
             XCTAssertNil(match)
             XCTAssertLessThan(elapsedMs, 25.0, "Pattern \(pattern) exceeded linear-time budget: \(elapsedMs)ms")
         }

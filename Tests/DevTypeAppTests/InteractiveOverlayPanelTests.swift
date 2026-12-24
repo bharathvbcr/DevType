@@ -39,7 +39,7 @@ final class InteractiveOverlayPanelTests: XCTestCase {
         try XCTUnwrap(InteractiveOverlayCoordinator.shared.activeSession?.panel)
     }
 
-    private func waitForInlineSearchPanel(timeout: TimeInterval = 2.0) -> Bool {
+    private func waitForInlineSearchPanel(timeout: TimeInterval = 10) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while !InlineSearchPanel.isOpen && Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))

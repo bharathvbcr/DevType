@@ -9,7 +9,7 @@ final class SnippetSnapshotThreadTests: XCTestCase {
         let snippet = SnippetModel(title: "t", triggerKeyword: ";t", replacementText: "body")
         let built = expectation(description: "snapshot built")
         engine.applySnippetSnapshot([snippet]) { built.fulfill() }
-        wait(for: [built], timeout: 2)
+        wait(for: [built], timeout: 10)
         XCTAssertFalse(engine.lastSnippetSnapshotBuiltOnMain)
         XCTAssertEqual(engine.matchSnapshot.snippets.count, 1)
         XCTAssertEqual(engine.matchSnapshot.snippets.first?.triggerKeyword, ";t")

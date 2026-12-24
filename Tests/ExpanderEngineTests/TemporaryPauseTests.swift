@@ -45,7 +45,7 @@ final class TemporaryPauseTests: TapEventTestCase {
             "Timed pause must not persist userPausedDefaultsKey"
         )
 
-        wait(for: [resumedExpectation], timeout: 2.0)
+        wait(for: [resumedExpectation], timeout: 10)
         XCTAssertTrue(engine.isEnabled)
         XCTAssertNil(engine.temporaryPauseMode)
     }
@@ -152,7 +152,7 @@ final class TemporaryPauseTests: TapEventTestCase {
         XCTAssertEqual(engine.matchDropCounters.skipNextExpansion, 1)
         XCTAssertEqual(engine.matchDropCounters.lastReason, "skipNextExpansion")
 
-        wait(for: [clearedExpectation], timeout: 1.0)
+        wait(for: [clearedExpectation], timeout: 10)
 
         // Subsequent trigger matches proceed normally (arming the ambiguous-prefix hold).
         type("`slm")

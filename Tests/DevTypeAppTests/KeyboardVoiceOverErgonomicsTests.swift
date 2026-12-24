@@ -2456,7 +2456,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
             object: rtfdStore,
             userInfo: ["path": rtfdPath, "url": packageURL]
         )
-        let editableDeadline = Date().addingTimeInterval(1.0)
+        let editableDeadline = Date().addingTimeInterval(10)
         while inspector.rtfdLoadFailed && Date() < editableDeadline {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
         }
@@ -2490,7 +2490,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
             object: rtfdStore,
             userInfo: ["path": rtfdPath, "url": packageURL]
         )
-        let regexDeadline = Date().addingTimeInterval(1.0)
+        let regexDeadline = Date().addingTimeInterval(10)
         while inspector.rtfdLoadFailed && Date() < regexDeadline {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
         }

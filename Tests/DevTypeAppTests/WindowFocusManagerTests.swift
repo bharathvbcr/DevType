@@ -30,7 +30,7 @@ final class WindowFocusManagerTests: XCTestCase {
         DispatchQueue.main.async {
             expectation.fulfill()
         }
-        wait(for: [expectation], timeout: 2.0)
+        wait(for: [expectation], timeout: 10)
     }
 
     private func walkClosedKeyViewLoop(startingAt start: NSView, limit: Int = 64) -> [NSView] {

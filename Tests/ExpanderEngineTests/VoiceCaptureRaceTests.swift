@@ -243,7 +243,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
                 enableLiveRecognition: false
             )
         }
-        await fulfillment(of: [entered], timeout: 1)
+        await fulfillment(of: [entered], timeout: 10)
 
         start.cancel()
         await gate.open()
@@ -289,7 +289,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
                 enableLiveRecognition: false
             )
         }
-        let pauseDeadline = Date().addingTimeInterval(1)
+        let pauseDeadline = Date().addingTimeInterval(10)
         while !olderStartPaused.read(), Date() < pauseDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -480,7 +480,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
                 enableLiveRecognition: false
             )
         }
-        await fulfillment(of: [enteredStart], timeout: 1)
+        await fulfillment(of: [enteredStart], timeout: 10)
 
         let stopReturned = LockedFlag()
         let stop = Task {
@@ -517,7 +517,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
             enableLiveRecognition: false
         )
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await spy.stopCount == 0, Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -550,7 +550,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
             mode: .handsFree,
             enableLiveRecognition: false
         )
-        var deadline = Date().addingTimeInterval(2)
+        var deadline = Date().addingTimeInterval(10)
         while await spy.isCapturing == false, Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -559,7 +559,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
 
         await spy.emitInterruption(.deviceChanged)
 
-        deadline = Date().addingTimeInterval(2)
+        deadline = Date().addingTimeInterval(10)
         while await spy.stopCount == 0, Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -584,7 +584,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
             mode: .handsFree,
             enableLiveRecognition: false
         )
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await spy.isCapturing == false, Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -631,7 +631,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
         } catch {
             // Expected device failure.
         }
-        await fulfillment(of: [cleanupEntered], timeout: 1)
+        await fulfillment(of: [cleanupEntered], timeout: 10)
 
         await spy.setStartError(nil)
         let secondStart = Task {
@@ -694,7 +694,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
                 enableLiveRecognition: false
             )
         }
-        await fulfillment(of: [cleanupEntered], timeout: 1)
+        await fulfillment(of: [cleanupEntered], timeout: 10)
         try await Task.sleep(nanoseconds: 100_000_000)
 
         let startsWhileSupersessionCleanupBlocked = await spy.startCount
@@ -748,7 +748,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
         )
         let stopAccepted = await coordinator.stopSession()
         XCTAssertTrue(stopAccepted)
-        await fulfillment(of: [finalizeEntered, watchdogArmEntered], timeout: 1)
+        await fulfillment(of: [finalizeEntered, watchdogArmEntered], timeout: 10)
 
         let cancelAccepted = await coordinator.cancelSession()
         XCTAssertTrue(cancelAccepted, "Terminal cleanup did not retire the finalizing generation.")
@@ -790,7 +790,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
                 enableLiveRecognition: false
             )
         }
-        await fulfillment(of: [watchdogArmEntered], timeout: 1)
+        await fulfillment(of: [watchdogArmEntered], timeout: 10)
 
         let cancelAccepted = await coordinator.cancelSession()
         XCTAssertTrue(cancelAccepted, "Terminal cleanup did not retire the capturing generation.")

@@ -148,7 +148,7 @@ final class LibraryRollingBackupTests: XCTestCase {
         let result = store.restoreLibrary(fromBackup: backupOfA.url)
 
         XCTAssertTrue(result.didRestore, "\(result.outcome)")
-        wait(for: [heard], timeout: 2)
+        wait(for: [heard], timeout: 10)
         XCTAssertEqual(store.loadSnippets().map(\.triggerKeyword).sorted(), ["a", "aa"])
         XCTAssertEqual(try triggers(in: Data(contentsOf: file)), ["a", "aa"])
         let preRestore = try XCTUnwrap(result.preRestoreBackupURL)

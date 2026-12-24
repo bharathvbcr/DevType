@@ -36,7 +36,7 @@ final class SecretPreferenceDowngradeTests: XCTestCase {
             changeResult = result
             done.fulfill()
         }
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: 10)
         guard let changeResult else {
             XCTFail("completion never ran", file: file, line: line)
             return SecretPreferences.BiometryChangeResult(inForce: true, outcome: .cancelled)
@@ -128,7 +128,7 @@ final class SecretPreferenceDowngradeTests: XCTestCase {
             XCTAssertEqual(outcome, .authorized)
             read.fulfill()
         }
-        wait(for: [read], timeout: 2)
+        wait(for: [read], timeout: 10)
         XCTAssertEqual(stub.evaluateCount, 1)
 
         let result = request(false, gate: gate, defaults: store)

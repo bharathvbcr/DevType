@@ -225,9 +225,9 @@ final class BrowserURLPolicyTests: XCTestCase {
             )
             engine.handleWindowTitleUpdate(pid: pid, title: testCase.title)
 
-            wait(for: [resolvedExp], timeout: 1.0)
+            wait(for: [resolvedExp], timeout: 10)
 
-            let deadline = Date().addingTimeInterval(1.0)
+            let deadline = Date().addingTimeInterval(10)
             while engine.frontmostContext.browserURL != testCase.url, Date() < deadline {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.01))
             }
@@ -270,7 +270,7 @@ final class BrowserURLPolicyTests: XCTestCase {
 
         let settle = expectation(description: "settle")
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { settle.fulfill() }
-        wait(for: [settle], timeout: 1.0)
+        wait(for: [settle], timeout: 10)
 
         XCTAssertEqual(appleEventCalls, 0)
         XCTAssertEqual(axCalls, 0)

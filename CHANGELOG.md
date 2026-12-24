@@ -21,6 +21,7 @@ Full notes: `docs/releases/v1.5.0.md`.
 - **Local updates keep your permissions.** `Scripts/install-app.sh` signs with the certificate the installed copy already uses instead of switching to a newly added one. A build that would clear the granted permissions is refused before the running app is touched, unless `DEVTYPE_ALLOW_PERMISSION_RESET=1` is set.
 - **Voice permissions in Setup and Recovery.** The last step of Setup and Permission Recovery list Microphone and Speech Recognition, each with the button that works in its current state. Both are optional. Permission descriptions use the full width of their row instead of a narrow column.
 - **Nothing is cut off in the snippet editor.** Behavior options, suggestions, tags and aliases wrap onto more lines instead of running past the edge. The form scrolls when it needs more room, and Cancel and Save stay in place. Trigger conflicts show the full sentence.
+- **Rich-text snippets with images no longer look edited.** Opening one and changing nothing could show unsaved changes a second later, in the snippet editor and in the inspector, and ask before closing. Edits to the text, its formatting or an image still count.
 - **Snippets page filters and tags stay readable.** Filters wrap when the list is narrow. Rows show the tags that fit and a "+N" for the rest, and group counts no longer disappear beside long names.
 - **The template picker's group headers scroll with their templates.** On macOS 27, changing the text size while a header floated above the list raised an AppKit exception.
 

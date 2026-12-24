@@ -563,7 +563,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         XCTAssertFalse(coordinator.beginReset(from: nil))
         pendingRestoreSuccess?()
         pendingRestoreFinish?()
-        wait(for: [restoreProbeExpectation], timeout: 3.0)
+        wait(for: [restoreProbeExpectation], timeout: 10)
 
         XCTAssertEqual(coordinator.state, .idle)
         XCTAssertEqual(reloadCount, 1)
@@ -584,7 +584,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         XCTAssertEqual(coordinator.state, .running(.resetVault))
         pendingResetSuccess?()
         pendingResetFinish?()
-        wait(for: [resetProbeExpectation], timeout: 3.0)
+        wait(for: [resetProbeExpectation], timeout: 10)
 
         XCTAssertEqual(coordinator.state, .idle)
         XCTAssertEqual(reloadCount, 2)

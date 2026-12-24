@@ -406,7 +406,7 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
         }
         wait(for: [offMain], timeout: 5)
         XCTAssertFalse(offMainResult)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(hudCancelled)
     }
 

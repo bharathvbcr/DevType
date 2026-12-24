@@ -250,9 +250,9 @@ final class AppleSpeechSynthesizerAndPlayerTests: XCTestCase {
             ))
         }
 
-        await fulfillment(of: [started], timeout: 2.0)
+        await fulfillment(of: [started], timeout: 10)
         task.cancel()
-        await fulfillment(of: [stopped], timeout: 2.0)
+        await fulfillment(of: [stopped], timeout: 10)
 
         do {
             _ = try await task.value
@@ -302,9 +302,9 @@ final class AppleSpeechSynthesizerAndPlayerTests: XCTestCase {
             ))
         }
 
-        await fulfillment(of: [started], timeout: 2.0)
+        await fulfillment(of: [started], timeout: 10)
         await adapter.cancel(sessionID: sessionID)
-        await fulfillment(of: [stopped], timeout: 2.0)
+        await fulfillment(of: [stopped], timeout: 10)
 
         do {
             _ = try await task.value

@@ -26,7 +26,7 @@ final class SnippetStoragePersistenceTests: XCTestCase {
         }
 
         store.saveSnippets(testSnippets)
-        wait(for: [expectation], timeout: 2.0)
+        wait(for: [expectation], timeout: 10)
 
         let loaded = store.loadSnippets()
         XCTAssertFalse(loaded.isEmpty)

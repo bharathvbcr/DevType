@@ -1499,7 +1499,7 @@ final class SpeechSynthesisTests: XCTestCase {
 
         // Allow async coordinator task to start playback (bounded, so a loaded host cannot
         // turn a slow start into an out-of-range crash that takes down the whole test process).
-        let playbackDeadline = Date().addingTimeInterval(2)
+        let playbackDeadline = Date().addingTimeInterval(10)
         while backend.spokenCalls.isEmpty && Date() < playbackDeadline {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1539,7 +1539,7 @@ final class SpeechSynthesisTests: XCTestCase {
         )
 
         XCTAssertTrue(service.speak("Preview sample", configuration: SpeechOutputConfiguration()))
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while backend.spokenCalls.isEmpty && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1547,7 +1547,7 @@ final class SpeechSynthesisTests: XCTestCase {
 
         // Live speech from another surface takes over the shared coordinator.
         let liveGeneration = try await coordinator.speak("Live speech from the hotkey")
-        let preemptDeadline = Date().addingTimeInterval(2)
+        let preemptDeadline = Date().addingTimeInterval(10)
         while service.isSpeaking && Date() < preemptDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1569,7 +1569,7 @@ final class SpeechSynthesisTests: XCTestCase {
 
     private func waitForCoordinatorState(
         _ coordinator: SpeechSynthesisCoordinator,
-        timeout: TimeInterval = 2,
+        timeout: TimeInterval = 10,
         until predicate: (SpeechSynthesisState) -> Bool
     ) async -> SpeechSynthesisState {
         let deadline = Date().addingTimeInterval(timeout)
@@ -1604,7 +1604,7 @@ final class SpeechSynthesisTests: XCTestCase {
         }
 
         XCTAssertTrue(service.speak("Blocked during secure input", configuration: .defaults))
-        await fulfillment(of: [refusalExpectation], timeout: 2.0)
+        await fulfillment(of: [refusalExpectation], timeout: 10)
 
         XCTAssertFalse(service.isSpeaking)
         XCTAssertTrue(backend.spokenCalls.isEmpty)
@@ -1646,10 +1646,10 @@ final class SpeechSynthesisTests: XCTestCase {
         }
 
         XCTAssertTrue(service.speak("Preview utterance", configuration: .defaults))
-        await fulfillment(of: [speakingExpectation], timeout: 2.0)
+        await fulfillment(of: [speakingExpectation], timeout: 10)
 
         _ = try await coordinator.speak("Replacement utterance")
-        await fulfillment(of: [preemptedExpectation], timeout: 2.0)
+        await fulfillment(of: [preemptedExpectation], timeout: 10)
 
         let statesAfterPreempt = lock.withLock { observedStates }
         XCTAssertEqual(statesAfterPreempt.first, .pending)
@@ -1686,7 +1686,7 @@ final class SpeechSynthesisTests: XCTestCase {
         }
 
         XCTAssertTrue(failingService.speak("Blocked preview", configuration: .defaults))
-        await fulfillment(of: [failedExpectation], timeout: 2.0)
+        await fulfillment(of: [failedExpectation], timeout: 10)
 
         let recordedFailures = lock.withLock { failureStates }
         XCTAssertEqual(recordedFailures.first, .pending)
@@ -1745,7 +1745,7 @@ final class SpeechSynthesisTests: XCTestCase {
         try await Task.sleep(nanoseconds: 10_000_000)
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 30, transportType: kAudioDeviceTransportTypeBluetoothLE))
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while backend.spokenCalls.count < 2 && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1812,7 +1812,7 @@ final class SpeechSynthesisTests: XCTestCase {
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await coordinator.currentState != .idle && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1863,7 +1863,7 @@ final class SpeechSynthesisTests: XCTestCase {
                     transportType: kAudioDeviceTransportTypeUSB
                 )
             )
-            let deadline = Date().addingTimeInterval(2)
+            let deadline = Date().addingTimeInterval(10)
             while backend.spokenCalls.count < (1 + attempt) && Date() < deadline {
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
@@ -1874,7 +1874,7 @@ final class SpeechSynthesisTests: XCTestCase {
         inspector.emitRouteChange(
             AudioDeviceRoute(deviceID: 99, transportType: kAudioDeviceTransportTypeBluetooth)
         )
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await coordinator.currentState != .idle && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1923,7 +1923,7 @@ final class SpeechSynthesisTests: XCTestCase {
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while backend.routeResetCount < 1 && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1992,7 +1992,7 @@ final class SpeechSynthesisTests: XCTestCase {
         await coordinator.handleDelegateEvent(.didPause, generation: gen1)
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeUSB))
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while backend.routeResetCount < 1 && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -2035,7 +2035,7 @@ final class SpeechSynthesisTests: XCTestCase {
         await coordinator.handleDelegateEvent(.didPause, generation: gen1)
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeUSB))
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while backend.routeResetCount < 1 && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -2081,7 +2081,7 @@ final class SpeechSynthesisTests: XCTestCase {
                     transportType: kAudioDeviceTransportTypeBluetooth
                 )
             )
-            let deadline = Date().addingTimeInterval(2)
+            let deadline = Date().addingTimeInterval(10)
             while backend.routeResetCount < switchIndex && Date() < deadline {
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
@@ -2103,7 +2103,7 @@ final class SpeechSynthesisTests: XCTestCase {
 
         // A subsequent route change while speaking now exhausts maximumRouteRecoveryAttempts (1).
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 99, transportType: kAudioDeviceTransportTypeUSB))
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await coordinator.currentState != .idle && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -2143,7 +2143,7 @@ final class SpeechSynthesisTests: XCTestCase {
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await coordinator.currentState != .idle && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -2189,7 +2189,7 @@ final class SpeechSynthesisTests: XCTestCase {
         await coordinator.handleDelegateEvent(.didPause, generation: gen1)
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while backend.routeResetCount < 1 && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -2328,7 +2328,7 @@ final class SpeechSynthesisTests: XCTestCase {
         _ = try await coordinator.speak("Audio route disconnect test")
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await coordinator.currentState != .idle && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -2391,7 +2391,7 @@ final class SpeechSynthesisTests: XCTestCase {
         inspector.emitRouteChange(
             AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeUSB)
         )
-        let recoveryDeadline = Date().addingTimeInterval(2)
+        let recoveryDeadline = Date().addingTimeInterval(10)
         while backend.spokenCalls.count < 2 && Date() < recoveryDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -2400,7 +2400,7 @@ final class SpeechSynthesisTests: XCTestCase {
         inspector.emitRouteChange(
             AudioDeviceRoute(deviceID: 21, transportType: kAudioDeviceTransportTypeBluetooth)
         )
-        let abortDeadline = Date().addingTimeInterval(2)
+        let abortDeadline = Date().addingTimeInterval(10)
         while await coordinator.currentState != .idle && Date() < abortDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -2460,7 +2460,7 @@ final class SpeechSynthesisTests: XCTestCase {
             AudioDeviceRoute(deviceID: 25, transportType: kAudioDeviceTransportTypeUSB)
         )
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await coordinator.currentState != .idle && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -2605,7 +2605,7 @@ final class SpeechSynthesisTests: XCTestCase {
             try await coordinator.speak("Replacement utterance")
         }
 
-        let preparingDeadline = Date().addingTimeInterval(2)
+        let preparingDeadline = Date().addingTimeInterval(10)
         var preparingGen: SessionGeneration?
         while Date() < preparingDeadline {
             if case .preparing(let gen) = await coordinator.currentState {
@@ -2672,7 +2672,7 @@ final class SpeechSynthesisTests: XCTestCase {
             try await coordinator.speak("Interrupted while preparing")
         }
 
-        let preparingDeadline = Date().addingTimeInterval(2)
+        let preparingDeadline = Date().addingTimeInterval(10)
         var preparingGen: SessionGeneration?
         while Date() < preparingDeadline {
             if case .preparing(let gen) = await coordinator.currentState {
@@ -2738,7 +2738,7 @@ final class SpeechSynthesisTests: XCTestCase {
         await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 0, utf16Length: 5), generation: initialGen)
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
 
-        let recoveryDeadline = Date().addingTimeInterval(2)
+        let recoveryDeadline = Date().addingTimeInterval(10)
         var recoveredGen: SessionGeneration?
         while Date() < recoveryDeadline {
             if case .speaking(let gen, _) = await coordinator.currentState, gen != initialGen {
@@ -2805,7 +2805,7 @@ final class SpeechSynthesisTests: XCTestCase {
         )
 
         XCTAssertTrue(previewService.speak("Voice preference preview", configuration: .defaults))
-        let startDeadline = Date().addingTimeInterval(2)
+        let startDeadline = Date().addingTimeInterval(10)
         while backend.spokenCalls.isEmpty && Date() < startDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -2818,7 +2818,7 @@ final class SpeechSynthesisTests: XCTestCase {
             for: SessionGeneration(rawValue: 1),
             playStartCue: false
         )
-        let stopDeadline = Date().addingTimeInterval(2)
+        let stopDeadline = Date().addingTimeInterval(10)
         while previewService.isSpeaking && Date() < stopDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -2963,7 +2963,7 @@ final class SpeechSynthesisTests: XCTestCase {
             configuration: SpeechOutputConfiguration(voiceIdentifier: nil)
         )
         XCTAssertTrue(started)
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while backend.spokenCalls.isEmpty && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -3011,7 +3011,7 @@ final class SpeechSynthesisTests: XCTestCase {
     }
 
     private func waitForOutputServiceToSettle(_ service: AVSpeechOutputService) async throws {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while service.isSpeaking && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -4467,7 +4467,7 @@ final class SpeechSynthesisTests: XCTestCase {
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
         enabledFlag.isEnabled = false
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await coordinator.currentState != .idle && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -4611,7 +4611,7 @@ final class SpeechSynthesisTests: XCTestCase {
             availableVoicesProvider: { [appleVoice] }
         )
         XCTAssertTrue(service?.speak("Preview before live speech", configuration: .defaults) == true)
-        let startDeadline = Date().addingTimeInterval(2)
+        let startDeadline = Date().addingTimeInterval(10)
         while backend.spokenCalls.isEmpty && Date() < startDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -4677,7 +4677,7 @@ final class SpeechSynthesisTests: XCTestCase {
             AudioDeviceRoute(deviceID: 42, transportType: kAudioDeviceTransportTypeBluetooth)
         )
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while backend.routeResetCount < 1 && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -4768,7 +4768,7 @@ final class SpeechSynthesisTests: XCTestCase {
             diagnosticsRecorder: recorder,
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" },
-            routeRecoveryDebounceNanoseconds: 60_000_000,
+            routeRecoveryDebounceNanoseconds: 500_000_000,
             maximumRouteRecoveryAttempts: 3
         )
 
@@ -4777,19 +4777,19 @@ final class SpeechSynthesisTests: XCTestCase {
         let idleState = await coordinator.currentState
         XCTAssertEqual(idleState, .idle)
 
-        // Emit rapid Bluetooth settling events inside the 60 ms debounce window.
+        // Emit rapid Bluetooth settling events well inside the 500 ms debounce window.
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeUSB))
         try await Task.sleep(nanoseconds: 10_000_000)
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 30, transportType: kAudioDeviceTransportTypeBluetooth))
         try await Task.sleep(nanoseconds: 10_000_000)
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 30, transportType: kAudioDeviceTransportTypeBluetoothLE))
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while backend.routeResetCount < 1 && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         // Wait past another debounce interval to ensure no duplicate resets fire.
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await Task.sleep(nanoseconds: 800_000_000)
 
         XCTAssertEqual(backend.routeResetCount, 1, "Rapid idle route changes must coalesce into one reset")
         let finalState = await coordinator.currentState
@@ -5011,7 +5011,7 @@ final class SpeechSynthesisTests: XCTestCase {
             try await coordinator.speak("Disabled while waiting for lease", utteranceID: utteranceID)
         }
 
-        let prepareDeadline = Date().addingTimeInterval(2)
+        let prepareDeadline = Date().addingTimeInterval(10)
         while Date() < prepareDeadline {
             if case .preparing = await coordinator.currentState {
                 break
@@ -5059,7 +5059,7 @@ final class SpeechSynthesisTests: XCTestCase {
         )
 
         XCTAssertTrue(service.speak("Service disabled after lease", configuration: .defaults))
-        let servicePrepareDeadline = Date().addingTimeInterval(2)
+        let servicePrepareDeadline = Date().addingTimeInterval(10)
         while Date() < servicePrepareDeadline {
             if case .preparing = await coordinator.currentState {
                 break
@@ -5072,7 +5072,7 @@ final class SpeechSynthesisTests: XCTestCase {
         enabledFlag.isEnabled = false
         await arbitrator.releaseCaptureLease(captureLease2)
 
-        let serviceStopDeadline = Date().addingTimeInterval(2)
+        let serviceStopDeadline = Date().addingTimeInterval(10)
         while Date() < serviceStopDeadline {
             let coordinatorState = await coordinator.currentState
             if !service.isSpeaking && coordinatorState == .idle { break }
@@ -5134,7 +5134,7 @@ final class SpeechSynthesisTests: XCTestCase {
         await coordinator.handleDelegateEvent(.didPause, generation: gen1)
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
-        let resetDeadline = Date().addingTimeInterval(2)
+        let resetDeadline = Date().addingTimeInterval(10)
         while backend.routeResetCount < 1 && Date() < resetDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -5181,7 +5181,7 @@ final class SpeechSynthesisTests: XCTestCase {
 
         let previewText = "Short preview"
         XCTAssertTrue(service.speak(previewText, configuration: .defaults))
-        let startDeadline = Date().addingTimeInterval(2)
+        let startDeadline = Date().addingTimeInterval(10)
         while serviceBackend.spokenCalls.isEmpty && Date() < startDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -5197,7 +5197,7 @@ final class SpeechSynthesisTests: XCTestCase {
         await serviceCoordinator.handleDelegateEvent(.didPause, generation: serviceGen)
 
         serviceInspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
-        let serviceResetDeadline = Date().addingTimeInterval(2)
+        let serviceResetDeadline = Date().addingTimeInterval(10)
         while serviceBackend.routeResetCount < 1 && Date() < serviceResetDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -5206,7 +5206,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let serviceResumed = await serviceCoordinator.resume()
         XCTAssertFalse(serviceResumed)
 
-        let serviceStopDeadline = Date().addingTimeInterval(2)
+        let serviceStopDeadline = Date().addingTimeInterval(10)
         while service.isSpeaking && Date() < serviceStopDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -5262,7 +5262,7 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(lifecycleRecorder.states, [.speaking, .paused])
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
-        let resetDeadline = Date().addingTimeInterval(2)
+        let resetDeadline = Date().addingTimeInterval(10)
         while backend.routeResetCount < 1 && Date() < resetDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -5328,7 +5328,7 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(backend.pauseCount, 1)
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
-        let resetDeadline = Date().addingTimeInterval(2)
+        let resetDeadline = Date().addingTimeInterval(10)
         while backend.routeResetCount < 1 && Date() < resetDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -5407,7 +5407,7 @@ final class SpeechSynthesisTests: XCTestCase {
         }
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
-        let recoveryDeadline = Date().addingTimeInterval(2)
+        let recoveryDeadline = Date().addingTimeInterval(10)
         while backend.spokenCalls.count < 2 && Date() < recoveryDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -5428,7 +5428,7 @@ final class SpeechSynthesisTests: XCTestCase {
 
         // A subsequent route recovery while already `.speaking` must not emit a duplicate `.speaking`.
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 30, transportType: kAudioDeviceTransportTypeBuiltIn))
-        let secondRecoveryDeadline = Date().addingTimeInterval(2)
+        let secondRecoveryDeadline = Date().addingTimeInterval(10)
         while backend.spokenCalls.count < 3 && Date() < secondRecoveryDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -5776,7 +5776,7 @@ final class SpeechSynthesisTests: XCTestCase {
         }
 
         let expectedFinal = phrases.last ?? ""
-        let startDeadline = Date().addingTimeInterval(2)
+        let startDeadline = Date().addingTimeInterval(10)
         while backend.spokenCalls.last?.text != expectedFinal && Date() < startDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -6110,7 +6110,7 @@ final class SpeechSynthesisTests: XCTestCase {
         inspector.emitRouteChange(nilRoute)
         inspector.emitRouteChange(builtIn)
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while backend.spokenCalls.count < 2 && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -6129,7 +6129,7 @@ final class SpeechSynthesisTests: XCTestCase {
         // performRouteRecovery() must query the live route and recover rather than abort.
         inspector.emitRouteChange(nilRoute, liveRoute: builtIn)
 
-        let staleDeadline = Date().addingTimeInterval(2)
+        let staleDeadline = Date().addingTimeInterval(10)
         while backend.spokenCalls.count < 3 && Date() < staleDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }

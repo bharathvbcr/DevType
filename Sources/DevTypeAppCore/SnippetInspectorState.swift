@@ -111,14 +111,44 @@ struct SnippetInspectorDraft: Equatable {
         self.rtfdData = rtfdData
     }
 
-    /// Serializes `attributedString` to `.rtfd` data for dirty detection, matching
-    /// `SnippetEditorController.currentRTFDDataForDirtyCheck()`.
+    /// The bytes both snippet editors compare to tell whether a rich-text body was edited. They
+    /// are only ever compared, never saved.
+    ///
+    /// These are the file names and contents of the `.rtfd` package, not its flattened form
+    /// (`NSAttributedString.data(from:)`). The flattened form stamps each attachment with the
+    /// current time, so an untouched document with an image differed from itself a second later
+    /// and the editors reported unsaved changes nobody had made.
     static func rtfdData(from attributedString: NSAttributedString) -> Data? {
         let fullRange = NSRange(location: 0, length: attributedString.length)
-        return try? attributedString.data(
+        guard let package = try? attributedString.fileWrapper(
             from: fullRange,
             documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
-        )
+        ) else { return nil }
+        var bytes = Data()
+        appendContents(of: package, named: "", to: &bytes)
+        return bytes
+    }
+
+    /// Every field is preceded by its length, so two different packages cannot produce the same bytes.
+    private static func appendContents(of wrapper: FileWrapper, named name: String, to bytes: inout Data) {
+        func append(_ field: Data) {
+            withUnsafeBytes(of: UInt64(field.count).littleEndian) { bytes.append(contentsOf: $0) }
+            bytes.append(field)
+        }
+        append(Data(name.utf8))
+        if wrapper.isDirectory {
+            let children = (wrapper.fileWrappers ?? [:]).sorted { $0.key < $1.key }
+            append(Data("directory \(children.count)".utf8))
+            for (childName, child) in children {
+                appendContents(of: child, named: childName, to: &bytes)
+            }
+        } else if wrapper.isSymbolicLink {
+            append(Data("link".utf8))
+            append(Data((wrapper.symbolicLinkDestinationURL?.path ?? "").utf8))
+        } else {
+            append(Data("file".utf8))
+            append(wrapper.regularFileContents ?? Data())
+        }
     }
 
     func trimmedTrigger() -> String {

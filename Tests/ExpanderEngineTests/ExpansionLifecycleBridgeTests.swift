@@ -42,7 +42,7 @@ final class ExpansionLifecycleBridgeTests: XCTestCase {
             engine.notifyExpansionRefused(.secureInputLive)
         }
 
-        wait(for: [received], timeout: 2.0)
+        wait(for: [received], timeout: 10)
         XCTAssertEqual(observedReason, .secureInputLive)
         XCTAssertTrue(wasMainThread)
         XCTAssertFalse(ranSynchronously)
@@ -87,7 +87,7 @@ final class ExpansionLifecycleBridgeTests: XCTestCase {
         engine.handlePipelineInjectOutcome(.refused("target changed"), snippet: snippet)
         engine.handlePipelineInjectOutcome(.failedSilent, snippet: snippet)
 
-        wait(for: [allReceived], timeout: 2.0)
+        wait(for: [allReceived], timeout: 10)
         XCTAssertEqual(succeededCount, 2)
         XCTAssertEqual(refusedReasons, [.pipelineRefused, .pipelineFailedSilent])
     }
@@ -139,7 +139,7 @@ final class ExpansionLifecycleBridgeTests: XCTestCase {
         // Muted → unmuted: emits `false`.
         engine.updateFrontmostContext(bundleID: activeBundle, processID: 100)
 
-        wait(for: [switchedToMuted, switchedToActive], timeout: 2.0)
+        wait(for: [switchedToMuted, switchedToActive], timeout: 10)
 
         // Mute the current app in place and refresh: emits `true`.
         AppMuteStore.shared.mute(activeBundle)
@@ -150,7 +150,7 @@ final class ExpansionLifecycleBridgeTests: XCTestCase {
         AppMuteStore.shared.unmute(activeBundle)
         engine.refreshMuteFlag()
 
-        wait(for: [mutedInPlace, unmutedInPlace], timeout: 2.0)
+        wait(for: [mutedInPlace, unmutedInPlace], timeout: 10)
         XCTAssertTrue(allOnMain)
         XCTAssertEqual(transitions, [true, false, true, false])
     }
@@ -197,7 +197,7 @@ final class ExpansionLifecycleBridgeTests: XCTestCase {
 
         harness.pipeline.performUndo(attempt, heldBackspace: nil)
 
-        wait(for: [refused], timeout: 2.0)
+        wait(for: [refused], timeout: 10)
         XCTAssertEqual(observed, false)
         XCTAssertTrue(wasMain)
     }

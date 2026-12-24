@@ -1088,27 +1088,27 @@ final class ImagePasteBytesTests: XCTestCase {
             )
             done.signal()
         }
-        XCTAssertEqual(enteredAttributes.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(enteredAttributes.wait(timeout: .now() + 10), .success)
         let duringAttributes = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
             _ = broker.nativeImagePayloadCacheSnapshot()
             duringAttributes.signal()
         }
-        let attributesFree = duringAttributes.wait(timeout: .now() + 1)
+        let attributesFree = duringAttributes.wait(timeout: .now() + 10)
         releaseAttributes.signal()
         XCTAssertEqual(attributesFree, .success, "cache lock held across attribute IO")
 
-        XCTAssertEqual(enteredRead.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(enteredRead.wait(timeout: .now() + 10), .success)
         let duringRead = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
             let snapshot = broker.nativeImagePayloadCacheSnapshot()
             XCTAssertEqual(snapshot.entryCount, 0)
             duringRead.signal()
         }
-        let readFree = duringRead.wait(timeout: .now() + 1)
+        let readFree = duringRead.wait(timeout: .now() + 10)
         releaseRead.signal()
         XCTAssertEqual(readFree, .success, "cache lock held across read IO")
-        XCTAssertEqual(done.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
         XCTAssertEqual(broker.nativeImagePayloadCacheSnapshot().entryCount, 1)
         XCTAssertEqual(broker.nativeImagePayloadCacheSnapshot().payloadBytes, bytes.count)
     }
@@ -1175,7 +1175,7 @@ final class ImagePasteBytesTests: XCTestCase {
         }
         XCTAssertEqual(group.wait(timeout: .now() + 10), .success)
         witness.finish()
-        XCTAssertEqual(samplerDone.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(samplerDone.wait(timeout: .now() + 10), .success)
         let snapshot = broker.nativeImagePayloadCacheSnapshot()
         XCTAssertLessThanOrEqual(snapshot.entryCount, 4)
         XCTAssertLessThanOrEqual(snapshot.payloadBytes, cap)

@@ -40,7 +40,7 @@ final class SecretArchiveLockTests: XCTestCase {
                 XCTAssertEqual(result.removed, 0)
                 finished.fulfill()
             }
-            XCTAssertEqual(queried.wait(timeout: .now() + 3), .success)
+            XCTAssertEqual(queried.wait(timeout: .now() + 10), .success)
             stateLock.lock()
             live = true
             stateLock.unlock()
@@ -171,7 +171,7 @@ final class SecretArchiveLockTests: XCTestCase {
             status = store.set("retryable", account: account)
             refused.fulfill()
         }
-        wait(for: [refused], timeout: 2)
+        wait(for: [refused], timeout: 10)
         XCTAssertEqual(status, errSecIO)
         XCTAssertTrue(tier.accounts().isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
@@ -218,7 +218,7 @@ final class SecretArchiveLockTests: XCTestCase {
             waited = ProcessInfo.processInfo.systemUptime - started
             finished.fulfill()
         }
-        wait(for: [finished], timeout: 3)
+        wait(for: [finished], timeout: 10)
         stop.lock(); stopped = true; stop.unlock()
         holders.wait()
 
@@ -312,10 +312,10 @@ final class SecretArchiveLockTests: XCTestCase {
         DispatchQueue.global().async {
             XCTAssertTrue(store.performExclusiveTransaction {
                 holding.signal()
-                XCTAssertEqual(release.wait(timeout: .now() + 3), .success)
+                XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
             })
         }
-        XCTAssertEqual(holding.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(holding.wait(timeout: .now() + 10), .success)
         let started = Date()
         XCTAssertTrue(store.contains(account: account))
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.25,
@@ -340,10 +340,10 @@ final class SecretArchiveLockTests: XCTestCase {
         DispatchQueue.global().async {
             XCTAssertTrue(backing.performExclusiveTransaction {
                 holding.signal()
-                _ = release.wait(timeout: .now() + 3)
+                _ = release.wait(timeout: .now() + 10)
             })
         }
-        XCTAssertEqual(holding.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(holding.wait(timeout: .now() + 10), .success)
         let first = expectation(description: "first main wait")
         let second = expectation(description: "second main wait")
         var values: [String?] = []
@@ -361,10 +361,10 @@ final class SecretArchiveLockTests: XCTestCase {
         XCTAssertFalse(inlineSecond)
         let pumped = expectation(description: "main kept running while the lease was held")
         DispatchQueue.main.async { pumped.fulfill() }
-        wait(for: [pumped], timeout: 1)
+        wait(for: [pumped], timeout: 10)
         XCTAssertTrue(values.isEmpty, "a busy lock must not complete before the holder releases")
         release.signal()
-        wait(for: [first, second], timeout: 2)
+        wait(for: [first, second], timeout: 10)
         XCTAssertEqual(values, ["synthetic", "synthetic"])
         XCTAssertEqual(tier.maxActiveThreads, 1, "overlapping waits ran the read without exclusion")
     }

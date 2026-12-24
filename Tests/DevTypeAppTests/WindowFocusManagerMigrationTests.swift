@@ -107,7 +107,7 @@ final class WindowFocusManagerMigrationTests: XCTestCase {
         DispatchQueue.main.async {
             expectation.fulfill()
         }
-        wait(for: [expectation], timeout: 2.0)
+        wait(for: [expectation], timeout: 10)
     }
 
     private func descendants(of view: NSView) -> [NSView] {

@@ -243,7 +243,7 @@ final class DeliveryEvidenceTests: XCTestCase {
         first.recordDeliveryConfirmed(bundleID: "com.example.NativeApp", role: "AXTextField")
         first.recordFalseSuccess(bundleID: "org.example.Shell", role: "AXTextArea")
         // The save is coalesced onto a utility queue with a 0.5 s delay — wait it out.
-        let deadline = Date().addingTimeInterval(3.0)
+        let deadline = Date().addingTimeInterval(10)
         while !FileManager.default.fileExists(atPath: fileURL.path), Date() < deadline {
             usleep(50_000)
         }

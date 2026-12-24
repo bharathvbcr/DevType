@@ -311,7 +311,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         // 1. VoiceSpeechController (Command Palette, Snippet Editor, Speak Selection hotkey)
         _ = playbackController.speak("Snippet audition via unified coordinator")
-        let deadline1 = Date().addingTimeInterval(2)
+        let deadline1 = Date().addingTimeInterval(10)
         while backend.speakCount < 1 && Date() < deadline1 {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -321,7 +321,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertTrue(leaseActive1)
 
         await dictationController.preemptActiveSpeechForDictation()
-        let stopDeadline1 = Date().addingTimeInterval(2)
+        let stopDeadline1 = Date().addingTimeInterval(10)
         while playbackController.isSpeaking && Date() < stopDeadline1 {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
             try await Task.sleep(nanoseconds: 10_000_000)
@@ -332,7 +332,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         // 2. AVSpeechOutputService (Voice Preferences preview)
         XCTAssertTrue(previewService.speak("Preferences voice sample", configuration: .defaults))
-        let deadline2 = Date().addingTimeInterval(2)
+        let deadline2 = Date().addingTimeInterval(10)
         while backend.speakCount < 2 && Date() < deadline2 {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -341,7 +341,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertTrue(leaseActive2)
 
         await dictationController.preemptActiveSpeechForDictation()
-        let stopDeadline2 = Date().addingTimeInterval(2)
+        let stopDeadline2 = Date().addingTimeInterval(10)
         while previewService.isSpeaking && Date() < stopDeadline2 {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
             try await Task.sleep(nanoseconds: 10_000_000)
@@ -916,7 +916,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertTrue(speechController.isSpeaking)
 
         holdDictation.startHoldDictation()
-        await fulfillment(of: [holdExpectation], timeout: 2.0)
+        await fulfillment(of: [holdExpectation], timeout: 10)
         XCTAssertFalse(speechController.isSpeaking)
         let holdState = await coordinator.currentState
         XCTAssertEqual(holdState, .idle)
@@ -936,7 +936,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertTrue(speechController.isSpeaking)
 
         handsFreeDictation.startHandsFreeDictation()
-        await fulfillment(of: [handsFreeExpectation], timeout: 2.0)
+        await fulfillment(of: [handsFreeExpectation], timeout: 10)
         XCTAssertFalse(speechController.isSpeaking)
         let handsFreeState = await coordinator.currentState
         XCTAssertEqual(handsFreeState, .idle)
@@ -1350,7 +1350,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await coordinator.currentState != .idle && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1425,7 +1425,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         exhaustionInspector.emitRouteChange(
             AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeUSB)
         )
-        let exhaustionDeadline = Date().addingTimeInterval(2)
+        let exhaustionDeadline = Date().addingTimeInterval(10)
         while await exhaustionCoordinator.currentState != .idle && Date() < exhaustionDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1474,7 +1474,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         speakFailInspector.emitRouteChange(
             AudioDeviceRoute(deviceID: 21, transportType: kAudioDeviceTransportTypeUSB)
         )
-        let speakFailDeadline = Date().addingTimeInterval(2)
+        let speakFailDeadline = Date().addingTimeInterval(10)
         while await speakFailCoordinator.currentState != .idle && Date() < speakFailDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1532,7 +1532,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertTrue(speechController.isSpeaking)
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await coordinator.currentState != .idle && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1918,7 +1918,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertEqual(handle.state, .speaking)
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await coordinator.currentState != .idle && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }

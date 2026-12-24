@@ -239,9 +239,6 @@ final class InjectionHarness {
         return zip(log, stamps).map { "\(Int(($1 - origin) * 1000))ms \($0)" }.joined(separator: ", ")
     }
 
-    func timeOfLastPaste() -> TimeInterval? {
-        log.indices.last { if case .paste = log[$0] { true } else { false } }.map { stamps[$0] }
-    }
     /// `log` without the probes (board state, live focus reads): the order things were done in.
     var order: [Event] {
         log.filter {
@@ -326,7 +323,7 @@ final class InjectionHarness {
 
     private final class Box { weak var harness: InjectionHarness? }
 
-    /// The broker's clock. Real unless `scriptLeaseReadings` is in charge of it.
+    /// The broker's clock. Real until `leaveAnUnreadPayload` stops it or `scriptLeaseReadings` takes over.
     private var brokerNow: () -> TimeInterval = InputClock.monotonicNow
 
     /// Gate readings `scriptLeaseReadings` has not handed out yet.
@@ -607,7 +604,12 @@ final class InjectionHarness {
     /// An earlier expansion's payload is on the board with its ⌘V already out and nobody has read
     /// it yet: the state that makes the next expansion wait. Returns once that ⌘V is out; the
     /// payload's residency runs from then. The host does not paste it into the field.
+    ///
+    /// The broker's clock stops here, so the payload stays inside its lease however slow the machine
+    /// is. A paste that waits for that lease never finishes. `scriptLeaseReadings` ends the lease.
     func leaveAnUnreadPayload(in test: XCTestCase, text: String = "FIRST") {
+        let stoppedAt = brokerNow()
+        brokerNow = { stoppedAt }
         seedUserClipboard()
         let pastes = hostPastes
         hostPastes = false

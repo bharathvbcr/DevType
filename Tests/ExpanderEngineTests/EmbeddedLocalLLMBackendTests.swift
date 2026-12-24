@@ -140,7 +140,7 @@ final class EmbeddedLocalLLMBackendTests: XCTestCase {
 
         handle.discard()
         await handle.settled()
-        await fulfillment(of: [expectation], timeout: 2.0)
+        await fulfillment(of: [expectation], timeout: 10)
     }
 
     func testSharedPipelineScreensRefusalProseAndStripsMarkdown() async throws {

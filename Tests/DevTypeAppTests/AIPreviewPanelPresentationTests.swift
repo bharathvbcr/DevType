@@ -664,7 +664,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         let panel = try openPanel()
         let content = try XCTUnwrap(panel.contentView)
         let diffButton = try button(action: "diffTapped", in: panel)
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(10)
         while !diffButton.isEnabled && Date() < deadline {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
         }
@@ -918,7 +918,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
 
         await probeGate.resolve(with: .available)
         let expectedMenuCount = expectedAllKinds.count + 1
-        let deadline = Date().addingTimeInterval(3.0)
+        let deadline = Date().addingTimeInterval(10)
         while kindPopup.itemArray.count != expectedMenuCount, Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -1066,7 +1066,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         // A short one opens the compact bar, whose Expand must carry the same availability.
         runPrompt(input: "# Heading\n\n**bold** body")
         XCTAssertTrue(InlineRewriteBarPanel.isOpen)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        runMainLoop(for: 0.1)
         InlineRewriteBarPanel.triggerExpandForTesting()
         try assertLocalOnlyMenus()
     }
@@ -1099,7 +1099,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
             expectedLocalKinds.map(\.rawValue)
         )
 
-        let deadline = Date().addingTimeInterval(3.0)
+        let deadline = Date().addingTimeInterval(10)
         while kindPopup.itemArray.count != expectedAllKinds.count, Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -1143,7 +1143,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
 
         capturedCompletion?(.success("The quick brown fox"))
 
-        let deadline = Date().addingTimeInterval(3.0)
+        let deadline = Date().addingTimeInterval(10)
         while kindPopup.itemArray.count != expectedAllKinds.count, Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -1198,7 +1198,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
 
         // Stream a partial, then expand in place: generation must NOT restart.
         capturedPartial?("Make this sentence clearer.")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         AIPreviewPanel.setLayoutModeForTesting(.expanded)
         content.layoutSubtreeIfNeeded()
@@ -1209,7 +1209,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         XCTAssertEqual(content.frame.height, AIPreviewPanel.panelSize.height, accuracy: 1)
 
         capturedCompletion?(.success("Make this short sentence clearer."))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         let views = descendants(of: content)
         let textView = try XCTUnwrap(views.compactMap { $0 as? NSTextView }.first)

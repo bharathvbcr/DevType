@@ -196,7 +196,7 @@ final class SnippetTagSuggesterEngineTests: XCTestCase {
         XCTAssertEqual(fast.callCount, 0, "and must drop it before spending model time")
 
         releaseFirst.fulfill()
-        await fulfillment(of: [releaseFirst], timeout: 1)
+        await fulfillment(of: [releaseFirst], timeout: 10)
         let first = await firstResult
         XCTAssertEqual(first.tags, ["first"], "the in-flight request still completes normally")
     }

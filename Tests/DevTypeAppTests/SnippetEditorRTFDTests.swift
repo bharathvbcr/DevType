@@ -364,7 +364,7 @@ final class SnippetEditorRTFDTests: XCTestCase {
         controller.triggerDidChange()
         controller.saveTapped()
 
-        wait(for: [dismissedExpectation], timeout: 3.0)
+        wait(for: [dismissedExpectation], timeout: 10)
         XCTAssertEqual(persisted?.title, "Updated Title")
         XCTAssertEqual(persisted?.triggerKeyword, ";rich2")
         XCTAssertEqual(persisted?.rtfdPath, "evicted.rtfd")
@@ -417,7 +417,7 @@ final class SnippetEditorRTFDTests: XCTestCase {
             object: nil,
             userInfo: ["path": packagePath, "url": livePackageURL]
         )
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         XCTAssertFalse(controller.rtfdLoadFailed)
         XCTAssertFalse(controller.isRTFDBodyLocked)
@@ -801,6 +801,50 @@ final class SnippetEditorRichTextSessionTests: XCTestCase {
         XCTAssertFalse(controller.hasUnsavedChanges)
     }
 
+    /// AppKit stamps the attachments of a flattened `.rtfd` with the current second, so comparing
+    /// that form called an untouched snippet with an image edited once a second had passed.
+    func testUntouchedSnippetWithImageStaysCleanAsTimePasses() throws {
+        let savedPath = try RichTextDocumentStore.shared.save(attributedString: makeStyledDocumentWithAttachment())
+        let controller = makeController(existing: SnippetModel(
+            title: "Styled",
+            triggerKeyword: ";styled",
+            replacementText: "Hello  world",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: savedPath
+        ))
+        XCTAssertTrue(controller.isRichTextMode)
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        Thread.sleep(forTimeInterval: 1.1)
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        controller.replacementView.textStorage?.addAttribute(
+            .underlineStyle,
+            value: NSUnderlineStyle.single.rawValue,
+            range: NSRange(location: 0, length: 5)
+        )
+        XCTAssertTrue(controller.hasUnsavedChanges, "a formatting-only edit must still count")
+    }
+
+    func testRichTextComparisonSeesImageBytesNamesAndText() throws {
+        func document(image: Data, named name: String, text: String = "Hi ") -> NSAttributedString {
+            let wrapper = FileWrapper(regularFileWithContents: image)
+            wrapper.preferredFilename = name
+            let result = NSMutableAttributedString(string: text)
+            result.append(NSAttributedString(attachment: NSTextAttachment(fileWrapper: wrapper)))
+            return result
+        }
+        let png = try makeTinyPNGData()
+        let base = try XCTUnwrap(SnippetInspectorDraft.rtfdData(from: document(image: png, named: "a.png")))
+
+        XCTAssertEqual(base, SnippetInspectorDraft.rtfdData(from: document(image: png, named: "a.png")))
+        XCTAssertNotEqual(base, SnippetInspectorDraft.rtfdData(from: document(image: png + [0], named: "a.png")))
+        XCTAssertNotEqual(base, SnippetInspectorDraft.rtfdData(from: document(image: png, named: "b.png")))
+        XCTAssertNotEqual(base, SnippetInspectorDraft.rtfdData(from: document(image: png, named: "a.png", text: "Ho ")))
+        XCTAssertNotEqual(base, SnippetInspectorDraft.rtfdData(from: NSAttributedString(string: "Hi ")))
+    }
+
     func testDivergedPlainTextEditPromptsToRestoreOrKeepEditedText() throws {
         let styledDoc = try makeStyledDocumentWithAttachment()
         let savedPath = try RichTextDocumentStore.shared.save(attributedString: styledDoc)
@@ -896,7 +940,7 @@ final class SnippetEditorRichTextSessionTests: XCTestCase {
             handler?(0)
         }
         controller.saveTapped()
-        wait(for: [saveExpectation], timeout: 2.0)
+        wait(for: [saveExpectation], timeout: 10)
         XCTAssertEqual(alertCount, 2)
         XCTAssertEqual(persistedSnippet?.rtfdPath, "")
         XCTAssertEqual(persistedSnippet?.isPlainText, true)

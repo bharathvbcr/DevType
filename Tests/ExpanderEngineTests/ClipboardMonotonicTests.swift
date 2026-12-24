@@ -45,7 +45,7 @@ final class ClipboardMonotonicTests: XCTestCase {
         XCTAssertFalse(released)
         XCTAssertEqual(board.string(forType: .string), "payload")
         uptime = 100.01
-        wait(for: [done], timeout: 1)
+        wait(for: [done], timeout: 10)
         XCTAssertNil(board.string(forType: .string))
     }
 

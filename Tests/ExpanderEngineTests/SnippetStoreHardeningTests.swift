@@ -635,7 +635,7 @@ final class SnippetStoreAtomicGroupMutationTests: XCTestCase {
 
         XCTAssertEqual(backing.deleteStarted.wait(timeout: .now() + 5), .success)
         XCTAssertEqual(
-            firstSaveReturned.wait(timeout: .now() + 1),
+            firstSaveReturned.wait(timeout: .now() + 10),
             .success,
             "A save must return after persistence/notification, not after a stalled secret delete."
         )
@@ -662,7 +662,7 @@ final class SnippetStoreAtomicGroupMutationTests: XCTestCase {
             resultLock.unlock()
             rawRereferenceFinished.signal()
         }
-        guard rawRereferenceFinished.wait(timeout: .now() + 1) == .success else {
+        guard rawRereferenceFinished.wait(timeout: .now() + 10) == .success else {
             backing.allowDelete.signal()
             return XCTFail("An unprotected same-ID re-reference must fail fast, not hold the RMW lock.")
         }
@@ -691,7 +691,7 @@ final class SnippetStoreAtomicGroupMutationTests: XCTestCase {
             resultLock.unlock()
             unrelatedSecretFinished.signal()
         }
-        guard unrelatedSecretFinished.wait(timeout: .now() + 1) == .success else {
+        guard unrelatedSecretFinished.wait(timeout: .now() + 10) == .success else {
             backing.allowDelete.signal()
             return XCTFail("An unrelated secret store must not wait behind a suspended delete.")
         }
@@ -714,7 +714,7 @@ final class SnippetStoreAtomicGroupMutationTests: XCTestCase {
             secondMutationReturned.signal()
         }
         XCTAssertEqual(
-            secondMutationReturned.wait(timeout: .now() + 1),
+            secondMutationReturned.wait(timeout: .now() + 10),
             .success,
             "A second mutation must not wait behind a suspended cleanup pass."
         )

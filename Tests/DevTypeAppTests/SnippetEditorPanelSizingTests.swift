@@ -128,7 +128,7 @@ final class SnippetEditorPanelSizingTests: XCTestCase {
     private func settle(_ panel: NSWindow) {
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         panel.layoutIfNeeded()
     }
 
@@ -156,7 +156,7 @@ final class SnippetEditorPanelSizingTests: XCTestCase {
     private func dismiss(_ panel: NSWindow, via cancelButton: NSButton) {
         guard panel.isVisible else { return }
         cancelButton.performClick(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(panel.isVisible, "Cancel must close the panel")
     }
 
@@ -374,7 +374,7 @@ final class SnippetEditorPanelSizingTests: XCTestCase {
 
         let escape = try escapeEvent(for: presented.panel)
         XCTAssertTrue(presented.panel.performKeyEquivalent(with: escape), "Escape must be claimed by Cancel")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(presented.panel.isVisible, "Escape must close the editor")
     }
 
@@ -400,7 +400,7 @@ final class SnippetEditorPanelSizingTests: XCTestCase {
             loc: loc,
             completion: { _, _ in .refused(.failed("test host never persists")) }
         )
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        runMainLoop(for: 0.1)
         // Exactly the snippet editor's panel: since PR #236 a SecretEditorKeyablePanel (and the
         // older GroupEditorKeyablePanel) also contain "EditorKeyablePanel" in their names, and
         // one left open by an earlier test would otherwise be picked up here.
@@ -417,7 +417,7 @@ final class SnippetEditorPanelSizingTests: XCTestCase {
         let save: NSButton = try XCTUnwrap(buttons.first(where: { $0.action == NSSelectorFromString("saveTapped") }))
         defer {
             cancel.performClick(nil)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            runMainLoop(for: 0.05)
             XCTAssertNil(host.attachedSheet, "Cancel must end the sheet")
         }
         let expected = NSSize(width: SnippetEditorSheet.panelWidth, height: SnippetEditorSheet.panelHeight)
@@ -539,7 +539,7 @@ final class SnippetEditorPanelSizingTests: XCTestCase {
         XCTAssertEqual(templates.frame.size.height, SnippetTemplatePanel.panelSize.height, accuracy: 0.5)
         // The picker routes Escape through its controller's `keyDown`, not a key equivalent.
         templates.sendEvent(try escapeEvent(for: templates))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(templates.isVisible, "Escape must close the template picker")
 
         let host = NSWindow(
@@ -553,7 +553,7 @@ final class SnippetEditorPanelSizingTests: XCTestCase {
         defer { host.close() }
         XCTAssertTrue(MacroPalettePanel.present(from: host, loc: loc) { _ in })
         defer { MacroPalettePanel.dismiss() }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        runMainLoop(for: 0.1)
         // Headless XCTest does not always finish attaching a sheet; the panel exists either way.
         let palette = try XCTUnwrap(
             NSApp.windows.compactMap { $0 as? NSPanel }.first { candidate in

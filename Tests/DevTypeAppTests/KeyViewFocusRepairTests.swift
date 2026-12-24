@@ -133,7 +133,7 @@ final class KeyViewFocusRepairTests: XCTestCase {
     }
 
     private func spin(_ interval: TimeInterval) {
-        RunLoop.main.run(until: Date().addingTimeInterval(interval))
+        runMainLoop(for: interval)
     }
 
     private func waitUntil(timeout: TimeInterval = 5.0, condition: () -> Bool) -> Bool {

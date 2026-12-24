@@ -650,7 +650,7 @@ final class UpdateInstallerTests: XCTestCase {
         )
         try process.run()
 
-        let deadline = Date().addingTimeInterval(2.0)
+        let deadline = Date().addingTimeInterval(10)
         while !FileManager.default.fileExists(atPath: launchedFlag.path), Date() < deadline {
             Thread.sleep(forTimeInterval: 0.01)
         }

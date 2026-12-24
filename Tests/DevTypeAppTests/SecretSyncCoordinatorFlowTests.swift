@@ -91,7 +91,7 @@ final class SecretSyncCoordinatorFlowTests: XCTestCase {
 
         let mainDrained = expectation(description: "uiUpdated")
         DispatchQueue.main.async { mainDrained.fulfill() }
-        wait(for: [mainDrained], timeout: 2)
+        wait(for: [mainDrained], timeout: 10)
 
         XCTAssertEqual(coordinator.state, .pendingWhileLocked)
         XCTAssertEqual(

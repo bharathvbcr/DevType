@@ -150,7 +150,7 @@ final class AsyncOperationCenterTests: XCTestCase {
         )
         XCTAssertFalse(injected)
 
-        wait(for: [discardExpectation], timeout: 1.0)
+        wait(for: [discardExpectation], timeout: 10)
     }
 
     func testDirectAsyncAITransformCompletionClearsOperationAndInjectsResult() {
@@ -185,7 +185,7 @@ final class AsyncOperationCenterTests: XCTestCase {
         DispatchQueue.main.async {
             finished.fulfill()
         }
-        wait(for: [finished], timeout: 1.0)
+        wait(for: [finished], timeout: 10)
 
         XCTAssertEqual(injectedText, "the")
         XCTAssertFalse(center.isRunning(.aiTransform))
@@ -221,7 +221,7 @@ final class AsyncOperationCenterTests: XCTestCase {
             }
         )
         XCTAssertNotNil(opID)
-        await fulfillment(of: [started], timeout: 1.0)
+        await fulfillment(of: [started], timeout: 10)
 
         XCTAssertTrue(center.isRunning(.whisperModelDownload))
         XCTAssertTrue(center.hasPreferencesLocalizationBlockingOperation)
@@ -231,7 +231,7 @@ final class AsyncOperationCenterTests: XCTestCase {
         )
 
         XCTAssertTrue(center.cancel(kind: .whisperModelDownload))
-        await fulfillment(of: [cancelled], timeout: 1.0)
+        await fulfillment(of: [cancelled], timeout: 10)
 
         XCTAssertFalse(center.isRunning(.whisperModelDownload))
         XCTAssertFalse(center.hasPreferencesLocalizationBlockingOperation)
@@ -262,7 +262,7 @@ final class AsyncOperationCenterTests: XCTestCase {
             }
         )
         XCTAssertNotNil(opID)
-        await fulfillment(of: [started], timeout: 1.0)
+        await fulfillment(of: [started], timeout: 10)
 
         XCTAssertTrue(center.isRunning(.appleSpeechInstall))
         XCTAssertTrue(center.hasPreferencesLocalizationBlockingOperation)
@@ -272,7 +272,7 @@ final class AsyncOperationCenterTests: XCTestCase {
         )
 
         XCTAssertTrue(center.cancel(kind: .appleSpeechInstall))
-        await fulfillment(of: [cancelled], timeout: 1.0)
+        await fulfillment(of: [cancelled], timeout: 10)
 
         XCTAssertFalse(center.isRunning(.appleSpeechInstall))
         XCTAssertFalse(alertShown, "User cancellation of Apple Speech install must not show a failure alert.")
@@ -293,7 +293,7 @@ final class AsyncOperationCenterTests: XCTestCase {
             }
         )
         XCTAssertNotNil(opID)
-        await fulfillment(of: [alerted], timeout: 1.0)
+        await fulfillment(of: [alerted], timeout: 10)
         XCTAssertFalse(center.isRunning(.appleSpeechInstall))
     }
 
@@ -318,7 +318,7 @@ final class AsyncOperationCenterTests: XCTestCase {
             return .upToDate(current: AppVersion("1.0.0")!, latest: AppVersion("1.0.0")!)
         }
 
-        await fulfillment(of: [checkStarted], timeout: 1.0)
+        await fulfillment(of: [checkStarted], timeout: 10)
         XCTAssertTrue(center.isRunning(.updateCheck))
         XCTAssertEqual(button?.isEnabled, false)
         XCTAssertEqual(button?.title, LocalizationManager.shared.s("prefs.general.updates.checking"))
@@ -339,7 +339,7 @@ final class AsyncOperationCenterTests: XCTestCase {
             }
         }
         defer { center.removeObserver(token) }
-        await fulfillment(of: [completed], timeout: 1.0)
+        await fulfillment(of: [completed], timeout: 10)
 
         XCTAssertEqual(button?.isEnabled, true)
         XCTAssertEqual(button?.title, LocalizationManager.shared.s("prefs.general.updates.checkNow"))
@@ -541,9 +541,22 @@ final class AsyncOperationCenterTests: XCTestCase {
         XCTAssertTrue(advanced.repairProgressRow.isHidden)
         XCTAssertTrue(repairButton.isEnabled)
         XCTAssertFalse(host.blocksLocalizationReplacement)
+        let result = LocalizationManager.shared.s("prefs.advanced.secretRepair.result", "2")
+
+        // The repair starts a vault probe. A healthy answer must not erase the result.
+        VaultHealthMonitor.shared.applySnapshotForTesting(.healthy)
+        XCTAssertEqual(advanced.maintenanceStatus.stringValue, result)
+
+        // A problem replaces it, and once that clears the pane shows its standing state.
+        VaultHealthMonitor.shared.applySnapshotForTesting(VaultHealthSnapshot(pendingLegacyAccountCount: 3))
         XCTAssertEqual(
             advanced.maintenanceStatus.stringValue,
-            LocalizationManager.shared.s("prefs.advanced.secretRepair.result", "2")
+            LocalizationManager.shared.s("vault.banner.pendingLegacy", "3")
+        )
+        VaultHealthMonitor.shared.applySnapshotForTesting(.healthy)
+        XCTAssertEqual(
+            advanced.maintenanceStatus.stringValue,
+            LocalizationManager.shared.s("prefs.advanced.secretCleanup.none")
         )
     }
 

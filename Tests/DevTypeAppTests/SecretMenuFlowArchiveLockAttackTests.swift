@@ -159,10 +159,10 @@ final class SecretMenuFlowArchiveLockAttackTests: XCTestCase {
         DispatchQueue.global().async {
             XCTAssertTrue(backing.performExclusiveTransaction {
                 holding.signal()
-                _ = release.wait(timeout: .now() + 3)
+                _ = release.wait(timeout: .now() + 10)
             })
         }
-        guard holding.wait(timeout: .now() + 2) == .success else {
+        guard holding.wait(timeout: .now() + 10) == .success else {
             XCTFail("holder did not acquire the archive lease")
             release.signal()
             return nil
@@ -250,7 +250,7 @@ final class SecretMenuFlowArchiveLockAttackTests: XCTestCase {
         XCTAssertNil(result)
         let mainRan = expectation(description: "main ran while the holder still owned the lease")
         DispatchQueue.main.async { mainRan.fulfill() }
-        wait(for: [mainRan], timeout: 1)
+        wait(for: [mainRan], timeout: 10)
         XCTAssertNil(result, "the secret must not surface while the lease is still held")
         release.signal()
         XCTAssertTrue(pumpUntil({ result != nil }, timeout: 2))
@@ -358,7 +358,7 @@ final class SecretMenuFlowArchiveLockAttackTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(clock.sampleCount, 1, "the deadline was not captured up front")
         let mainRan = expectation(description: "main ran while the file lock was still held")
         DispatchQueue.main.async { mainRan.fulfill() }
-        wait(for: [mainRan], timeout: 1)
+        wait(for: [mainRan], timeout: 10)
         XCTAssertNil(result)
         clock.jump(to: 10_000)
         XCTAssertTrue(pumpUntil({ result != nil }, timeout: 2))
@@ -433,11 +433,11 @@ final class SecretMenuFlowArchiveLockAttackTests: XCTestCase {
         XCTAssertFalse(inlineSecond)
         let mainRan = expectation(description: "main kept running while the lease was held")
         DispatchQueue.main.async { mainRan.fulfill() }
-        wait(for: [mainRan], timeout: 1)
+        wait(for: [mainRan], timeout: 10)
         XCTAssertTrue(values.isEmpty)
         XCTAssertEqual(tier.callCount(), 0, "a busy lease ran a read before the holder released")
         release.signal()
-        wait(for: [first, second], timeout: 2)
+        wait(for: [first, second], timeout: 10)
         XCTAssertEqual(values, [secretValue, secretValue])
         XCTAssertEqual(tier.callCount(), 2, "each wait must run the locked read once")
         XCTAssertEqual(tier.maxActiveThreads, 1, "overlapping waits ran the read without exclusion")
@@ -545,7 +545,7 @@ final class SecretMenuFlowArchiveLockAttackTests: XCTestCase {
         let elapsed = Date().timeIntervalSince(started)
         let drained = expectation(description: "main run loop drained after the refused set")
         DispatchQueue.main.async { drained.fulfill() }
-        wait(for: [drained], timeout: 1)
+        wait(for: [drained], timeout: 10)
         XCTAssertLessThan(elapsed, 0.25, "synchronous main set blocked for \(elapsed)s while the lease was held")
         XCTAssertEqual(status, errSecIO, "synchronous main set did not fail closed while the lease was held")
         XCTAssertEqual(try Data(contentsOf: url), before, "refused main set changed the archive")

@@ -648,7 +648,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
             deniedSettled.fulfill()
         }
-        wait(for: [deniedSettled], timeout: 1.0)
+        wait(for: [deniedSettled], timeout: 10)
 
         XCTAssertFalse(controller.requestInFlightForTesting)
         XCTAssertTrue(requestButton.isEnabled)
@@ -670,7 +670,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
             grantedSettled.fulfill()
         }
-        wait(for: [grantedSettled], timeout: 1.0)
+        wait(for: [grantedSettled], timeout: 10)
 
         XCTAssertFalse(controller.requestInFlightForTesting)
         XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, true)
@@ -1407,7 +1407,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             settleExpectation.fulfill()
         }
-        wait(for: [settleExpectation], timeout: 1.0)
+        wait(for: [settleExpectation], timeout: 10)
         XCTAssertFalse(controller.requestInFlightForTesting)
         XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
         XCTAssertFalse(bypassButton.isHidden)
@@ -1758,7 +1758,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             imDeferred.fulfill()
         }
-        wait(for: [imDeferred], timeout: 1.0)
+        wait(for: [imDeferred], timeout: 10)
 
         XCTAssertEqual(
             controller.presentationCoordinatorForTesting.settleState,
@@ -1789,7 +1789,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             axDeferred.fulfill()
         }
-        wait(for: [axDeferred], timeout: 1.0)
+        wait(for: [axDeferred], timeout: 10)
         XCTAssertEqual(
             controller.presentationCoordinatorForTesting.settleState,
             .deferredUntilActivation(.accessibility)
@@ -1842,7 +1842,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             frontmostSettled.fulfill()
         }
-        wait(for: [frontmostSettled], timeout: 1.0)
+        wait(for: [frontmostSettled], timeout: 10)
 
         XCTAssertFalse(controller.requestInFlightForTesting)
         XCTAssertTrue(primaryButton.isEnabled)

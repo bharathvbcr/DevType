@@ -238,7 +238,7 @@ final class AppInjectionPolicyStoreTests: XCTestCase {
         DispatchQueue.global(qos: .utility).async {
             store.reloadFromDisk()
         }
-        wait(for: [reloadExp], timeout: 3.0)
+        wait(for: [reloadExp], timeout: 10)
         XCTAssertTrue(notifiedOnMain)
         XCTAssertEqual(notificationCount, 1)
         XCTAssertEqual(store.globalPolicy().backend, .clipboard)
@@ -309,7 +309,7 @@ final class AppInjectionPolicyStoreTests: XCTestCase {
             to: LibraryPackage.injectionPoliciesFileURL(in: pkgDir)
         )
 
-        wait(for: [exp], timeout: 3.0)
+        wait(for: [exp], timeout: 10)
         XCTAssertEqual(store.policy(for: "com.example.Remote")?.backend, .unicode)
     }
 

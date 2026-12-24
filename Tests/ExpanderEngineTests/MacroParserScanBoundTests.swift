@@ -28,9 +28,8 @@ final class MacroParserScanBoundTests: XCTestCase {
             "must stay inside the replacement cap the importer already accepts"
         )
 
-        let started = Date()
-        _ = MacroPreview.render(source)
-        let elapsed = Date().timeIntervalSince(started)
+        // Processor time: another process holding the machine is not a stall this code caused.
+        let elapsed = BenchmarkGate.threadCPUMilliseconds { _ = MacroPreview.render(source) } / 1_000
 
         XCTAssertLessThan(elapsed, 2.0, "preview must not stall the main thread: took \(elapsed)s")
     }

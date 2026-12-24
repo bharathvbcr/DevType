@@ -218,7 +218,7 @@ final class PaletteToolRoutingTests: XCTestCase {
             XCTAssertNil(result)
             returned.fulfill()
         }
-        await fulfillment(of: [entered], timeout: 1)
+        await fulfillment(of: [entered], timeout: 10)
         await fulfillment(of: [returned], timeout: 0.5)
         let extraCalls = Sendable_Counter()
         for _ in 0..<100 {

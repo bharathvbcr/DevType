@@ -75,7 +75,7 @@ final class LibraryRestoreRecoveryTests: XCTestCase {
         let result = store.restoreLibrary(fromBackup: backup)
 
         XCTAssertTrue(result.didRestore, "restore was refused in the state it exists for: \(result.outcome)")
-        wait(for: [heard], timeout: 2)
+        wait(for: [heard], timeout: 10)
         // The restore notifies exactly once (the expectation traps a second call). Stop listening
         // before the follow-up save below, which legitimately notifies again.
         store.removeListener(token: token)

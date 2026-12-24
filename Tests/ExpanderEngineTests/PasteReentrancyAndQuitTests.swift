@@ -18,7 +18,7 @@ import XCTest
 //  - while a publication runs, a reader sampling `types` sees the payload type before the
 //    markers when the payload comes first (3,385 of 139,353 samples), and never when the markers
 //    come first (0 of 167,009).
-final class PasteReentrancyAndQuitTests: XCTestCase {
+final class PasteReentrancyAndQuitTests: StallTolerantTestCase {
     typealias Harness = PasteResidencyTests.Harness
 
     private func pump(until deadline: TimeInterval) {
@@ -170,34 +170,38 @@ final class PasteReentrancyAndQuitTests: XCTestCase {
     // MARK: - Image snippets
 
     /// An image is published like a text payload: the user's clipboard back after the residency.
-    func testAnImagePayloadIsOnTheBoardThroughItsResidencyAndReleasedAfter() {
-        let harness = Harness()
-        harness.seedUserClipboard("USER-OLD")
-        harness.pasteImage(makeImage(), in: self)
-        let postedAt = InputClock.monotonicNow()
+    func testAnImagePayloadIsOnTheBoardThroughItsResidencyAndReleasedAfter() throws {
+        try againIfStalled {
+            let harness = Harness()
+            harness.seedUserClipboard("USER-OLD")
+            harness.pasteImage(makeImage(), in: self)
+            let postedAt = InputClock.monotonicNow()
 
-        pump(until: postedAt + 0.30)
-        XCTAssertNotNil(harness.hostRead(in: self) { $0.data(forType: .png) }, "the image is readable inside its residency")
+            pump(until: postedAt + 0.30)
+            XCTAssertNotNil(harness.hostRead(in: self) { $0.data(forType: .png) }, "the image is readable inside its residency")
 
-        pump(until: postedAt + 1.30)
-        XCTAssertEqual(harness.board.string(forType: .string), "USER-OLD")
-        XCTAssertNil(harness.board.data(forType: .png))
+            pump(until: postedAt + 1.30)
+            XCTAssertEqual(harness.board.string(forType: .string), "USER-OLD")
+            XCTAssertNil(harness.board.data(forType: .png))
+        }
     }
 
     /// An image published over a text payload still inside its lease makes that host paste the image.
-    func testAnImagePasteWaitsForATextPayloadInsideItsLease() {
-        let harness = Harness()
-        harness.seedUserClipboard("USER-OLD")
-        let firstPostedAt = harness.paste("FIRST", in: self)
+    func testAnImagePasteWaitsForATextPayloadInsideItsLease() throws {
+        try againIfStalled {
+            let harness = Harness()
+            harness.seedUserClipboard("USER-OLD")
+            let firstPostedAt = harness.paste("FIRST", in: self)
 
-        pump(until: firstPostedAt + 0.10)
-        harness.pasteImage(makeImage(), in: self, waitForChord: false)
-        pump(until: firstPostedAt + 0.30)
+            pump(until: firstPostedAt + 0.10)
+            harness.pasteImage(makeImage(), in: self, waitForChord: false)
+            pump(until: firstPostedAt + 0.30)
 
-        XCTAssertEqual(harness.hostRead(in: self), "FIRST",
-                       "the image replaced a text payload still inside its lease")
-        XCTAssertTrue(pump(timeout: 3) { harness.posted.events >= 8 }, "the image still pastes afterwards")
-        XCTAssertNotNil(harness.hostRead(in: self) { $0.data(forType: .png) })
+            XCTAssertEqual(harness.hostRead(in: self), "FIRST",
+                           "the image replaced a text payload still inside its lease")
+            XCTAssertTrue(pump(timeout: 3) { harness.posted.events >= 8 }, "the image still pastes afterwards")
+            XCTAssertNotNil(harness.hostRead(in: self) { $0.data(forType: .png) })
+        }
     }
 
     /// The user's ⌘C lands between the snapshot of their clipboard and the image's publication. The

@@ -467,7 +467,7 @@ final class AppIntentClassifierTests: XCTestCase {
         ) { _ in
             transformExp.fulfill()
         }
-        await fulfillment(of: [transformExp], timeout: 2.0)
+        await fulfillment(of: [transformExp], timeout: 10)
         XCTAssertEqual(backend.dispatchContexts, [context, context])
 
         let streamExp = expectation(description: "streaming completes")
@@ -482,7 +482,7 @@ final class AppIntentClassifierTests: XCTestCase {
         ) { _ in
             streamExp.fulfill()
         }
-        await fulfillment(of: [streamExp], timeout: 2.0)
+        await fulfillment(of: [streamExp], timeout: 10)
         XCTAssertEqual(backend.dispatchContexts, [context, context, context])
     }
 

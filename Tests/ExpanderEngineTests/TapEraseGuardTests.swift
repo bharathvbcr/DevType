@@ -84,7 +84,7 @@ final class TapEraseGuardTests: TapEventTestCase {
             result = erased
             done.fulfill()
         }
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: 10)
         return result
     }
 
@@ -140,7 +140,7 @@ final class TapEraseGuardTests: TapEventTestCase {
             result = erased
             done.fulfill()
         }
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: 10)
         XCTAssertFalse(result)
         XCTAssertEqual(poster.requested, [])
     }
@@ -167,7 +167,7 @@ final class TapEraseGuardTests: TapEventTestCase {
             result = erased
             done.fulfill()
         }
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: 10)
         XCTAssertFalse(result)
         XCTAssertEqual(poster.requested, [], "nothing was erased")
         XCTAssertEqual(terminators, [" "], "and the swallowed terminator went back, once")

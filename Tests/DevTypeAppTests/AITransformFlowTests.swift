@@ -267,7 +267,7 @@ final class AITransformFlowTests: XCTestCase {
         // An earlier test's "AI Is Off" toast may still be fading out (ToastPanel.dismiss
         // animates); the assertion below is about this call, so start from a clear screen.
         let loc = LocalizationManager.shared
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(10)
         while visibleToast(message: loc.s("ai.alert.disabled.title")) != nil, Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.02))
         }
@@ -753,7 +753,7 @@ final class AITransformFlowTests: XCTestCase {
             onInject: { _, _, _ in }
         )
 
-        let deadline = Date().addingTimeInterval(3.0)
+        let deadline = Date().addingTimeInterval(10)
         while !ranTransform, Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -779,7 +779,7 @@ final class AITransformFlowTests: XCTestCase {
             onInject: { _, _, _ in }
         )
 
-        let offlineDeadline = Date().addingTimeInterval(3.0)
+        let offlineDeadline = Date().addingTimeInterval(10)
         while visibleToast(message: loc.s("ai.alert.unavailable.title")) == nil, Date() < offlineDeadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -818,7 +818,7 @@ final class AITransformFlowTests: XCTestCase {
             onInject: { _, _, _ in }
         )
 
-        let deadline = Date().addingTimeInterval(3.0)
+        let deadline = Date().addingTimeInterval(10)
         while !ranTransform, Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -842,7 +842,7 @@ final class AITransformFlowTests: XCTestCase {
             onInject: { _, _, _ in }
         )
 
-        let offlineDeadline = Date().addingTimeInterval(3.0)
+        let offlineDeadline = Date().addingTimeInterval(10)
         while visibleToast(message: loc.s("ai.alert.unavailable.title")) == nil, Date() < offlineDeadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }

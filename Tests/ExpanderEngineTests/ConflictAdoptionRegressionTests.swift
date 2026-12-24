@@ -68,7 +68,7 @@ final class ConflictAdoptionRegressionTests: XCTestCase {
         }
         XCTAssertEqual(snapshots, 1, "addConflictListener must snapshot the current conflicts immediately")
         _ = store.resolveConflicts(keeping: .local)
-        wait(for: [notified], timeout: 2)
+        wait(for: [notified], timeout: 10)
         XCTAssertEqual(snapshots, 2)
     }
 

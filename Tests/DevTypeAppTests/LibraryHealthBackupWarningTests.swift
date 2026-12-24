@@ -80,7 +80,7 @@ final class LibraryHealthBackupWarningTests: XCTestCase {
             return XCTFail("Expected .savedWithoutBackup, got \(outcome)")
         }
 
-        wait(for: [warned], timeout: 2)
+        wait(for: [warned], timeout: 10)
         guard case .backupFailed(let reason) = monitor.condition else {
             return XCTFail("Expected .backupFailed condition, got \(String(describing: monitor.condition))")
         }
