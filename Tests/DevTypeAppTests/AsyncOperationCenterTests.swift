@@ -541,9 +541,22 @@ final class AsyncOperationCenterTests: XCTestCase {
         XCTAssertTrue(advanced.repairProgressRow.isHidden)
         XCTAssertTrue(repairButton.isEnabled)
         XCTAssertFalse(host.blocksLocalizationReplacement)
+        let result = LocalizationManager.shared.s("prefs.advanced.secretRepair.result", "2")
+
+        // The repair starts a vault probe. A healthy answer must not erase the result.
+        VaultHealthMonitor.shared.applySnapshotForTesting(.healthy)
+        XCTAssertEqual(advanced.maintenanceStatus.stringValue, result)
+
+        // A problem replaces it, and once that clears the pane shows its standing state.
+        VaultHealthMonitor.shared.applySnapshotForTesting(VaultHealthSnapshot(pendingLegacyAccountCount: 3))
         XCTAssertEqual(
             advanced.maintenanceStatus.stringValue,
-            LocalizationManager.shared.s("prefs.advanced.secretRepair.result", "2")
+            LocalizationManager.shared.s("vault.banner.pendingLegacy", "3")
+        )
+        VaultHealthMonitor.shared.applySnapshotForTesting(.healthy)
+        XCTAssertEqual(
+            advanced.maintenanceStatus.stringValue,
+            LocalizationManager.shared.s("prefs.advanced.secretCleanup.none")
         )
     }
 

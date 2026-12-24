@@ -163,6 +163,8 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
     private(set) var repairSecretStorageButton: NSButton?
     private var vaultHealthObserver: UUID?
     private var resetVaultButton: NSButton?
+    /// True while `maintenanceStatus` reports an action the user started, not the standing health.
+    private var showsActionStatus = false
     private var maintenanceButtonsBar: AdaptiveButtonBar?
 
     var maintenanceButtonsBarForTesting: AdaptiveButtonBar? { maintenanceButtonsBar }
@@ -308,11 +310,18 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
 
         vaultHealthObserver = VaultHealthMonitor.shared.addObserver { [weak self] _ in
             guard let self, self.isViewLoaded else { return }
-            self.reload()
+            self.reload(keepingActionStatus: true)
         }
     }
 
     override func reload() {
+        reload(keepingActionStatus: false)
+    }
+
+    /// A repair starts its own health probe, so the probe's answer arrives right behind the repair's
+    /// result. With `keepingActionStatus`, a healthy answer leaves that result on screen; a problem
+    /// still replaces it.
+    private func reload(keepingActionStatus: Bool) {
         tapThreadSwitch.state = EventTapEngine.useDedicatedTapThread ? .on : .off
         var lines: [String] = []
         lines.append(EventTapEngine.shared.tapDisableCounters.summaryLine)
@@ -337,10 +346,13 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         } else if let vaultCondition = VaultHealthMonitor.shared.condition {
             maintenanceStatus.stringValue = vaultCondition.bannerText(loc: loc)
             maintenanceStatus.textColor = DevTypeTheme.accentBright
+        } else if keepingActionStatus, showsActionStatus {
+            return
         } else {
             maintenanceStatus.stringValue = cleanup.text
             maintenanceStatus.textColor = DevTypeTheme.statusGreen
         }
+        showsActionStatus = false
     }
 
     func refreshVaultSyncState() {
@@ -385,6 +397,7 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
     ) {
         maintenanceStatus.stringValue = message
         maintenanceStatus.textColor = color
+        showsActionStatus = true
         if let announcePriority {
             statusAnnouncer.announce(message, priority: announcePriority, deduplicate: false)
         }
