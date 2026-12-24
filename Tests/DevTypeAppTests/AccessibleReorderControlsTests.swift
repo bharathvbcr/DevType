@@ -83,6 +83,11 @@ final class AccessibleReorderControlsTests: XCTestCase {
         )
     }
 
+    /// Waits for `condition`, then for the change behind it to finish.
+    ///
+    /// The store's listener shows the new order before the manager records the undo step, selects
+    /// the moved rows and announces the move. An undo in between reverts the step before, which
+    /// the store refuses as stale. The marker follows the change through the same two queues.
     private func waitUntil(
         timeout: TimeInterval = 5,
         condition: () -> Bool
@@ -91,6 +96,11 @@ final class AccessibleReorderControlsTests: XCTestCase {
         while !condition() && Date() < deadline {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
         }
+        let finished = expectation(description: "change finished")
+        (SnippetManagerViewController.libraryOverride ?? .shared).mutationQueue.async {
+            DispatchQueue.main.async { finished.fulfill() }
+        }
+        wait(for: [finished], timeout: timeout)
     }
 
     private func descendants(of view: NSView) -> [NSView] {
