@@ -35,6 +35,24 @@
       },
       "retriedMetrics": [],
       "tier": "markdown"
+    },
+    {
+      "configuration": "release",
+      "executedTests": 11,
+      "generatedAtISO8601": "2026-12-24T11:34:22.440523Z",
+      "gitSHA": "c5e17aa5e2d66a7cef6f723dbd5149555abc56e4",
+      "metrics": {
+        "markdown.docs_corpus_preview_41": 99.2482,
+        "markdown.docs_corpus_preview_html_42": 79.9597,
+        "markdown.large_doc_preview": 19.8525,
+        "markdown.large_doc_preview_html": 13.6918,
+        "markdown.rich_doc_preview_html": 12.7434,
+        "markdown.single_doc_compile": 0.6008,
+        "markdown.webview_mermaid_multi_diagram_render": 85.4452,
+        "markdown.webview_mermaid_preview_render": 37.5214
+      },
+      "retriedMetrics": [],
+      "tier": "markdown"
     }
   ],
   "schemaVersion": 1
