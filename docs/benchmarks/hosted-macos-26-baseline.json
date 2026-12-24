@@ -455,7 +455,7 @@
       "suite": "LocalAITransformBenchmarkTests",
       "baseline_ms": 0.0,
       "ceiling_ms": 150.0,
-      "noise_floor_ms": 0.02,
+      "noise_floor_ms": 1.0,
       "provenance": "Measured 2026-12-24 on xcode-27 in pure release mode (N=5 runs, median=0.0 ms, range=0.0-1.0 ms, sha=e5187c4d2604)"
     },
     "markdown.docs_corpus_preview_41": {

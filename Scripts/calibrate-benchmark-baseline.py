@@ -31,6 +31,9 @@ def compute_empirical_noise_floor(values: list[float], median_ms: float) -> floa
 
     Uses max(3 * MAD, sample_range) bounded so sub-millisecond metrics still fail
     deterministically on 2x-3x slowdowns (and never inherit wide flat defaults).
+
+    A metric read from a whole-millisecond clock moves in steps of 1 ms, so its floor is never
+    less than one step: a tighter one fails on a reading its own calibration contained.
     """
     deviations = [abs(v - median_ms) for v in values]
     mad = statistics.median(deviations)
@@ -40,6 +43,8 @@ def compute_empirical_noise_floor(values: list[float], median_ms: float) -> floa
     # Cap relative to median so sub-ms metrics stay tight (at most 1.5x above baseline).
     max_cap = max(median_ms * 1.5, 0.02)
     bounded = min(max(raw_floor, min_floor), max_cap)
+    if all(value.is_integer() for value in values):
+        bounded = max(bounded, 1.0)
     return _round_ms(bounded)
 
 

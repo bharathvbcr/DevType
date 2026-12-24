@@ -1736,6 +1736,21 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             self.assertEqual(len(invocations), 2, invocations)
             self.assertIn("--filter PostPasteActionCoordinatorBenchmarkTests", invocations[1])
 
+    def test_whole_millisecond_metric_gets_a_noise_floor_of_one_step(self) -> None:
+        import importlib.util
+
+        # A whole-millisecond clock can only answer 0 or 1 here; both were calibration readings.
+        spec = importlib.util.spec_from_file_location("calibrate_baseline_test", CALIBRATE_SCRIPT)
+        assert spec is not None and spec.loader is not None
+        calibrate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(calibrate)
+        floor = calibrate.compute_empirical_noise_floor
+        self.assertEqual(floor([0.0, 1.0, 0.0, 0.0, 1.0], 0.0), 1.0)
+        self.assertEqual(floor([1.0, 1.0, 1.0, 1.0, 1.0], 1.0), 1.0)
+        # A finer clock keeps the tight floor, and a wider spread keeps its own.
+        self.assertEqual(floor([0.005, 0.006, 0.005, 0.007, 0.005], 0.005), 0.01)
+        self.assertEqual(floor([9.0, 5.0, 10.0, 9.0, 2.0], 9.0), 8.0)
+
     def test_calibration_helper_generates_72_metrics_with_empirical_noise_floors_and_provenance(self) -> None:
         baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory(prefix="devtype-bench-cal-") as tmp:
