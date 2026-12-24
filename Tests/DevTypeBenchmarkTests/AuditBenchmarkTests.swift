@@ -120,11 +120,16 @@ final class AuditBenchmarkTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let store = SnippetStore(fileURL: directory.appendingPathComponent("library.json"))
         let snippets = library(500)[0].snippets
-        let pair = BenchmarkGate.interleavedThreadCPU(warmup: 1, rounds: 3, {
-            let counts = store.usageCountsByID()
-            _ = snippets.sorted { (counts[$0.id] ?? 0) > (counts[$1.id] ?? 0) }
+        // Twenty sorts a side: one takes about 0.2 ms, short enough for a single stall to decide it.
+        let pair = BenchmarkGate.interleavedThreadCPU(warmup: 1, rounds: 9, {
+            for _ in 0..<20 {
+                let counts = store.usageCountsByID()
+                _ = snippets.sorted { (counts[$0.id] ?? 0) > (counts[$1.id] ?? 0) }
+            }
         }, {
-            _ = snippets.sorted { store.usageCount(for: $0) > store.usageCount(for: $1) }
+            for _ in 0..<20 {
+                _ = snippets.sorted { store.usageCount(for: $0) > store.usageCount(for: $1) }
+            }
         })
         XCTAssertLessThan(
             pair.a,

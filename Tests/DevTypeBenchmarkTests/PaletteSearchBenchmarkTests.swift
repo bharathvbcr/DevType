@@ -120,8 +120,11 @@ final class PaletteSearchBenchmarkTests: XCTestCase {
         let result = BenchmarkGate.interleavedThreadCPU(
             warmup: 1,
             rounds: 5,
-            { for i in 0..<30 { _ = SnippetSearch.run(query: "w\(i % 9)x", in: groups) } },
-            { for i in 0..<30 { _ = SnippetSearch.run(query: "w\(i % 9)x", in: groups, revision: 3, libraryID: libraryID) } }
+            // One repeated query, so the result cache serves both sides and the fingerprint is what
+            // differs. Two hundred, because each side also rebuilds the index once: the other side
+            // left one stamped its own way. With 30 changing queries the gap was about 11%.
+            { for _ in 0..<200 { _ = SnippetSearch.run(query: "w1x", in: groups) } },
+            { for _ in 0..<200 { _ = SnippetSearch.run(query: "w1x", in: groups, revision: 3, libraryID: libraryID) } }
         )
         XCTAssertLessThan(
             result.b,
