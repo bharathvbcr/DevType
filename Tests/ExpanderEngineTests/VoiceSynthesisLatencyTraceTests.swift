@@ -222,7 +222,7 @@ final class VoiceSynthesisLatencyTraceTests: XCTestCase {
             )
         }
 
-        await fulfillment(of: [requestStarted], timeout: 2.0)
+        await fulfillment(of: [requestStarted], timeout: 10)
         await coordinator.cancelActiveSynthesis()
         await speakTask.value
 

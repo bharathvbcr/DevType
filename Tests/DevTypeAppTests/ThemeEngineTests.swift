@@ -724,7 +724,7 @@ final class ThemeEngineTests: XCTestCase {
             sourceApp: nil,
             onReplace: { _, _ in }
         )
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        runMainLoop(for: 0.05)
 
         let panel = try XCTUnwrap(
             NSApp.windows.compactMap { $0 as? NSPanel }.first {

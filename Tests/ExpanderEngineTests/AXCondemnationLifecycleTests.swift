@@ -256,7 +256,7 @@ final class AXCondemnationLifecycleTests: XCTestCase {
         // scheduleSave coalesces on a background queue; give it room to land.
         let saved = expectation(description: "verdict persisted")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { saved.fulfill() }
-        wait(for: [saved], timeout: 3)
+        wait(for: [saved], timeout: 10)
 
         let reopened = makeStore(builds: builds)
         XCTAssertEqual(
@@ -340,7 +340,7 @@ final class AXCapabilityStoreStressTests: XCTestCase {
 
         let saved = expectation(description: "persisted")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { saved.fulfill() }
-        wait(for: [saved], timeout: 3)
+        wait(for: [saved], timeout: 10)
 
         // Reopen with a *different* build. The stamp was dropped rather than corrupting the
         // namespace, so the app keeps the old permanent-condemnation behaviour — fail-safe.

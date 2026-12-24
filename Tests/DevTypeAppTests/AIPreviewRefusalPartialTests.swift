@@ -484,10 +484,7 @@ final class AIPreviewRefusalPartialTests: XCTestCase {
     }()
 
     private func spin(_ seconds: TimeInterval) {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
-        }
+        runMainLoop(for: seconds)
     }
 
     private func waitUntil(timeout: TimeInterval, settled: (Presentation) -> Bool) throws -> Presentation {

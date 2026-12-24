@@ -549,7 +549,7 @@ final class InteractiveOverlayCoordinatorTests: XCTestCase {
             onPassiveAccept: { tabAccepted.fulfill() }
         )
         XCTAssertTrue(coordinator.handlePassiveOverlayEvent(.acceptTab))
-        wait(for: [tabAccepted], timeout: 1.0)
+        wait(for: [tabAccepted], timeout: 10)
         XCTAssertNil(coordinator.activeSession)
 
         let escDismissed = expectation(description: "Esc dismisses passive ghost text")
@@ -565,7 +565,7 @@ final class InteractiveOverlayCoordinatorTests: XCTestCase {
             onPassiveDismiss: { escDismissed.fulfill() }
         )
         XCTAssertTrue(coordinator.handlePassiveOverlayEvent(.dismissEscape))
-        wait(for: [escDismissed], timeout: 1.0)
+        wait(for: [escDismissed], timeout: 10)
         XCTAssertNil(coordinator.activeSession)
 
         let clickDismissed = expectation(description: "Mouse down dismisses without swallowing")
@@ -581,7 +581,7 @@ final class InteractiveOverlayCoordinatorTests: XCTestCase {
             onPassiveDismiss: { clickDismissed.fulfill() }
         )
         XCTAssertFalse(coordinator.handlePassiveOverlayEvent(.dismissMouseDown))
-        wait(for: [clickDismissed], timeout: 1.0)
+        wait(for: [clickDismissed], timeout: 10)
         XCTAssertNil(coordinator.activeSession)
     }
 

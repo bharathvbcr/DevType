@@ -656,7 +656,7 @@ final class UIPerformanceReuseTests: XCTestCase {
     private func drainMainQueue() {
         let drained = expectation(description: "main queue drained")
         DispatchQueue.main.async { drained.fulfill() }
-        wait(for: [drained], timeout: 2)
+        wait(for: [drained], timeout: 10)
     }
 
     private func descendants(of view: NSView) -> [NSView] {

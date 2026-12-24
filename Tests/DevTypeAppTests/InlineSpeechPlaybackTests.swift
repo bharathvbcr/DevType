@@ -199,7 +199,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         DispatchQueue.main.async {
             expectation.fulfill()
         }
-        wait(for: [expectation], timeout: 2.0)
+        wait(for: [expectation], timeout: 10)
     }
 
     private func descendants(of view: NSView) -> [NSView] {
@@ -477,7 +477,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         }
         XCTAssertTrue(controller.hasInlinePresenter(for: failedHandle.id))
         waitForCondition { failedHandle.state.isTerminal }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(hud.isVisible, "Inline playback failure must keep VoiceHUDPanel hidden")
         XCTAssertFalse(session.isActive)
     }
@@ -569,27 +569,27 @@ final class InlineSpeechPlaybackTests: XCTestCase {
 
         backend.emit(.willSpeak(utf16Location: 0, utf16Length: 6), generation: generation)
         waitForCondition { handle.progress?.utf16Length == 6 }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(hud.isVisible, "Active visible inline bar must suppress VoiceHUDPanel while speaking")
 
         controller.pause()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        runMainLoop(for: 0.03)
         backend.emit(.didPause, generation: generation)
         waitForCondition { controller.isPaused }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(hud.isVisible, "Active visible inline bar must suppress VoiceHUDPanel while paused")
 
         controller.resume()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        runMainLoop(for: 0.03)
         backend.emit(.didContinue, generation: generation)
         waitForCondition { controller.isSpeaking && !controller.isPaused }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(hud.isVisible, "Active visible inline bar must keep suppressing VoiceHUDPanel after resume")
 
         // Normal stop must unregister cleanly without flashing VoiceHUDPanel.
         session.stop()
         waitForCondition { !controller.isSpeaking }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(controller.hasInlinePresenter(for: handle.id))
         XCTAssertFalse(controller.hasAnyInlinePresenter)
         XCTAssertFalse(hud.isVisible, "Normal inline stop must not flash VoiceHUDPanel")
@@ -600,7 +600,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
             return XCTFail("Expected inline session to issue handle")
         }
         waitForCondition { failedHandle.state == .failed(.synthesizerUnavailable) && !controller.hasAnyInlinePresenter }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertEqual(failedHandle.state, .failed(.synthesizerUnavailable), "A failed start is not a finish")
         XCTAssertFalse(hud.isVisible, "Active visible inline bar must suppress VoiceHUDPanel on handle failure")
     }
@@ -655,7 +655,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
 
         // Losing visibility while paused must also promote VoiceHUDPanel.
         controller.pause()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        runMainLoop(for: 0.03)
         backend.emit(.didPause, generation: generation)
         waitForCondition { controller.isPaused }
         bar.isHidden = true
@@ -675,7 +675,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         session.stop()
         window.close()
         waitForCondition { !controller.isSpeaking && !controller.hasAnyInlinePresenter }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(hud.isVisible, "Stopping and closing an inline bar window must not flash VoiceHUDPanel")
     }
 

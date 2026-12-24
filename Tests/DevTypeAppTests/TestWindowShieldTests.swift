@@ -42,7 +42,7 @@ final class TestWindowShieldTests: XCTestCase {
     }
 
     private func spin(_ seconds: TimeInterval) {
-        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+        runMainLoop(for: seconds)
     }
 
     func testOrderedWindowIsTransparentOnScreenButKeepsItsOwnState() throws {

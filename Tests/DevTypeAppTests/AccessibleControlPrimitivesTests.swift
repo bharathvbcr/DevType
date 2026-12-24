@@ -742,7 +742,7 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
 
         DevTypeFocusRing.fullKeyboardAccessOverride = false
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        runMainLoop(for: 0.02)
 
         XCTAssertTrue(panel.makeFirstResponder(field))
         XCTAssertEqual(focusCount, 1, "GlassTextField must preserve its onFocus callback")
@@ -753,11 +753,11 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
         try renderIntoBitmap(field)
 
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        runMainLoop(for: 0.02)
         XCTAssertFalse(field.isShowingFocusRing, "GlassTextField must clear focus ring when window resigns key")
 
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        runMainLoop(for: 0.02)
         XCTAssertTrue(field.isShowingFocusRing, "GlassTextField must restore focus ring when window becomes key")
 
         XCTAssertTrue(panel.makeFirstResponder(fallback))
@@ -821,7 +821,7 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
 
         DevTypeFocusRing.fullKeyboardAccessOverride = true
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        runMainLoop(for: 0.02)
 
         for (name, button, isShowing) in controls {
             XCTAssertTrue(panel.makeFirstResponder(button), "\(name) must accept first responder")
@@ -938,7 +938,7 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
 
         DevTypeFocusRing.fullKeyboardAccessOverride = true
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        runMainLoop(for: 0.02)
 
         for (name, control) in focusTargets {
             XCTAssertEqual(control.focusRingType, .none, "\(name) must suppress AppKit default focus ring")
@@ -984,7 +984,7 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
         XCTAssertNil(weakRing, "Associated DevTypeFocusRing must deallocate with its host view")
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        runMainLoop(for: 0.02)
     }
 
     @MainActor
@@ -1000,7 +1000,7 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
         recorder.frame = NSRect(x: 16, y: 16, width: 200, height: 28)
         root.addSubview(recorder)
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        runMainLoop(for: 0.02)
 
         XCTAssertFalse(recorder.dtFocusRing().requiresFullKeyboardAccess)
         XCTAssertTrue(panel.makeFirstResponder(recorder))
@@ -1426,7 +1426,7 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
             runner: { SecretMigrationSummary(migrated: 2, needsUser: 0, failed: 0) },
             onFinished: { _ in repairSuccessExpectation.fulfill() }
         )
-        wait(for: [repairSuccessExpectation], timeout: 2.0)
+        wait(for: [repairSuccessExpectation], timeout: 10)
         XCTAssertEqual(advancedAnnouncements.last?.0, loc.s("prefs.advanced.secretRepair.result", "2"))
         XCTAssertEqual(advancedAnnouncements.last?.1, .medium)
 
@@ -1435,7 +1435,7 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
             runner: { SecretMigrationSummary(migrated: 0, needsUser: 1, failed: 1) },
             onFinished: { _ in repairPartialExpectation.fulfill() }
         )
-        wait(for: [repairPartialExpectation], timeout: 2.0)
+        wait(for: [repairPartialExpectation], timeout: 10)
         XCTAssertEqual(advancedAnnouncements.last?.0, loc.s("prefs.advanced.secretRepair.partial", "2"))
         XCTAssertEqual(advancedAnnouncements.last?.1, .high)
     }

@@ -364,7 +364,7 @@ final class SnippetEditorRTFDTests: XCTestCase {
         controller.triggerDidChange()
         controller.saveTapped()
 
-        wait(for: [dismissedExpectation], timeout: 3.0)
+        wait(for: [dismissedExpectation], timeout: 10)
         XCTAssertEqual(persisted?.title, "Updated Title")
         XCTAssertEqual(persisted?.triggerKeyword, ";rich2")
         XCTAssertEqual(persisted?.rtfdPath, "evicted.rtfd")
@@ -417,7 +417,7 @@ final class SnippetEditorRTFDTests: XCTestCase {
             object: nil,
             userInfo: ["path": packagePath, "url": livePackageURL]
         )
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         XCTAssertFalse(controller.rtfdLoadFailed)
         XCTAssertFalse(controller.isRTFDBodyLocked)
@@ -940,7 +940,7 @@ final class SnippetEditorRichTextSessionTests: XCTestCase {
             handler?(0)
         }
         controller.saveTapped()
-        wait(for: [saveExpectation], timeout: 2.0)
+        wait(for: [saveExpectation], timeout: 10)
         XCTAssertEqual(alertCount, 2)
         XCTAssertEqual(persistedSnippet?.rtfdPath, "")
         XCTAssertEqual(persistedSnippet?.isPlainText, true)

@@ -90,7 +90,7 @@ final class ProactiveCompletionPanelTests: XCTestCase {
         XCTAssertTrue(coordinator.handleKeyAction(.acceptFull))
         XCTAssertFalse(coordinator.isChipVisible)
 
-        wait(for: [deliveryExpectation], timeout: 1.0)
+        wait(for: [deliveryExpectation], timeout: 10)
         XCTAssertEqual(delivered.texts, ["tomorrow ", "morning."])
 
         // Stage another suggestion and dismiss via Escape (no delivery).

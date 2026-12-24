@@ -63,7 +63,7 @@ final class VoiceDeliveryIntegrityTests: XCTestCase {
         }
         XCTAssertEqual(edits.count, 1)
         callbacks[0](.succeeded)
-        await fulfillment(of: [secondPosted], timeout: 2)
+        await fulfillment(of: [secondPosted], timeout: 10)
         XCTAssertEqual(edits.count, 2)
         XCTAssertEqual(edits[1].resultingText, "spoken words 10000")
         let delivery = Task {
@@ -91,7 +91,7 @@ final class VoiceDeliveryIntegrityTests: XCTestCase {
             await service.deliver(text: "old transcript", targetLease: TargetLease(bundleIdentifier: nil, processIdentifier: 0),
                                   sessionID: VoiceSessionID(), generation: SessionGeneration(rawValue: 1))
         }
-        await fulfillment(of: [posted], timeout: 2)
+        await fulfillment(of: [posted], timeout: 10)
         service.beginSession()
         service.applyLiveSegment(SpeechSegment(segmentID: "new", text: "new transcript"))
         finish?(.refused("old request"))

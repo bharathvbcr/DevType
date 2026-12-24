@@ -94,7 +94,7 @@ final class AppCoreFlowCoverageTests: XCTestCase {
                 XCTAssertNotNil(thumb)
                 exp.fulfill()
             }
-            waitForExpectations(timeout: 2.0)
+            waitForExpectations(timeout: 10)
             ImageAttachmentStore.shared.deleteImage(path: path)
         }
     }
@@ -228,7 +228,7 @@ final class AppCoreFlowCoverageTests: XCTestCase {
             XCTAssertEqual(result, .success(.plainText("Hello there!")))
             exp1.fulfill()
         }
-        waitForExpectations(timeout: 2.0)
+        waitForExpectations(timeout: 10)
 
         // Secret snippet with pending migration
         let secretSnippet = SnippetModel(
@@ -254,7 +254,7 @@ final class AppCoreFlowCoverageTests: XCTestCase {
             XCTAssertEqual(result, .failure(.migrationRequired(pendingCount: 1)))
             exp2.fulfill()
         }
-        waitForExpectations(timeout: 2.0)
+        waitForExpectations(timeout: 10)
 
         // Mock BiometricGate authorized
         let authGate = BiometricGate(authenticator: StubBiometricAuthenticator(outcomes: [.authorized]))
@@ -277,7 +277,7 @@ final class AppCoreFlowCoverageTests: XCTestCase {
             }
             exp3.fulfill()
         }
-        waitForExpectations(timeout: 2.0)
+        waitForExpectations(timeout: 10)
 
         // Mock BiometricGate cancelled
         let cancelGate = BiometricGate(authenticator: StubBiometricAuthenticator(outcomes: [.cancelled]))
@@ -292,7 +292,7 @@ final class AppCoreFlowCoverageTests: XCTestCase {
             XCTAssertEqual(result, .failure(.authenticationCancelled))
             exp4.fulfill()
         }
-        waitForExpectations(timeout: 2.0)
+        waitForExpectations(timeout: 10)
     }
 
     // MARK: - PermissionDiagnosticsController

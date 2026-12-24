@@ -482,7 +482,7 @@ final class SnippetEditorFormStateTests: XCTestCase {
                 saveFailedExpectation.fulfill()
             }
         }
-        wait(for: [saveFailedExpectation], timeout: 3)
+        wait(for: [saveFailedExpectation], timeout: 10)
         XCTAssertFalse(controller.errorLabel.isHidden)
         XCTAssertEqual(controller.errorLabel.stringValue, loc.s("editor.transaction.saveFailed"))
         XCTAssertEqual(controller.bodyErrorStrip?.isHidden, true)

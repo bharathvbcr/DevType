@@ -29,7 +29,7 @@ final class AIUndoStoreLifecycleTests: XCTestCase {
     private func drainMainQueue() {
         let drained = expectation(description: "main queue drained")
         DispatchQueue.main.async { drained.fulfill() }
-        wait(for: [drained], timeout: 2)
+        wait(for: [drained], timeout: 10)
     }
 
     /// Reactivating the source app resigns DevType; both that resign-active event

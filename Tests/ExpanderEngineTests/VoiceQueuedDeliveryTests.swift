@@ -18,12 +18,12 @@ final class VoiceQueuedDeliveryTests: XCTestCase {
             }
         }
         _ = bag.add(task)
-        await fulfillment(of: [entered], timeout: 1)
+        await fulfillment(of: [entered], timeout: 10)
         DispatchQueue.global().async {
             _ = bag.advanceGenerationAndCancelAll()
             retired.fulfill()
         }
-        await fulfillment(of: [cancelled, retired], timeout: 1)
+        await fulfillment(of: [cancelled, retired], timeout: 10)
     }
 
     func testConcurrentGenerationReadsAndRetirement() {

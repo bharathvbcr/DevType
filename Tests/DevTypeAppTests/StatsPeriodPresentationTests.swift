@@ -83,7 +83,7 @@ final class StatsPeriodPresentationTests: XCTestCase {
         })
 
         button.performClick(nil)
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        runMainLoop(for: 0.01)
 
         let manager = try XCTUnwrap(NSApp.windows.compactMap {
             $0.contentViewController as? SnippetManagerViewController

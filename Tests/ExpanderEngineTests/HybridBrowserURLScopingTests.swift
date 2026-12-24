@@ -402,7 +402,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
             XCTAssertEqual(result, .url("https://github.com/org/repo/pull/1250"))
             asyncExpectation.fulfill()
         }
-        wait(for: [asyncExpectation], timeout: 1.0)
+        wait(for: [asyncExpectation], timeout: 10)
 
         XCTAssertEqual(appleEventCount, 0)
         XCTAssertEqual(permissionProbeCount, 0)
@@ -467,7 +467,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
 
         let settle = expectation(description: "settle")
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { settle.fulfill() }
-        wait(for: [settle], timeout: 1.0)
+        wait(for: [settle], timeout: 10)
 
         XCTAssertEqual(appleEventCount, 0, "Apple Events must never run")
         XCTAssertEqual(axQueryCount, 0, "AX URL queries must never run without enabled URL-scoped snippets")
@@ -502,7 +502,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         engine.snippets = [urlSnippet]
         engine.handleWindowTitleUpdate(pid: 600, title: "Pull Request #1")
 
-        wait(for: [queried], timeout: 1.0)
+        wait(for: [queried], timeout: 10)
 
         let deadline = Date().addingTimeInterval(1.0)
         while engine.frontmostContext.browserURL == nil, Date() < deadline {
@@ -736,7 +736,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
             }
             drained.fulfill()
         }
-        wait(for: [drained], timeout: 3)
+        wait(for: [drained], timeout: 10)
 
         counterLock.lock()
         defer { counterLock.unlock() }

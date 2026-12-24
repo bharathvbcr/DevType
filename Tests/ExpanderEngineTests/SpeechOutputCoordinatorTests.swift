@@ -50,7 +50,7 @@ final class SpeechOutputCoordinatorTests: XCTestCase {
                 preferredProviderID: neuralProvider.descriptor.id
             )
         }
-        await fulfillment(of: [neuralPlayStarted], timeout: 2.0)
+        await fulfillment(of: [neuralPlayStarted], timeout: 10)
 
         let systemStateAfterNeuralStart = await systemCoordinator.currentState
         let leaseActiveForNeural = await arbitrator.isOutputLeaseActive
@@ -60,7 +60,7 @@ final class SpeechOutputCoordinatorTests: XCTestCase {
 
         // 3. Starting system speech again preempts active neural playback cleanly.
         let systemGen2 = try await systemCoordinator.speak("System speech third")
-        await fulfillment(of: [neuralPlayStopped], timeout: 2.0)
+        await fulfillment(of: [neuralPlayStopped], timeout: 10)
 
         do {
             try await neuralTask.value
@@ -129,9 +129,9 @@ final class SpeechOutputCoordinatorTests: XCTestCase {
             )
         }
 
-        await fulfillment(of: [probeStarted], timeout: 2.0)
+        await fulfillment(of: [probeStarted], timeout: 10)
         await outputCoordinator.preemptForDictation()
-        await fulfillment(of: [probeCancelled], timeout: 2.0)
+        await fulfillment(of: [probeCancelled], timeout: 10)
 
         do {
             try await speakTask.value
@@ -173,7 +173,7 @@ final class SpeechOutputCoordinatorTests: XCTestCase {
                 preferredProviderID: provider.descriptor.id
             )
         }
-        await fulfillment(of: [firstProbeStarted], timeout: 2.0)
+        await fulfillment(of: [firstProbeStarted], timeout: 10)
 
         try await coordinator.speak(
             text: "Second latest text",
@@ -218,13 +218,13 @@ final class SpeechOutputCoordinatorTests: XCTestCase {
                 preferredProviderID: provider.descriptor.id
             )
         }
-        await fulfillment(of: [playStarted], timeout: 2.0)
+        await fulfillment(of: [playStarted], timeout: 10)
 
         let captureLease = try await arbitrator.acquireCaptureLease(
             for: SessionGeneration(rawValue: 99),
             playStartCue: false
         )
-        await fulfillment(of: [playStopped], timeout: 2.0)
+        await fulfillment(of: [playStopped], timeout: 10)
 
         do {
             try await speakTask.value

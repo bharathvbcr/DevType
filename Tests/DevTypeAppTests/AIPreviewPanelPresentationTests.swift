@@ -1066,7 +1066,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         // A short one opens the compact bar, whose Expand must carry the same availability.
         runPrompt(input: "# Heading\n\n**bold** body")
         XCTAssertTrue(InlineRewriteBarPanel.isOpen)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        runMainLoop(for: 0.1)
         InlineRewriteBarPanel.triggerExpandForTesting()
         try assertLocalOnlyMenus()
     }
@@ -1198,7 +1198,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
 
         // Stream a partial, then expand in place: generation must NOT restart.
         capturedPartial?("Make this sentence clearer.")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         AIPreviewPanel.setLayoutModeForTesting(.expanded)
         content.layoutSubtreeIfNeeded()
@@ -1209,7 +1209,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         XCTAssertEqual(content.frame.height, AIPreviewPanel.panelSize.height, accuracy: 1)
 
         capturedCompletion?(.success("Make this short sentence clearer."))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         let views = descendants(of: content)
         let textView = try XCTUnwrap(views.compactMap { $0 as? NSTextView }.first)

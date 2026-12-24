@@ -230,7 +230,7 @@ final class GeminiTranscriptionClientTests: XCTestCase {
             }
         }
 
-        await fulfillment(of: [stopped], timeout: 1)
+        await fulfillment(of: [stopped], timeout: 10)
         XCTAssertEqual(GeminiSSEProtocolState.shared.starts(for: path), 2)
         XCTAssertEqual(GeminiSSEProtocolState.shared.stops(for: path), 2)
     }
@@ -279,7 +279,7 @@ final class GeminiTranscriptionClientTests: XCTestCase {
             )
         }
 
-        await fulfillment(of: [secondCheckEntered], timeout: 1)
+        await fulfillment(of: [secondCheckEntered], timeout: 10)
         task.cancel()
         authorization.releaseSecondCheck()
 

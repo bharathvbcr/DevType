@@ -154,7 +154,7 @@ final class ScreenshotCaptureTests: XCTestCase {
     }
 
     private func pumpRunLoop(_ seconds: TimeInterval = 0.25) {
-        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+        runMainLoop(for: seconds)
     }
 
     /// Captures an NSView inside an offscreen window at 2x Retina scale.

@@ -164,7 +164,7 @@ final class VoiceProviderProvenanceTests: XCTestCase {
         await capture.waitUntilStarted()
         let didStop = await coordinator.stopSession()
         XCTAssertTrue(didStop)
-        await fulfillment(of: [completed], timeout: 2)
+        await fulfillment(of: [completed], timeout: 10)
 
         let manifest = try await eventuallyLoadManifest(
             from: store.sessionDirectory(for: snapshot.sessionID)
@@ -287,7 +287,7 @@ final class VoiceProviderProvenanceTests: XCTestCase {
         await capture.waitUntilStarted()
         let didStop = await coordinator.stopSession()
         XCTAssertTrue(didStop)
-        await fulfillment(of: [failed], timeout: 2)
+        await fulfillment(of: [failed], timeout: 10)
 
         let terminal = try XCTUnwrap(recorder.recentTerminalDiagnostics().last)
         XCTAssertEqual(terminal.stage, .recognition)

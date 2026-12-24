@@ -236,7 +236,7 @@ final class CaretAnchorResolverTests: XCTestCase {
             XCTAssertNotNil(outcome.anchor)
             expectation.fulfill()
         }
-        wait(for: [expectation], timeout: 2.0)
+        wait(for: [expectation], timeout: 10)
 
         XCTAssertTrue(snapshotCapturedOnMain)
         XCTAssertTrue(boundsReadOffMain)

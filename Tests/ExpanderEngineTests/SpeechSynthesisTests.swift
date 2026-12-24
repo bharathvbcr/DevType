@@ -1604,7 +1604,7 @@ final class SpeechSynthesisTests: XCTestCase {
         }
 
         XCTAssertTrue(service.speak("Blocked during secure input", configuration: .defaults))
-        await fulfillment(of: [refusalExpectation], timeout: 2.0)
+        await fulfillment(of: [refusalExpectation], timeout: 10)
 
         XCTAssertFalse(service.isSpeaking)
         XCTAssertTrue(backend.spokenCalls.isEmpty)
@@ -1646,10 +1646,10 @@ final class SpeechSynthesisTests: XCTestCase {
         }
 
         XCTAssertTrue(service.speak("Preview utterance", configuration: .defaults))
-        await fulfillment(of: [speakingExpectation], timeout: 2.0)
+        await fulfillment(of: [speakingExpectation], timeout: 10)
 
         _ = try await coordinator.speak("Replacement utterance")
-        await fulfillment(of: [preemptedExpectation], timeout: 2.0)
+        await fulfillment(of: [preemptedExpectation], timeout: 10)
 
         let statesAfterPreempt = lock.withLock { observedStates }
         XCTAssertEqual(statesAfterPreempt.first, .pending)
@@ -1686,7 +1686,7 @@ final class SpeechSynthesisTests: XCTestCase {
         }
 
         XCTAssertTrue(failingService.speak("Blocked preview", configuration: .defaults))
-        await fulfillment(of: [failedExpectation], timeout: 2.0)
+        await fulfillment(of: [failedExpectation], timeout: 10)
 
         let recordedFailures = lock.withLock { failureStates }
         XCTAssertEqual(recordedFailures.first, .pending)

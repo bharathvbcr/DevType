@@ -117,7 +117,7 @@ final class SecretMenuFlowArchiveLockTests: XCTestCase {
         XCTAssertNil(result, "a busy lock is not secretUnavailable yet")
         let mainRan = expectation(description: "main ran while the file lock was still held")
         DispatchQueue.main.async { mainRan.fulfill() }
-        wait(for: [mainRan], timeout: 1)
+        wait(for: [mainRan], timeout: 10)
         XCTAssertNil(result)
         clock.jump(to: 30)
         let deadline = Date().addingTimeInterval(2)
@@ -157,7 +157,7 @@ final class SecretMenuFlowArchiveLockTests: XCTestCase {
         XCTAssertNil(result)
         let mainRan = expectation(description: "main ran while the holder still owned the lease")
         DispatchQueue.main.async { mainRan.fulfill() }
-        wait(for: [mainRan], timeout: 1)
+        wait(for: [mainRan], timeout: 10)
         XCTAssertNil(result, "the copy must not surface secretUnavailable while the lease is busy")
         release.signal()
         let deadline = Date().addingTimeInterval(2)

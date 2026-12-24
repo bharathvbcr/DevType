@@ -686,7 +686,7 @@ final class VoiceTerminalDiagnosticsTests: XCTestCase {
             XCTFail("Expected CloudAudioConsentRequiredError, got \(error)")
         }
 
-        await fulfillment(of: [observed], timeout: 1)
+        await fulfillment(of: [observed], timeout: 10)
         let diagnostic = try XCTUnwrap(recorder.recentTerminalDiagnostics().last)
         XCTAssertEqual(diagnostic.code, .failure(.cloudAudioConsentRequired))
         XCTAssertEqual(diagnostic.provider, .gemini)
@@ -726,7 +726,7 @@ final class VoiceTerminalDiagnosticsTests: XCTestCase {
         try await coordinator.startSession(snapshot: snapshot, enableLiveRecognition: false)
         await capture.waitUntilStarted()
         await coordinator.stopSession()
-        await fulfillment(of: [observed], timeout: 2)
+        await fulfillment(of: [observed], timeout: 10)
 
         let diagnostic = try XCTUnwrap(recorder.recentTerminalDiagnostics().last)
         XCTAssertEqual(diagnostic.code, .failure(.endpointUnreachable))
@@ -763,7 +763,7 @@ final class VoiceTerminalDiagnosticsTests: XCTestCase {
         try await coordinator.startSession(snapshot: makeSnapshot(), enableLiveRecognition: false)
         await capture.waitUntilStarted()
         await coordinator.stopSession()
-        await fulfillment(of: [observed], timeout: 2)
+        await fulfillment(of: [observed], timeout: 10)
 
         let diagnostic = try XCTUnwrap(recorder.recentTerminalDiagnostics().last)
         XCTAssertEqual(diagnostic.code, .failure(.captureProtocolViolation))

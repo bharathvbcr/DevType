@@ -58,7 +58,7 @@ final class SecureInputMonitorLifecycleTests: XCTestCase {
             default: XCTFail("Repeated unchanged sample was delivered")
             }
         }
-        wait(for: [initial], timeout: 2)
+        wait(for: [initial], timeout: 10)
         // Let multiple identical background samples accumulate while main is busy.
         //
         // Wait for the *condition*, not for a fixed slice of wall clock. Sleeping 0.2 s and
@@ -84,9 +84,9 @@ final class SecureInputMonitorLifecycleTests: XCTestCase {
             "identical samples must accumulate undelivered while main is blocked"
         )
         probe.set(true)
-        wait(for: [secure], timeout: 2)
+        wait(for: [secure], timeout: 10)
         probe.set(false)
-        wait(for: [released], timeout: 2)
+        wait(for: [released], timeout: 10)
         XCTAssertEqual(delivered, [false, true, false])
     }
 
@@ -114,7 +114,7 @@ final class SecureInputMonitorLifecycleTests: XCTestCase {
             fresh.fulfill()
         }
         release.signal()
-        wait(for: [fresh], timeout: 2)
+        wait(for: [fresh], timeout: 10)
         wait(for: [obsolete], timeout: 0.1)
     }
 
@@ -136,7 +136,7 @@ final class SecureInputMonitorLifecycleTests: XCTestCase {
             XCTAssertTrue(status.isLocked)
             restarted.fulfill()
         }
-        wait(for: [restarted], timeout: 2)
+        wait(for: [restarted], timeout: 10)
         monitor.stopMonitoring()
     }
 

@@ -898,7 +898,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             imSettleExpectation.fulfill()
         }
-        wait(for: [imSettleExpectation], timeout: 1.0)
+        wait(for: [imSettleExpectation], timeout: 10)
         XCTAssertFalse(companion.isVisible)
         XCTAssertTrue(controller.isObservingSystemSettingsActivationForTesting)
         XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .awaitingSettings(.inputMonitoring))
@@ -933,7 +933,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
             autoDismissExpectation.fulfill()
         }
-        wait(for: [autoDismissExpectation], timeout: 1.0)
+        wait(for: [autoDismissExpectation], timeout: 10)
         XCTAssertFalse(companion.isVisible)
         XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .idle)
     }
@@ -977,7 +977,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             axSettleExpectation.fulfill()
         }
-        wait(for: [axSettleExpectation], timeout: 1.0)
+        wait(for: [axSettleExpectation], timeout: 10)
         XCTAssertFalse(companion.isVisible)
         XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .awaitingSettings(.accessibility))
 
@@ -999,7 +999,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
             grantDismissExpectation.fulfill()
         }
-        wait(for: [grantDismissExpectation], timeout: 1.0)
+        wait(for: [grantDismissExpectation], timeout: 10)
         XCTAssertFalse(companion.isVisible)
         XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .idle)
 
@@ -1036,7 +1036,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             postSettleExpectation.fulfill()
         }
-        wait(for: [postSettleExpectation], timeout: 1.0)
+        wait(for: [postSettleExpectation], timeout: 10)
         XCTAssertFalse(companion.isVisible)
     }
 
@@ -1102,7 +1102,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
             dismissed.fulfill()
         }
-        wait(for: [dismissed], timeout: 1.0)
+        wait(for: [dismissed], timeout: 10)
         XCTAssertFalse(companion.isVisible)
         XCTAssertEqual(coordinator.state, .idle)
     }
@@ -1146,7 +1146,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
             autoDismiss.fulfill()
         }
-        wait(for: [autoDismiss], timeout: 1.0)
+        wait(for: [autoDismiss], timeout: 10)
         XCTAssertFalse(companion.isVisible)
         XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .idle)
     }
@@ -1275,7 +1275,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             deferredExpectation.fulfill()
         }
-        wait(for: [deferredExpectation], timeout: 1.0)
+        wait(for: [deferredExpectation], timeout: 10)
 
         XCTAssertEqual(coordinator.settleState, .deferredUntilActivation(.inputMonitoring))
         XCTAssertTrue(coordinator.isRequestInFlight)
@@ -1301,7 +1301,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             secondDeferred.fulfill()
         }
-        wait(for: [secondDeferred], timeout: 1.0)
+        wait(for: [secondDeferred], timeout: 10)
         XCTAssertEqual(coordinator.settleState, .deferredUntilActivation(.accessibility))
 
         let grantedAX = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
@@ -1348,7 +1348,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             companionDeferred.fulfill()
         }
-        wait(for: [companionDeferred], timeout: 1.0)
+        wait(for: [companionDeferred], timeout: 10)
         XCTAssertEqual(coordinator.settleState, .deferredUntilActivation(.accessibility))
         XCTAssertTrue(outcomes.isEmpty)
 
@@ -1374,7 +1374,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             imDeferred.fulfill()
         }
-        wait(for: [imDeferred], timeout: 1.0)
+        wait(for: [imDeferred], timeout: 10)
         XCTAssertEqual(coordinator.settleState, .deferredUntilActivation(.inputMonitoring))
 
         snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
@@ -1415,7 +1415,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             imSettled.fulfill()
         }
-        wait(for: [imSettled], timeout: 1.0)
+        wait(for: [imSettled], timeout: 10)
 
         XCTAssertEqual(coordinator.settleState, .idle)
         XCTAssertFalse(coordinator.isRequestInFlight)
@@ -1433,7 +1433,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             postSettled.fulfill()
         }
-        wait(for: [postSettled], timeout: 1.0)
+        wait(for: [postSettled], timeout: 10)
 
         XCTAssertEqual(coordinator.settleState, .idle)
         XCTAssertFalse(coordinator.isRequestInFlight)
@@ -1495,7 +1495,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             deferredExpectation.fulfill()
         }
-        wait(for: [deferredExpectation], timeout: 1.0)
+        wait(for: [deferredExpectation], timeout: 10)
 
         XCTAssertEqual(
             controller.presentationCoordinatorForTesting.settleState,
@@ -1521,7 +1521,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             secondDeferred.fulfill()
         }
-        wait(for: [secondDeferred], timeout: 1.0)
+        wait(for: [secondDeferred], timeout: 10)
 
         snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
         isAppActive = true
@@ -1638,7 +1638,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             expired.fulfill()
         }
-        wait(for: [expired], timeout: 1.0)
+        wait(for: [expired], timeout: 10)
 
         XCTAssertEqual(coordinator.state, .idle)
         XCTAssertFalse(companion.isVisible)

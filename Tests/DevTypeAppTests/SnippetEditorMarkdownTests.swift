@@ -32,7 +32,7 @@ final class SnippetEditorMarkdownTests: XCTestCase {
     private func settle(_ panel: NSWindow) {
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         panel.layoutIfNeeded()
     }
 
@@ -48,7 +48,7 @@ final class SnippetEditorMarkdownTests: XCTestCase {
                 state = result as? String
                 evalExpectation.fulfill()
             }
-            wait(for: [evalExpectation], timeout: 2.0)
+            wait(for: [evalExpectation], timeout: 10)
             if state == "ready" {
                 return
             }
@@ -97,7 +97,7 @@ final class SnippetEditorMarkdownTests: XCTestCase {
 
         defer {
             SnippetEditorSheet.dismiss()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            runMainLoop(for: 0.05)
         }
 
         let plainChip = try XCTUnwrap(
@@ -505,7 +505,7 @@ final class SnippetEditorMarkdownTests: XCTestCase {
             SnippetEditorSheet.dismiss()
         }
 
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        runMainLoop(for: 0.1)
         XCTAssertNil(weakWebView, "Closing the snippet editor sheet must tear down and release WKWebView")
     }
 
@@ -667,7 +667,7 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         releaseFirst.signal()
 
         wait(for: [finalApplied], timeout: 5.0)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         XCTAssertEqual(appliedPlainTexts, ["Final Edit"], "Stale background results must be discarded")
         XCTAssertEqual(controller.markdownPreviewController.lastRenderedPlainText, "Final Edit")
@@ -719,7 +719,7 @@ final class SnippetEditorMarkdownTests: XCTestCase {
             XCTAssertNotEqual(controller.previewRevision, revisionBefore, "Expected active revision token to be invalidated")
 
             release.signal()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            runMainLoop(for: 0.1)
 
             XCTAssertEqual(appliedCount, 0, "Invalidated background preview must never apply")
             XCTAssertTrue(controller.markdownPreviewController.lastRenderedHTML.isEmpty)

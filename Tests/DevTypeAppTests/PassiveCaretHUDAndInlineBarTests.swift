@@ -85,7 +85,7 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
         // Bare Tab consumes and inserts the completion.
         let tabDecision = coordinator.handleTapKeyDown(keyCode: 48, flags: [], isAutorepeat: false)
         XCTAssertEqual(tabDecision, .consume)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(coordinator.isActive)
         XCTAssertEqual(acceptedSuggestions, [suggestion])
         XCTAssertEqual(coordinator.lastDismissReason, .accepted)
@@ -95,7 +95,7 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
         XCTAssertTrue(coordinator.isActive)
         let escDecision = coordinator.handleTapKeyDown(keyCode: 53, flags: [], isAutorepeat: false)
         XCTAssertEqual(escDecision, .consume)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(coordinator.isActive)
         XCTAssertEqual(acceptedSuggestions.count, 1)
         XCTAssertEqual(coordinator.lastDismissReason, .escapeKey)
@@ -124,14 +124,14 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
         XCTAssertTrue(coordinator.isActive)
         let otherKey = coordinator.handleTapKeyDown(keyCode: 0, flags: [], isAutorepeat: false)
         XCTAssertEqual(otherKey, .passThrough)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(coordinator.isActive)
         XCTAssertEqual(coordinator.lastDismissReason, .otherKeystroke)
 
         coordinator.presentSuggestion(.init(text: "hello"))
         XCTAssertTrue(coordinator.isActive)
         coordinator.handleTapMouseDown()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(coordinator.isActive)
         XCTAssertEqual(coordinator.lastDismissReason, .mouseDown)
 
@@ -234,7 +234,7 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
 
         // Expand action hands off to 660x460 AIPreviewPanel without dropping generated text
         InlineRewriteBarPanel.triggerExpandForTesting()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(InlineRewriteBarPanel.isOpen)
         XCTAssertTrue(AIPreviewPanel.isOpen)
         XCTAssertEqual(AIPreviewPanel.activePanelSizeForTesting, AIPreviewPanel.panelSize)
@@ -293,7 +293,7 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
             router: router,
             installDismissWatchers: false
         )
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        runMainLoop(for: 0.3)
 
         XCTAssertEqual(backend.callCount, 0, "A blocked source app must not reach any backend")
         XCTAssertEqual(InlineRewriteBarPanel.activeResultTextForTesting, "")

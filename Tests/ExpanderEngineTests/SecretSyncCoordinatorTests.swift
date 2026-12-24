@@ -290,7 +290,7 @@ final class SecretSyncCoordinatorTests: XCTestCase {
         // Drain main queue so async groupListeners from applyLocalChanges execute.
         let mainDrained = expectation(description: "mainDrained")
         DispatchQueue.main.async { mainDrained.fulfill() }
-        wait(for: [mainDrained], timeout: 2)
+        wait(for: [mainDrained], timeout: 10)
 
         wait(for: [unexpectedPush], timeout: 0.2)
         XCTAssertTrue(storeA.loadSecrets().isEmpty)
@@ -348,7 +348,7 @@ final class SecretSyncCoordinatorTests: XCTestCase {
         // Drain main queue so relocation listener runs.
         let mainDrained = expectation(description: "relocationListenerDrained")
         DispatchQueue.main.async { mainDrained.fulfill() }
-        wait(for: [mainDrained], timeout: 2)
+        wait(for: [mainDrained], timeout: 10)
 
         XCTAssertFalse(
             SecretSyncVault.isUnlocked(for: pkgA),

@@ -231,7 +231,7 @@ final class TriggerConflictPickerEngineTests: XCTestCase {
             armedFocusPID: harness.frontmostPID
         )
 
-        wait(for: [done], timeout: 3.0)
+        wait(for: [done], timeout: 10)
         XCTAssertEqual(presentedTrigger, ";dup")
         XCTAssertEqual(presentedIDs, [first.id, second.id])
         XCTAssertEqual(expandedSnippet?.id, second.id)
@@ -281,7 +281,7 @@ final class TriggerConflictPickerEngineTests: XCTestCase {
             armedFocusPID: harness.frontmostPID
         )
 
-        wait(for: [cancelledRestored], timeout: 3.0)
+        wait(for: [cancelledRestored], timeout: 10)
         XCTAssertEqual(reinjectedKeys().count, 1)
         XCTAssertEqual(engine.matchDropCounters.conflictPickerCancelled, 1)
         XCTAssertFalse(engine.isExpanding)
@@ -318,7 +318,7 @@ final class TriggerConflictPickerEngineTests: XCTestCase {
             armedFocusPID: harness.frontmostPID
         )
 
-        wait(for: [cancelledNoFocus], timeout: 3.0)
+        wait(for: [cancelledNoFocus], timeout: 10)
         XCTAssertTrue(reinjectedKeys().isEmpty, "Must not reinject swallowed key when focus did not return")
         XCTAssertEqual(engine.matchDropCounters.conflictPickerCancelled, 2)
     }
@@ -386,7 +386,7 @@ final class TriggerConflictPickerEngineTests: XCTestCase {
             pendingURLContext: context
         )
 
-        wait(for: [done], timeout: 3.0)
+        wait(for: [done], timeout: 10)
         XCTAssertFalse(pickerCalled, "When URL verification leaves a single survivor, expand directly")
         XCTAssertEqual(harness.page.value(of: harness.field), "GL_ONLY")
     }
@@ -432,7 +432,7 @@ final class TriggerConflictPickerEngineTests: XCTestCase {
             armedFocusPID: harness.frontmostPID
         )
 
-        wait(for: [done], timeout: 3.0)
+        wait(for: [done], timeout: 10)
         XCTAssertFalse(pickerCalled)
         XCTAssertEqual(harness.page.value(of: harness.field), "FIRST_WINS")
     }

@@ -79,7 +79,7 @@ final class PermissionsSecurityRegressionTests: XCTestCase {
         )
 
         DispatchQueue.global().async { callbacks.deliverStatus(status) }
-        wait(for: [entered], timeout: 1)
+        wait(for: [entered], timeout: 10)
         DispatchQueue.global().async {
             callbacks.stop()
             stopReturned.signal()

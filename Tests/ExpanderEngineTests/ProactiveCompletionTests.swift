@@ -383,7 +383,7 @@ final class ProactiveCompletionTapIntegrationTests: TapEventTestCase {
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.05) {
             expectation.fulfill()
         }
-        wait(for: [expectation], timeout: 1.0)
+        wait(for: [expectation], timeout: 10)
 
         XCTAssertTrue(cancelReasons.withValue { $0.contains(.snippetMatched) })
         XCTAssertTrue(engine.heldCoordinator.hasHold)

@@ -397,7 +397,7 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
         searchField.stringValue = "Alpha"
         let searchDelegate = try XCTUnwrap(searchField.delegate as? NSControlTextEditingDelegate)
         searchDelegate.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: searchField))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         let expectedActionsLabel = "\(loc.s("search.hint.actions")) ⌘K"
         let actionsButton = try XCTUnwrap(

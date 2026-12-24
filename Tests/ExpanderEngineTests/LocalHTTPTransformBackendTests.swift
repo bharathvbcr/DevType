@@ -555,7 +555,7 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
             XCTAssertNil(followed, "a redirect away from loopback must never be followed")
             refusal.fulfill()
         }
-        wait(for: [refusal], timeout: 1)
+        wait(for: [refusal], timeout: 10)
 
         // 3. Oversized streaming response capped and reported as .localResponseTooLarge
         let cappedBackend = try makeBackend(

@@ -880,7 +880,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             NSApp.windows.compactMap { $0 as? ModalSheetWindow }.first
         )
         sheetWindow.contentView?.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         let views = descendants(of: try XCTUnwrap(sheetWindow.contentView))
         let tableView = try XCTUnwrap(views.compactMap { $0 as? NSTableView }.first)
@@ -891,7 +891,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
 
         // Activate inline rename on the first conflict item.
         renameButton.performClick(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         // First Escape cancels inline rename without dismissing the sheet and restores focus.
         XCTAssertTrue(sheetWindow.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))

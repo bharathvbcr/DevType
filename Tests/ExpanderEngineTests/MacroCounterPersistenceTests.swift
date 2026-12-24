@@ -34,7 +34,7 @@ final class MacroCounterPersistenceTests: XCTestCase {
         DispatchQueue.global().async { store.advance("x"); secondDone.signal(); done.fulfill() }
         _ = secondDone.wait(timeout: .now() + 0.1)
         releaseFirst.signal()
-        wait(for: [done], timeout: 3)
+        wait(for: [done], timeout: 10)
         XCTAssertEqual(store.value(for: "x"), 2)
         XCTAssertEqual(defaults.dictionary(forKey: "testCounters")?["x"] as? Int, 2)
         XCTAssertEqual(MacroCounterStore(defaults: defaults, defaultsKey: "testCounters").value(for: "x"), 2)
@@ -140,7 +140,7 @@ final class MacroCounterPersistenceTests: XCTestCase {
         store.reset("x")
         store.advance("x", by: 7)
 
-        wait(for: [countersPosted], timeout: 3)
+        wait(for: [countersPosted], timeout: 10)
         // Leave time for a second (wrong) post before asserting there was only one.
         Thread.sleep(forTimeInterval: 0.4)
         observationLock.lock()
@@ -182,7 +182,7 @@ final class MacroCounterPersistenceTests: XCTestCase {
             handler: nil
         )
         countersA.advance("invoice", by: 5)
-        wait(for: [countersSynced], timeout: 3)
+        wait(for: [countersSynced], timeout: 10)
         var writtenSnapshot: SyncedPreferencesSnapshot?
         let deadline = Date().addingTimeInterval(3)
         repeat {

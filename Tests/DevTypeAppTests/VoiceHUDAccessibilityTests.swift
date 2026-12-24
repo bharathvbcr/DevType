@@ -598,7 +598,7 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         // Enable Compact mode while listening.
         hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
         hud.compactButtonForTesting.performClick(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1)
         XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
@@ -608,7 +608,7 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         // while preserving the user's Compact mode preference.
         let errorMessage = "Speech synthesis could not start because the selected voice is unavailable on this Mac. Open Settings to choose another voice, or download the voice pack in System Settings before trying again."
         hud.updateState(.error(message: errorMessage))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         XCTAssertFalse(hud.transcriptLabelForTesting.isHidden, "Non-empty error must reveal transcriptLabel even in Compact mode")
         XCTAssertEqual(hud.transcriptLabelForTesting.stringValue, errorMessage)
@@ -617,7 +617,7 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
 
         // Transitioning to .listening restores hidden compact presentation and compact height.
         hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1)
         XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
@@ -625,7 +625,7 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
 
         // Transitioning from an expanded compact error into .speaking also restores compact presentation.
         hud.updateState(.error(message: errorMessage))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(hud.transcriptLabelForTesting.isHidden)
 
         let spokenText = "Speaking passage that should stay hidden when Compact mode is restored."
@@ -635,7 +635,7 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
             isPaused: false,
             voiceName: "Samantha"
         ))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1)
         XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
@@ -653,31 +653,31 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
 
         hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
         hud.compactButtonForTesting.performClick(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         let compactHeight = hud.frame.height
 
         // Whitespace-only error must not expand a blank body row in Compact mode.
         hud.updateState(.error(message: "   \n\t  "))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
         XCTAssertEqual(hud.frame.height, compactHeight, accuracy: 0.5)
 
         // Non-empty error temporarily expands in Compact mode.
         let errorMessage = "Speech synthesis could not start because the selected voice is unavailable on this Mac. Open Settings to choose another voice, or download the voice pack in System Settings before trying again."
         hud.updateState(.error(message: errorMessage))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(hud.transcriptLabelForTesting.isHidden)
         XCTAssertGreaterThan(hud.frame.height, compactHeight)
 
         // Clicking compactBtn toggles out of Compact mode (stays expanded), and clicking again collapses the error body.
         hud.compactButtonForTesting.performClick(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 0)
         XCTAssertFalse(hud.transcriptLabelForTesting.isHidden)
         XCTAssertGreaterThan(hud.frame.height, compactHeight)
 
         hud.compactButtonForTesting.performClick(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1)
         XCTAssertTrue(hud.transcriptLabelForTesting.isHidden, "Manual compact toggle during an active error must hide transcriptLabel")
         XCTAssertEqual(hud.frame.height, compactHeight, accuracy: 0.5)
@@ -1053,24 +1053,24 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
 
         hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
         hud.compactButtonForTesting.performClick(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         let compactHeight = hud.frame.height
 
         let errorMessage = "Speech synthesis could not start because the selected voice is unavailable on this Mac. Open Settings to choose another voice, or download the voice pack in System Settings before trying again."
         hud.updateState(.error(message: errorMessage))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertGreaterThan(hud.frame.height, compactHeight)
         XCTAssertTrue(hud.isVisible, "applyTheme only resizes a visible HUD")
 
         // A text-scale change while the compact-mode error is showing must size for the message,
         // exactly as the error state itself does at the new scale.
         hud.applyTheme(ThemeSnapshot(textScale: 0.9))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertFalse(hud.transcriptLabelForTesting.isHidden)
         let heightAfterThemeChange = hud.frame.height
 
         hud.updateState(.error(message: errorMessage))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertEqual(
             heightAfterThemeChange,
             hud.frame.height,

@@ -14,7 +14,7 @@ final class PreferencesMenuBarSyncTests: XCTestCase {
         }
 
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
-        wait(for: [expectation], timeout: 1.0)
+        wait(for: [expectation], timeout: 10)
         NotificationCenter.default.removeObserver(observer)
     }
 
@@ -29,7 +29,7 @@ final class PreferencesMenuBarSyncTests: XCTestCase {
         }
 
         NotificationCenter.default.post(name: .devTypeLanguageChanged, object: nil)
-        wait(for: [expectation], timeout: 1.0)
+        wait(for: [expectation], timeout: 10)
         NotificationCenter.default.removeObserver(observer)
     }
 

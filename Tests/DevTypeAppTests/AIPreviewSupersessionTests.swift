@@ -149,10 +149,7 @@ final class AIPreviewSupersessionTests: XCTestCase {
     }
 
     private func spin(_ seconds: TimeInterval) {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
-        }
+        runMainLoop(for: seconds)
     }
 
     /// Spins until `settled` holds, sampling the panel throughout so a transient blank

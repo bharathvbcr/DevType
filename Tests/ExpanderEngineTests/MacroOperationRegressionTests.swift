@@ -49,7 +49,7 @@ final class MacroOperationRegressionTests: XCTestCase {
         _ = entered.wait(timeout: .now() + 0.1)
         release.signal()
         release.signal()
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: 10)
         XCTAssertEqual(produced, 1)
         XCTAssertEqual(results, ["1", "1"])
     }

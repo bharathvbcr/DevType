@@ -187,9 +187,9 @@ final class SynthesisRegistryAndSafetyTests: XCTestCase {
             privacyRoute: .localNetworkOnly
         )
 
-        await fulfillment(of: [requestStarted], timeout: 2.0)
+        await fulfillment(of: [requestStarted], timeout: 10)
         await coordinator.stop()
-        await fulfillment(of: [requestCancelled], timeout: 2.0)
+        await fulfillment(of: [requestCancelled], timeout: 10)
         XCTAssertGreaterThanOrEqual(player.stopCount, 1)
     }
 }

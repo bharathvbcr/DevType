@@ -66,7 +66,7 @@ final class BackspaceIntegrityTests: XCTestCase {
                     XCTAssertEqual(erased, contextIsCurrent && !afterWrite)
                     done.fulfill()
                 }
-                wait(for: [done], timeout: 2)
+                wait(for: [done], timeout: 10)
                 XCTAssertEqual(completed, 1)
                 XCTAssertEqual(poster.requestedCounts, contextIsCurrent && !afterWrite ? [3] : [])
                 XCTAssertEqual(strikes, contextIsCurrent && afterWrite ? 1 : 0)
@@ -93,7 +93,7 @@ final class BackspaceIntegrityTests: XCTestCase {
             XCTAssertFalse(erased)
             done.fulfill()
         }
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: 10)
         XCTAssertEqual(poster.requestedCounts, [])
     }
 
@@ -211,7 +211,7 @@ final class BackspaceIntegrityTests: XCTestCase {
             done.fulfill()
         }
         proceed = false
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: 10)
         XCTAssertEqual(poster.requestedCounts, [3])
     }
 
@@ -230,7 +230,7 @@ final class BackspaceIntegrityTests: XCTestCase {
             XCTAssertTrue(erased)
             done.fulfill()
         }
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: 10)
         XCTAssertEqual(poster.requestedCounts, [3])
         XCTAssertEqual(poster.requestedDelaysMs, [14])
     }

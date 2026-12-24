@@ -188,7 +188,7 @@ final class ClipboardCopyUXTests: XCTestCase {
 
         NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
 
         XCTAssertNotNil(
             visibleToast(message: message),

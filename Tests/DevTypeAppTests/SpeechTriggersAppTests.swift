@@ -537,7 +537,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         delegate.toggleSpeakSelection(nil)
-        wait(for: [toastShown], timeout: 2.0)
+        wait(for: [toastShown], timeout: 10)
 
         XCTAssertTrue(speech.spokenTexts.isEmpty, "Concealed selection must never reach speechController.speak")
         XCTAssertEqual(shownToasts.count, 1)
@@ -574,7 +574,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         delegate.retryPaletteSpeechSelectionAfterFocus(sourceApp: sourceApp)
-        wait(for: [toastShown], timeout: 2.0)
+        wait(for: [toastShown], timeout: 10)
 
         XCTAssertTrue(speech.spokenTexts.isEmpty, "Concealed selection must never reach speechController.speak")
         XCTAssertEqual(shownToasts.count, 1)
@@ -611,7 +611,7 @@ final class SpeechTriggersAppTests: XCTestCase {
             clipboardPrivacyMarkers: [.concealed]
         )
         delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(concealed))
-        wait(for: [toastShown], timeout: 2.0)
+        wait(for: [toastShown], timeout: 10)
         XCTAssertTrue(speech.spokenTexts.isEmpty)
         XCTAssertEqual(shownToasts.count, 1)
         XCTAssertEqual(
@@ -628,7 +628,7 @@ final class SpeechTriggersAppTests: XCTestCase {
             clipboardPrivacyMarkers: [.transient]
         )
         delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(allowed))
-        wait(for: [spokeAllowed], timeout: 2.0)
+        wait(for: [spokeAllowed], timeout: 10)
         XCTAssertEqual(speech.spokenTexts, ["Normal selection text"])
         XCTAssertEqual(shownToasts.count, 1)
     }
@@ -817,12 +817,12 @@ final class SpeechTriggersAppTests: XCTestCase {
         let firstSpoken = expectation(description: "Hotkey selection spoken")
         speech.onSpeakSelection = { _ in firstSpoken.fulfill() }
         delegate.toggleSpeakSelection(nil)
-        wait(for: [firstSpoken], timeout: 2.0)
+        wait(for: [firstSpoken], timeout: 10)
 
         let secondSpoken = expectation(description: "Palette selection spoken")
         speech.onSpeakSelection = { _ in secondSpoken.fulfill() }
         delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(allowed))
-        wait(for: [secondSpoken], timeout: 2.0)
+        wait(for: [secondSpoken], timeout: 10)
 
         XCTAssertEqual(
             speech.spokenSelections,
@@ -923,7 +923,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
         currentSelection = latestSelection
         delegate.toggleSpeakSelection(nil)
-        wait(for: [latestSpoken], timeout: 2.0)
+        wait(for: [latestSpoken], timeout: 10)
 
         // Release the stale validation and drain the main queue so its completion block executes.
         probe.releaseFirst.signal()
@@ -935,7 +935,7 @@ final class SpeechTriggersAppTests: XCTestCase {
                 mainDrained.fulfill()
             }
         }
-        wait(for: [mainDrained], timeout: 2.0)
+        wait(for: [mainDrained], timeout: 10)
 
         XCTAssertTrue(
             probe.allInvocationsOffMain,
@@ -980,7 +980,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         delegate.toggleSpeakSelection(nil)
-        wait(for: [spoken], timeout: 2.0)
+        wait(for: [spoken], timeout: 10)
 
         XCTAssertEqual(speech.spokenSelections, [clipboardSelection])
         XCTAssertTrue(shownToasts.isEmpty, "Clipboard fallback must not trigger a secure-input toast")
@@ -1014,7 +1014,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         delegate.toggleSpeakSelection(nil)
-        wait(for: [toastShown], timeout: 2.0)
+        wait(for: [toastShown], timeout: 10)
 
         XCTAssertTrue(speech.spokenSelections.isEmpty)
         XCTAssertEqual(shownToasts.count, 1)

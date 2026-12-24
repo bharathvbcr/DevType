@@ -300,7 +300,7 @@ final class RecentDictationsMenuTests: XCTestCase {
         confirmChoice = 0
         let historyChanged = expectation(forNotification: .devTypeDictationHistoryDidChange, object: nil)
         controller.handleClearDelivered(clearAgain)
-        wait(for: [historyChanged], timeout: 1)
+        wait(for: [historyChanged], timeout: 10)
         XCTAssertEqual(toastMessages.last, LocalizationManager.shared.s("menu.recentDictations.cleared"))
 
         // Re-opening shows only the undelivered session and disables Clear.

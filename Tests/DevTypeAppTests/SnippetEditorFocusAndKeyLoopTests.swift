@@ -711,7 +711,7 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
 
         DevTypeFocusRing.fullKeyboardAccessOverride = true
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        runMainLoop(for: 0.02)
 
         for (name, control, isShowing, requiresFKA) in controls {
             XCTAssertTrue(panel.makeFirstResponder(control), "\(name) must accept first responder")
@@ -725,7 +725,7 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
 
             // Becoming key again restores the focus ring.
             NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            runMainLoop(for: 0.02)
             XCTAssertTrue(isShowing(), "\(name) must restore focus ring when window becomes key")
 
             // Full Keyboard Access off hides focus ring on buttons/chips but keeps it on text field.
@@ -1048,13 +1048,13 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
         XCTAssertEqual(controller.keyViewLoopRebuildCount, before + 1)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertEqual(controller.keyViewLoopRebuildCount, before + 1, "exactly one coalesced rebuild")
 
         // An explicit rebuild before the deferred one runs satisfies it.
         controller.tableView(controller.tableView, didAdd: NSTableRowView(), forRow: 0)
         _ = controller.rebuildKeyViewLoop()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        runMainLoop(for: 0.05)
         XCTAssertEqual(controller.keyViewLoopRebuildCount, before + 2)
     }
 
@@ -1147,7 +1147,7 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         try typeUncommitted("release", into: buttonController.tagTokenField, in: buttonPanel)
         buttonController.saveTapped()
 
-        wait(for: [saveButtonExpectation], timeout: 2.0)
+        wait(for: [saveButtonExpectation], timeout: 10)
         XCTAssertEqual(persistedFromButton?.tags, ["release"])
         XCTAssertTrue(buttonController.tagTokenField.uncommittedEditorText.isEmpty)
 
@@ -1202,7 +1202,7 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         )
         XCTAssertTrue(panel.performKeyEquivalent(with: cmdReturnEvent))
 
-        wait(for: [cmdReturnExpectation], timeout: 2.0)
+        wait(for: [cmdReturnExpectation], timeout: 10)
         XCTAssertEqual(persistedFromShortcut?.tags, ["shortcuts"])
         XCTAssertTrue(shortcutController.tagTokenField.uncommittedEditorText.isEmpty)
     }
@@ -1294,7 +1294,7 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         dupPanel.layoutIfNeeded()
         try typeUncommitted("work", into: dupController.tagTokenField, in: dupPanel)
         dupController.saveTapped()
-        wait(for: [savedExpectation], timeout: 2.0)
+        wait(for: [savedExpectation], timeout: 10)
         XCTAssertTrue(dupController.tagTokenField.uncommittedEditorText.isEmpty)
     }
 

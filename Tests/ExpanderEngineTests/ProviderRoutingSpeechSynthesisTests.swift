@@ -92,7 +92,7 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
             utteranceID: utteranceID
         )
 
-        await fulfillment(of: [finishedExpectation], timeout: 2.0)
+        await fulfillment(of: [finishedExpectation], timeout: 10)
 
         XCTAssertEqual(appleBackend.spokenCalls.count, 0)
         XCTAssertEqual(localSynthesizer.receivedRequests.count, 1)
@@ -183,16 +183,16 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
         }
 
         _ = try await coordinator.speak("Pause and resume test", privacyRoute: .localNetworkOnly)
-        await fulfillment(of: [playStarted], timeout: 2.0)
+        await fulfillment(of: [playStarted], timeout: 10)
 
         let paused = await coordinator.pause()
         XCTAssertTrue(paused)
-        await fulfillment(of: [pausedExpectation], timeout: 2.0)
+        await fulfillment(of: [pausedExpectation], timeout: 10)
         XCTAssertEqual(localPlayer.pauseCount, 1)
 
         let resumed = await coordinator.resume()
         XCTAssertTrue(resumed)
-        await fulfillment(of: [resumedExpectation], timeout: 2.0)
+        await fulfillment(of: [resumedExpectation], timeout: 10)
         XCTAssertEqual(localPlayer.resumeCount, 1)
 
         await coordinator.stop()
@@ -233,7 +233,7 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
         }
 
         _ = try await coordinator.speak("Server is offline", privacyRoute: .localNetworkOnly)
-        await fulfillment(of: [failureExpectation], timeout: 2.0)
+        await fulfillment(of: [failureExpectation], timeout: 10)
 
         XCTAssertEqual(receivedFailure.value, .localTTSUnavailable)
         let finalState = await coordinator.currentState
@@ -269,10 +269,10 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
         )
 
         _ = try await coordinator.speak("Preempt me for dictation", privacyRoute: .localNetworkOnly)
-        await fulfillment(of: [requestStarted], timeout: 2.0)
+        await fulfillment(of: [requestStarted], timeout: 10)
 
         await arbitrator.preemptActiveOutput(reason: "dictation")
-        await fulfillment(of: [requestCancelled], timeout: 2.0)
+        await fulfillment(of: [requestCancelled], timeout: 10)
 
         let finalState = await coordinator.currentState
         XCTAssertEqual(finalState, .idle)

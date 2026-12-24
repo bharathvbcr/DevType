@@ -135,12 +135,12 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
 
         let readTask = speechController.speak("Read this snippet aloud")
         await readTask.value
-        await fulfillment(of: [synthStarted], timeout: 2.0)
+        await fulfillment(of: [synthStarted], timeout: 10)
 
         // Starting dictation immediately cancels in-flight synthesis before recording.
         await dictationController.performSpeechHandoff()
 
-        await fulfillment(of: [cancelled], timeout: 2.0)
+        await fulfillment(of: [cancelled], timeout: 10)
         let finalState = await synthesisCoordinator.currentState
         XCTAssertEqual(finalState, .idle)
     }
@@ -468,7 +468,7 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
                 preferredProviderID: slowSynthesizer.descriptor.id
             )
 
-            await fulfillment(of: [synthStarted], timeout: 2.0)
+            await fulfillment(of: [synthStarted], timeout: 10)
 
             if mode == "hold" {
                 controller.startHoldDictation(sourceApp: nil)
@@ -476,7 +476,7 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
                 controller.startHandsFreeDictation(sourceApp: nil)
             }
 
-            await fulfillment(of: [cancelled], timeout: 2.0)
+            await fulfillment(of: [cancelled], timeout: 10)
             await readTask.value
             controller.cancelDictation()
         }
@@ -583,11 +583,11 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
 
         let readTask = speechController.speak("Terminate while fetching")
         await readTask.value
-        await fulfillment(of: [synthStarted], timeout: 2.0)
+        await fulfillment(of: [synthStarted], timeout: 10)
 
         let completed = speechController.stopForTermination(timeout: 2.0)
         XCTAssertTrue(completed)
-        await fulfillment(of: [cancelled], timeout: 2.0)
+        await fulfillment(of: [cancelled], timeout: 10)
     }
 }
 

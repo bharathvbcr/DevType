@@ -162,11 +162,11 @@ final class CoreUXRegressionTests: XCTestCase {
 
         hud.updateState(.success(text: "complete"))
         pin.performClick(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(
-            VoiceHUDPresentationTiming.successHoldDuration
+        runMainLoop(
+            for: VoiceHUDPresentationTiming.successHoldDuration
                 + VoiceHUDPresentationTiming.fadeOutDuration
                 + 0.2
-        ))
+        )
 
         XCTAssertTrue(hud.isVisible, "Pinning must invalidate a terminal-state dismiss already in flight")
     }
@@ -185,11 +185,11 @@ final class CoreUXRegressionTests: XCTestCase {
         pin.performClick(nil)
         hud.updateState(.listening(modelName: "Test Engine"))
         pin.performClick(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(
-            VoiceHUDPresentationTiming.successHoldDuration
+        runMainLoop(
+            for: VoiceHUDPresentationTiming.successHoldDuration
                 + VoiceHUDPresentationTiming.fadeOutDuration
                 + 0.2
-        ))
+        )
 
         XCTAssertTrue(hud.isVisible, "Unpinning while listening must not apply a success-state timeout")
     }
@@ -209,9 +209,9 @@ final class CoreUXRegressionTests: XCTestCase {
             .first { $0.action == NSSelectorFromString("togglePin") })
 
         hud.updateState(.success(text: "complete"))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        runMainLoop(for: 0.15)
         pin.performClick(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        runMainLoop(for: 0.2)
 
         XCTAssertTrue(hud.isVisible, "Pinning during the fade must invalidate its pending orderOut")
         XCTAssertEqual(hud.alphaValue, 1, accuracy: 0.001)

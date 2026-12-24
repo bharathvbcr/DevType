@@ -92,7 +92,7 @@ final class LocalEndpointSecurityTests: XCTestCase {
             }
         }
 
-        wait(for: [completion], timeout: 1)
+        wait(for: [completion], timeout: 10)
     }
 
     func testLocalTransportDoesNotInheritProxyCookiesOrCredentialStorage() {

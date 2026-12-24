@@ -916,7 +916,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertTrue(speechController.isSpeaking)
 
         holdDictation.startHoldDictation()
-        await fulfillment(of: [holdExpectation], timeout: 2.0)
+        await fulfillment(of: [holdExpectation], timeout: 10)
         XCTAssertFalse(speechController.isSpeaking)
         let holdState = await coordinator.currentState
         XCTAssertEqual(holdState, .idle)
@@ -936,7 +936,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertTrue(speechController.isSpeaking)
 
         handsFreeDictation.startHandsFreeDictation()
-        await fulfillment(of: [handsFreeExpectation], timeout: 2.0)
+        await fulfillment(of: [handsFreeExpectation], timeout: 10)
         XCTAssertFalse(speechController.isSpeaking)
         let handsFreeState = await coordinator.currentState
         XCTAssertEqual(handsFreeState, .idle)

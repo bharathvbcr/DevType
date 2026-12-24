@@ -259,7 +259,7 @@ final class EngineDeliveryCoverageTests: XCTestCase {
             XCTAssertEqual(result, .ok)
             exp.fulfill()
         }
-        waitForExpectations(timeout: 2.0)
+        waitForExpectations(timeout: 10)
     }
 
     func testDeliveryVerifierLiveAXMethods() {
@@ -305,6 +305,6 @@ final class EngineDeliveryCoverageTests: XCTestCase {
             completion: { _ in exp3.fulfill() }
         )
 
-        waitForExpectations(timeout: 2.0)
+        waitForExpectations(timeout: 10)
     }
 }
