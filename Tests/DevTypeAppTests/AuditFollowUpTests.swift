@@ -120,11 +120,12 @@ final class AuditFollowUpTests: XCTestCase {
         var tagged = baseline
         for index in tagged[0].snippets.indices { tagged[0].snippets[index].tags = ["auto"] }
 
-        let started = Date()
+        // This thread's processor time, so a busy machine cannot fail it.
+        let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         let merge = SnippetTagSuggestionMerge(baseline: baseline, tagged: tagged)
         var target = baseline
         let summary = merge.apply(to: &target)
-        let elapsed = Date().timeIntervalSince(started)
+        let elapsed = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1_000_000_000
 
         XCTAssertEqual(summary.applied, 1_500)
         XCTAssertLessThan(

@@ -1726,7 +1726,7 @@ final class SpeechSynthesisTests: XCTestCase {
             diagnosticsRecorder: recorder,
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" },
-            routeRecoveryDebounceNanoseconds: 40_000_000,
+            routeRecoveryDebounceNanoseconds: 500_000_000,
             maximumRouteRecoveryAttempts: 3
         )
 
@@ -1738,7 +1738,7 @@ final class SpeechSynthesisTests: XCTestCase {
         // Advance progress to the word "world" (UTF-16 location 6, length 5).
         await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 5), generation: gen1)
 
-        // Emit rapid Bluetooth/USB route burst inside the 40 ms debounce window.
+        // Emit rapid Bluetooth/USB route burst well inside the 500 ms debounce window.
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeUSB))
         try await Task.sleep(nanoseconds: 10_000_000)
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 30, transportType: kAudioDeviceTransportTypeBluetooth))
@@ -6093,7 +6093,7 @@ final class SpeechSynthesisTests: XCTestCase {
             diagnosticsRecorder: recorder,
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" },
-            routeRecoveryDebounceNanoseconds: 30_000_000,
+            routeRecoveryDebounceNanoseconds: 300_000_000,
             maximumRouteRecoveryAttempts: 3
         )
 

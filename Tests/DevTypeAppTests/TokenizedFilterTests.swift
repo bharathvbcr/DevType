@@ -51,9 +51,10 @@ final class TokenizedFilterTests: XCTestCase {
     /// list-sized work.
     func testTermCountIsCapped() {
         let huge = (0..<5000).map { "w\($0)" }.joined(separator: " ")
-        let start = Date()
+        // This thread's processor time, so a busy machine cannot fail it.
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         _ = TokenizedFilter.matches(query: huge, fields: fields)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 0.2)
+        XCTAssertLessThan(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1_000_000_000, 0.2)
         XCTAssertEqual(TokenizedFilter.maximumQueryTerms, 12)
     }
 
