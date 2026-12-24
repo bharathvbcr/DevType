@@ -1,0 +1,61 @@
+{
+  "configuration": "release",
+  "executed_tests": 11,
+  "generated_at": "2026-12-24T07:03:17.712898Z",
+  "git_sha": "c02632788a6487d936051380f8ce05a67485b1b8",
+  "metrics": {
+    "markdown.docs_corpus_preview_41": {
+      "ceiling_ms": 2000.0,
+      "label": "Markdown full docs corpus preview (39 files)",
+      "measured_ms": 89.5405,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "markdown.docs_corpus_preview_html_42": {
+      "ceiling_ms": 2000.0,
+      "label": "Markdown full docs corpus preview HTML (39 files)",
+      "measured_ms": 72.718583,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "markdown.large_doc_preview": {
+      "ceiling_ms": 250.0,
+      "label": "Markdown large-doc preview (~1000 lines)",
+      "measured_ms": 20.403667,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "markdown.large_doc_preview_html": {
+      "ceiling_ms": 250.0,
+      "label": "Markdown large-doc preview HTML (~1000 lines)",
+      "measured_ms": 13.629125,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "markdown.rich_doc_preview_html": {
+      "ceiling_ms": 400.0,
+      "label": "Markdown rich GFM blocks preview HTML (40 sections: tables, nested lists, code, quotes)",
+      "measured_ms": 12.255208,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "markdown.single_doc_compile": {
+      "ceiling_ms": 25.0,
+      "label": "Markdown single-doc full compile (HTML+RTF+map)",
+      "measured_ms": 0.65275,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "markdown.webview_mermaid_multi_diagram_render": {
+      "ceiling_ms": 4000.0,
+      "label": "Markdown WKWebView + multi-diagram Mermaid preview render (4 diagrams)",
+      "measured_ms": 73.597125,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "markdown.webview_mermaid_preview_render": {
+      "ceiling_ms": 2000.0,
+      "label": "Markdown WKWebView + Mermaid preview render",
+      "measured_ms": 20.532833,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    }
+  },
+  "schema_version": 1,
+  "suites": [
+    "MarkdownCompilerBenchmarkTests"
+  ],
+  "tier": "markdown"
+}
