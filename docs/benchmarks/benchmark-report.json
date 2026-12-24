@@ -1,0 +1,663 @@
+{
+  "configuration": "release",
+  "executed_tests": 134,
+  "generated_at": "2026-12-24T20:38:39.526263Z",
+  "git_sha": "df1b3b7329f32df82ee10629c591ccb25a077c77",
+  "metrics": {
+    "ai_markdown.precomputed_constructs_30x": {
+      "comparison_ms": 383.952209,
+      "label": "AIMarkdownStripper precomputed constructs x30 snapshots",
+      "measured_ms": 13.724375,
+      "speedup": 27.975934,
+      "suite": "AIMarkdownStripperTests"
+    },
+    "app_rule_pacing.hid_backspace_zero_vs_paced_200": {
+      "ceiling_ms": 90.0,
+      "label": "HIDKeyPoster.sendBackspacesAsync zero+paced x200",
+      "measured_ms": 24.96525,
+      "suite": "AppRulePacingBenchmarkTests"
+    },
+    "app_rule_pacing.hid_unicode_zero_vs_paced_200": {
+      "ceiling_ms": 90.0,
+      "label": "HIDKeyPoster.postUnicodeInsertAsync zero+paced x200",
+      "measured_ms": 69.923,
+      "suite": "AppRulePacingBenchmarkTests"
+    },
+    "app_rule_pacing.pipeline_policy_resolve_5k": {
+      "ceiling_ms": 60.0,
+      "label": "TextInjectionPipeline pacing policy resolve x5k",
+      "measured_ms": 31.885125,
+      "suite": "AppRulePacingBenchmarkTests"
+    },
+    "app_rule_pacing.rule_store_hit_miss_10k": {
+      "ceiling_ms": 350.0,
+      "label": "AppRuleStore hit+miss lookups under NSLock x10k",
+      "measured_ms": 170.907041,
+      "suite": "AppRulePacingBenchmarkTests"
+    },
+    "audit.b11_lock_and_ring_1000": {
+      "ceiling_ms": 20.0,
+      "label": "B11 7 locks + ring copy x1000 (stand-in)",
+      "measured_ms": 0.250125,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.b1_directory_save_to_snapshot_2000": {
+      "ceiling_ms": 3000.0,
+      "label": "B1 directory save -> listener -> snapshot @ 2000 (10 groups)",
+      "measured_ms": 166.626417,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.b1_save_to_snapshot_2000": {
+      "ceiling_ms": 3000.0,
+      "label": "B1 save -> listener -> snapshot @ 2000",
+      "measured_ms": 94.202125,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.b5_usage_sort_hoisted": {
+      "ceiling_ms": 50.0,
+      "comparison_ms": 1.647042,
+      "label": "B5 hoisted usage sort @ 2000",
+      "measured_ms": 1.157583,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.b6_clip_window": {
+      "ceiling_ms": 15.0,
+      "comparison_ms": 49.363125,
+      "label": "B6 clipboard preview clip window",
+      "measured_ms": 0.015875,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.b8_conflict_scan_once": {
+      "ceiling_ms": 50.0,
+      "comparison_ms": 68.490084,
+      "label": "B8 conflict scan once @ 400",
+      "measured_ms": 1.58775,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.p1_trigger_conflicts_1000": {
+      "ceiling_ms": 25.0,
+      "label": "P1 triggerConflicts @ 1000",
+      "measured_ms": 4.288667,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.p1_trigger_conflicts_2000": {
+      "ceiling_ms": 25.0,
+      "label": "P1 triggerConflicts @ 2000",
+      "measured_ms": 8.985,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.p1_trigger_conflicts_500": {
+      "ceiling_ms": 25.0,
+      "label": "P1 triggerConflicts @ 500",
+      "measured_ms": 2.138708,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.p2_prefix_index_1000": {
+      "ceiling_ms": 15.0,
+      "label": "P2 TriggerPrefixIndex @ 1000",
+      "measured_ms": 0.508708,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.p2_prefix_index_2000": {
+      "ceiling_ms": 15.0,
+      "label": "P2 TriggerPrefixIndex @ 2000",
+      "measured_ms": 1.018,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.p2_prefix_index_500": {
+      "ceiling_ms": 15.0,
+      "label": "P2 TriggerPrefixIndex @ 500",
+      "measured_ms": 0.259041,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.p2_viable_extension_2000": {
+      "ceiling_ms": 25.0,
+      "comparison_ms": 20.393791,
+      "label": "P2 hasViableExtension x2k @ 2000",
+      "measured_ms": 0.223958,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.p2_viable_extension_500": {
+      "ceiling_ms": 25.0,
+      "comparison_ms": 5.8485,
+      "label": "P2 hasViableExtension x2k @ 500",
+      "measured_ms": 0.220042,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.p2_viable_extension_8000": {
+      "ceiling_ms": 25.0,
+      "comparison_ms": 76.068084,
+      "label": "P2 hasViableExtension x2k @ 8000",
+      "measured_ms": 0.251,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.p3_matcher_20k": {
+      "ceiling_ms": 40.0,
+      "label": "P3 matcher x20k keystrokes (longest 61)",
+      "measured_ms": 5.273083,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.p4_cached_search_1000": {
+      "ceiling_ms": 60.0,
+      "label": "P4 cached search x1k keystrokes @ 1000",
+      "measured_ms": 0.524417,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.p4_cached_search_2000": {
+      "ceiling_ms": 60.0,
+      "label": "P4 cached search x1k keystrokes @ 2000",
+      "measured_ms": 0.526958,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.p6_localization_200k": {
+      "ceiling_ms": 1500.0,
+      "label": "P6 loc.s x200k",
+      "measured_ms": 18.163833,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.pre_delivery_script_spawn_10": {
+      "ceiling_ms": 500.0,
+      "label": "Pre-delivery script spawn x10",
+      "measured_ms": 284.8775,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.pre_delivery_url_cache_hit_10k": {
+      "ceiling_ms": 15.0,
+      "label": "Pre-delivery URL cache hit x10k",
+      "measured_ms": 1.164208,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.pre_delivery_url_resolve_stub_100": {
+      "ceiling_ms": 50.0,
+      "label": "Pre-delivery URL resolveBlocking stub x100",
+      "measured_ms": 1.681792,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.r1_regex_bound_1k": {
+      "ceiling_ms": 1500.0,
+      "label": "R1 matcher x1k keystrokes, 32 regex triggers, 64-char buffer",
+      "measured_ms": 334.636542,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.r2_param_bound_1k": {
+      "ceiling_ms": 50.0,
+      "label": "R2 matcher x1k keystrokes, 128 param triggers, 64-char buffer",
+      "measured_ms": 4.244583,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.repeated_phrase_lookup_2000": {
+      "ceiling_ms": 100.0,
+      "label": "RepeatedPhraseLookup miss @ 2000",
+      "measured_ms": 12.150292,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.repetition_detector_eviction_500": {
+      "ceiling_ms": 60.0,
+      "label": "Repetition detector eviction @ 500 x100",
+      "measured_ms": 5.362917,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.tap_callback_repetition_1000": {
+      "ceiling_ms": 100.0,
+      "label": "Tap callback handleTapEvent repetition x1000",
+      "measured_ms": 15.486667,
+      "suite": "AuditBenchmarkTests"
+    },
+    "audit.tap_callback_scoped_1000": {
+      "ceiling_ms": 50.0,
+      "label": "Tap callback handleTapEvent scoped x1000",
+      "measured_ms": 26.966417,
+      "suite": "AuditBenchmarkTests"
+    },
+    "browser_ax_url.bfs_synthetic_80_nodes_100": {
+      "ceiling_ms": 40.0,
+      "label": "BrowserURLBridge bounded AX BFS (80 nodes) x100",
+      "measured_ms": 4.854667,
+      "suite": "BrowserAXURLBenchmarkTests"
+    },
+    "browser_ax_url.host_profile_lookup_10k": {
+      "ceiling_ms": 60.0,
+      "label": "HostCompatibilityRegistry.browserProfile x10k",
+      "measured_ms": 16.370667,
+      "suite": "BrowserAXURLBenchmarkTests"
+    },
+    "browser_ax_url.normalize_candidate_10k": {
+      "ceiling_ms": 60.0,
+      "label": "BrowserURLBridge.normalizeAXURLCandidate x10k",
+      "measured_ms": 32.698542,
+      "suite": "BrowserAXURLBenchmarkTests"
+    },
+    "browser_ax_url.resolve_blocking_tier2_100": {
+      "ceiling_ms": 80.0,
+      "label": "BrowserURLBridge.resolveBlocking Tier-2 AX x100",
+      "measured_ms": 5.857167,
+      "suite": "BrowserAXURLBenchmarkTests"
+    },
+    "dead_key_tap.chained_and_delete_cancel_1000": {
+      "ceiling_ms": 45.0,
+      "label": "Dead-key tap chained + delete cancel x1000",
+      "measured_ms": 2.38575,
+      "suite": "DeadKeyTapBenchmarkTests"
+    },
+    "dead_key_tap.composed_sequence_1000": {
+      "ceiling_ms": 45.0,
+      "label": "Dead-key tap composed sequence x1000",
+      "measured_ms": 7.438166,
+      "suite": "DeadKeyTapBenchmarkTests"
+    },
+    "dead_key_tap.timeout_reset_virtual_clock_1000": {
+      "ceiling_ms": 45.0,
+      "label": "Dead-key tap 2.0s timeout reset (virtual clock) x1000",
+      "measured_ms": 5.3325,
+      "suite": "DeadKeyTapBenchmarkTests"
+    },
+    "expansion.s1_plain_text": {
+      "ceiling_ms": 250.0,
+      "label": "E2E S1 plain text expansion",
+      "measured_ms": 135.549041,
+      "suite": "ExpansionHotPathBenchmarkTests"
+    },
+    "expansion.s2_macro_heavy": {
+      "ceiling_ms": 280.0,
+      "label": "E2E S2 macro-heavy expansion",
+      "measured_ms": 147.25375,
+      "suite": "ExpansionHotPathBenchmarkTests"
+    },
+    "expansion.s3_markdown_rtf": {
+      "ceiling_ms": 320.0,
+      "label": "E2E S3 markdown RTF expansion",
+      "measured_ms": 224.569041,
+      "suite": "ExpansionHotPathBenchmarkTests"
+    },
+    "expansion.s4_large_library_2000": {
+      "ceiling_ms": 300.0,
+      "label": "E2E S4 2000-snippet library expansion",
+      "measured_ms": 217.42325,
+      "suite": "ExpansionHotPathBenchmarkTests"
+    },
+    "expansion.s5_back_to_back_hold_off": {
+      "ceiling_ms": 550.0,
+      "label": "E2E S5 back-to-back expansion",
+      "measured_ms": 424.532167,
+      "suite": "ExpansionHotPathBenchmarkTests"
+    },
+    "expansion.s6_image_attachment": {
+      "ceiling_ms": 950.0,
+      "label": "E2E S6 image attachment expansion",
+      "measured_ms": 683.76025,
+      "suite": "ExpansionHotPathBenchmarkTests"
+    },
+    "expansion.s7_multi_segment_key": {
+      "ceiling_ms": 650.0,
+      "label": "E2E S7 multi-segment key expansion",
+      "measured_ms": 440.50875,
+      "suite": "ExpansionHotPathBenchmarkTests"
+    },
+    "expansion.s8_rtfd_with_image": {
+      "ceiling_ms": 950.0,
+      "label": "E2E S8 native RTFD with image expansion",
+      "measured_ms": 182.858625,
+      "suite": "ExpansionHotPathBenchmarkTests"
+    },
+    "expansion.s9_alias_dense_library_2000": {
+      "ceiling_ms": 320.0,
+      "label": "E2E S9 alias-dense 2000-snippet library expansion",
+      "measured_ms": 142.66975,
+      "suite": "ExpansionHotPathBenchmarkTests"
+    },
+    "fill_in_macro.contains_dynamic_default_10k": {
+      "ceiling_ms": 80.0,
+      "label": "MacroRenderer.containsDynamicDefault x10k",
+      "measured_ms": 27.247667,
+      "suite": "FillInMacroBenchmarkTests"
+    },
+    "fill_in_macro.render_nested_sections_mustache_500": {
+      "ceiling_ms": 80.0,
+      "label": "MacroRenderer.renderFillInDocument nested+Mustache x500",
+      "measured_ms": 52.458,
+      "suite": "FillInMacroBenchmarkTests"
+    },
+    "follow_through.b4_folded_macro_rank_40": {
+      "ceiling_ms": 80.0,
+      "measured_ms": 52.965584,
+      "suite": "FollowThroughBenchmarkTests"
+    },
+    "follow_through.b9_cached_formatter_80": {
+      "ceiling_ms": 30.0,
+      "measured_ms": 0.005583,
+      "suite": "FollowThroughBenchmarkTests"
+    },
+    "library_dir.read_full_2000": {
+      "ceiling_ms": 400.0,
+      "label": "LibraryDirectoryFormat full read (2000 snippets / 20 groups)",
+      "measured_ms": 25.919334,
+      "suite": "LibraryDirectoryBenchmarkTests"
+    },
+    "library_dir.write_diff_1_of_20": {
+      "ceiling_ms": 150.0,
+      "label": "LibraryDirectoryFormat differential write (1 of 20 groups / 2000 snippets)",
+      "measured_ms": 28.110541,
+      "suite": "LibraryDirectoryBenchmarkTests"
+    },
+    "library_dir.write_full_2000": {
+      "ceiling_ms": 500.0,
+      "label": "LibraryDirectoryFormat full write (2000 snippets / 20 groups)",
+      "measured_ms": 38.095416,
+      "suite": "LibraryDirectoryBenchmarkTests"
+    },
+    "local_ai.embedded_xpc_cold_worker_startup": {
+      "ceiling_ms": 250.0,
+      "label": "Embedded XPC worker cold startup and verified load",
+      "measured_ms": 0.342625,
+      "suite": "LocalAITransformBenchmarkTests"
+    },
+    "local_ai.embedded_xpc_streaming_total": {
+      "ceiling_ms": 300.0,
+      "label": "Embedded XPC round-trip streaming total duration",
+      "measured_ms": 17.86125,
+      "suite": "LocalAITransformBenchmarkTests"
+    },
+    "local_ai.embedded_xpc_streaming_ttft": {
+      "ceiling_ms": 150.0,
+      "label": "Embedded XPC round-trip streaming TTFT",
+      "measured_ms": 1.0,
+      "suite": "LocalAITransformBenchmarkTests"
+    },
+    "local_ai.healthy_probe_roundtrip": {
+      "ceiling_ms": 100.0,
+      "label": "Local AI healthy loopback readiness probe",
+      "measured_ms": 0.702125,
+      "suite": "LocalAITransformBenchmarkTests"
+    },
+    "local_ai.interactive_probe_fallback": {
+      "ceiling_ms": 600.0,
+      "label": "Local AI interactive probe fallback under 400 ms budget",
+      "measured_ms": 419.04825,
+      "suite": "LocalAITransformBenchmarkTests"
+    },
+    "local_ai.loopback_streaming_total": {
+      "ceiling_ms": 300.0,
+      "label": "Local AI loopback streaming total duration",
+      "measured_ms": 19.875208,
+      "suite": "LocalAITransformBenchmarkTests"
+    },
+    "local_ai.loopback_streaming_ttft": {
+      "ceiling_ms": 150.0,
+      "label": "Local AI loopback streaming TTFT",
+      "measured_ms": 1.0,
+      "suite": "LocalAITransformBenchmarkTests"
+    },
+    "markdown.docs_corpus_preview_41": {
+      "ceiling_ms": 2000.0,
+      "label": "Markdown full docs corpus preview (39 files)",
+      "measured_ms": 85.275583,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "markdown.docs_corpus_preview_html_42": {
+      "ceiling_ms": 2000.0,
+      "label": "Markdown full docs corpus preview HTML (39 files)",
+      "measured_ms": 70.506584,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "markdown.large_doc_preview": {
+      "ceiling_ms": 250.0,
+      "label": "Markdown large-doc preview (~1000 lines)",
+      "measured_ms": 21.644833,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "markdown.large_doc_preview_html": {
+      "ceiling_ms": 250.0,
+      "label": "Markdown large-doc preview HTML (~1000 lines)",
+      "measured_ms": 14.106292,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "markdown.rich_doc_preview_html": {
+      "ceiling_ms": 400.0,
+      "label": "Markdown rich GFM blocks preview HTML (40 sections: tables, nested lists, code, quotes)",
+      "measured_ms": 14.109292,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "markdown.single_doc_compile": {
+      "ceiling_ms": 25.0,
+      "label": "Markdown single-doc full compile (HTML+RTF+map)",
+      "measured_ms": 0.685417,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "markdown.webview_mermaid_multi_diagram_render": {
+      "ceiling_ms": 4000.0,
+      "label": "Markdown WKWebView + multi-diagram Mermaid preview render (4 diagrams)",
+      "measured_ms": 67.06925,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "markdown.webview_mermaid_preview_render": {
+      "ceiling_ms": 2000.0,
+      "label": "Markdown WKWebView + Mermaid preview render",
+      "measured_ms": 18.814792,
+      "suite": "MarkdownCompilerBenchmarkTests"
+    },
+    "multi_segment.key_sequence_8_segments": {
+      "ceiling_ms": 2500.0,
+      "label": "Multi-segment 8-key %key:tab% sequence expansion",
+      "measured_ms": 2302.817583,
+      "suite": "MultiSegmentExpansionBenchmarkTests"
+    },
+    "multi_segment.tab_form_3_fields": {
+      "ceiling_ms": 800.0,
+      "label": "Multi-segment 3-field %key:tab% form expansion",
+      "measured_ms": 605.767541,
+      "suite": "MultiSegmentExpansionBenchmarkTests"
+    },
+    "palette.q1_narrowing_2000": {
+      "ceiling_ms": 2000.0,
+      "measured_ms": 22.646458,
+      "suite": "PaletteSearchBenchmarkTests"
+    },
+    "palette.q2_boost_revision_2000": {
+      "ceiling_ms": 500.0,
+      "measured_ms": 0.061625,
+      "suite": "PaletteSearchBenchmarkTests"
+    },
+    "palette.q3_revision_filter_2000": {
+      "ceiling_ms": 2000.0,
+      "measured_ms": 116.985917,
+      "suite": "PaletteSearchBenchmarkTests"
+    },
+    "palette.q4_palette_rows_2000": {
+      "ceiling_ms": 500.0,
+      "measured_ms": 0.794417,
+      "suite": "PaletteSearchBenchmarkTests"
+    },
+    "palette.q5_tied_ranking_2000": {
+      "ceiling_ms": 1000.0,
+      "measured_ms": 22.893083,
+      "suite": "PaletteSearchBenchmarkTests"
+    },
+    "palette.q6_digest_hex_20k": {
+      "ceiling_ms": 500.0,
+      "measured_ms": 35.253084,
+      "suite": "PaletteSearchBenchmarkTests"
+    },
+    "palette.q7_alias_dense_search_2000": {
+      "ceiling_ms": 2000.0,
+      "measured_ms": 34.784291,
+      "suite": "PaletteSearchBenchmarkTests"
+    },
+    "pasteboard.e2e_populated_near_cap_expansion": {
+      "ceiling_ms": 500.0,
+      "label": "E2E expansion with near-cap 4 MiB / 8-item clipboard",
+      "measured_ms": 244.40575,
+      "suite": "PasteboardSnapshotBenchmarkTests"
+    },
+    "pasteboard.e2e_populated_rich_text_expansion": {
+      "ceiling_ms": 320.0,
+      "label": "E2E expansion with populated rich-text clipboard",
+      "measured_ms": 213.761417,
+      "suite": "PasteboardSnapshotBenchmarkTests"
+    },
+    "pasteboard.snapshot_over_cap_filtered": {
+      "ceiling_ms": 150.0,
+      "label": "PasteboardBroker snapshotPasteboard over-cap + promised-type filtering",
+      "measured_ms": 0.384,
+      "suite": "PasteboardSnapshotBenchmarkTests"
+    },
+    "pasteboard.snapshot_restore_near_cap_4mib": {
+      "ceiling_ms": 250.0,
+      "label": "PasteboardBroker snapshot+restore near-cap 4 MiB / 8-item board",
+      "measured_ms": 6.950333,
+      "suite": "PasteboardSnapshotBenchmarkTests"
+    },
+    "pasteboard.snapshot_restore_rich_text": {
+      "ceiling_ms": 120.0,
+      "label": "PasteboardBroker snapshot+restore rich-text board (10 cycles)",
+      "measured_ms": 16.695291,
+      "suite": "PasteboardSnapshotBenchmarkTests"
+    },
+    "post_paste.coordinator_dispatch_1000": {
+      "ceiling_ms": 50.0,
+      "label": "PostPasteActionCoordinator dispatch x1000",
+      "measured_ms": 2.564583,
+      "suite": "PostPasteActionCoordinatorTests"
+    },
+    "rtfd.compile_attachments_4": {
+      "ceiling_ms": 150.0,
+      "label": "RTFD compile (4 inline PNG attachments + macros + base64 HTML)",
+      "measured_ms": 2.738667,
+      "suite": "RTFDCompilerBenchmarkTests"
+    },
+    "rtfd.e2e_expansion": {
+      "ceiling_ms": 950.0,
+      "label": "RTFD E2E expansion (disk load + compile + pasteboard hold)",
+      "measured_ms": 153.357375,
+      "suite": "RTFDCompilerBenchmarkTests"
+    },
+    "selection_monitor.hop_ms": {
+      "ceiling_ms": 5.0,
+      "measured_ms": 0.00475,
+      "suite": "SelectionMonitorBenchmarkTests"
+    },
+    "snippet_store.async_dispatch_2000": {
+      "ceiling_ms": 1.0,
+      "measured_ms": 0.003493,
+      "suite": "SnippetStoreAsyncMutationTests"
+    },
+    "snippet_store.async_dispatch_directory_2000": {
+      "ceiling_ms": 1.0,
+      "measured_ms": 0.003099,
+      "suite": "SnippetStoreAsyncMutationTests"
+    },
+    "trigger_alias.conflicts_500x16": {
+      "ceiling_ms": 100.0,
+      "label": "triggerConflicts scan @ 500 snippets x 16 aliases (8500 triggers)",
+      "measured_ms": 12.141833,
+      "suite": "TriggerAliasScalingBenchmarkTests"
+    },
+    "trigger_alias.matcher_20k_500x16": {
+      "ceiling_ms": 60.0,
+      "label": "AbbreviationMatcher x20k keystrokes @ 500 snippets x 16 aliases",
+      "measured_ms": 5.410458,
+      "suite": "TriggerAliasScalingBenchmarkTests"
+    },
+    "trigger_alias.prefix_index_500x16": {
+      "ceiling_ms": 50.0,
+      "label": "TriggerPrefixIndex build @ 500 snippets x 16 aliases (8500 triggers)",
+      "measured_ms": 4.665916,
+      "suite": "TriggerAliasScalingBenchmarkTests"
+    },
+    "trigger_alias.search_500x16": {
+      "ceiling_ms": 80.0,
+      "label": "SnippetSearch x100 queries @ 500 snippets x 16 aliases",
+      "measured_ms": 0.044792,
+      "suite": "TriggerAliasScalingBenchmarkTests"
+    },
+    "trigger_conflict.single_candidate_2000": {
+      "ceiling_ms": 25.0,
+      "measured_ms": 3.879958,
+      "suite": "TriggerConflictTests"
+    },
+    "trigger_conflict.single_candidate_alias_dense_2000": {
+      "ceiling_ms": 40.0,
+      "measured_ms": 10.661417,
+      "suite": "TriggerConflictTests"
+    },
+    "voice_finish.deterministic_corrector_dict_100": {
+      "ceiling_ms": 100.0,
+      "label": "DeterministicCorrector x20 with 100-entry dictionary",
+      "measured_ms": 15.685166,
+      "suite": "VoiceDictationFinishBenchmarkTests"
+    },
+    "voice_finish.flac_encode_5s_48k": {
+      "ceiling_ms": 250.0,
+      "label": "FLACEncoder 5s 48kHz->16kHz resample+encode",
+      "measured_ms": 5.188709,
+      "suite": "VoiceDictationFinishBenchmarkTests"
+    },
+    "voice_finish.stop_to_insert_pipeline": {
+      "ceiling_ms": 150.0,
+      "label": "Headless stop-to-insert dictation pipeline",
+      "measured_ms": 7.5855,
+      "suite": "VoiceDictationFinishBenchmarkTests"
+    },
+    "voice_finish.transcript_diff_500_tokens": {
+      "ceiling_ms": 120.0,
+      "label": "TranscriptDiffEngine 500-token LCS diff",
+      "measured_ms": 2.072,
+      "suite": "VoiceDictationFinishBenchmarkTests"
+    },
+    "voice_streaming.reconciler_500x3": {
+      "ceiling_ms": 3000.0,
+      "measured_ms": 159.889875,
+      "suite": "VoiceStreamingBenchmarkTests"
+    },
+    "voice_synthesis.dictation_preemption": {
+      "ceiling_ms": 150.0,
+      "label": "Dictation preemption awaiting cancelActiveSynthesis()",
+      "measured_ms": 1.8895,
+      "suite": "VoiceSynthesisBenchmarkTests"
+    },
+    "voice_synthesis.time_to_first_audio": {
+      "ceiling_ms": 150.0,
+      "label": "Headless VoiceSynthesisCoordinator time-to-first-audio",
+      "measured_ms": 0.172792,
+      "suite": "VoiceSynthesisBenchmarkTests"
+    },
+    "voice_synthesis.wav_validate_decode_float32": {
+      "ceiling_ms": 150.0,
+      "label": "Synthesis WAV validate+decode (5s 24kHz Float32)",
+      "measured_ms": 0.465584,
+      "suite": "VoiceSynthesisBenchmarkTests"
+    },
+    "voice_synthesis.wav_validate_decode_pcm16": {
+      "ceiling_ms": 120.0,
+      "label": "Synthesis WAV validate+decode (5s 24kHz PCM16)",
+      "measured_ms": 0.405458,
+      "suite": "VoiceSynthesisBenchmarkTests"
+    }
+  },
+  "schema_version": 1,
+  "suites": [
+    "AIMarkdownStripperTests",
+    "AppRulePacingBenchmarkTests",
+    "AuditBenchmarkTests",
+    "BrowserAXURLBenchmarkTests",
+    "DeadKeyTapBenchmarkTests",
+    "ExpansionHotPathBenchmarkTests",
+    "FillInMacroBenchmarkTests",
+    "FollowThroughBenchmarkTests",
+    "LibraryDirectoryBenchmarkTests",
+    "LocalAITransformBenchmarkTests",
+    "MarkdownCompilerBenchmarkTests",
+    "MultiSegmentExpansionBenchmarkTests",
+    "PaletteSearchBenchmarkTests",
+    "PasteboardSnapshotBenchmarkTests",
+    "PostPasteActionCoordinatorTests",
+    "RTFDCompilerBenchmarkTests",
+    "SelectionMonitorBenchmarkTests",
+    "SnippetStoreAsyncMutationTests",
+    "TriggerAliasScalingBenchmarkTests",
+    "TriggerConflictTests",
+    "VoiceDictationFinishBenchmarkTests",
+    "VoiceStreamingBenchmarkTests",
+    "VoiceSynthesisBenchmarkTests"
+  ],
+  "tier": "full"
+}
