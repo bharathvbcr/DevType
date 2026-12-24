@@ -3,8 +3,8 @@
   "publishedVersion": "1.2.0",
   "nextVersion": "1.5.0",
   "tag": "v1.2.0",
-  "commit": "a24ac6e1628e3da2427a56f9b1947bc09b7a6fdb",
-  "generatedAt": "2026-12-16T01:37:07Z",
+  "commit": "df1b3b7329f32df82ee10629c591ccb25a077c77",
+  "generatedAt": "2026-12-24T20:38:40Z",
   "minMacOS": "14.0",
   "aiModelMinMacOS": "26.0",
   "capabilities": {
@@ -89,9 +89,9 @@
       "notes": "Live Apple Foundation Models latency and quality evaluations are not recorded in this contract."
     },
     "dictationLatency": {
-      "measured": false,
-      "source": null,
-      "notes": "Headless stop-to-insert voice finish benchmarks (voice_finish.*) are not yet recorded in this contract; live microphone capture and external cloud ASR network latency remain excluded."
+      "measured": true,
+      "source": "Scripts/run-benchmarks.sh",
+      "notes": "Headless stop-to-insert voice finish pipeline and component benchmarks (voice_finish.*) are recorded in benchmarks.metrics; live microphone capture and external cloud ASR network latency remain excluded."
     }
   },
   "retiredClaimPatterns": [
@@ -308,320 +308,631 @@
   ],
   "benchmarks": {
     "configuration": "release",
-    "recordedDate": "2026-12-16",
+    "recordedDate": "2026-12-24",
     "source": "Scripts/run-benchmarks.sh",
     "metrics": {
       "ai_markdown.precomputed_constructs_30x": {
         "label": "AIMarkdownStripper precomputed constructs x30 snapshots",
         "suite": "AIMarkdownStripperTests",
-        "measuredMs": 7.75,
+        "measuredMs": 13.72,
         "unit": "ms",
-        "comparisonMs": 228.64,
-        "speedup": 29.5
+        "comparisonMs": 383.95,
+        "speedup": 27.98
+      },
+      "app_rule_pacing.hid_backspace_zero_vs_paced_200": {
+        "label": "HIDKeyPoster.sendBackspacesAsync zero+paced x200",
+        "suite": "AppRulePacingBenchmarkTests",
+        "measuredMs": 24.97,
+        "unit": "ms",
+        "ceilingMs": 90.0
+      },
+      "app_rule_pacing.hid_unicode_zero_vs_paced_200": {
+        "label": "HIDKeyPoster.postUnicodeInsertAsync zero+paced x200",
+        "suite": "AppRulePacingBenchmarkTests",
+        "measuredMs": 69.92,
+        "unit": "ms",
+        "ceilingMs": 90.0
+      },
+      "app_rule_pacing.pipeline_policy_resolve_5k": {
+        "label": "TextInjectionPipeline pacing policy resolve x5k",
+        "suite": "AppRulePacingBenchmarkTests",
+        "measuredMs": 31.89,
+        "unit": "ms",
+        "ceilingMs": 60.0
+      },
+      "app_rule_pacing.rule_store_hit_miss_10k": {
+        "label": "AppRuleStore hit+miss lookups under NSLock x10k",
+        "suite": "AppRulePacingBenchmarkTests",
+        "measuredMs": 170.91,
+        "unit": "ms",
+        "ceilingMs": 350.0
       },
       "audit.b11_lock_and_ring_1000": {
         "label": "B11 7 locks + ring copy x1000 (stand-in)",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 0.13,
+        "measuredMs": 0.25,
         "unit": "ms",
         "ceilingMs": 20.0
+      },
+      "audit.b1_directory_save_to_snapshot_2000": {
+        "label": "B1 directory save -> listener -> snapshot @ 2000 (10 groups)",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 166.63,
+        "unit": "ms",
+        "ceilingMs": 3000.0
       },
       "audit.b1_save_to_snapshot_2000": {
         "label": "B1 save -> listener -> snapshot @ 2000",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 25.54,
+        "measuredMs": 94.2,
         "unit": "ms",
         "ceilingMs": 3000.0
       },
       "audit.b5_usage_sort_hoisted": {
         "label": "B5 hoisted usage sort @ 2000",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 0.2,
+        "measuredMs": 1.16,
         "unit": "ms",
         "ceilingMs": 50.0,
-        "comparisonMs": 0.39
+        "comparisonMs": 1.65
       },
       "audit.b6_clip_window": {
         "label": "B6 clipboard preview clip window",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 0.01,
+        "measuredMs": 0.02,
         "unit": "ms",
         "ceilingMs": 15.0,
-        "comparisonMs": 27.51
+        "comparisonMs": 49.36
       },
       "audit.b8_conflict_scan_once": {
         "label": "B8 conflict scan once @ 400",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 0.19,
+        "measuredMs": 1.59,
         "unit": "ms",
         "ceilingMs": 50.0,
-        "comparisonMs": 8.39
+        "comparisonMs": 68.49
       },
       "audit.p1_trigger_conflicts_1000": {
         "label": "P1 triggerConflicts @ 1000",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 0.47,
+        "measuredMs": 4.29,
         "unit": "ms",
         "ceilingMs": 25.0
       },
       "audit.p1_trigger_conflicts_2000": {
         "label": "P1 triggerConflicts @ 2000",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 1.03,
+        "measuredMs": 8.98,
         "unit": "ms",
         "ceilingMs": 25.0
       },
       "audit.p1_trigger_conflicts_500": {
         "label": "P1 triggerConflicts @ 500",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 0.23,
+        "measuredMs": 2.14,
         "unit": "ms",
         "ceilingMs": 25.0
       },
       "audit.p2_prefix_index_1000": {
         "label": "P2 TriggerPrefixIndex @ 1000",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 0.15,
+        "measuredMs": 0.51,
         "unit": "ms",
         "ceilingMs": 15.0
       },
       "audit.p2_prefix_index_2000": {
         "label": "P2 TriggerPrefixIndex @ 2000",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 0.26,
+        "measuredMs": 1.02,
         "unit": "ms",
         "ceilingMs": 15.0
       },
       "audit.p2_prefix_index_500": {
         "label": "P2 TriggerPrefixIndex @ 500",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 0.06,
+        "measuredMs": 0.26,
         "unit": "ms",
         "ceilingMs": 15.0
       },
       "audit.p2_viable_extension_2000": {
         "label": "P2 hasViableExtension x2k @ 2000",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 0.55,
+        "measuredMs": 0.22,
         "unit": "ms",
-        "ceilingMs": 25.0
+        "ceilingMs": 25.0,
+        "comparisonMs": 20.39
       },
       "audit.p2_viable_extension_500": {
         "label": "P2 hasViableExtension x2k @ 500",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 0.4,
+        "measuredMs": 0.22,
         "unit": "ms",
-        "ceilingMs": 25.0
+        "ceilingMs": 25.0,
+        "comparisonMs": 5.85
       },
       "audit.p2_viable_extension_8000": {
         "label": "P2 hasViableExtension x2k @ 8000",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 0.8,
+        "measuredMs": 0.25,
         "unit": "ms",
-        "ceilingMs": 25.0
+        "ceilingMs": 25.0,
+        "comparisonMs": 76.07
       },
       "audit.p3_matcher_20k": {
         "label": "P3 matcher x20k keystrokes (longest 61)",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 1.26,
+        "measuredMs": 5.27,
         "unit": "ms",
         "ceilingMs": 40.0
       },
       "audit.p4_cached_search_1000": {
         "label": "P4 cached search x1k keystrokes @ 1000",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 0.17,
+        "measuredMs": 0.52,
         "unit": "ms",
         "ceilingMs": 60.0
       },
       "audit.p4_cached_search_2000": {
         "label": "P4 cached search x1k keystrokes @ 2000",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 0.18,
+        "measuredMs": 0.53,
         "unit": "ms",
         "ceilingMs": 60.0
       },
       "audit.p6_localization_200k": {
         "label": "P6 loc.s x200k",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 9.17,
+        "measuredMs": 18.16,
         "unit": "ms",
         "ceilingMs": 1500.0
       },
       "audit.pre_delivery_script_spawn_10": {
         "label": "Pre-delivery script spawn x10",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 40.0,
+        "measuredMs": 284.88,
         "unit": "ms",
         "ceilingMs": 500.0
       },
       "audit.pre_delivery_url_cache_hit_10k": {
         "label": "Pre-delivery URL cache hit x10k",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 1.0,
+        "measuredMs": 1.16,
         "unit": "ms",
         "ceilingMs": 15.0
       },
       "audit.pre_delivery_url_resolve_stub_100": {
         "label": "Pre-delivery URL resolveBlocking stub x100",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 3.0,
+        "measuredMs": 1.68,
         "unit": "ms",
         "ceilingMs": 50.0
       },
       "audit.r1_regex_bound_1k": {
         "label": "R1 matcher x1k keystrokes, 32 regex triggers, 64-char buffer",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 100.0,
+        "measuredMs": 334.64,
         "unit": "ms",
         "ceilingMs": 1500.0
       },
       "audit.r2_param_bound_1k": {
         "label": "R2 matcher x1k keystrokes, 128 param triggers, 64-char buffer",
         "suite": "AuditBenchmarkTests",
-        "measuredMs": 4.0,
+        "measuredMs": 4.24,
         "unit": "ms",
         "ceilingMs": 50.0
+      },
+      "audit.repeated_phrase_lookup_2000": {
+        "label": "RepeatedPhraseLookup miss @ 2000",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 12.15,
+        "unit": "ms",
+        "ceilingMs": 100.0
+      },
+      "audit.repetition_detector_eviction_500": {
+        "label": "Repetition detector eviction @ 500 x100",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 5.36,
+        "unit": "ms",
+        "ceilingMs": 60.0
+      },
+      "audit.tap_callback_repetition_1000": {
+        "label": "Tap callback handleTapEvent repetition x1000",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 15.49,
+        "unit": "ms",
+        "ceilingMs": 100.0
+      },
+      "audit.tap_callback_scoped_1000": {
+        "label": "Tap callback handleTapEvent scoped x1000",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 26.97,
+        "unit": "ms",
+        "ceilingMs": 50.0
+      },
+      "browser_ax_url.bfs_synthetic_80_nodes_100": {
+        "label": "BrowserURLBridge bounded AX BFS (80 nodes) x100",
+        "suite": "BrowserAXURLBenchmarkTests",
+        "measuredMs": 4.85,
+        "unit": "ms",
+        "ceilingMs": 40.0
+      },
+      "browser_ax_url.host_profile_lookup_10k": {
+        "label": "HostCompatibilityRegistry.browserProfile x10k",
+        "suite": "BrowserAXURLBenchmarkTests",
+        "measuredMs": 16.37,
+        "unit": "ms",
+        "ceilingMs": 60.0
+      },
+      "browser_ax_url.normalize_candidate_10k": {
+        "label": "BrowserURLBridge.normalizeAXURLCandidate x10k",
+        "suite": "BrowserAXURLBenchmarkTests",
+        "measuredMs": 32.7,
+        "unit": "ms",
+        "ceilingMs": 60.0
+      },
+      "browser_ax_url.resolve_blocking_tier2_100": {
+        "label": "BrowserURLBridge.resolveBlocking Tier-2 AX x100",
+        "suite": "BrowserAXURLBenchmarkTests",
+        "measuredMs": 5.86,
+        "unit": "ms",
+        "ceilingMs": 80.0
+      },
+      "dead_key_tap.chained_and_delete_cancel_1000": {
+        "label": "Dead-key tap chained + delete cancel x1000",
+        "suite": "DeadKeyTapBenchmarkTests",
+        "measuredMs": 2.39,
+        "unit": "ms",
+        "ceilingMs": 45.0
+      },
+      "dead_key_tap.composed_sequence_1000": {
+        "label": "Dead-key tap composed sequence x1000",
+        "suite": "DeadKeyTapBenchmarkTests",
+        "measuredMs": 7.44,
+        "unit": "ms",
+        "ceilingMs": 45.0
+      },
+      "dead_key_tap.timeout_reset_virtual_clock_1000": {
+        "label": "Dead-key tap 2.0s timeout reset (virtual clock) x1000",
+        "suite": "DeadKeyTapBenchmarkTests",
+        "measuredMs": 5.33,
+        "unit": "ms",
+        "ceilingMs": 45.0
       },
       "expansion.s1_plain_text": {
         "label": "E2E S1 plain text expansion",
         "suite": "ExpansionHotPathBenchmarkTests",
-        "measuredMs": 120.0,
+        "measuredMs": 135.55,
         "unit": "ms",
         "ceilingMs": 250.0
       },
       "expansion.s2_macro_heavy": {
         "label": "E2E S2 macro-heavy expansion",
         "suite": "ExpansionHotPathBenchmarkTests",
-        "measuredMs": 130.0,
+        "measuredMs": 147.25,
         "unit": "ms",
         "ceilingMs": 280.0
       },
       "expansion.s3_markdown_rtf": {
         "label": "E2E S3 markdown RTF expansion",
         "suite": "ExpansionHotPathBenchmarkTests",
-        "measuredMs": 145.0,
+        "measuredMs": 224.57,
         "unit": "ms",
         "ceilingMs": 320.0
       },
       "expansion.s4_large_library_2000": {
         "label": "E2E S4 2000-snippet library expansion",
         "suite": "ExpansionHotPathBenchmarkTests",
-        "measuredMs": 135.0,
+        "measuredMs": 217.42,
         "unit": "ms",
         "ceilingMs": 300.0
       },
       "expansion.s5_back_to_back_hold_off": {
         "label": "E2E S5 back-to-back expansion",
         "suite": "ExpansionHotPathBenchmarkTests",
-        "measuredMs": 255.0,
+        "measuredMs": 424.53,
         "unit": "ms",
         "ceilingMs": 550.0
+      },
+      "expansion.s6_image_attachment": {
+        "label": "E2E S6 image attachment expansion",
+        "suite": "ExpansionHotPathBenchmarkTests",
+        "measuredMs": 683.76,
+        "unit": "ms",
+        "ceilingMs": 950.0
+      },
+      "expansion.s7_multi_segment_key": {
+        "label": "E2E S7 multi-segment key expansion",
+        "suite": "ExpansionHotPathBenchmarkTests",
+        "measuredMs": 440.51,
+        "unit": "ms",
+        "ceilingMs": 650.0
+      },
+      "expansion.s8_rtfd_with_image": {
+        "label": "E2E S8 native RTFD with image expansion",
+        "suite": "ExpansionHotPathBenchmarkTests",
+        "measuredMs": 182.86,
+        "unit": "ms",
+        "ceilingMs": 950.0
+      },
+      "expansion.s9_alias_dense_library_2000": {
+        "label": "E2E S9 alias-dense 2000-snippet library expansion",
+        "suite": "ExpansionHotPathBenchmarkTests",
+        "measuredMs": 142.67,
+        "unit": "ms",
+        "ceilingMs": 320.0
+      },
+      "fill_in_macro.contains_dynamic_default_10k": {
+        "label": "MacroRenderer.containsDynamicDefault x10k",
+        "suite": "FillInMacroBenchmarkTests",
+        "measuredMs": 27.25,
+        "unit": "ms",
+        "ceilingMs": 80.0
+      },
+      "fill_in_macro.render_nested_sections_mustache_500": {
+        "label": "MacroRenderer.renderFillInDocument nested+Mustache x500",
+        "suite": "FillInMacroBenchmarkTests",
+        "measuredMs": 52.46,
+        "unit": "ms",
+        "ceilingMs": 80.0
       },
       "follow_through.b4_folded_macro_rank_40": {
         "label": "follow_through.b4_folded_macro_rank_40",
         "suite": "FollowThroughBenchmarkTests",
-        "measuredMs": 19.74,
+        "measuredMs": 52.97,
         "unit": "ms",
         "ceilingMs": 80.0
       },
       "follow_through.b9_cached_formatter_80": {
         "label": "follow_through.b9_cached_formatter_80",
         "suite": "FollowThroughBenchmarkTests",
-        "measuredMs": 0.0,
+        "measuredMs": 0.01,
         "unit": "ms",
         "ceilingMs": 30.0
+      },
+      "library_dir.read_full_2000": {
+        "label": "LibraryDirectoryFormat full read (2000 snippets / 20 groups)",
+        "suite": "LibraryDirectoryBenchmarkTests",
+        "measuredMs": 25.92,
+        "unit": "ms",
+        "ceilingMs": 400.0
+      },
+      "library_dir.write_diff_1_of_20": {
+        "label": "LibraryDirectoryFormat differential write (1 of 20 groups / 2000 snippets)",
+        "suite": "LibraryDirectoryBenchmarkTests",
+        "measuredMs": 28.11,
+        "unit": "ms",
+        "ceilingMs": 150.0
+      },
+      "library_dir.write_full_2000": {
+        "label": "LibraryDirectoryFormat full write (2000 snippets / 20 groups)",
+        "suite": "LibraryDirectoryBenchmarkTests",
+        "measuredMs": 38.1,
+        "unit": "ms",
+        "ceilingMs": 500.0
+      },
+      "local_ai.embedded_xpc_cold_worker_startup": {
+        "label": "Embedded XPC worker cold startup and verified load",
+        "suite": "LocalAITransformBenchmarkTests",
+        "measuredMs": 0.34,
+        "unit": "ms",
+        "ceilingMs": 250.0
+      },
+      "local_ai.embedded_xpc_streaming_total": {
+        "label": "Embedded XPC round-trip streaming total duration",
+        "suite": "LocalAITransformBenchmarkTests",
+        "measuredMs": 17.86,
+        "unit": "ms",
+        "ceilingMs": 300.0
+      },
+      "local_ai.embedded_xpc_streaming_ttft": {
+        "label": "Embedded XPC round-trip streaming TTFT",
+        "suite": "LocalAITransformBenchmarkTests",
+        "measuredMs": 1.0,
+        "unit": "ms",
+        "ceilingMs": 150.0
       },
       "local_ai.healthy_probe_roundtrip": {
         "label": "Local AI healthy loopback readiness probe",
         "suite": "LocalAITransformBenchmarkTests",
-        "measuredMs": 5.0,
+        "measuredMs": 0.7,
         "unit": "ms",
         "ceilingMs": 100.0
       },
       "local_ai.interactive_probe_fallback": {
         "label": "Local AI interactive probe fallback under 400 ms budget",
         "suite": "LocalAITransformBenchmarkTests",
-        "measuredMs": 410.0,
+        "measuredMs": 419.05,
         "unit": "ms",
         "ceilingMs": 600.0
       },
       "local_ai.loopback_streaming_total": {
         "label": "Local AI loopback streaming total duration",
         "suite": "LocalAITransformBenchmarkTests",
-        "measuredMs": 20.0,
+        "measuredMs": 19.88,
         "unit": "ms",
         "ceilingMs": 300.0
       },
       "local_ai.loopback_streaming_ttft": {
         "label": "Local AI loopback streaming TTFT",
         "suite": "LocalAITransformBenchmarkTests",
-        "measuredMs": 10.0,
+        "measuredMs": 1.0,
         "unit": "ms",
         "ceilingMs": 150.0
       },
       "markdown.docs_corpus_preview_41": {
-        "label": "Markdown full docs corpus preview (42 files)",
+        "label": "Markdown full docs corpus preview (39 files)",
         "suite": "MarkdownCompilerBenchmarkTests",
-        "measuredMs": 59.0,
+        "measuredMs": 85.28,
+        "unit": "ms",
+        "ceilingMs": 2000.0
+      },
+      "markdown.docs_corpus_preview_html_42": {
+        "label": "Markdown full docs corpus preview HTML (39 files)",
+        "suite": "MarkdownCompilerBenchmarkTests",
+        "measuredMs": 70.51,
         "unit": "ms",
         "ceilingMs": 2000.0
       },
       "markdown.large_doc_preview": {
         "label": "Markdown large-doc preview (~1000 lines)",
         "suite": "MarkdownCompilerBenchmarkTests",
-        "measuredMs": 12.2,
+        "measuredMs": 21.64,
         "unit": "ms",
         "ceilingMs": 250.0
+      },
+      "markdown.large_doc_preview_html": {
+        "label": "Markdown large-doc preview HTML (~1000 lines)",
+        "suite": "MarkdownCompilerBenchmarkTests",
+        "measuredMs": 14.11,
+        "unit": "ms",
+        "ceilingMs": 250.0
+      },
+      "markdown.rich_doc_preview_html": {
+        "label": "Markdown rich GFM blocks preview HTML (40 sections: tables, nested lists, code, quotes)",
+        "suite": "MarkdownCompilerBenchmarkTests",
+        "measuredMs": 14.11,
+        "unit": "ms",
+        "ceilingMs": 400.0
       },
       "markdown.single_doc_compile": {
         "label": "Markdown single-doc full compile (HTML+RTF+map)",
         "suite": "MarkdownCompilerBenchmarkTests",
-        "measuredMs": 0.52,
+        "measuredMs": 0.69,
         "unit": "ms",
         "ceilingMs": 25.0
+      },
+      "markdown.webview_mermaid_multi_diagram_render": {
+        "label": "Markdown WKWebView + multi-diagram Mermaid preview render (4 diagrams)",
+        "suite": "MarkdownCompilerBenchmarkTests",
+        "measuredMs": 67.07,
+        "unit": "ms",
+        "ceilingMs": 4000.0
+      },
+      "markdown.webview_mermaid_preview_render": {
+        "label": "Markdown WKWebView + Mermaid preview render",
+        "suite": "MarkdownCompilerBenchmarkTests",
+        "measuredMs": 18.81,
+        "unit": "ms",
+        "ceilingMs": 2000.0
+      },
+      "multi_segment.key_sequence_8_segments": {
+        "label": "Multi-segment 8-key %key:tab% sequence expansion",
+        "suite": "MultiSegmentExpansionBenchmarkTests",
+        "measuredMs": 2302.82,
+        "unit": "ms",
+        "ceilingMs": 2500.0
+      },
+      "multi_segment.tab_form_3_fields": {
+        "label": "Multi-segment 3-field %key:tab% form expansion",
+        "suite": "MultiSegmentExpansionBenchmarkTests",
+        "measuredMs": 605.77,
+        "unit": "ms",
+        "ceilingMs": 800.0
       },
       "palette.q1_narrowing_2000": {
         "label": "palette.q1_narrowing_2000",
         "suite": "PaletteSearchBenchmarkTests",
-        "measuredMs": 6.66,
+        "measuredMs": 22.65,
         "unit": "ms",
         "ceilingMs": 2000.0
       },
       "palette.q2_boost_revision_2000": {
         "label": "palette.q2_boost_revision_2000",
         "suite": "PaletteSearchBenchmarkTests",
-        "measuredMs": 0.02,
+        "measuredMs": 0.06,
         "unit": "ms",
         "ceilingMs": 500.0
       },
       "palette.q3_revision_filter_2000": {
         "label": "palette.q3_revision_filter_2000",
         "suite": "PaletteSearchBenchmarkTests",
-        "measuredMs": 51.89,
+        "measuredMs": 116.99,
         "unit": "ms",
         "ceilingMs": 2000.0
       },
       "palette.q4_palette_rows_2000": {
         "label": "palette.q4_palette_rows_2000",
         "suite": "PaletteSearchBenchmarkTests",
-        "measuredMs": 0.19,
+        "measuredMs": 0.79,
         "unit": "ms",
         "ceilingMs": 500.0
       },
       "palette.q5_tied_ranking_2000": {
         "label": "palette.q5_tied_ranking_2000",
         "suite": "PaletteSearchBenchmarkTests",
-        "measuredMs": 4.42,
+        "measuredMs": 22.89,
         "unit": "ms",
         "ceilingMs": 1000.0
       },
       "palette.q6_digest_hex_20k": {
         "label": "palette.q6_digest_hex_20k",
         "suite": "PaletteSearchBenchmarkTests",
-        "measuredMs": 20.51,
+        "measuredMs": 35.25,
         "unit": "ms",
         "ceilingMs": 500.0
+      },
+      "palette.q7_alias_dense_search_2000": {
+        "label": "palette.q7_alias_dense_search_2000",
+        "suite": "PaletteSearchBenchmarkTests",
+        "measuredMs": 34.78,
+        "unit": "ms",
+        "ceilingMs": 2000.0
+      },
+      "pasteboard.e2e_populated_near_cap_expansion": {
+        "label": "E2E expansion with near-cap 4 MiB / 8-item clipboard",
+        "suite": "PasteboardSnapshotBenchmarkTests",
+        "measuredMs": 244.41,
+        "unit": "ms",
+        "ceilingMs": 500.0
+      },
+      "pasteboard.e2e_populated_rich_text_expansion": {
+        "label": "E2E expansion with populated rich-text clipboard",
+        "suite": "PasteboardSnapshotBenchmarkTests",
+        "measuredMs": 213.76,
+        "unit": "ms",
+        "ceilingMs": 320.0
+      },
+      "pasteboard.snapshot_over_cap_filtered": {
+        "label": "PasteboardBroker snapshotPasteboard over-cap + promised-type filtering",
+        "suite": "PasteboardSnapshotBenchmarkTests",
+        "measuredMs": 0.38,
+        "unit": "ms",
+        "ceilingMs": 150.0
+      },
+      "pasteboard.snapshot_restore_near_cap_4mib": {
+        "label": "PasteboardBroker snapshot+restore near-cap 4 MiB / 8-item board",
+        "suite": "PasteboardSnapshotBenchmarkTests",
+        "measuredMs": 6.95,
+        "unit": "ms",
+        "ceilingMs": 250.0
+      },
+      "pasteboard.snapshot_restore_rich_text": {
+        "label": "PasteboardBroker snapshot+restore rich-text board (10 cycles)",
+        "suite": "PasteboardSnapshotBenchmarkTests",
+        "measuredMs": 16.7,
+        "unit": "ms",
+        "ceilingMs": 120.0
+      },
+      "post_paste.coordinator_dispatch_1000": {
+        "label": "PostPasteActionCoordinator dispatch x1000",
+        "suite": "PostPasteActionCoordinatorTests",
+        "measuredMs": 2.56,
+        "unit": "ms",
+        "ceilingMs": 50.0
+      },
+      "rtfd.compile_attachments_4": {
+        "label": "RTFD compile (4 inline PNG attachments + macros + base64 HTML)",
+        "suite": "RTFDCompilerBenchmarkTests",
+        "measuredMs": 2.74,
+        "unit": "ms",
+        "ceilingMs": 150.0
+      },
+      "rtfd.e2e_expansion": {
+        "label": "RTFD E2E expansion (disk load + compile + pasteboard hold)",
+        "suite": "RTFDCompilerBenchmarkTests",
+        "measuredMs": 153.36,
+        "unit": "ms",
+        "ceilingMs": 950.0
       },
       "selection_monitor.hop_ms": {
         "label": "selection_monitor.hop_ms",
@@ -637,39 +948,149 @@
         "unit": "ms",
         "ceilingMs": 1.0
       },
+      "snippet_store.async_dispatch_directory_2000": {
+        "label": "snippet_store.async_dispatch_directory_2000",
+        "suite": "SnippetStoreAsyncMutationTests",
+        "measuredMs": 0.0,
+        "unit": "ms",
+        "ceilingMs": 1.0
+      },
+      "trigger_alias.conflicts_500x16": {
+        "label": "triggerConflicts scan @ 500 snippets x 16 aliases (8500 triggers)",
+        "suite": "TriggerAliasScalingBenchmarkTests",
+        "measuredMs": 12.14,
+        "unit": "ms",
+        "ceilingMs": 100.0
+      },
+      "trigger_alias.matcher_20k_500x16": {
+        "label": "AbbreviationMatcher x20k keystrokes @ 500 snippets x 16 aliases",
+        "suite": "TriggerAliasScalingBenchmarkTests",
+        "measuredMs": 5.41,
+        "unit": "ms",
+        "ceilingMs": 60.0
+      },
+      "trigger_alias.prefix_index_500x16": {
+        "label": "TriggerPrefixIndex build @ 500 snippets x 16 aliases (8500 triggers)",
+        "suite": "TriggerAliasScalingBenchmarkTests",
+        "measuredMs": 4.67,
+        "unit": "ms",
+        "ceilingMs": 50.0
+      },
+      "trigger_alias.search_500x16": {
+        "label": "SnippetSearch x100 queries @ 500 snippets x 16 aliases",
+        "suite": "TriggerAliasScalingBenchmarkTests",
+        "measuredMs": 0.04,
+        "unit": "ms",
+        "ceilingMs": 80.0
+      },
       "trigger_conflict.single_candidate_2000": {
         "label": "trigger_conflict.single_candidate_2000",
         "suite": "TriggerConflictTests",
-        "measuredMs": 0.16,
+        "measuredMs": 3.88,
         "unit": "ms",
         "ceilingMs": 25.0
+      },
+      "trigger_conflict.single_candidate_alias_dense_2000": {
+        "label": "trigger_conflict.single_candidate_alias_dense_2000",
+        "suite": "TriggerConflictTests",
+        "measuredMs": 10.66,
+        "unit": "ms",
+        "ceilingMs": 40.0
+      },
+      "voice_finish.deterministic_corrector_dict_100": {
+        "label": "DeterministicCorrector x20 with 100-entry dictionary",
+        "suite": "VoiceDictationFinishBenchmarkTests",
+        "measuredMs": 15.69,
+        "unit": "ms",
+        "ceilingMs": 100.0
+      },
+      "voice_finish.flac_encode_5s_48k": {
+        "label": "FLACEncoder 5s 48kHz->16kHz resample+encode",
+        "suite": "VoiceDictationFinishBenchmarkTests",
+        "measuredMs": 5.19,
+        "unit": "ms",
+        "ceilingMs": 250.0
+      },
+      "voice_finish.stop_to_insert_pipeline": {
+        "label": "Headless stop-to-insert dictation pipeline",
+        "suite": "VoiceDictationFinishBenchmarkTests",
+        "measuredMs": 7.59,
+        "unit": "ms",
+        "ceilingMs": 150.0
+      },
+      "voice_finish.transcript_diff_500_tokens": {
+        "label": "TranscriptDiffEngine 500-token LCS diff",
+        "suite": "VoiceDictationFinishBenchmarkTests",
+        "measuredMs": 2.07,
+        "unit": "ms",
+        "ceilingMs": 120.0
       },
       "voice_streaming.reconciler_500x3": {
         "label": "voice_streaming.reconciler_500x3",
         "suite": "VoiceStreamingBenchmarkTests",
-        "measuredMs": 84.0,
+        "measuredMs": 159.89,
         "unit": "ms",
         "ceilingMs": 3000.0
+      },
+      "voice_synthesis.dictation_preemption": {
+        "label": "Dictation preemption awaiting cancelActiveSynthesis()",
+        "suite": "VoiceSynthesisBenchmarkTests",
+        "measuredMs": 1.89,
+        "unit": "ms",
+        "ceilingMs": 150.0
+      },
+      "voice_synthesis.time_to_first_audio": {
+        "label": "Headless VoiceSynthesisCoordinator time-to-first-audio",
+        "suite": "VoiceSynthesisBenchmarkTests",
+        "measuredMs": 0.17,
+        "unit": "ms",
+        "ceilingMs": 150.0
+      },
+      "voice_synthesis.wav_validate_decode_float32": {
+        "label": "Synthesis WAV validate+decode (5s 24kHz Float32)",
+        "suite": "VoiceSynthesisBenchmarkTests",
+        "measuredMs": 0.47,
+        "unit": "ms",
+        "ceilingMs": 150.0
+      },
+      "voice_synthesis.wav_validate_decode_pcm16": {
+        "label": "Synthesis WAV validate+decode (5s 24kHz PCM16)",
+        "suite": "VoiceSynthesisBenchmarkTests",
+        "measuredMs": 0.41,
+        "unit": "ms",
+        "ceilingMs": 120.0
       }
     },
     "provenance": {
-      "gitSha": "a24ac6e1628e3da2427a56f9b1947bc09b7a6fdb",
-      "executedTests": 48,
+      "gitSha": "df1b3b7329f32df82ee10629c591ccb25a077c77",
+      "executedTests": 134,
       "suites": [
         "AIMarkdownStripperTests",
+        "AppRulePacingBenchmarkTests",
         "AuditBenchmarkTests",
+        "BrowserAXURLBenchmarkTests",
+        "DeadKeyTapBenchmarkTests",
         "ExpansionHotPathBenchmarkTests",
+        "FillInMacroBenchmarkTests",
         "FollowThroughBenchmarkTests",
+        "LibraryDirectoryBenchmarkTests",
         "LocalAITransformBenchmarkTests",
         "MarkdownCompilerBenchmarkTests",
+        "MultiSegmentExpansionBenchmarkTests",
         "PaletteSearchBenchmarkTests",
+        "PasteboardSnapshotBenchmarkTests",
+        "PostPasteActionCoordinatorTests",
+        "RTFDCompilerBenchmarkTests",
         "SelectionMonitorBenchmarkTests",
         "SnippetStoreAsyncMutationTests",
+        "TriggerAliasScalingBenchmarkTests",
         "TriggerConflictTests",
-        "VoiceStreamingBenchmarkTests"
+        "VoiceDictationFinishBenchmarkTests",
+        "VoiceStreamingBenchmarkTests",
+        "VoiceSynthesisBenchmarkTests"
       ],
-      "reportSha256": "d85a50630d5b50fd196a5857f46e7d29473e5d54034d158b9761950170137eea",
-      "recordedAt": "2026-12-16T01:37:07Z"
+      "reportSha256": "fe95c289440da6678cae9cd7eb51d41b88038bd6260ee7f7c3ec4c369b6c61e4",
+      "recordedAt": "2026-12-24T20:38:39.526263Z"
     },
     "liveGuiBaseline": {
       "baselineFile": "docs/benchmarks/live-expansion-baseline.json",
