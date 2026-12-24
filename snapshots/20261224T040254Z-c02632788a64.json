@@ -1,0 +1,772 @@
+{
+  "categories" : [
+    {
+      "baselinePassRate" : 0.9444,
+      "category" : "ATX headings",
+      "minPassRate" : 0.9444,
+      "passRate" : 0.9444444444444444,
+      "passRateDelta" : 4.444444444440254e-05,
+      "passedCases" : 17,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 18
+    },
+    {
+      "baselinePassRate" : 0.7894,
+      "category" : "Autolinks",
+      "minPassRate" : 0.7894,
+      "passRate" : 0.7894736842105263,
+      "passRateDelta" : 7.368421052633689e-05,
+      "passedCases" : 15,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 19
+    },
+    {
+      "baselinePassRate" : 0.6153,
+      "category" : "Backslash escapes",
+      "minPassRate" : 0.6153,
+      "passRate" : 0.6153846153846154,
+      "passRateDelta" : 8.46153846154607e-05,
+      "passedCases" : 8,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 13
+    },
+    {
+      "baselinePassRate" : 1,
+      "category" : "Blank lines",
+      "minPassRate" : 1,
+      "passRate" : 1,
+      "passRateDelta" : 0,
+      "passedCases" : 1,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 1
+    },
+    {
+      "baselinePassRate" : 0.6,
+      "category" : "Block quotes",
+      "minPassRate" : 0.6,
+      "passRate" : 0.6,
+      "passRateDelta" : 0,
+      "passedCases" : 15,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 25
+    },
+    {
+      "baselinePassRate" : 0.8181,
+      "category" : "Code spans",
+      "minPassRate" : 0.8181,
+      "passRate" : 0.8181818181818182,
+      "passRateDelta" : 8.18181818181829e-05,
+      "passedCases" : 18,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 22
+    },
+    {
+      "baselinePassRate" : 0.8333,
+      "category" : "Emphasis and strong emphasis",
+      "minPassRate" : 0.8333,
+      "passRate" : 0.8333333333333334,
+      "passRateDelta" : 3.333333333332966e-05,
+      "passedCases" : 110,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 132
+    },
+    {
+      "baselinePassRate" : 0.5294,
+      "category" : "Entity and numeric character references",
+      "minPassRate" : 0.5294,
+      "passRate" : 0.5294117647058824,
+      "passRateDelta" : 1.1764705882377768e-05,
+      "passedCases" : 9,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 17
+    },
+    {
+      "baselinePassRate" : 0.931,
+      "category" : "Fenced code blocks",
+      "minPassRate" : 0.931,
+      "passRate" : 0.9310344827586207,
+      "passRateDelta" : 3.448275862061312e-05,
+      "passedCases" : 27,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 29
+    },
+    {
+      "baselinePassRate" : 0.75,
+      "category" : "GFM Autolinks",
+      "minPassRate" : 0.75,
+      "passRate" : 0.75,
+      "passRateDelta" : 0,
+      "passedCases" : 3,
+      "policyExcluded" : false,
+      "suite" : "gfm",
+      "totalCases" : 4
+    },
+    {
+      "baselinePassRate" : 1,
+      "category" : "GFM Disallowed Raw HTML",
+      "minPassRate" : 1,
+      "passRate" : 1,
+      "passRateDelta" : 0,
+      "passedCases" : 2,
+      "policyExcluded" : false,
+      "suite" : "gfm",
+      "totalCases" : 2
+    },
+    {
+      "baselinePassRate" : 1,
+      "category" : "GFM Strikethrough",
+      "minPassRate" : 1,
+      "passRate" : 1,
+      "passRateDelta" : 0,
+      "passedCases" : 2,
+      "policyExcluded" : false,
+      "suite" : "gfm",
+      "totalCases" : 2
+    },
+    {
+      "baselinePassRate" : 1,
+      "category" : "GFM Tables",
+      "minPassRate" : 1,
+      "passRate" : 1,
+      "passRateDelta" : 0,
+      "passedCases" : 3,
+      "policyExcluded" : false,
+      "suite" : "gfm",
+      "totalCases" : 3
+    },
+    {
+      "baselinePassRate" : 1,
+      "category" : "GFM Task list items",
+      "minPassRate" : 1,
+      "passRate" : 1,
+      "passRateDelta" : 0,
+      "passedCases" : 2,
+      "policyExcluded" : false,
+      "suite" : "gfm",
+      "totalCases" : 2
+    },
+    {
+      "baselinePassRate" : 0,
+      "category" : "HTML blocks",
+      "minPassRate" : 0,
+      "passRate" : 0,
+      "passRateDelta" : 0,
+      "passedCases" : 0,
+      "policyExcluded" : true,
+      "suite" : "commonmark",
+      "totalCases" : 44
+    },
+    {
+      "baselinePassRate" : 0.8666,
+      "category" : "Hard line breaks",
+      "minPassRate" : 0.8666,
+      "passRate" : 0.8666666666666667,
+      "passRateDelta" : 6.666666666665932e-05,
+      "passedCases" : 13,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 15
+    },
+    {
+      "baselinePassRate" : 0.0454,
+      "category" : "Images",
+      "minPassRate" : 0.0454,
+      "passRate" : 0.045454545454545456,
+      "passRateDelta" : 5.4545454545452954e-05,
+      "passedCases" : 1,
+      "policyExcluded" : true,
+      "suite" : "commonmark",
+      "totalCases" : 22
+    },
+    {
+      "baselinePassRate" : 0.8333,
+      "category" : "Indented code blocks",
+      "minPassRate" : 0.8333,
+      "passRate" : 0.8333333333333334,
+      "passRateDelta" : 3.333333333332966e-05,
+      "passedCases" : 10,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 12
+    },
+    {
+      "baselinePassRate" : 1,
+      "category" : "Inlines",
+      "minPassRate" : 1,
+      "passRate" : 1,
+      "passRateDelta" : 0,
+      "passedCases" : 1,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 1
+    },
+    {
+      "baselinePassRate" : 0.1851,
+      "category" : "Link reference definitions",
+      "minPassRate" : 0.1851,
+      "passRate" : 0.18518518518518517,
+      "passRateDelta" : 8.518518518518814e-05,
+      "passedCases" : 5,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 27
+    },
+    {
+      "baselinePassRate" : 0.1777,
+      "category" : "Links",
+      "minPassRate" : 0.1777,
+      "passRate" : 0.17777777777777778,
+      "passRateDelta" : 7.777777777778772e-05,
+      "passedCases" : 16,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 90
+    },
+    {
+      "baselinePassRate" : 0.7291,
+      "category" : "List items",
+      "minPassRate" : 0.7291,
+      "passRate" : 0.7291666666666666,
+      "passRateDelta" : 6.666666666665932e-05,
+      "passedCases" : 35,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 48
+    },
+    {
+      "baselinePassRate" : 0.3461,
+      "category" : "Lists",
+      "minPassRate" : 0.3461,
+      "passRate" : 0.34615384615384615,
+      "passRateDelta" : 5.3846153846126565e-05,
+      "passedCases" : 9,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 26
+    },
+    {
+      "baselinePassRate" : 1,
+      "category" : "Mermaid Diagrams",
+      "minPassRate" : 1,
+      "passRate" : 1,
+      "passRateDelta" : 0,
+      "passedCases" : 8,
+      "policyExcluded" : false,
+      "suite" : "mermaid",
+      "totalCases" : 8
+    },
+    {
+      "baselinePassRate" : 0.5,
+      "category" : "Paragraphs",
+      "minPassRate" : 0.5,
+      "passRate" : 0.5,
+      "passRateDelta" : 0,
+      "passedCases" : 4,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 8
+    },
+    {
+      "baselinePassRate" : 1,
+      "category" : "Precedence",
+      "minPassRate" : 1,
+      "passRate" : 1,
+      "passRateDelta" : 0,
+      "passedCases" : 1,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 1
+    },
+    {
+      "baselinePassRate" : 0.1,
+      "category" : "Raw HTML",
+      "minPassRate" : 0.1,
+      "passRate" : 0.1,
+      "passRateDelta" : 0,
+      "passedCases" : 2,
+      "policyExcluded" : true,
+      "suite" : "commonmark",
+      "totalCases" : 20
+    },
+    {
+      "baselinePassRate" : 0.6296,
+      "category" : "Setext headings",
+      "minPassRate" : 0.6296,
+      "passRate" : 0.6296296296296297,
+      "passRateDelta" : 2.9629629629601695e-05,
+      "passedCases" : 17,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 27
+    },
+    {
+      "baselinePassRate" : 0,
+      "category" : "Soft line breaks",
+      "minPassRate" : 0,
+      "passRate" : 0,
+      "passRateDelta" : 0,
+      "passedCases" : 0,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 2
+    },
+    {
+      "baselinePassRate" : 0.909,
+      "category" : "Tabs",
+      "minPassRate" : 0.909,
+      "passRate" : 0.9090909090909091,
+      "passRateDelta" : 9.090909090903043e-05,
+      "passedCases" : 10,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 11
+    },
+    {
+      "baselinePassRate" : 1,
+      "category" : "Textual content",
+      "minPassRate" : 1,
+      "passRate" : 1,
+      "passRateDelta" : 0,
+      "passedCases" : 3,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 3
+    },
+    {
+      "baselinePassRate" : 0.8947,
+      "category" : "Thematic breaks",
+      "minPassRate" : 0.8947,
+      "passRate" : 0.8947368421052632,
+      "passRateDelta" : 3.6842105263112934e-05,
+      "passedCases" : 17,
+      "policyExcluded" : false,
+      "suite" : "commonmark",
+      "totalCases" : 19
+    }
+  ],
+  "commonMark" : {
+    "appliedExclusions" : [
+      {
+        "category" : "HTML blocks",
+        "id" : "security.html_blocks",
+        "kind" : "category",
+        "reason" : "DevType escapes raw HTML blocks instead of injecting raw HTML into pasteboard or preview."
+      },
+      {
+        "category" : "Raw HTML",
+        "id" : "security.raw_html",
+        "kind" : "category",
+        "reason" : "DevType escapes inline raw HTML to prevent XSS and attribute breakout."
+      },
+      {
+        "category" : "Images",
+        "id" : "security.images",
+        "kind" : "category",
+        "reason" : "DevType renders images as offline alt text (never <img> tags) to prevent remote fetches and tracking pixels."
+      },
+      {
+        "id" : "security.disallowed_link_schemes",
+        "kind" : "disallowedLinkSchemes",
+        "reason" : "MarkdownLinkPolicy allowlists only explicit https, http, and mailto URI schemes; relative and unlisted schemes are intentionally stripped."
+      }
+    ],
+    "excludedCases" : 190,
+    "policyAdjustedPassRate" : 0.7813852813852814,
+    "policyAdjustedPassedCases" : 361,
+    "policyAdjustedTotalCases" : 462,
+    "rawPassRate" : 0.558282208588957,
+    "rawPassedCases" : 364,
+    "rawTotalCases" : 652
+  },
+  "commonMarkSpecVersion" : "0.31.2",
+  "corpusVersion" : "1.0.0",
+  "docsCorpus" : {
+    "files" : [
+      {
+        "elapsedMs" : 1384.174833,
+        "lineCount" : 442,
+        "passed" : true,
+        "relativePath" : "docs\/ARCHITECTURE.md"
+      },
+      {
+        "elapsedMs" : 96.286583,
+        "lineCount" : 57,
+        "passed" : true,
+        "relativePath" : "docs\/BENCHMARKS.md"
+      },
+      {
+        "elapsedMs" : 763.673125,
+        "lineCount" : 478,
+        "passed" : true,
+        "relativePath" : "docs\/DEVELOPMENT.md"
+      },
+      {
+        "elapsedMs" : 544.298208,
+        "lineCount" : 414,
+        "passed" : true,
+        "relativePath" : "docs\/MACRO_REFERENCE.md"
+      },
+      {
+        "elapsedMs" : 310.885166,
+        "lineCount" : 141,
+        "passed" : true,
+        "relativePath" : "docs\/PERMISSIONS_GUIDE.md"
+      },
+      {
+        "elapsedMs" : 279.637625,
+        "lineCount" : 64,
+        "passed" : true,
+        "relativePath" : "docs\/README.md"
+      },
+      {
+        "elapsedMs" : 98.969875,
+        "lineCount" : 346,
+        "passed" : true,
+        "relativePath" : "docs\/UNWIRED_INVENTORY.md"
+      },
+      {
+        "elapsedMs" : 499.831,
+        "lineCount" : 458,
+        "passed" : true,
+        "relativePath" : "docs\/USER_GUIDE.md"
+      },
+      {
+        "elapsedMs" : 266.652334,
+        "lineCount" : 124,
+        "passed" : true,
+        "relativePath" : "docs\/VOICE_DICTATION.md"
+      },
+      {
+        "elapsedMs" : 240.711709,
+        "lineCount" : 779,
+        "passed" : true,
+        "relativePath" : "docs\/VOICE_ENGINE_REDESIGN_PLAN.md"
+      },
+      {
+        "elapsedMs" : 14.134667,
+        "lineCount" : 43,
+        "passed" : true,
+        "relativePath" : "docs\/WEBSITE.md"
+      },
+      {
+        "elapsedMs" : 58.226209,
+        "lineCount" : 96,
+        "passed" : true,
+        "relativePath" : "docs\/audits\/2026-09-09-comprehensive-hardening.md"
+      },
+      {
+        "elapsedMs" : 19.434167,
+        "lineCount" : 59,
+        "passed" : true,
+        "relativePath" : "docs\/audits\/2026-09-09-diagnostic-followup.md"
+      },
+      {
+        "elapsedMs" : 34.731375,
+        "lineCount" : 75,
+        "passed" : true,
+        "relativePath" : "docs\/audits\/2026-09-09-hardening.md"
+      },
+      {
+        "elapsedMs" : 74.829541,
+        "lineCount" : 155,
+        "passed" : true,
+        "relativePath" : "docs\/audits\/2026-09-10-productivity-release.md"
+      },
+      {
+        "elapsedMs" : 73.058416,
+        "lineCount" : 85,
+        "passed" : true,
+        "relativePath" : "docs\/audits\/2026-09-10-selection-delivery-hardening.md"
+      },
+      {
+        "elapsedMs" : 72.149708,
+        "lineCount" : 240,
+        "passed" : true,
+        "relativePath" : "docs\/audits\/2026-09-12-secret-boundary-audit.md"
+      },
+      {
+        "elapsedMs" : 28.633958,
+        "lineCount" : 91,
+        "passed" : true,
+        "relativePath" : "docs\/audits\/2026-09-12-secret-isolation-hardening.md"
+      },
+      {
+        "elapsedMs" : 39.763292,
+        "lineCount" : 78,
+        "passed" : true,
+        "relativePath" : "docs\/audits\/2026-09-12-undo-injection-hardening.md"
+      },
+      {
+        "elapsedMs" : 15.666458,
+        "lineCount" : 48,
+        "passed" : true,
+        "relativePath" : "docs\/audits\/2026-10-02-docs-accuracy-audit.md"
+      },
+      {
+        "elapsedMs" : 66.326917,
+        "lineCount" : 48,
+        "passed" : true,
+        "relativePath" : "docs\/benchmarks\/README.md"
+      },
+      {
+        "elapsedMs" : 15.229166,
+        "lineCount" : 56,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v0.0.9.md"
+      },
+      {
+        "elapsedMs" : 41.812333,
+        "lineCount" : 46,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v0.1.0.md"
+      },
+      {
+        "elapsedMs" : 23.883417,
+        "lineCount" : 67,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v0.1.1.md"
+      },
+      {
+        "elapsedMs" : 13.775292,
+        "lineCount" : 51,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v0.1.2.md"
+      },
+      {
+        "elapsedMs" : 26.879292,
+        "lineCount" : 116,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v0.1.3.md"
+      },
+      {
+        "elapsedMs" : 14.020416,
+        "lineCount" : 50,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v0.1.4-follow-up.md"
+      },
+      {
+        "elapsedMs" : 18.288375,
+        "lineCount" : 51,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v0.1.4-secret-selection-fix.md"
+      },
+      {
+        "elapsedMs" : 19.227583,
+        "lineCount" : 41,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v0.1.4-touchid-search-fix.md"
+      },
+      {
+        "elapsedMs" : 23.300667,
+        "lineCount" : 95,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v0.1.4.md"
+      },
+      {
+        "elapsedMs" : 20.569875,
+        "lineCount" : 104,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v0.1.5.md"
+      },
+      {
+        "elapsedMs" : 49.068625,
+        "lineCount" : 134,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v0.1.6.md"
+      },
+      {
+        "elapsedMs" : 19.400208,
+        "lineCount" : 42,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v0.1.7.md"
+      },
+      {
+        "elapsedMs" : 38.395458,
+        "lineCount" : 47,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v0.1.8.md"
+      },
+      {
+        "elapsedMs" : 13.284417,
+        "lineCount" : 27,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v0.1.9.md"
+      },
+      {
+        "elapsedMs" : 11.633,
+        "lineCount" : 34,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v1.0.0.md"
+      },
+      {
+        "elapsedMs" : 38.480125,
+        "lineCount" : 79,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v1.1.0.md"
+      },
+      {
+        "elapsedMs" : 49.071875,
+        "lineCount" : 114,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v1.2.0.md"
+      },
+      {
+        "elapsedMs" : 60.265333,
+        "lineCount" : 70,
+        "passed" : true,
+        "relativePath" : "docs\/releases\/v1.5.0.md"
+      },
+      {
+        "elapsedMs" : 221.791375,
+        "lineCount" : 56,
+        "passed" : true,
+        "relativePath" : "external-docs\/api-reference.md"
+      },
+      {
+        "elapsedMs" : 10.524209,
+        "lineCount" : 47,
+        "passed" : true,
+        "relativePath" : "external-docs\/changelog-keep-a-changelog.md"
+      },
+      {
+        "elapsedMs" : 132.514584,
+        "lineCount" : 58,
+        "passed" : true,
+        "relativePath" : "external-docs\/github-readme.md"
+      },
+      {
+        "elapsedMs" : 214.0025,
+        "lineCount" : 45,
+        "passed" : true,
+        "relativePath" : "external-docs\/rfc-design-doc.md"
+      }
+    ],
+    "passRate" : 1,
+    "passedFiles" : 43,
+    "totalElapsedMs" : 6057.493291000002,
+    "totalFiles" : 43,
+    "totalLines" : 5751
+  },
+  "gate" : {
+    "failures" : [
+
+    ],
+    "passed" : true
+  },
+  "mermaidWebView" : {
+    "diagrams" : [
+      {
+        "domPurifyClean" : true,
+        "expectedFallback" : false,
+        "id" : "mermaid.flowchart",
+        "passed" : true,
+        "renderLatencyMs" : 3183.658333,
+        "renderedFallback" : false,
+        "renderedSVG" : true,
+        "title" : "Mermaid flowchart fenced block"
+      },
+      {
+        "domPurifyClean" : true,
+        "expectedFallback" : false,
+        "id" : "mermaid.sequence",
+        "passed" : true,
+        "renderLatencyMs" : 118.470167,
+        "renderedFallback" : false,
+        "renderedSVG" : true,
+        "title" : "Mermaid sequenceDiagram fenced block"
+      },
+      {
+        "domPurifyClean" : true,
+        "expectedFallback" : false,
+        "id" : "mermaid.state",
+        "passed" : true,
+        "renderLatencyMs" : 133.456458,
+        "renderedFallback" : false,
+        "renderedSVG" : true,
+        "title" : "Mermaid stateDiagram-v2 fenced block"
+      },
+      {
+        "domPurifyClean" : true,
+        "expectedFallback" : false,
+        "id" : "mermaid.gantt",
+        "passed" : true,
+        "renderLatencyMs" : 233.327458,
+        "renderedFallback" : false,
+        "renderedSVG" : true,
+        "title" : "Mermaid gantt chart fenced block"
+      },
+      {
+        "domPurifyClean" : true,
+        "expectedFallback" : false,
+        "id" : "mermaid.class",
+        "passed" : true,
+        "renderLatencyMs" : 99.665625,
+        "renderedFallback" : false,
+        "renderedSVG" : true,
+        "title" : "Mermaid classDiagram fenced block"
+      },
+      {
+        "domPurifyClean" : true,
+        "expectedFallback" : false,
+        "id" : "mermaid.er",
+        "passed" : true,
+        "renderLatencyMs" : 208.482875,
+        "renderedFallback" : false,
+        "renderedSVG" : true,
+        "title" : "Mermaid erDiagram fenced block"
+      },
+      {
+        "domPurifyClean" : true,
+        "expectedFallback" : true,
+        "id" : "mermaid.malformed.syntax",
+        "passed" : true,
+        "renderLatencyMs" : 323.340917,
+        "renderedFallback" : true,
+        "renderedSVG" : false,
+        "title" : "Malformed Mermaid diagram degrades to fallback"
+      },
+      {
+        "domPurifyClean" : true,
+        "expectedFallback" : true,
+        "id" : "mermaid.malformed.empty",
+        "passed" : true,
+        "renderLatencyMs" : 202.353375,
+        "renderedFallback" : true,
+        "renderedSVG" : false,
+        "title" : "Empty Mermaid diagram degrades to fallback"
+      }
+    ],
+    "domPurifyPassedCases" : 8,
+    "malformedFallbackCases" : 2,
+    "malformedFallbackPassed" : 2,
+    "passRate" : 1,
+    "passedCases" : 8,
+    "totalCases" : 8,
+    "totalElapsedMs" : 4503.152583,
+    "validDiagramCases" : 6,
+    "validDiagramPassed" : 6
+  },
+  "metadata" : {
+    "generatedAtISO8601" : "2026-12-24T04:02:54Z",
+    "gitRef" : "main",
+    "gitSHA" : "c02632788a6487d936051380f8ce05a67485b1b8",
+    "osVersion" : "Version 27.0.1 (Build 26A434)"
+  },
+  "overall" : {
+    "elapsedMs" : 6294.287875,
+    "failedCases" : 289,
+    "passRate" : 0.5705794947994056,
+    "passedCases" : 384,
+    "totalCases" : 673
+  },
+  "schemaVersion" : 2
+}
