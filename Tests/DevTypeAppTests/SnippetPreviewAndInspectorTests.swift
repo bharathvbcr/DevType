@@ -1639,6 +1639,41 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertEqual(titleOnlyCommit.updated.rtfdPath, rtfdPath)
     }
 
+    /// The inspector side of `testUntouchedSnippetWithImageStaysCleanAsTimePasses`.
+    func testInspectorRTFDSnippetWithImageStaysCleanAsTimePasses() throws {
+        let rtfdStore = try makeRichTextStore()
+        let image = NSImage(size: NSSize(width: 2, height: 2), flipped: false) { rect in
+            NSColor.red.setFill()
+            rect.fill()
+            return true
+        }
+        let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        let wrapper = FileWrapper(
+            regularFileWithContents: try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        )
+        wrapper.preferredFilename = "dot.png"
+        let document = NSMutableAttributedString(string: "Hello ")
+        document.append(NSAttributedString(attachment: NSTextAttachment(fileWrapper: wrapper)))
+        let snippet = makeRTFDSnippet(rtfdPath: try rtfdStore.save(attributedString: document), replacement: "Hello ")
+        let group = SnippetGroup(name: "General", snippets: [snippet])
+
+        let inspector = SnippetInspectorPaneController(loc: .shared)
+        inspector.richTextStore = rtfdStore
+        inspector.groupsProvider = { [group] }
+        _ = inspector.view
+        inspector.display(.single(SnippetInspectorPaneController.Context(
+            snippet: snippet,
+            groupName: group.name,
+            groupID: group.id
+        )))
+        XCTAssertFalse(inspector.rtfdLoadFailed)
+        XCTAssertFalse(inspector.hasUnsavedChanges)
+
+        Thread.sleep(forTimeInterval: 1.1)
+        XCTAssertFalse(inspector.hasUnsavedChanges)
+        XCTAssertNil(inspector.pendingValidCommit())
+    }
+
     func testInspectorResetsBodyTextViewToPlainTextWhenSelectingNonRTFDSnippet() throws {
         let rtfdStore = try makeRichTextStore()
         let rtfdPath = try rtfdStore.save(

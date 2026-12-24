@@ -598,12 +598,7 @@ extension SnippetEditorController {
 
     func currentRTFDDataForDirtyCheck() -> Data? {
         guard isRichTextMode else { return nil }
-        let attributed = replacementView.attributedString()
-        let fullRange = NSRange(location: 0, length: attributed.length)
-        return try? attributed.data(
-            from: fullRange,
-            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
-        )
+        return SnippetInspectorDraft.rtfdData(from: replacementView.attributedString())
     }
 
     private func defaultRichTextTypingAttributes() -> [NSAttributedString.Key: Any] {
