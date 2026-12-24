@@ -4,8 +4,12 @@
 # SwiftPM's older `native` build system, the only one before Xcode 26, copies `.xcassets` as
 # plain files. AppKit reads colours only from a compiled Assets.car, and only when the bundle
 # has a CFBundleIdentifier, which that build system does not write either. Without both, tests
-# that load Colors.xcassets fail on the macOS 15 (Xcode 16.4) CI job. Bundles that already hold
-# an Assets.car, as Xcode 27's SwiftPM builds them, are left alone.
+# that load Colors.xcassets fail on the macOS 15 (Xcode 16.4) CI job. Xcode 27's SwiftPM leaves
+# no raw catalog in a bundle, only its Assets.car, so its bundles are left alone.
+#
+# A raw catalog is compiled again even beside an Assets.car. With a restored .build, SwiftPM
+# copies the catalog and its own Info.plist over the ones prepared last time, so that Assets.car
+# can be out of date and the identifier is gone.
 #
 # Release packaging does not call this: package-app.sh requires the build itself to compile it.
 #
@@ -21,10 +25,7 @@ found=0
 while IFS= read -r -d '' catalog; do
   resources="$(dirname "${catalog}")"
   found=$((found + 1))
-  if [[ -f "${resources}/Assets.car" ]]; then
-    echo "already compiled: ${catalog}"
-    continue
-  fi
+  rm -f "${resources}/Assets.car"
   xcrun actool "${catalog}" \
     --compile "${resources}" \
     --platform macosx \
