@@ -1,3 +1,4 @@
+import BenchmarkTestSupport
 import XCTest
 @testable import ExpanderEngine
 
@@ -7,7 +8,7 @@ final class ProtectedSpanExtractorBoundTests: XCTestCase {
 
     func testNineHundredThousandRepeatedLettersReturnWithinOneSecond() {
         let text = String(repeating: "a", count: 900_000)
-        let clock = ContinuousClock()
+        let clock = ProcessorTime()
         var spans: [ProtectedSpan] = []
         let elapsed = clock.measure {
             spans = ProtectedSpanExtractor.extract(from: text)
@@ -19,7 +20,7 @@ final class ProtectedSpanExtractorBoundTests: XCTestCase {
     func testRepeatedLettersJustUnderTheCeilingReturnWithinAQuarterSecond() {
         let count = ProtectedSpanExtractor.maximumUTF16Length - 1
         let text = String(repeating: "a", count: count)
-        let clock = ContinuousClock()
+        let clock = ProcessorTime()
         var spans: [ProtectedSpan] = []
         let elapsed = clock.measure {
             spans = ProtectedSpanExtractor.extract(from: text)
@@ -30,7 +31,7 @@ final class ProtectedSpanExtractorBoundTests: XCTestCase {
 
     func testTwentyThousandRepeatedLettersStayUnderAQuarterSecond() {
         let text = String(repeating: "a", count: 20_000)
-        let clock = ContinuousClock()
+        let clock = ProcessorTime()
         var spans: [ProtectedSpan] = []
         let elapsed = clock.measure {
             spans = ProtectedSpanExtractor.extract(from: text)
@@ -43,7 +44,7 @@ final class ProtectedSpanExtractorBoundTests: XCTestCase {
         let count = ProtectedSpanExtractor.maximumUTF16Length - 1
         let text = String(repeating: "\u{00E9}", count: count)
         XCTAssertEqual((text as NSString).length, count)
-        let clock = ContinuousClock()
+        let clock = ProcessorTime()
         var spans: [ProtectedSpan] = []
         let elapsed = clock.measure {
             spans = ProtectedSpanExtractor.extract(from: text)
@@ -242,7 +243,7 @@ final class ProtectedSpanExtractorBoundTests: XCTestCase {
         let email = "dev@example.com"
         let text = padded(email, utf16Length: ProtectedSpanExtractor.maximumUTF16Length + 1)
         XCTAssertEqual((text as NSString).length, 32_769)
-        let clock = ContinuousClock()
+        let clock = ProcessorTime()
         var spans: [ProtectedSpan] = []
         let elapsed = clock.measure {
             spans = ProtectedSpanExtractor.extract(from: text)
@@ -294,7 +295,7 @@ final class ProtectedSpanExtractorBoundTests: XCTestCase {
             for length in [32_767, 32_769] {
                 let text = repeated(unit, utf16Length: length)
                 XCTAssertEqual((text as NSString).length, length, "\(name) \(length)")
-                let clock = ContinuousClock()
+                let clock = ProcessorTime()
                 var spans: [ProtectedSpan] = []
                 let elapsed = clock.measure {
                     spans = ProtectedSpanExtractor.extract(from: text)
@@ -319,7 +320,7 @@ final class ProtectedSpanExtractorBoundTests: XCTestCase {
         let terms = Array(repeating: term, count: 2_000)
         let text = String(repeating: "a", count: 32_767)
         XCTAssertEqual((text as NSString).length, 32_767)
-        let clock = ContinuousClock()
+        let clock = ProcessorTime()
         var spans: [ProtectedSpan] = []
         let elapsed = clock.measure {
             spans = ProtectedSpanExtractor.extract(from: text, dictionaryTerms: terms)
@@ -337,7 +338,7 @@ final class ProtectedSpanExtractorBoundTests: XCTestCase {
         let term = String(repeating: "a", count: 32)
         let terms = Array(repeating: term, count: 2_000)
         let text = String(repeating: "a", count: 32_769)
-        let clock = ContinuousClock()
+        let clock = ProcessorTime()
         var spans: [ProtectedSpan] = []
         let elapsed = clock.measure {
             spans = ProtectedSpanExtractor.extract(from: text, dictionaryTerms: terms)
@@ -494,4 +495,12 @@ private final class ExplodingIfCalledCorrector: TranscriptCorrector, @unchecked 
     }
 
     func cancel(sessionID: VoiceSessionID) async {}
+}
+
+/// The scan runs on the calling thread, so its cost is that thread's processor time. Elapsed time
+/// would also count whatever else the machine was doing.
+private struct ProcessorTime {
+    func measure(_ body: () -> Void) -> Duration {
+        .nanoseconds(Int64(BenchmarkGate.threadCPUMilliseconds(body) * 1_000_000))
+    }
 }

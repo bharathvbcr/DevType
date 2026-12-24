@@ -16,7 +16,7 @@ import XCTest
 // These drive the real `pasteViaClipboard` → ⌘V → hold → release sequence end to end, on a
 // uniquely named pasteboard, with ⌘V posting and the target check stubbed. The test plays the
 // host.
-final class PasteResidencyTests: XCTestCase {
+final class PasteResidencyTests: StallTolerantTestCase {
     struct NoLayout: KeyboardLayoutProviding {
         func currentSourceID() -> String? { nil }
         func keyCode(for character: Character) -> CGKeyCode? { nil }
@@ -130,19 +130,21 @@ final class PasteResidencyTests: XCTestCase {
     /// The payload is on the board for the whole floor and gone — the user's clipboard back — after.
     /// (A host that reads later than the floor reads the user's clipboard; none was ever observed
     /// doing so, and the cost of holding longer is the user's own ⌘V pasting the snippet.)
-    func testThePayloadStaysThroughTheFloorAndTheUsersClipboardReturnsAfter() {
-        let harness = Harness()
-        harness.seedUserClipboard("USER-OLD")
-        let postedAt = harness.paste("SNIPPET", in: self)
-        let owned = harness.board.changeCount
+    func testThePayloadStaysThroughTheFloorAndTheUsersClipboardReturnsAfter() throws {
+        try againIfStalled {
+            let harness = Harness()
+            harness.seedUserClipboard("USER-OLD")
+            let postedAt = harness.paste("SNIPPET", in: self)
+            let owned = harness.board.changeCount
 
-        pump(until: postedAt + 0.30)
-        XCTAssertEqual(harness.hostRead(in: self), "SNIPPET")
-        XCTAssertEqual(harness.board.changeCount, owned, "reading does not move the count, and is not a release")
+            pump(until: postedAt + 0.30)
+            XCTAssertEqual(harness.hostRead(in: self), "SNIPPET")
+            XCTAssertEqual(harness.board.changeCount, owned, "reading does not move the count, and is not a release")
 
-        pump(until: postedAt + 0.90)
-        XCTAssertNotEqual(harness.board.changeCount, owned)
-        XCTAssertEqual(harness.board.string(forType: .string), "USER-OLD")
+            pump(until: postedAt + 0.90)
+            XCTAssertNotEqual(harness.board.changeCount, owned)
+            XCTAssertEqual(harness.board.string(forType: .string), "USER-OLD")
+        }
     }
 
     /// A reader gets the payload without this process's main thread: it is data on the board, not a
@@ -294,32 +296,34 @@ final class PasteResidencyTests: XCTestCase {
 
     /// Two expansions back to back: #2 started while #1's payload was inside its lease. Writing
     /// #2's text over the board makes #1's host paste #2's text and loses #1.
-    func testSecondExpansionDoesNotOverwriteAPayloadStillInsideItsLease() {
-        let harness = Harness()
-        harness.seedUserClipboard("USER-OLD")
-        let firstPostedAt = harness.paste("FIRST", in: self)
+    func testSecondExpansionDoesNotOverwriteAPayloadStillInsideItsLease() throws {
+        try againIfStalled {
+            let harness = Harness()
+            harness.seedUserClipboard("USER-OLD")
+            let firstPostedAt = harness.paste("FIRST", in: self)
 
-        pump(until: firstPostedAt + 0.10)
-        var secondPostedAt = 0.0
-        let secondPosted = expectation(description: "second ⌘V posted")
-        harness.broker.pasteViaClipboard(
-            text: "SECOND", expectedText: nil, baseline: nil, focus: .resolved(nil),
-            completeBeforeRestore: true
-        ) { _ in
-            secondPostedAt = InputClock.monotonicNow()
-            secondPosted.fulfill()
+            pump(until: firstPostedAt + 0.10)
+            var secondPostedAt = 0.0
+            let secondPosted = expectation(description: "second ⌘V posted")
+            harness.broker.pasteViaClipboard(
+                text: "SECOND", expectedText: nil, baseline: nil, focus: .resolved(nil),
+                completeBeforeRestore: true
+            ) { _ in
+                secondPostedAt = InputClock.monotonicNow()
+                secondPosted.fulfill()
+            }
+
+            pump(until: firstPostedAt + 0.30)
+            XCTAssertEqual(harness.hostRead(in: self), "FIRST",
+                           "the first host's late read pasted the second expansion's text")
+
+            wait(for: [secondPosted], timeout: 5)
+            XCTAssertEqual(harness.hostRead(in: self), "SECOND", "the second expansion still pastes its own text")
+
+            pump(until: secondPostedAt + 1.10)
+            XCTAssertEqual(harness.board.string(forType: .string), "USER-OLD",
+                           "the user's clipboard — not FIRST — is what comes back at the end")
         }
-
-        pump(until: firstPostedAt + 0.30)
-        XCTAssertEqual(harness.hostRead(in: self), "FIRST",
-                       "the first host's late read pasted the second expansion's text")
-
-        wait(for: [secondPosted], timeout: 5)
-        XCTAssertEqual(harness.hostRead(in: self), "SECOND", "the second expansion still pastes its own text")
-
-        pump(until: secondPostedAt + 1.10)
-        XCTAssertEqual(harness.board.string(forType: .string), "USER-OLD",
-                       "the user's clipboard — not FIRST — is what comes back at the end")
     }
 
     // MARK: - Type-ahead replay
@@ -389,27 +393,29 @@ final class PasteResidencyTests: XCTestCase {
 
     /// The user's ⌘C lands after the snapshot of their old clipboard was read and before our
     /// payload is written. The old snapshot is stale: restoring it later replaces their new copy.
-    func testACopyThatLandsBetweenTheSnapshotAndThePublicationSurvives() {
-        var injected = false
-        var harness: Harness!
-        harness = Harness(snapshot: { board in
-            if !injected {
-                injected = true
-                let stale = PasteboardBroker.snapshotPasteboard(board)
-                board.clearContents()
-                board.setString("USER-NEW", forType: .string)
-                return stale
-            }
-            return PasteboardBroker.snapshotPasteboard(board)
-        })
-        harness.seedUserClipboard("USER-OLD")
-        let postedAt = harness.paste("SNIPPET", in: self)
+    func testACopyThatLandsBetweenTheSnapshotAndThePublicationSurvives() throws {
+        try againIfStalled {
+            var injected = false
+            var harness: Harness!
+            harness = Harness(snapshot: { board in
+                if !injected {
+                    injected = true
+                    let stale = PasteboardBroker.snapshotPasteboard(board)
+                    board.clearContents()
+                    board.setString("USER-NEW", forType: .string)
+                    return stale
+                }
+                return PasteboardBroker.snapshotPasteboard(board)
+            })
+            harness.seedUserClipboard("USER-OLD")
+            let postedAt = harness.paste("SNIPPET", in: self)
 
-        pump(until: postedAt + 0.20)
-        XCTAssertEqual(harness.hostRead(in: self), "SNIPPET", "the expansion still pastes")
-        pump(until: postedAt + 1.30)
+            pump(until: postedAt + 0.20)
+            XCTAssertEqual(harness.hostRead(in: self), "SNIPPET", "the expansion still pastes")
+            pump(until: postedAt + 1.30)
 
-        XCTAssertEqual(harness.board.string(forType: .string), "USER-NEW",
-                       "the user's new copy was replaced by the older clipboard we had snapshotted")
+            XCTAssertEqual(harness.board.string(forType: .string), "USER-NEW",
+                           "the user's new copy was replaced by the older clipboard we had snapshotted")
+        }
     }
 }

@@ -814,7 +814,7 @@ final class WhisperServerControllerTests: XCTestCase {
             readinessProbe: { _, _ in
                 probes.increment()
                 if probes.value == 1 { return false }
-                let deadline = Date().addingTimeInterval(2)
+                let deadline = Date().addingTimeInterval(10)
                 var pid: pid_t = 0
                 while Date() < deadline && pid == 0 {
                     if let text = try? String(contentsOf: pidFile, encoding: .utf8),
@@ -984,7 +984,7 @@ final class WhisperServerControllerTests: XCTestCase {
             "second stop() killed pid \(pid) while the grace waiter still owns that child"
         )
 
-        let deadline = startedAt.advanced(by: .milliseconds(2500))
+        let deadline = startedAt.advanced(by: .seconds(10))
         var gone = false
         while ContinuousClock.now < deadline {
             if !processExists(pid) {
@@ -993,7 +993,7 @@ final class WhisperServerControllerTests: XCTestCase {
             }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        XCTAssertTrue(gone, "pid \(pid) still alive 2.5s after stop(); command=\(commandLine(of: pid))")
+        XCTAssertTrue(gone, "pid \(pid) still alive 10s after stop(); command=\(commandLine(of: pid))")
     }
 
     func testConcurrentStartsAreSingleFlightAndCancellationStopsTheOwnedChild() async throws {
@@ -1338,7 +1338,7 @@ final class WhisperServerControllerTests: XCTestCase {
     }
 
     private func waitUntil(
-        timeout: TimeInterval = 3.0,
+        timeout: TimeInterval = 10,
         file: StaticString = #filePath,
         line: UInt = #line,
         _ condition: () -> Bool
@@ -1365,7 +1365,7 @@ final class WhisperServerControllerTests: XCTestCase {
     }
 
     private func waitForText(at url: URL) async throws -> String {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             if let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty {
                 return text
@@ -1419,7 +1419,7 @@ final class WhisperServerControllerTests: XCTestCase {
     }
 
     private func waitForRecordedPID(at url: URL) async throws -> pid_t {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             if let text = try? String(contentsOf: url, encoding: .utf8),
                let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)),

@@ -282,7 +282,7 @@ final class SessionWatchdogTests: XCTestCase {
             recorder.record($0)
         }
 
-        let gateDeadline = Date().addingTimeInterval(2)
+        let gateDeadline = Date().addingTimeInterval(10)
         while !(await gate.hasEntered), Date() < gateDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }

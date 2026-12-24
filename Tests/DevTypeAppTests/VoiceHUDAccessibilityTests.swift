@@ -884,7 +884,7 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         )
 
         await speechController.speak("Verify synchronous stop clears playback flag").value
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while !DevTypeAccessibility.isSpeechPlaybackActive && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }

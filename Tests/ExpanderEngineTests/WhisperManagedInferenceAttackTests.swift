@@ -539,7 +539,7 @@ final class WhisperManagedInferenceAttackTests: XCTestCase {
         }
 
         let task = Task { await controller.start(model: "fixture", endpoint: endpoint) }
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(10)
         while Date() < deadline && (entered.value == 0 || controller.managedInferenceURL == nil) {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -604,7 +604,7 @@ final class WhisperManagedInferenceAttackTests: XCTestCase {
     }
 
     private func waitForPID(at url: URL) async throws -> pid_t {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             if let text = try? String(contentsOf: url, encoding: .utf8),
                let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)),

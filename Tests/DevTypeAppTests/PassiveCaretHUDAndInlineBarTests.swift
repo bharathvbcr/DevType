@@ -21,7 +21,7 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
     }
 
     private func waitUntil(_ delivered: () -> Bool) {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(10)
         while !delivered(), Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }

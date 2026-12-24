@@ -587,7 +587,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
             AudioDeviceRoute(deviceID: 77, transportType: kAudioDeviceTransportTypeBluetoothLE)
         )
 
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(10)
         while !second.wasStarted && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -895,7 +895,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         )
         inspector.emitRouteChange(bluetoothRoute)
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await collector.routes.isEmpty && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1568,7 +1568,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         let bluetooth = AudioDeviceRoute(deviceID: 42, transportType: kAudioDeviceTransportTypeBluetooth)
         inspector.emitRouteChange(bluetooth)
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await collector.routes.isEmpty && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1634,7 +1634,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
 
         await firstEventGate.open()
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await collector.routes.count < 4 && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -1651,7 +1651,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         await arbitrator.startObservingOutputChanges()
         inspector.emitRouteChange(thunderbolt)
 
-        let restartDeadline = Date().addingTimeInterval(2)
+        let restartDeadline = Date().addingTimeInterval(10)
         while await collector.routes.count < 5 && Date() < restartDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }

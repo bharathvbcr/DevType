@@ -98,7 +98,7 @@ final class SecureInputMonitorLifecycleTests: XCTestCase {
             let status = probe.read()
             if probe.readCount == 1 {
                 entered.signal()
-                _ = release.wait(timeout: .now() + 2)
+                _ = release.wait(timeout: .now() + 10)
             }
             return status
         }
@@ -106,7 +106,7 @@ final class SecureInputMonitorLifecycleTests: XCTestCase {
         let obsolete = expectation(description: "old session")
         obsolete.isInverted = true
         monitor.startMonitoring(interval: 0.05) { _ in obsolete.fulfill() }
-        XCTAssertEqual(entered.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(entered.wait(timeout: .now() + 10), .success)
         monitor.stopMonitoring()
         let fresh = expectation(description: "new session's initial unchanged sample")
         monitor.startMonitoring(interval: 0.05) { status in

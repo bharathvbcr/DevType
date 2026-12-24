@@ -206,7 +206,7 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
         XCTAssertGreaterThan(controller.focusManager.totalObserverCount, 0)
 
         controller.secondaryButton.isHidden = true
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while controller.activeKeyViews.contains(where: { $0 === controller.secondaryButton }),
               Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))

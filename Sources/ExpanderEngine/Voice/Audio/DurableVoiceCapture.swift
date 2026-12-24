@@ -57,6 +57,7 @@ public actor DurableVoiceCapture {
 
     private let makeInput: @Sendable () throws -> any CaptureInput
     private let hasInputDevice: @Sendable () -> Bool
+    private let waitBeforeInputRetry: @Sendable (UInt64) async throws -> Void
     private let routeChangeDebounceNanoseconds: UInt64
     private let maximumRouteCoalesceWindowNanoseconds: UInt64
     /// Uptime timestamp of the most recent system default output route change during capture.
@@ -86,11 +87,15 @@ public actor DurableVoiceCapture {
     init(
         makeInput: @escaping @Sendable () throws -> any CaptureInput = { try AVAudioEngineCaptureInput() },
         hasInputDevice: @escaping @Sendable () -> Bool = { InputDeviceInspector.defaultInputDevice() != nil },
+        waitBeforeInputRetry: @escaping @Sendable (UInt64) async throws -> Void = {
+            try await Task.sleep(nanoseconds: $0)
+        },
         routeChangeDebounceNanoseconds: UInt64 = DurableVoiceCapture.defaultRouteChangeDebounceNanoseconds,
         maximumRouteCoalesceWindowNanoseconds: UInt64 = DurableVoiceCapture.defaultMaximumRouteCoalesceWindowNanoseconds
     ) {
         self.makeInput = makeInput
         self.hasInputDevice = hasInputDevice
+        self.waitBeforeInputRetry = waitBeforeInputRetry
         self.routeChangeDebounceNanoseconds = routeChangeDebounceNanoseconds
         self.maximumRouteCoalesceWindowNanoseconds = max(
             routeChangeDebounceNanoseconds,
@@ -332,7 +337,7 @@ public actor DurableVoiceCapture {
         var lastError: Error?
         for attempt in 0...Self.inputOpenRetryDelaysNanoseconds.count {
             if attempt > 0 {
-                try await Task.sleep(nanoseconds: Self.inputOpenRetryDelaysNanoseconds[attempt - 1])
+                try await waitBeforeInputRetry(Self.inputOpenRetryDelaysNanoseconds[attempt - 1])
             }
             do {
                 let input = try makeInput()

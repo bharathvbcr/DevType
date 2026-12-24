@@ -42,7 +42,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
 
     /// Runs the main loop until an async delivery lands, then one more turn for its focus work.
     private func spin(until delivered: () -> Bool) {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(10)
         while !delivered(), Date() < deadline {
             spin(0.01)
         }

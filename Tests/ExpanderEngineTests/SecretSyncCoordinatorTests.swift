@@ -62,7 +62,7 @@ final class SecretSyncCoordinatorTests: XCTestCase {
         let coordinator = SecretSyncCoordinator(
             store: store,
             tombstoneFileURL: tombstoneFile,
-            debounceInterval: 0.05,
+            debounceInterval: 1,
             iterations: SecretSyncVault.minimumIterations,
             now: { currentTime }
         )
@@ -81,6 +81,8 @@ final class SecretSyncCoordinatorTests: XCTestCase {
 
         var pushCount = 0
         let pushDone = expectation(description: "debouncedPush")
+        // A second push fails the count below; over-fulfilling would crash the whole test process.
+        pushDone.assertForOverFulfill = false
         coordinator.onBackgroundPushCompleted = { pushed in
             if pushed {
                 pushCount += 1
@@ -134,7 +136,7 @@ final class SecretSyncCoordinatorTests: XCTestCase {
             groups = doc.transactionGroups
             return true
         }
-        wait(for: [unexpectedPush], timeout: 0.2)
+        wait(for: [unexpectedPush], timeout: 1.5)
     }
 
     // MARK: - 2. Durable Package-Scoped Tombstones Across Restart

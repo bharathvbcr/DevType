@@ -120,7 +120,7 @@ final class SecretMenuFlowArchiveLockTests: XCTestCase {
         wait(for: [mainRan], timeout: 10)
         XCTAssertNil(result)
         clock.jump(to: 30)
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while result == nil && Date() < deadline {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
         }
@@ -142,10 +142,10 @@ final class SecretMenuFlowArchiveLockTests: XCTestCase {
         DispatchQueue.global().async {
             XCTAssertTrue(backing.performExclusiveTransaction {
                 holding.signal()
-                XCTAssertEqual(release.wait(timeout: .now() + 3), .success)
+                XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
             })
         }
-        XCTAssertEqual(holding.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(holding.wait(timeout: .now() + 10), .success)
         var result: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         let gate = BiometricGate(authenticator: InlineAuthorizer())
         let started = Date()
@@ -160,7 +160,7 @@ final class SecretMenuFlowArchiveLockTests: XCTestCase {
         wait(for: [mainRan], timeout: 10)
         XCTAssertNil(result, "the copy must not surface secretUnavailable while the lease is busy")
         release.signal()
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while result == nil && Date() < deadline {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
         }

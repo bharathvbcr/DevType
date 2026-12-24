@@ -265,7 +265,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
     }
 
     private func waitForCondition(
-        timeout: TimeInterval = 1.5,
+        timeout: TimeInterval = 10,
         _ condition: () -> Bool
     ) {
         let deadline = Date().addingTimeInterval(timeout)
@@ -417,7 +417,8 @@ final class InlineSpeechPlaybackTests: XCTestCase {
 
         let inlineHandle = session.play(text: "Inline preview text")
         XCTAssertEqual(inlineHandle.map { controller.hasInlinePresenter(for: $0.id) }, true)
-        waitForCondition { backend.spokenGenerations.count == 3 && !hud.isVisible }
+        // The backend has the text just before the handle turns `.speaking` and the session follows.
+        waitForCondition { backend.spokenGenerations.count == 3 && !hud.isVisible && session.isActive }
         XCTAssertFalse(hud.isVisible, "Preempting HUD-backed playback with inline playback must hide VoiceHUDPanel")
         XCTAssertEqual(secondHandle.state, .preempted)
         XCTAssertTrue(session.isActive)

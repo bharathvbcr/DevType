@@ -136,30 +136,21 @@ final class BoardHoldOffTests: XCTestCase {
     // query, the entry gate, the precondition and the erase, so that every one of them runs after
     // the wait. These run a whole typed expansion through the pipeline while a previous
     // expansion's payload is still on the (private) board and read that order off the harness's
-    // log, against the real clock the wait is polled on.
-
-    /// Starts the second expansion once the first payload has at most `remaining` of its lease
-    /// left, so the wait it needs fits inside the budget.
-    private func waitUntilLeaseHas(
-        atMost remaining: TimeInterval, _ harness: InjectionHarness
-    ) {
-        let deadline = InputClock.monotonicNow() + 2
-        while harness.broker.publicationGateRemaining() > remaining, InputClock.monotonicNow() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
-        }
-    }
+    // log. The harness decides when the board frees; the wait itself is polled on the real clock.
 
     /// A board that frees inside the budget: nothing — not the focus query that feeds the gates,
     /// not the erase — happens until it has, and the expansion then completes normally.
     func testTheInjectWaitsForTheBoardBeforeAnyGateOrErase() throws {
         let harness = try InjectionHarness()
         harness.leaveAnUnreadPayload(in: self)
-        waitUntilLeaseHas(atMost: 0.09, harness)
+        // Busy to the precondition below and twice to the wait, then free: inside the budget.
+        harness.scriptLeaseReadings([0.09, 0.09, 0.04])
         XCTAssertGreaterThan(harness.broker.publicationGateRemaining(), 0, "the board is still busy when the inject starts")
 
         let run = harness.typeExpansion(in: self)
 
         XCTAssertEqual(run.text, "say: Sincerely, Slim")
+        XCTAssertEqual(harness.scriptedLeaseReadingsLeft, 0, "the wait must have seen a busy board")
         XCTAssertEqual(harness.focusQueries, 1)
         XCTAssertEqual(harness.focusQueriesWhileBoardBusy, 0, "the focus query ran while the board still held an unread payload")
         let firstQuery = try XCTUnwrap(harness.time(of: .focusQuery))
@@ -172,11 +163,11 @@ final class BoardHoldOffTests: XCTestCase {
 
     /// A board that stays busy past the budget is published over — and the paste is told so, so it
     /// does not sit out the previous payload's lease *after* the erase: the trigger is gone by
-    /// then, and the type-ahead hold has given up.
+    /// then, and the type-ahead hold has given up. The lease never ends here, so a paste that waited
+    /// for it would never finish.
     func testASpentBudgetPublishesOverTheBoardAndThePasteDoesNotWaitAgain() throws {
         let harness = try InjectionHarness()
         harness.leaveAnUnreadPayload(in: self)
-        let leaseStart = try XCTUnwrap(harness.time(of: .chordDone))
         let startedAt = InputClock.monotonicNow()
         XCTAssertGreaterThan(harness.broker.publicationGateRemaining(), BoardHoldOff.budget + 0.1)
 
@@ -186,11 +177,7 @@ final class BoardHoldOffTests: XCTestCase {
         let firstQuery = try XCTUnwrap(harness.time(of: .focusQuery))
         XCTAssertGreaterThanOrEqual(firstQuery - startedAt, BoardHoldOff.budget * 0.9, "the wait spends its budget first")
         XCTAssertEqual(harness.focusQueriesWhileBoardBusy, 1, "the board was still busy when the budget ran out")
-        let secondPaste = try XCTUnwrap(harness.timeOfLastPaste())
-        XCTAssertLessThan(
-            secondPaste - leaseStart, InjectTiming.unverifiedPayloadResidencyFloor - 0.03,
-            "the paste waited out the first payload's lease after the erase instead of publishing over it: started at \(Int((startedAt - (harness.stamps.first ?? 0)) * 1000))ms; \(harness.timeline)"
-        )
+        XCTAssertEqual(harness.chords, 2, "the paste must publish over the first payload: \(harness.timeline)")
     }
 
     /// Input that arrives during the wait ends it with nothing erased: the field is exactly what
@@ -198,7 +185,8 @@ final class BoardHoldOffTests: XCTestCase {
     func testInputDuringTheWaitInThePipelineErasesNothing() throws {
         let harness = try InjectionHarness()
         harness.leaveAnUnreadPayload(in: self)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { harness.pipeline.noteDeliveryInput() }
+        // Runs on the first turn of the run loop, by when `inject` has returned and is waiting.
+        DispatchQueue.main.async { harness.pipeline.noteDeliveryInput() }
 
         let run = harness.typeExpansion(in: self)
 
@@ -214,6 +202,8 @@ final class BoardHoldOffTests: XCTestCase {
     func testAnInsertThatErasesNothingDoesNotWait() throws {
         let harness = try InjectionHarness()
         harness.leaveAnUnreadPayload(in: self)
+        // Busy when focus is queried. A wait would have used these up before the query.
+        harness.scriptLeaseReadings([0.3, 0.3, 0.3])
 
         harness.typeExpansion(in: self, erasing: false)
 

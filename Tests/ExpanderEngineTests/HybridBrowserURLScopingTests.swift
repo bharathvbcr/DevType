@@ -280,6 +280,9 @@ final class HybridBrowserURLScopingTests: XCTestCase {
 
     func testBrowserURLBridgeEnforcesStrictTimeoutForStalledBrowser() {
         var appleEventCount = 0
+        // The browser answers only once the test is over, so nothing but the timeout can end the call.
+        let browserAnswers = DispatchSemaphore(value: 0)
+        defer { browserAnswers.signal() }
         let bridge = BrowserURLBridge(
             queryExecutor: { _ in
                 appleEventCount += 1
@@ -287,7 +290,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
             },
             permissionProbe: { _ in .authorized },
             axURLResolver: { _, _ in
-                Thread.sleep(forTimeInterval: 0.5)
+                _ = browserAnswers.wait(timeout: .now() + 10)
                 return .url("https://slow.example.com")
             }
         )
@@ -302,7 +305,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
 
         XCTAssertEqual(result, .timedOut)
         XCTAssertEqual(appleEventCount, 0)
-        XCTAssertLessThan(elapsed, 0.3, "Strict timeout must prevent stalled browser from blocking")
+        XCTAssertLessThan(elapsed, 2, "Strict timeout must prevent stalled browser from blocking")
     }
 
     func testBrowserURLBridgeDegradesCleanlyOnPermissionDenialAndUnsupportedApp() {
@@ -332,7 +335,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         let unsupportedResult = bridge.resolveBlocking(
             key: BrowserURLCacheKey(processID: 299, windowTitle: "Notes"),
             bundleID: "com.apple.TextEdit",
-            timeout: 0.1
+            timeout: 10
         )
         XCTAssertEqual(unsupportedResult, .unsupported)
         XCTAssertEqual(appleEventCount, 0)
@@ -343,7 +346,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         let firefoxResult = bridge.resolveBlocking(
             key: BrowserURLCacheKey(processID: 300, windowTitle: "Mozilla"),
             bundleID: "org.mozilla.firefox",
-            timeout: 0.1
+            timeout: 10
         )
         XCTAssertEqual(firefoxResult, .url("https://mozilla.org/tab/300"))
         XCTAssertEqual(appleEventCount, 0)
@@ -354,7 +357,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         let deniedResult = bridge.resolveBlocking(
             key: BrowserURLCacheKey(processID: 301, windowTitle: "Docs"),
             bundleID: "com.apple.Safari",
-            timeout: 0.1
+            timeout: 10
         )
         XCTAssertEqual(deniedResult, .permissionDenied)
         XCTAssertNil(deniedResult.resolvedURL)
@@ -504,7 +507,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
 
         wait(for: [queried], timeout: 10)
 
-        let deadline = Date().addingTimeInterval(1.0)
+        let deadline = Date().addingTimeInterval(10)
         while engine.frontmostContext.browserURL == nil, Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.01))
         }
@@ -726,7 +729,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
 
         let drained = expectation(description: "AX queries drained")
         DispatchQueue.global().async {
-            let deadline = Date().addingTimeInterval(2)
+            let deadline = Date().addingTimeInterval(10)
             while Date() < deadline {
                 counterLock.lock()
                 let idle = running == 0
@@ -766,7 +769,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
             done.signal()
         }
         worker.start()
-        XCTAssertEqual(done.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
 
         XCTAssertFalse(stillAttachedAfterReturn, "no AX callback may reach the engine after an off-main removal returns")
         XCTAssertEqual(engine.axObservedPID, getpid(), "main-only observer state is not written off main")

@@ -40,7 +40,7 @@ final class SecretArchiveLockTests: XCTestCase {
                 XCTAssertEqual(result.removed, 0)
                 finished.fulfill()
             }
-            XCTAssertEqual(queried.wait(timeout: .now() + 3), .success)
+            XCTAssertEqual(queried.wait(timeout: .now() + 10), .success)
             stateLock.lock()
             live = true
             stateLock.unlock()
@@ -312,10 +312,10 @@ final class SecretArchiveLockTests: XCTestCase {
         DispatchQueue.global().async {
             XCTAssertTrue(store.performExclusiveTransaction {
                 holding.signal()
-                XCTAssertEqual(release.wait(timeout: .now() + 3), .success)
+                XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
             })
         }
-        XCTAssertEqual(holding.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(holding.wait(timeout: .now() + 10), .success)
         let started = Date()
         XCTAssertTrue(store.contains(account: account))
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.25,
@@ -340,10 +340,10 @@ final class SecretArchiveLockTests: XCTestCase {
         DispatchQueue.global().async {
             XCTAssertTrue(backing.performExclusiveTransaction {
                 holding.signal()
-                _ = release.wait(timeout: .now() + 3)
+                _ = release.wait(timeout: .now() + 10)
             })
         }
-        XCTAssertEqual(holding.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(holding.wait(timeout: .now() + 10), .success)
         let first = expectation(description: "first main wait")
         let second = expectation(description: "second main wait")
         var values: [String?] = []

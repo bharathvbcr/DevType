@@ -128,7 +128,7 @@ final class SecretEditConcurrencyTests: XCTestCase {
                 XCTAssertTrue(store.hasSecret(for: id))
                 queried.signal()
             }
-            XCTAssertEqual(queried.wait(timeout: .now() + 2), .success,
+            XCTAssertEqual(queried.wait(timeout: .now() + 10), .success,
                            "Metadata must not wait behind the editor's value transaction")
         })
     }

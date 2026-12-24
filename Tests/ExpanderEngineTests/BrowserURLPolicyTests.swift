@@ -227,7 +227,7 @@ final class BrowserURLPolicyTests: XCTestCase {
 
             wait(for: [resolvedExp], timeout: 10)
 
-            let deadline = Date().addingTimeInterval(1.0)
+            let deadline = Date().addingTimeInterval(10)
             while engine.frontmostContext.browserURL != testCase.url, Date() < deadline {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.01))
             }

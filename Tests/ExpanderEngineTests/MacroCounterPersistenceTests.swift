@@ -26,11 +26,11 @@ final class MacroCounterPersistenceTests: XCTestCase {
         defaults.beforeCounterSet = { values in
             if values["x"] == 1 {
                 firstWrite.signal()
-                _ = releaseFirst.wait(timeout: .now() + 2)
+                _ = releaseFirst.wait(timeout: .now() + 10)
             }
         }
         DispatchQueue.global().async { store.advance("x"); done.fulfill() }
-        XCTAssertEqual(firstWrite.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(firstWrite.wait(timeout: .now() + 10), .success)
         DispatchQueue.global().async { store.advance("x"); secondDone.signal(); done.fulfill() }
         _ = secondDone.wait(timeout: .now() + 0.1)
         releaseFirst.signal()

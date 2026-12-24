@@ -867,7 +867,7 @@ final class SpeechTriggersAppTests: XCTestCase {
                 let invocation = probe.recordAndGetInvocation(isOffMain: !Thread.isMainThread)
                 if invocation == 1 {
                     probe.firstEntered.signal()
-                    _ = probe.releaseFirst.wait(timeout: .now() + 2.0)
+                    _ = probe.releaseFirst.wait(timeout: .now() + 10)
                     probe.firstFinished.signal()
                 }
                 return SpeechSynthesisAdmissionGate.isLiveSecureContext(
@@ -909,7 +909,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         // First trigger enters off-main gate validation and pauses there.
         delegate.toggleSpeakSelection(nil)
         XCTAssertEqual(
-            probe.firstEntered.wait(timeout: .now() + 2.0),
+            probe.firstEntered.wait(timeout: .now() + 10),
             .success,
             "First gate validation should run asynchronously off the main thread"
         )
@@ -927,7 +927,7 @@ final class SpeechTriggersAppTests: XCTestCase {
 
         // Release the stale validation and drain the main queue so its completion block executes.
         probe.releaseFirst.signal()
-        XCTAssertEqual(probe.firstFinished.wait(timeout: .now() + 2.0), .success)
+        XCTAssertEqual(probe.firstFinished.wait(timeout: .now() + 10), .success)
 
         let mainDrained = expectation(description: "Main queue drained after stale validation")
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.05) {

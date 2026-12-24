@@ -389,7 +389,7 @@ final class BatchTranscriptionTests: XCTestCase {
         let itemID = try XCTUnwrap(added.first?.id)
 
         // Wait until the item enters transcribing state.
-        let activeDeadline = Date().addingTimeInterval(3.0)
+        let activeDeadline = Date().addingTimeInterval(10)
         while Date() < activeDeadline {
             if let current = await queue.item(id: itemID), case .transcribing = current.status {
                 break

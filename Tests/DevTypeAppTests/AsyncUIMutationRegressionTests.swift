@@ -124,7 +124,7 @@ final class AsyncUIMutationRegressionTests: XCTestCase {
     }
 
     private func closePendingUndoGroup(_ undoManager: UndoManager) {
-        let deadline = Date().addingTimeInterval(1)
+        let deadline = Date().addingTimeInterval(10)
         while undoManager.groupingLevel > 0 && Date() < deadline {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
         }

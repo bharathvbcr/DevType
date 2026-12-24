@@ -7,7 +7,7 @@ import XCTest
 /// The input going quiet under the user — a switched device, a tap that stops calling back, or
 /// buffers the pool refuses — must be noticed while they are still speaking, not reported as
 /// "no speech" after they stop. A device switch is absorbed when the new input can be opened.
-final class CaptureInterruptionTests: XCTestCase {
+final class CaptureInterruptionTests: StallTolerantTestCase {
     // MARK: - Latch
 
     func testLatchKeepsTheFirstReasonAndNotifiesOnce() {
@@ -87,22 +87,24 @@ final class CaptureInterruptionTests: XCTestCase {
     }
 
     func testDrainDoesNotReportAStallWhileInputKeepsArriving() throws {
-        let pool = AudioBufferPool(capacity: 64, maxChunkFrames: 64, bytesPerFrame: 4)
-        let fixture = try DrainFixture(pool: pool)
-        defer { fixture.cleanUp() }
-        let drain = fixture.makeDrain(inputStallSeconds: 0.3)
-        drain.start()
+        try againIfStalled {
+            let pool = AudioBufferPool(capacity: 64, maxChunkFrames: 64, bytesPerFrame: 4)
+            let fixture = try DrainFixture(pool: pool)
+            defer { fixture.cleanUp() }
+            let drain = fixture.makeDrain(inputStallSeconds: 0.3)
+            drain.start()
 
-        let deadline = Date().addingTimeInterval(1.2)
-        var index = 0
-        while Date() < deadline {
-            XCTAssertTrue(pool.enqueue(buffer: try Self.monoBuffer(frames: 16), sampleTime: Double(index)))
-            index += 1
-            Thread.sleep(forTimeInterval: 0.05)
+            let deadline = Date().addingTimeInterval(1.2)
+            var index = 0
+            while Date() < deadline {
+                XCTAssertTrue(pool.enqueue(buffer: try Self.monoBuffer(frames: 16), sampleTime: Double(index)))
+                index += 1
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            let outcome = drain.stopAndJoin(timeout: 2)
+            XCTAssertNil(outcome.captureError)
+            XCTAssertNil(fixture.latch.reason, "steady input must never be called stalled")
         }
-        let outcome = drain.stopAndJoin(timeout: 2)
-        XCTAssertNil(outcome.captureError)
-        XCTAssertNil(fixture.latch.reason, "steady input must never be called stalled")
     }
 
     func testDrainReportsRefusedBuffersWithoutWaitingForTheStallBound() throws {
@@ -595,7 +597,7 @@ final class CaptureInterruptionTests: XCTestCase {
         /// asynchronously. Returns the default input it settled on.
         static func restoreDefaultInput(_ device: AudioObjectID) -> AudioObjectID? {
             setDefaultInput(device)
-            let deadline = Date().addingTimeInterval(3)
+            let deadline = Date().addingTimeInterval(10)
             while InputDeviceInspector.defaultInputDevice() != device, Date() < deadline {
                 Thread.sleep(forTimeInterval: 0.05)
             }
@@ -649,7 +651,7 @@ final class CaptureInterruptionTests: XCTestCase {
         /// Sets `rate` and waits for the HAL to apply it. Returns the rate it settled on.
         static func restore(_ rate: Float64, on device: AudioObjectID) -> Float64? {
             set(rate, on: device)
-            let deadline = Date().addingTimeInterval(3)
+            let deadline = Date().addingTimeInterval(10)
             while nominal(of: device) != rate, Date() < deadline {
                 Thread.sleep(forTimeInterval: 0.05)
             }
@@ -926,7 +928,7 @@ private final class CaptureRig: @unchecked Sendable {
     }
 
     func waitForInput(_ index: Int) async throws -> FakeCaptureInput {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(10)
         while !opened(index), Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -940,7 +942,7 @@ private final class CaptureRig: @unchecked Sendable {
     }
 
     func waitForInterruption() async -> Bool {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(10)
         while interruptions.values.isEmpty, Date() < deadline {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }

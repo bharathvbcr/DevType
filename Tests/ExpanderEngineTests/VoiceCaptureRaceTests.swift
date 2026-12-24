@@ -289,7 +289,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
                 enableLiveRecognition: false
             )
         }
-        let pauseDeadline = Date().addingTimeInterval(1)
+        let pauseDeadline = Date().addingTimeInterval(10)
         while !olderStartPaused.read(), Date() < pauseDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -517,7 +517,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
             enableLiveRecognition: false
         )
 
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await spy.stopCount == 0, Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -550,7 +550,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
             mode: .handsFree,
             enableLiveRecognition: false
         )
-        var deadline = Date().addingTimeInterval(2)
+        var deadline = Date().addingTimeInterval(10)
         while await spy.isCapturing == false, Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -559,7 +559,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
 
         await spy.emitInterruption(.deviceChanged)
 
-        deadline = Date().addingTimeInterval(2)
+        deadline = Date().addingTimeInterval(10)
         while await spy.stopCount == 0, Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -584,7 +584,7 @@ final class VoiceCaptureRaceTests: XCTestCase {
             mode: .handsFree,
             enableLiveRecognition: false
         )
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while await spy.isCapturing == false, Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }

@@ -1,4 +1,5 @@
 import AppKit
+import BenchmarkTestSupport
 import XCTest
 @testable import ExpanderEngine
 
@@ -349,25 +350,15 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         XCTAssertEqual(previewSample.plainText, baseline.plainText)
         XCTAssertEqual(previewSample.attributedString, baseline.attributedString)
 
-        let iterations = 20
-
-        let fullStart = CFAbsoluteTimeGetCurrent()
-        for _ in 0..<iterations {
-            _ = MarkdownRichTextCompiler.compile(multiParagraph)
-        }
-        let fullElapsedMs = (CFAbsoluteTimeGetCurrent() - fullStart) * 1_000.0
-
-        let previewStart = CFAbsoluteTimeGetCurrent()
-        for _ in 0..<iterations {
-            _ = MarkdownRichTextCompiler.compilePreview(multiParagraph)
-        }
-        let previewElapsedMs = (CFAbsoluteTimeGetCurrent() - previewStart) * 1_000.0
-
-        let plainStart = CFAbsoluteTimeGetCurrent()
-        for _ in 0..<iterations {
-            _ = MarkdownRichTextCompiler.compilePlainText(multiParagraph)
-        }
-        let plainElapsedMs = (CFAbsoluteTimeGetCurrent() - plainStart) * 1_000.0
+        // Processor time, alternating, least of five: whatever else the machine does cannot decide it.
+        func fourTimes(_ compile: () -> Void) { for _ in 0..<4 { compile() } }
+        let full = { fourTimes { _ = MarkdownRichTextCompiler.compile(multiParagraph) } }
+        let (previewElapsedMs, fullElapsedMs) = BenchmarkGate.interleavedThreadCPU(
+            { fourTimes { _ = MarkdownRichTextCompiler.compilePreview(multiParagraph) } }, full
+        )
+        let (plainElapsedMs, fullElapsedMsBesidePlain) = BenchmarkGate.interleavedThreadCPU(
+            { fourTimes { _ = MarkdownRichTextCompiler.compilePlainText(multiParagraph) } }, full
+        )
 
         XCTAssertLessThan(
             previewElapsedMs,
@@ -376,8 +367,8 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         )
         XCTAssertLessThan(
             plainElapsedMs,
-            fullElapsedMs,
-            "compilePlainText (\(plainElapsedMs)ms) should be faster than full compile (\(fullElapsedMs)ms)"
+            fullElapsedMsBesidePlain,
+            "compilePlainText (\(plainElapsedMs)ms) should be faster than full compile (\(fullElapsedMsBesidePlain)ms)"
         )
     }
 

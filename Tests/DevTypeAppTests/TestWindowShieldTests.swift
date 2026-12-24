@@ -241,7 +241,7 @@ final class TestWindowShieldTests: XCTestCase {
         var samples = 0
         let start = Date()
         while Date().timeIntervalSince(start) < timeout,
-              Date().timeIntervalSince(start) < minimum || !settled() {
+              Date().timeIntervalSince(start) < minimum || samples == 0 || !settled() {
             for window in windows {
                 if let state = serverStateIfListed(window) {
                     peak = max(peak, state.alpha)

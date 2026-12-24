@@ -159,10 +159,10 @@ final class SecretMenuFlowArchiveLockAttackTests: XCTestCase {
         DispatchQueue.global().async {
             XCTAssertTrue(backing.performExclusiveTransaction {
                 holding.signal()
-                _ = release.wait(timeout: .now() + 3)
+                _ = release.wait(timeout: .now() + 10)
             })
         }
-        guard holding.wait(timeout: .now() + 2) == .success else {
+        guard holding.wait(timeout: .now() + 10) == .success else {
             XCTFail("holder did not acquire the archive lease")
             release.signal()
             return nil

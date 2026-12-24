@@ -72,7 +72,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         return (window, controller)
     }
 
-    private func spinMainLoop(until condition: () -> Bool, timeout: TimeInterval = 3.0) {
+    private func spinMainLoop(until condition: () -> Bool, timeout: TimeInterval = 10) {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() && Date() < deadline {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))

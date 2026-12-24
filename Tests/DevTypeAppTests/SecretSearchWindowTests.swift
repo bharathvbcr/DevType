@@ -430,7 +430,7 @@ final class SecretSearchWindowTests: XCTestCase {
         let button = try XCTUnwrap(item.button)
         button.title = "T"
         let window = try XCTUnwrap(button.window)
-        let layoutDeadline = Date().addingTimeInterval(2)
+        let layoutDeadline = Date().addingTimeInterval(10)
         while (window.frame.width < 1 || window.frame.height < 1
             || button.bounds.width < 1 || button.bounds.height < 1) && Date() < layoutDeadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
