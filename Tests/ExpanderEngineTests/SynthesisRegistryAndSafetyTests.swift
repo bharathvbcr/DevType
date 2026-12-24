@@ -139,6 +139,41 @@ final class SynthesisRegistryAndSafetyTests: XCTestCase {
         XCTAssertEqual(transportCalls.value, 0)
     }
 
+    /// `speak` used to start its task before recording the request as current. A task that ran first
+    /// took itself for a stale one and stopped, so nothing was heard and nothing was reported.
+    func testEveryAcceptedRequestReportsAnOutcomeHoweverSoonItsTaskRuns() async {
+        let backend = LocalNeuralTTSSynthesisBackend(
+            registry: SynthesisProviderRegistry(providers: []),
+            player: StubSynthesisPlayer(),
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
+        )
+        let (outcomes, report) = AsyncStream<SessionGeneration>.makeStream()
+        backend.setEventHandler { generation, _, _ in report.yield(generation) }
+
+        var silent = 0
+        for value in 1...Self.startRaceAttempts {
+            let generation = SessionGeneration(rawValue: UInt64(value))
+            XCTAssertTrue(backend.speak(
+                text: "Hello", voiceIdentifier: "", rate: 0.5, pitchMultiplier: 1, volume: 1,
+                privacyRoute: .localNetworkOnly, generation: generation
+            ))
+            let timeout = Task {
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                report.yield(SessionGeneration(rawValue: 0))
+            }
+            for await reported in outcomes {
+                if reported.rawValue == 0 { silent += 1 }
+                if reported.rawValue == 0 || reported == generation { break }
+            }
+            timeout.cancel()
+            if silent > 0 { break }
+        }
+        XCTAssertEqual(silent, 0, "an accepted request ended without an outcome")
+    }
+
+    private static let startRaceAttempts = 3_000
+
     func testCancelActiveSynthesisAbortsInFlightHTTPRequestAndStopsPlayback() async {
         let requestStarted = expectation(description: "Synthesis HTTP request started")
         let requestCancelled = expectation(description: "Synthesis HTTP request cancelled")

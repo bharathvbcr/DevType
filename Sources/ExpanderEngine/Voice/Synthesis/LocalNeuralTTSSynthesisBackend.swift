@@ -121,6 +121,13 @@ public final class LocalNeuralTTSSynthesisBackend: SpeechSynthesizingBackend, @u
         let textUTF16Length = text.utf16.count
         let deadline = Date().addingTimeInterval(synthesisTimeout)
 
+        // Recorded before the task exists: it stops at once if this is not the current generation.
+        lock.withLock {
+            activeGeneration = generation
+            activeSequence = 0
+            activeSessionID = sessionID
+            activeSynthesizer = nil
+        }
         let task = Task { [weak self] in
             guard let self else { return }
             await self.runSynthesis(
@@ -138,13 +145,13 @@ public final class LocalNeuralTTSSynthesisBackend: SpeechSynthesizingBackend, @u
             )
         }
 
-        lock.withLock {
-            activeGeneration = generation
-            activeSequence = 0
-            activeSessionID = sessionID
-            activeSynthesizer = nil
+        // The task may already be done, or a newer request may have taken over.
+        let isCurrent = lock.withLock { () -> Bool in
+            guard activeGeneration == generation, activeSessionID == sessionID else { return false }
             activeTask = task
+            return true
         }
+        if !isCurrent { task.cancel() }
 
         return true
     }
