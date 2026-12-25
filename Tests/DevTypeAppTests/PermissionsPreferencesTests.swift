@@ -11,14 +11,16 @@ final class PermissionOverviewModelTests: XCTestCase {
         display: EngineDisplayStatus = .active,
         login: LoginItemState = .enabled,
         packaged: Bool = true,
-        requested: Set<PermissionKind> = []
+        requested: Set<PermissionKind> = [],
+        awaitingRelaunch: Set<PermissionKind> = []
     ) -> PermissionOverviewModel {
         PermissionOverviewModel(
             snapshot: PermissionSnapshot(canListenTap: listen, canUseAX: accessibility, canPostEvents: post),
             display: display,
             loginItem: login,
             canRegisterLoginItem: packaged,
-            requested: requested
+            requested: requested,
+            awaitingRelaunch: awaitingRelaunch
         )
     }
 
@@ -39,6 +41,16 @@ final class PermissionOverviewModelTests: XCTestCase {
             .openSettings(.accessibility)
         )
         XCTAssertNil(model(requested: [.accessibility]).row(.accessibility)?.action)
+    }
+
+    func testRelaunchLeadsOnlyForAPermissionStillMissingAfterSystemSettings() {
+        let waiting = model(accessibility: false, requested: [.accessibility], awaitingRelaunch: [.accessibility])
+        XCTAssertEqual(waiting.row(.accessibility)?.action, .relaunch(.accessibility))
+        XCTAssertEqual(waiting.row(.accessibility)?.secondaryAction, .openSettings(.accessibility))
+
+        let granted = model(awaitingRelaunch: [.accessibility]).row(.accessibility)
+        XCTAssertNil(granted?.action)
+        XCTAssertNil(granted?.secondaryAction)
     }
 
     func testSummaryNamesOnlyWhatStopsExpansion() {
@@ -77,10 +89,15 @@ final class PermissionsPreferencesTests: XCTestCase {
         var snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
         var voice = VoicePermissionStatus(microphone: .notDetermined, speechRecognition: .notDetermined)
         var grantOnRequest = false
+        var stillDenied: [Set<PermissionKind>] = []
         var settingsOpens = true
         var requests: [PermissionKind] = []
         var openedSettings: [PermissionKind] = []
         var opened: [String] = []
+        var isActive = true
+        var relaunches = 0
+        var relaunchSucceeds = true
+        var announced: [String] = []
     }
 
     private var previousLanguage: AppLanguage = .system
@@ -119,6 +136,13 @@ final class PermissionsPreferencesTests: XCTestCase {
             },
             loginItem: login,
             canRegisterLoginItem: true,
+            relaunchHandler: {
+                system.relaunches += 1
+                return system.relaunchSucceeds
+            },
+            noteStillDeniedAfterSettings: { system.stillDenied.append($0) },
+            isAppActive: { system.isActive },
+            announce: { system.announced.append($0) },
             openRecovery: { system.opened.append("recovery") },
             openSetup: { system.opened.append("setup") },
             openDiagnostics: { system.opened.append("diagnostics") }
@@ -174,6 +198,158 @@ final class PermissionsPreferencesTests: XCTestCase {
         XCTAssertTrue(button.isHidden)
         XCTAssertTrue(pane.feedbackLabelForTesting.isHidden, "Advice about a granted permission must go away")
         XCTAssertEqual(changes, 2)
+    }
+
+    // MARK: - Relaunch
+
+    func testAPermissionStillOffAfterSystemSettingsOffersARelaunch() throws {
+        let system = FakeSystem()
+        system.snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
+        let pane = makePane(system)
+        let button = try XCTUnwrap(pane.buttonForTesting(.inputMonitoring))
+        let secondary = try XCTUnwrap(pane.secondaryButtonForTesting(.inputMonitoring))
+        let openSettingsTitle = PermissionCopy.localized(using: loc).openSettingsButtonTitle(for: .inputMonitoring)
+
+        button.performClick(nil)
+        pane.noteReturnToApp()
+        XCTAssertEqual(button.title, openSettingsTitle, "Nobody has been to System Settings yet")
+        XCTAssertTrue(secondary.isHidden)
+        XCTAssertTrue(system.stillDenied.isEmpty)
+
+        button.performClick(nil)
+        XCTAssertEqual(button.title, openSettingsTitle)
+        pane.noteReturnToApp()
+        XCTAssertEqual(system.stillDenied, [[.inputMonitoring]], "Permission Recovery relies on this evidence")
+        XCTAssertEqual(button.title, loc.s("recovery.relaunch"))
+        XCTAssertEqual(button.style, .primary)
+        XCTAssertFalse(secondary.isHidden)
+        XCTAssertEqual(secondary.title, openSettingsTitle)
+        XCTAssertTrue(pane.feedbackLabelForTesting.isHidden, "The row now says what to do")
+
+        secondary.performClick(nil)
+        XCTAssertEqual(system.openedSettings, [.inputMonitoring, .inputMonitoring])
+
+        system.relaunchSucceeds = false
+        button.performClick(nil)
+        XCTAssertEqual(system.relaunches, 1)
+        XCTAssertEqual(pane.feedbackLabelForTesting.stringValue, loc.s("recovery.relaunchFailed"))
+
+        system.snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        pane.tickLiveRefreshForTesting()
+        XCTAssertTrue(button.isHidden)
+        XCTAssertTrue(secondary.isHidden)
+
+        // Revoked later: the old trip to System Settings no longer counts.
+        system.snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
+        pane.tickLiveRefreshForTesting()
+        XCTAssertEqual(button.title, openSettingsTitle)
+    }
+
+    // MARK: - Emphasis, summary, focus and VoiceOver
+
+    func testOnlyTheFirstMissingRequiredPermissionIsEmphasized() {
+        let system = FakeSystem()
+        system.snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let pane = makePane(system, login: FakeLoginItem(.disabled))
+        func primaries() -> [CapsuleButton] {
+            descendants(of: pane.view)
+                .compactMap { $0 as? CapsuleButton }
+                .filter { $0.style == .primary && !$0.isHiddenOrHasHiddenAncestor }
+        }
+        let first = primaries()
+        XCTAssertEqual(first.count, 1)
+        XCTAssertTrue(first.first === pane.buttonForTesting(.accessibility))
+
+        system.snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        pane.tickLiveRefreshForTesting()
+        let second = primaries()
+        XCTAssertEqual(second.count, 1)
+        XCTAssertTrue(second.first === pane.buttonForTesting(.inputMonitoring))
+    }
+
+    func testMissingInputMonitoringAloneDoesNotClaimEverythingIsOff() {
+        let system = FakeSystem()
+        system.snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
+        let pane = makePane(system)
+        XCTAssertEqual(pane.summaryLabelForTesting.stringValue, loc.s("prefs.permissions.summary.triggersOff"))
+
+        system.snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: true)
+        pane.tickLiveRefreshForTesting()
+        XCTAssertEqual(
+            pane.summaryLabelForTesting.stringValue,
+            loc.s("prefs.permissions.summary.missing", "Accessibility, Input Monitoring")
+        )
+    }
+
+    private func show(_ pane: PermissionsPreferencesViewController) -> NSWindow {
+        let window = NSWindow(contentViewController: pane)
+        window.isReleasedWhenClosed = false
+        window.orderFront(nil)
+        return window
+    }
+
+    func testFocusMovesToTheNextActionWhenTheUsedButtonDisappears() throws {
+        let system = FakeSystem()
+        system.snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: true)
+        let pane = makePane(system)
+        let window = show(pane)
+        defer { window.orderOut(nil) }
+        let accessibility = try XCTUnwrap(pane.buttonForTesting(.accessibility))
+        let inputMonitoring = try XCTUnwrap(pane.buttonForTesting(.inputMonitoring))
+        XCTAssertTrue(window.makeFirstResponder(accessibility))
+
+        system.snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
+        pane.tickLiveRefreshForTesting()
+        XCTAssertTrue(window.firstResponder === inputMonitoring)
+
+        // Nothing is left in the text expansion card, so the voice permissions come next.
+        system.snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        pane.tickLiveRefreshForTesting()
+        let voice = try XCTUnwrap(
+            descendants(of: pane.view).compactMap { $0 as? VoicePermissionsSectionView }.first
+        )
+        XCTAssertTrue(window.firstResponder === voice.requestButtonForTesting(.microphone))
+    }
+
+    func testStatusChangesAreSpokenOnceAndWaitForDevTypeToBeActive() throws {
+        let system = FakeSystem()
+        system.snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+        let login = FakeLoginItem(.requiresApproval)
+        let pane = makePane(system, login: login)
+        let window = show(pane)
+        defer { window.orderOut(nil) }
+        try XCTSkipUnless(window.isVisible, "No WindowServer")
+        pane.reload()
+        XCTAssertEqual(system.announced, [])
+
+        system.isActive = false
+        system.snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        pane.tickLiveRefreshForTesting()
+        XCTAssertEqual(system.announced, [], "System Settings is still in front")
+
+        login.state = .enabled
+        system.isActive = true
+        pane.reload()
+        let expected = "\(loc.s("recovery.cap.postEvents")): \(loc.s("recovery.status.granted")). "
+            + "\(loc.s("menu.openAtLogin")): \(loc.s("login.state.on"))"
+        XCTAssertEqual(system.announced, [expected])
+        pane.reload()
+        XCTAssertEqual(system.announced.count, 1)
+    }
+
+    func testAGrantedRequestIsSpokenOnce() throws {
+        let system = FakeSystem()
+        system.snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+        system.grantOnRequest = true
+        let pane = makePane(system)
+        let window = show(pane)
+        defer { window.orderOut(nil) }
+        try XCTSkipUnless(window.isVisible, "No WindowServer")
+        try XCTUnwrap(pane.buttonForTesting(.postEvents)).performClick(nil)
+        XCTAssertEqual(
+            system.announced,
+            ["\(loc.s("recovery.cap.postEvents")): \(loc.s("recovery.status.granted"))"]
+        )
     }
 
     func testGrantOnRequestLeavesNoFeedback() throws {

@@ -11,6 +11,9 @@ struct VoiceSetupEnvironment {
     var openSoundSettings: @MainActor () -> Void
     var inputDevice: () -> VoiceInputDevice
     var runMicrophoneTest: @Sendable (@escaping @Sendable (Float) -> Void) async -> MicrophoneLevelTester.Outcome
+    var isVoiceOverRunning: @MainActor () -> Bool
+    /// Speaks to VoiceOver and returns once it should be quiet again, or when the task is cancelled.
+    var announceBeforeListening: @MainActor (String) async -> Void
     var isDictationActive: @MainActor () -> Bool
     var shortcutState: () -> VoiceSetupReadiness.ShortcutState
     var canDeliverText: () -> Bool
@@ -30,6 +33,8 @@ struct VoiceSetupEnvironment {
         openSoundSettings: { _ = SystemSettingsPaneOpener.shared.open(.sound) },
         inputDevice: { VoiceInputDevice.current() },
         runMicrophoneTest: { onLevel in await MicrophoneLevelTester.shared.run(onLevel: onLevel) },
+        isVoiceOverRunning: { NSWorkspace.shared.isVoiceOverEnabled },
+        announceBeforeListening: { await SpokenInstruction.announceAndPause($0) },
         isDictationActive: { VoiceDictationController.shared.isDictationActive },
         shortcutState: {
             let shortcut = HotkeyPreferences.voiceShortcut

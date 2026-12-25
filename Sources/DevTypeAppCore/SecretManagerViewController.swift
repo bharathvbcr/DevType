@@ -377,19 +377,20 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let setupBanner = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.06))
     private let setupTitleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
     private let protectionStepIcon = NSImageView()
-    private let protectionStepLabel = DevTypeTheme.makeLabel("", style: .caption, color: DevTypeTheme.textPrimary)
+    private let protectionStepLabel = AutoWrappingLabel()
     private let protectionStepStatusLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.textTertiary)
     private let enableProtectionButton = CapsuleButton(title: "", style: .primary, target: nil, action: nil)
     private let secretStepIcon = NSImageView()
-    private let secretStepLabel = DevTypeTheme.makeLabel("", style: .caption, color: DevTypeTheme.textPrimary)
+    private let secretStepLabel = AutoWrappingLabel()
     private let secretStepStatusLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.textTertiary)
     private let bannerAddSecretButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
     private let keyGuardBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, showsDot: true)
-    private let vaultSyncTitleLabel = DevTypeTheme.makeLabel("", style: .callout, weight: .semibold, color: DevTypeTheme.textPrimary)
-    private let vaultSyncSubtitleLabel = DevTypeTheme.makeLabel("", style: .micro, color: DevTypeTheme.textSecondary)
+    private let vaultSyncTitleLabel = AutoWrappingLabel()
+    private let vaultSyncSubtitleLabel = AutoWrappingLabel()
     private let vaultSyncDetailsButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
     private let vaultSyncSwitch = NSSwitch()
-    private let librarySyncLabel = DevTypeTheme.makeLabel("", style: .micro, color: DevTypeTheme.textSecondary)
+    private let librarySyncLabel = AutoWrappingLabel()
+    private var vaultSyncButtonBar: AdaptiveButtonBar?
     private let librarySyncButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
     private let backupStatusLabel = DevTypeTheme.makeLabel(
         "", style: .tiny, color: DevTypeTheme.textSecondary, wrapping: true
@@ -467,6 +468,11 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var missingValueIDsForTesting: Set<UUID> { missingValueIDs }
     var librarySyncTextForTesting: String { librarySyncLabel.stringValue }
     var librarySyncButtonForTesting: CapsuleButton { librarySyncButton }
+    /// Every label beside the fixed-width controls of the sync card and the setup banner.
+    var wrappingStatusLabelsForTesting: [NSTextField] {
+        [vaultSyncTitleLabel, vaultSyncSubtitleLabel, librarySyncLabel, protectionStepLabel, secretStepLabel]
+    }
+
     var backupStatusTextForTesting: String { backupStatusLabel.isHidden ? "" : backupStatusLabel.stringValue }
     var vaultCoordinatorForTesting: SecretVaultOperationCoordinator { vaultCoordinator }
     var isVaultOperationSpinnerActiveForTesting: Bool { !vaultOperationSpinner.isHidden }
@@ -868,20 +874,19 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
         let icon = IconBadgeView(symbol: "icloud.and.arrow.up", tint: DevTypeTheme.accent, size: 24, pointSize: 11)
         vaultSyncTitleLabel.stringValue = loc.s("secrets.vaultSync.title")
-        vaultSyncTitleLabel.lineBreakMode = .byTruncatingTail
-        vaultSyncSubtitleLabel.lineBreakMode = .byTruncatingTail
-        // Truncating labels only truncate when they may compress; at default resistance they hold
-        // the sync card, and with it the window content, at their full single-line width.
-        librarySyncLabel.lineBreakMode = .byTruncatingTail
         librarySyncLabel.identifier = .init("secrets.vaultSync.library")
-        for label in [vaultSyncTitleLabel, vaultSyncSubtitleLabel, librarySyncLabel] {
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        vaultSyncTitleLabel.dtBindFont(style: .callout, weight: .semibold)
+        vaultSyncTitleLabel.textColor = DevTypeTheme.textPrimary
+        for label in [vaultSyncSubtitleLabel, librarySyncLabel] {
+            label.dtBindFont(style: .micro)
+            label.textColor = DevTypeTheme.textSecondary
         }
 
         let textStack = NSStackView(views: [vaultSyncTitleLabel, vaultSyncSubtitleLabel, librarySyncLabel])
         textStack.orientation = .vertical
         textStack.alignment = .leading
         textStack.spacing = 1
+        textStack.fillWidth()
         textStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
         textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -896,6 +901,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         vaultSyncSwitch.target = self
         vaultSyncSwitch.action = #selector(vaultSyncToggled)
         vaultSyncSwitch.setAccessibilityLabel(loc.s("secrets.vaultSync.title"))
+        vaultSyncSwitch.setContentHuggingPriority(.required, for: .horizontal)
+        vaultSyncSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         // Sharing the key does not move secrets, so the control that does sits beside it.
         librarySyncButton.title = loc.s("secrets.vaultSync.library.open")
@@ -904,20 +911,27 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         librarySyncButton.target = self
         librarySyncButton.action = #selector(librarySyncTapped)
 
-        let row = NSStackView(views: [
-            icon, textStack, vaultSyncDetailsButton, vaultSyncSwitch, librarySyncButton
-        ])
+        let row = NSStackView(views: [icon, textStack, vaultSyncSwitch])
         row.orientation = .horizontal
-        row.alignment = .centerY
+        row.alignment = .top
+        row.distribution = .fill
         row.spacing = 10
-        row.translatesAutoresizingMaskIntoConstraints = false
-        syncCard.contentView.addSubview(row)
+
+        // The buttons sit under the text. Beside it they left the status too little room to read.
+        let buttonBar = AdaptiveButtonBar(buttons: [vaultSyncDetailsButton, librarySyncButton])
+        vaultSyncButtonBar = buttonBar
+        let content = NSStackView(views: [row, buttonBar])
+        content.orientation = .vertical
+        content.spacing = 8
+        content.fillWidth()
+        content.translatesAutoresizingMaskIntoConstraints = false
+        syncCard.contentView.addSubview(content)
 
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: syncCard.contentView.leadingAnchor, constant: 12),
-            row.trailingAnchor.constraint(equalTo: syncCard.contentView.trailingAnchor, constant: -12),
-            row.topAnchor.constraint(equalTo: syncCard.contentView.topAnchor, constant: 8),
-            row.bottomAnchor.constraint(equalTo: syncCard.contentView.bottomAnchor, constant: -8)
+            content.leadingAnchor.constraint(equalTo: syncCard.contentView.leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(equalTo: syncCard.contentView.trailingAnchor, constant: -12),
+            content.topAnchor.constraint(equalTo: syncCard.contentView.topAnchor, constant: 8),
+            content.bottomAnchor.constraint(equalTo: syncCard.contentView.bottomAnchor, constant: -8)
         ])
         return syncCard
     }
@@ -1062,25 +1076,23 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         protectionStepIcon.translatesAutoresizingMaskIntoConstraints = false
         protectionStepIcon.imageScaling = .scaleProportionallyDown
         protectionStepIcon.dtSetAccessibilityElement(false)
-        protectionStepLabel.lineBreakMode = .byTruncatingTail
-        protectionStepLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        protectionStepLabel.dtBindFont(style: .caption)
+        protectionStepLabel.textColor = DevTypeTheme.textPrimary
 
         enableProtectionButton.identifier = .init("secrets.setup.enableProtection")
         enableProtectionButton.dtBindFont(style: .caption2, weight: .semibold)
         enableProtectionButton.target = self
         enableProtectionButton.action = #selector(enableProtectionFromBanner)
 
-        let protectionSpacer = NSView()
-        protectionSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let protectionRow = NSStackView(views: [
             protectionStepIcon,
             protectionStepLabel,
-            protectionSpacer,
             protectionStepStatusLabel,
             enableProtectionButton
         ])
         protectionRow.orientation = .horizontal
-        protectionRow.alignment = .centerY
+        protectionRow.alignment = .firstBaseline
+        protectionRow.distribution = .fill
         protectionRow.spacing = 8
         protectionRow.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1088,8 +1100,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         secretStepIcon.imageScaling = .scaleProportionallyDown
         secretStepIcon.dtSetAccessibilityElement(false)
         secretStepLabel.stringValue = loc.s("secrets.setup.step.addSecret")
-        secretStepLabel.lineBreakMode = .byTruncatingTail
-        secretStepLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        secretStepLabel.dtBindFont(style: .caption)
+        secretStepLabel.textColor = DevTypeTheme.textPrimary
 
         bannerAddSecretButton.title = loc.s("secrets.add")
         bannerAddSecretButton.identifier = .init("secrets.setup.addSecret")
@@ -1097,19 +1109,25 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         bannerAddSecretButton.target = self
         bannerAddSecretButton.action = #selector(addSecret)
 
-        let secretSpacer = NSView()
-        secretSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let secretRow = NSStackView(views: [
             secretStepIcon,
             secretStepLabel,
-            secretSpacer,
             secretStepStatusLabel,
             bannerAddSecretButton
         ])
         secretRow.orientation = .horizontal
-        secretRow.alignment = .centerY
+        secretRow.alignment = .firstBaseline
+        secretRow.distribution = .fill
         secretRow.spacing = 8
         secretRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let fixedWidthViews: [NSView] = [
+            protectionStepStatusLabel, secretStepStatusLabel, enableProtectionButton, bannerAddSecretButton
+        ]
+        for fixed in fixedWidthViews {
+            fixed.setContentHuggingPriority(.required, for: .horizontal)
+            fixed.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
 
         let bannerStack = NSStackView(views: [setupTitleLabel, protectionRow, secretRow])
         bannerStack.orientation = .vertical
@@ -1650,6 +1668,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             keyGuardBadge.update(text: loc.s("secrets.keyGuard.active"), tint: DevTypeTheme.statusGreen)
         }
         actionBarRowView?.invalidateWrappedLayout()
+        // The library button's style, and so its width, changes above.
+        vaultSyncButtonBar?.invalidateLayout()
         rebuildKeyViewLoop()
     }
 

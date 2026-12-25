@@ -1115,6 +1115,10 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
 
         XCTAssertFalse(scratchField.isEnabled)
         XCTAssertFalse(recoveryButton.isHidden)
+        XCTAssertEqual(recoveryButton.title, loc.s("home.action.resume"))
+        XCTAssertEqual(scratchField.placeholderString, loc.s("home.try.placeholder.paused"))
+        let pausedLabels = descendants(of: controller.view).compactMap { $0 as? NSTextField }.map(\.stringValue)
+        XCTAssertTrue(pausedLabels.contains(loc.s("home.try.hint.paused")))
         recoveryButton.performClick(nil)
         XCTAssertTrue(engine.isEnabled)
         XCTAssertEqual(resumeTapCalls, 1)
@@ -1156,6 +1160,7 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
             checklistStore: OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter()),
             permissionSnapshotProvider: { snapshot },
             isTapRunningProvider: { tapRunning },
+            isEngineEnabledProvider: { true },
             runTestExpansionHandler: { _ in testExpansionCalls += 1 },
             openSettingsHandler: { openedSettingsKinds.append($0) },
             onFinished: { _ in }
@@ -1190,6 +1195,11 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
         controller.renderForTesting()
         XCTAssertFalse(controller.sandboxFieldForTesting.isEnabled)
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.stoppedHint"))
+        XCTAssertEqual(
+            controller.sandboxFieldForTesting.placeholderString,
+            loc.s("onboarding.sandbox.stoppedPlaceholder")
+        )
         XCTAssertTrue(controller.sandboxOpenSettingsButtonForTesting.isHidden)
         XCTAssertFalse(controller.sandboxTestExpansionButtonForTesting.isHidden)
         XCTAssertEqual(controller.sandboxChipsForTesting.count, initialChipCount)
@@ -1256,14 +1266,19 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         )
         XCTAssertEqual(finishedCount, 0)
 
-        // Escape and standard editing commands pass through.
-        XCTAssertFalse(
-            controller.control(
-                sandboxField,
-                textView: editor,
-                doCommandBy: #selector(NSResponder.cancelOperation(_:))
+        // The first Escape clears the box; with nothing left in it, Escape passes through, as do
+        // standard editing commands.
+        for expected in [true, false] {
+            XCTAssertEqual(
+                controller.control(
+                    sandboxField,
+                    textView: editor,
+                    doCommandBy: #selector(NSResponder.cancelOperation(_:))
+                ),
+                expected
             )
-        )
+            XCTAssertTrue(sandboxField.stringValue.isEmpty)
+        }
         XCTAssertFalse(
             controller.control(
                 sandboxField,

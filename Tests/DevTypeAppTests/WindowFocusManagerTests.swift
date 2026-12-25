@@ -94,6 +94,143 @@ final class WindowFocusManagerTests: XCTestCase {
         XCTAssertEqual(manager.totalObserverCount, 0)
     }
 
+    // MARK: - Giving focus back
+
+    private struct FocusFixture {
+        let window: NSWindow
+        let manager: WindowFocusManager
+        let preferred: NSButton
+        let request: NSButton
+        let next: NSButton
+    }
+
+    private func makeFocusFixture() -> FocusFixture {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        let buttons = ["Preferred", "Request", "Next"].enumerated().map { index, title -> NSButton in
+            let button = NSButton(title: title, target: nil, action: nil)
+            button.frame = NSRect(x: 16, y: 150 - CGFloat(index) * 40, width: 120, height: 24)
+            root.addSubview(button)
+            return button
+        }
+        let window = makeWindow(contentView: root)
+        let manager = WindowFocusManager()
+        manager.attach(to: window, rootView: root, preferredInitialFirstResponder: { buttons[0] })
+        return FocusFixture(
+            window: window,
+            manager: manager,
+            preferred: buttons[0],
+            request: buttons[1],
+            next: buttons[2]
+        )
+    }
+
+    private func switchOffUnderFocus(_ fixture: FocusFixture) {
+        XCTAssertTrue(fixture.window.makeFirstResponder(fixture.request))
+        fixture.request.isEnabled = false
+        flushMainQueue()
+        XCTAssertTrue(fixture.window.firstResponder === fixture.preferred)
+    }
+
+    func testFocusReturnsToAControlThatWasOnlySwitchedOffForAMoment() {
+        let fixture = makeFocusFixture()
+        defer { fixture.window.close() }
+        switchOffUnderFocus(fixture)
+
+        fixture.manager.rebuildNow()
+        XCTAssertTrue(fixture.window.firstResponder === fixture.preferred, "Nothing to return to yet")
+
+        fixture.request.isEnabled = true
+        flushMainQueue()
+        XCTAssertTrue(fixture.window.firstResponder === fixture.request)
+        XCTAssertNil(fixture.manager.parkedFocus)
+    }
+
+    func testFocusGoesToTheNextControlWhenTheOriginalIsGone() {
+        let fixture = makeFocusFixture()
+        defer { fixture.window.close() }
+        switchOffUnderFocus(fixture)
+
+        fixture.request.isHidden = true
+        flushMainQueue()
+        XCTAssertTrue(fixture.window.firstResponder === fixture.next)
+    }
+
+    func testFocusSurvivesLosingItsStandIn() {
+        let fixture = makeFocusFixture()
+        defer { fixture.window.close() }
+        switchOffUnderFocus(fixture)
+
+        fixture.preferred.isEnabled = false
+        flushMainQueue()
+        XCTAssertTrue(fixture.window.firstResponder === fixture.next)
+        fixture.request.isEnabled = true
+        flushMainQueue()
+        XCTAssertTrue(fixture.window.firstResponder === fixture.request)
+    }
+
+    func testFocusIsNeverTakenFromAUserWhoActedMeanwhile() {
+        let moved = makeFocusFixture()
+        defer { moved.window.close() }
+        switchOffUnderFocus(moved)
+        XCTAssertTrue(moved.window.makeFirstResponder(moved.next))
+        moved.request.isEnabled = true
+        flushMainQueue()
+        XCTAssertTrue(moved.window.firstResponder === moved.next)
+
+        // A key press that leaves focus alone still counts: arrow keys in a list enable toolbar
+        // buttons, and focus must not jump to one of them.
+        let typed = makeFocusFixture()
+        defer { typed.window.close() }
+        switchOffUnderFocus(typed)
+        typed.manager.parkedFocus?.noteUserInput()
+        typed.request.isEnabled = true
+        flushMainQueue()
+        XCTAssertTrue(typed.window.firstResponder === typed.preferred)
+    }
+
+    func testFocusWaitsForASheetToClose() {
+        let fixture = makeFocusFixture()
+        defer { fixture.window.close() }
+        switchOffUnderFocus(fixture)
+
+        let sheet = makeWindow(contentView: NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 100)))
+        fixture.window.orderFrontRegardless()
+        fixture.window.beginSheet(sheet)
+        fixture.request.isEnabled = true
+        flushMainQueue()
+        XCTAssertTrue(fixture.window.firstResponder === fixture.preferred)
+
+        fixture.window.endSheet(sheet)
+        let deadline = Date().addingTimeInterval(5)
+        while fixture.window.firstResponder !== fixture.request, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertTrue(fixture.window.firstResponder === fixture.request)
+    }
+
+    /// Setup's Done step: "Request Input Monitoring" is off while macOS asks, and the preferred
+    /// control is Finish, where Space would close Setup.
+    func testInlinePermissionRequestGetsFocusBackAfterTheRequest() {
+        let bar = PermissionActionBar()
+        let finish = NSButton(title: "Finish", target: nil, action: nil)
+        finish.keyEquivalent = "\r"
+        let stack = NSStackView(views: [bar, finish])
+        stack.orientation = .vertical
+        bar.configure(for: .inputMonitoring)
+        let window = makeWindow(contentView: stack)
+        defer { window.close() }
+        let manager = WindowFocusManager()
+        manager.attach(to: window, preferredInitialFirstResponder: { finish })
+
+        XCTAssertTrue(window.makeFirstResponder(bar.requestButton))
+        bar.configure(for: .inputMonitoring, isRequestInFlight: true)
+        flushMainQueue()
+        XCTAssertTrue(window.firstResponder === bar.openSettingsButton)
+        bar.configure(for: .inputMonitoring, isRequestInFlight: false)
+        flushMainQueue()
+        XCTAssertTrue(window.firstResponder === bar.requestButton)
+    }
+
     func testExcludesTransientTableCellViewsAndNonEditableLabelsFromKVO() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 240))
         let label = NSTextField(labelWithString: "Status")
@@ -657,10 +794,26 @@ final class WindowFocusManagerTests: XCTestCase {
             controller.children.compactMap { $0 as? HomeViewController }.first
         )
         let firstNavRow = try XCTUnwrap(controller.navRows.first)
+        homeVC.refresh()
+        flushMainQueue()
         let oldChecklistButtons = descendants(of: homeVC.view)
             .compactMap { $0 as? HomeChecklistRowButton }
         XCTAssertEqual(oldChecklistButtons.count, OnboardingChecklistStore.totalMilestoneCount)
 
+        // An unchanged refresh, which every activation causes, leaves the rows and the focus alone.
+        let focusedRow = try XCTUnwrap(oldChecklistButtons.last)
+        XCTAssertTrue(window.makeFirstResponder(focusedRow))
+        homeVC.refresh()
+        flushMainQueue()
+        let keptIDs = descendants(of: homeVC.view).compactMap { $0 as? HomeChecklistRowButton }
+            .map(ObjectIdentifier.init)
+        XCTAssertEqual(keptIDs, oldChecklistButtons.map(ObjectIdentifier.init))
+        XCTAssertTrue(window.firstResponder === focusedRow)
+
+        // Another language changes every row, so this refresh has to rebuild them.
+        LocalizationManager.shared.language = .ja
+        defer { LocalizationManager.shared.language = .en }
+        flushMainQueue()
         let homeRebuildsBefore = controller.focusManager.rebuildCountForTesting
         homeVC.refresh()
         flushMainQueue()
@@ -678,6 +831,10 @@ final class WindowFocusManagerTests: XCTestCase {
         for button in newChecklistButtons {
             XCTAssertFalse(oldIDs.contains(ObjectIdentifier(button)))
         }
+
+        let refocused = try XCTUnwrap(window.firstResponder as? HomeChecklistRowButton)
+        XCTAssertEqual(refocused.identifier, focusedRow.identifier)
+        XCTAssertFalse(refocused === focusedRow)
 
         let homeLoop = walkClosedKeyViewLoop(startingAt: firstNavRow, limit: 128)
         for button in newChecklistButtons {

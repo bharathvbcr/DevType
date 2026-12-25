@@ -2,7 +2,8 @@ import AppKit
 import ExpanderEngine
 
 /// Text size for DevType's own windows, with the way to the rest of the accessibility options.
-/// Shown on Setup's Welcome step, so nobody has to read the wizard at a size they cannot read.
+/// Shown on Setup's first step, whichever that is: a clean install skips Welcome, and nobody
+/// should have to read the wizard at a size they cannot read.
 final class SetupTextSizeRowView: NSView {
     var onOpenOptions: (() -> Void)?
 
@@ -91,6 +92,7 @@ final class SetupLoginItemRowView: NSView {
     /// `nil` until read. Reading asks a system service, so it happens once per visit to the step
     /// and once per return to the app, not on every render.
     private var state: LoginItemState?
+    private var needsReading = true
     private var failure: String?
     private var isInstalled = false
 
@@ -142,24 +144,31 @@ final class SetupLoginItemRowView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// Forgets the last reading, so the next `refresh` asks macOS again.
+    /// Makes the next `refresh` ask macOS again. The last reading stays, to notice an approval.
     func invalidate() {
-        state = nil
+        needsReading = true
         failure = nil
     }
 
-    /// `isInstalled` is false for a copy outside Applications, where a login item would point at
-    /// a path that is about to move.
+    /// `isInstalled` is false for a copy outside Applications, where a new login item would point
+    /// at a path that is about to move. One that exists already can still be turned off.
     func refresh(isInstalled: Bool) {
         self.isInstalled = isInstalled
-        if isInstalled, state == nil {
+        let previous = state
+        if needsReading {
+            needsReading = false
             state = controller.state
         }
         render()
+        if previous == .requiresApproval, state == .enabled {
+            onAnnounce?(loc.s("onboarding.login.approved"))
+        }
     }
 
+    private var canChange: Bool { isInstalled || state?.isRequested == true }
+
     private var detail: (text: String, color: NSColor) {
-        guard isInstalled else {
+        guard canChange else {
             return (loc.s("onboarding.login.needsApplications"), DevTypeTheme.textSecondary)
         }
         if let failure {
@@ -176,12 +185,12 @@ final class SetupLoginItemRowView: NSView {
         let current = detail
         detailLabel.stringValue = current.text
         detailLabel.textColor = current.color
-        toggle.isEnabled = isInstalled
-        toggle.state = isInstalled && state?.isRequested == true ? .on : .off
+        toggle.isEnabled = canChange
+        toggle.state = state?.isRequested == true ? .on : .off
         toggle.setAccessibilityLabel(titleLabel.stringValue)
         toggle.setAccessibilityHelp(current.text)
         settingsButton.title = loc.s("onboarding.login.openSettings")
-        let needsSettings = isInstalled && state == .requiresApproval
+        let needsSettings = state == .requiresApproval
         settingsButton.isHidden = !needsSettings
         buttonBar.isHidden = !needsSettings
         buttonBar.invalidateLayout()

@@ -139,11 +139,14 @@ final class SetupOptionRowsTests: XCTestCase {
         row.settingsButtonForTesting.performClick(nil)
         XCTAssertEqual(login.settingsOpened, 1)
 
-        // Back from System Settings after approving.
+        // Back from System Settings after approving, which VoiceOver hears.
         login.current = .enabled
         row.invalidate()
         row.refresh(isInstalled: true)
         XCTAssertTrue(row.settingsButtonForTesting.isHidden)
+        XCTAssertEqual(announced, [waiting, LocalizationManager.shared.s("onboarding.login.approved")])
+        row.refresh(isInstalled: true)
+        XCTAssertEqual(announced.count, 2)
     }
 
     func testRefusedChangeReturnsTheSwitchAndSaysWhy() {
@@ -157,12 +160,29 @@ final class SetupOptionRowsTests: XCTestCase {
     }
 
     func testCopyOutsideApplicationsCannotBecomeALoginItem() {
-        let login = FakeLoginItem(.enabled)
+        let login = FakeLoginItem(.disabled)
         let row = SetupLoginItemRowView(controller: login)
         row.refresh(isInstalled: false)
         XCTAssertFalse(row.switchForTesting.isEnabled)
         XCTAssertEqual(row.switchForTesting.state, .off)
-        XCTAssertEqual(login.reads, 0)
+        XCTAssertEqual(
+            row.detailTextForTesting,
+            LocalizationManager.shared.s("onboarding.login.needsApplications")
+        )
+        XCTAssertEqual(login.reads, 1)
+    }
+
+    /// An item that already exists is shown as it is, and can be turned off from any copy.
+    func testExistingLoginItemCanBeTurnedOffOutsideApplications() {
+        let login = FakeLoginItem(.enabled)
+        let row = SetupLoginItemRowView(controller: login)
+        row.refresh(isInstalled: false)
+        XCTAssertTrue(row.switchForTesting.isEnabled)
+        XCTAssertEqual(row.switchForTesting.state, .on)
+        row.switchForTesting.performClick(nil)
+        XCTAssertEqual(login.requests, [false])
+        XCTAssertEqual(row.switchForTesting.state, .off)
+        XCTAssertFalse(row.switchForTesting.isEnabled)
     }
 
     // MARK: - Voice
@@ -185,6 +205,10 @@ final class SetupOptionRowsTests: XCTestCase {
     func testSetUpVoiceFinishesSetupThenOpensVoicePreferences() {
         let (controller, _) = makeController()
         controller.setStepForTesting(.done)
+        XCTAssertEqual(
+            controller.setUpVoiceButtonForTesting.title,
+            LocalizationManager.shared.s("onboarding.voice.setUp")
+        )
         controller.setUpVoiceButtonForTesting.performClick(nil)
         XCTAssertEqual(finished, [true])
         XCTAssertTrue(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
@@ -198,6 +222,10 @@ final class SetupOptionRowsTests: XCTestCase {
             snapshot: PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
         )
         controller.setStepForTesting(.done)
+        XCTAssertEqual(
+            controller.setUpVoiceButtonForTesting.title,
+            LocalizationManager.shared.s("onboarding.voice.setUpLater")
+        )
         controller.setUpVoiceButtonForTesting.performClick(nil)
         drainMainQueue()
         XCTAssertFalse(finished.contains(true))
@@ -234,7 +262,37 @@ final class SetupOptionRowsTests: XCTestCase {
         XCTAssertTrue(row.isHidden)
     }
 
-    /// A clean install never shows Welcome, so Done has to lead to the options too.
+    /// A clean install never shows Welcome, so its first step has the row and the rest a link.
+    func testCleanInstallHasTheTextSizeOnItsFirstStep() {
+        let missing = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let (controller, _) = makeController(snapshot: missing)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+        controller.renderForTesting()
+        XCTAssertFalse(controller.textSizeRowForTesting.isHidden)
+        XCTAssertTrue(controller.accessibilityOptionsButtonForTesting.isHidden)
+        for step in [PermissionOnboardingController.Step.accessibilityAndPost, .done] {
+            controller.setStepForTesting(step)
+            XCTAssertTrue(controller.textSizeRowForTesting.isHidden, "\(step)")
+            XCTAssertFalse(controller.accessibilityOptionsButtonForTesting.isHidden, "\(step)")
+        }
+    }
+
+    func testLongStarterTriggerKeepsItsChipNarrow() {
+        let chip = StarterTriggerChipButton(
+            snippet: SnippetModel(
+                title: "Long",
+                triggerKeyword: ":" + String(repeating: "trigger", count: 30),
+                replacementText: "x"
+            ),
+            target: nil,
+            action: nil
+        )
+        let natural = chip.fittingSize.width
+        chip.maximumWidth = 220
+        XCTAssertGreaterThan(natural, 220)
+        XCTAssertLessThan(chip.fittingSize.width, natural)
+    }
+
     func testDoneStepLinksToTheOptions() {
         let (controller, _) = makeController()
         controller.setStepForTesting(.done)

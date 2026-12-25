@@ -97,10 +97,14 @@ final class PermissionOnboardingUXTests: XCTestCase {
         for step in PermissionOnboardingController.Step.allCases {
             var finishedCount = 0
             var completedFlags: [Bool] = []
-            let (controller, _) = makeControllerInWindow { completed in
-                finishedCount += 1
-                completedFlags.append(completed)
-            }
+            let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+            let (controller, _) = makeControllerInWindow(
+                snapshotProvider: { denied },
+                onFinished: { completed in
+                    finishedCount += 1
+                    completedFlags.append(completed)
+                }
+            )
             controller.setStepForTesting(step)
 
             let cancel = controller.cancelButtonForTesting
@@ -122,6 +126,45 @@ final class PermissionOnboardingUXTests: XCTestCase {
             // Escape skips setup; it must never report onboarding as completed (PR #38's flag).
             XCTAssertEqual(completedFlags, [false], "Dismissing on \(step) must call onFinished(false)")
         }
+    }
+
+    /// Skip beside an enabled Finish would record a complete setup as put off.
+    func testEscapeOnACompleteSetupFinishesInsteadOfSkipping() throws {
+        _ = NSApplication.shared
+        let suite = "com.devtype.tests.onboarding.escapeFinishes.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var finished: [Bool] = []
+        let controller = PermissionOnboardingController(
+            defaults: defaults,
+            permissionSnapshotProvider: {
+                PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+            },
+            isTapRunningProvider: { true },
+            isEngineEnabledProvider: { true },
+            onFinished: { finished.append($0) }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.isReleasedWhenClosed = false
+        controller.setStepForTesting(.done)
+        XCTAssertTrue(controller.cancelButtonForTesting.isHidden)
+
+        let escape = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}",
+            isARepeat: false,
+            keyCode: 53
+        ))
+        XCTAssertTrue(controller.view.performKeyEquivalent(with: escape))
+        XCTAssertEqual(finished, [true])
+        XCTAssertTrue(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+        XCTAssertFalse(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
     }
 
     func testDefaultOnboardingCopyContainsNoEngineeringJargonInAllLanguages() {
@@ -689,6 +732,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         let controller = PermissionOnboardingController(
             permissionSnapshotProvider: { snapshot },
             isTapRunningProvider: { tapRunning },
+            isEngineEnabledProvider: { true },
             openSettingsHandler: { openedKinds.append($0) },
             requestPermissionHandler: { requestedKinds.append($0) },
             requestSettleInterval: 0.02,
@@ -721,12 +765,14 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertEqual(openedKinds, [.inputMonitoring])
         XCTAssertEqual(requestedKinds, [.inputMonitoring])
 
-        // State 2: canUseAX && canListenTap && !tap -> 1 Test Expansion (sandbox) + Relaunch; Request/Open hidden.
+        // State 2: canUseAX && canListenTap && !tap -> 1 Test Expansion and Post Events in the
+        // sandbox + Relaunch in the footer; Request/Open hidden.
         snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
         tapRunning = false
         controller.renderForTesting()
 
-        XCTAssertTrue(controller.permissionActionBarForTesting.isHidden)
+        XCTAssertFalse(controller.permissionActionBarForTesting.isHidden)
+        XCTAssertFalse(controller.sandboxPostEventsButtonForTesting.isHidden)
         XCTAssertNil(controller.permissionActionBarForTesting.targetKind)
         XCTAssertTrue(controller.sandboxRequestPermissionButtonForTesting.isHidden)
         XCTAssertTrue(controller.sandboxOpenSettingsButtonForTesting.isHidden)
@@ -741,49 +787,107 @@ final class PermissionOnboardingUXTests: XCTestCase {
         controller.renderForTesting()
 
         XCTAssertTrue(controller.sandboxActionsStackForTesting.isHidden)
+        XCTAssertTrue(controller.sandboxPostEventsButtonForTesting.isHidden)
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, loc.s("onboarding.requestPostEvents"))
         XCTAssertTrue(controller.sandboxTestExpansionButtonForTesting.isHidden)
         XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, false)
         XCTAssertEqual(controller.secondaryButtonForTesting?.title, loc.s("onboarding.testExpansion"))
         XCTAssertEqual(controller.backButtonForTesting?.isHidden, true)
     }
 
-    func testOpenSettingsHintOmitsImThenAXOnDoneStep() {
+    /// The advice is read in System Settings, so it has to name the button as the page titles it.
+    func testOpenSettingsHintNamesTheRequestButtonOfItsStep() {
         let missingBoth = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
         let (controller, _) = makeControllerInWindow(snapshotProvider: { missingBoth })
         let loc = LocalizationManager.shared
+        let expected: [(step: PermissionOnboardingController.Step, button: String)] = [
+            (.inputMonitoring, "onboarding.request"),
+            (.done, "onboarding.requestInputMonitoring")
+        ]
+        for (step, button) in expected {
+            XCTAssertEqual(
+                controller.openSettingsHintForTesting(for: .inputMonitoring, snapshot: missingBoth, step: step),
+                loc.s("onboarding.hint.inputMonitoring", loc.s(button)),
+                "\(step)"
+            )
+        }
+    }
 
-        let step2Hint = controller.openSettingsHintForTesting(
-            for: .inputMonitoring,
-            didOpen: true,
-            snapshot: missingBoth,
-            step: .inputMonitoring
+    func testDoneTitleAndActionsFollowTheState() {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        let granted = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        var snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        var isEnabled = true
+        var resumes = 0
+        var requested: [PermissionKind] = []
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { isEnabled && snapshot == granted },
+            isEngineEnabledProvider: { isEnabled },
+            resumeEngineHandler: {
+                resumes += 1
+                isEnabled = true
+            },
+            requestPermissionHandler: { requested.append($0) },
+            isApplicationActiveProvider: { true },
+            refreshCoordinator: { _ in },
+            onFinished: { _ in }
         )
-        XCTAssertTrue(step2Hint.contains(loc.s("onboarding.hint.imThenAX")))
+        _ = controller.view
+        controller.setStepForTesting(.done)
+        defer { controller.viewDidDisappear() }
+        XCTAssertEqual(controller.titleTextForTesting, loc.s("onboarding.done.title.blocked"))
 
-        let doneHint = controller.openSettingsHintForTesting(
-            for: .inputMonitoring,
-            didOpen: true,
-            snapshot: missingBoth,
-            step: .done
-        )
-        XCTAssertFalse(doneHint.contains(loc.s("onboarding.hint.imThenAX")))
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
+        controller.renderForTesting()
+        XCTAssertEqual(controller.titleTextForTesting, loc.s("onboarding.done.title.partial"))
+
+        // Paused: a relaunch would come back paused, so only Resume helps.
+        snapshot = granted
+        isEnabled = false
+        controller.renderForTesting()
+        XCTAssertEqual(controller.titleTextForTesting, loc.s("onboarding.done.title.partial"))
+        XCTAssertEqual(controller.statusLabelTextForTesting, loc.s("onboarding.done.summary.paused"))
+        XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.pausedHint"))
+        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, true)
+        XCTAssertFalse(controller.sandboxResumeButtonForTesting.isHidden)
+        controller.sandboxResumeButtonForTesting.performClick(nil)
+        XCTAssertEqual(resumes, 1)
+        XCTAssertTrue(controller.sandboxResumeButtonForTesting.isHidden)
+        XCTAssertEqual(controller.titleTextForTesting, loc.s("onboarding.done.title"))
+
+        // Post Events stays reachable while the footer is busy with Relaunch.
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+        controller.renderForTesting()
+        XCTAssertEqual(controller.titleTextForTesting, loc.s("onboarding.done.title.partial"))
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, loc.s("onboarding.relaunch"))
+        XCTAssertFalse(controller.sandboxPostEventsButtonForTesting.isHidden)
+        controller.sandboxPostEventsButtonForTesting.performClick(nil)
+        XCTAssertEqual(requested, [.postEvent])
     }
 
     func testDoneInlineRecoveryStatesFitAtFixed620x640GeometryAcrossLanguages() {
+        defer { AccessibilityDisplayPreferences.textScale = nil }
+        let textScales: [Double?] = [nil, 1.25, 1.5]
         let scenarios: [(name: String, snapshot: PermissionSnapshot, tapRunning: Bool, attemptedAX: Bool)] = [
             ("missingAX", PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false), false, false),
             ("missingAXLimitedMode", PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false), false, true),
             ("missingInputMonitoring", PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false), false, false),
-            ("tapStopped", PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false), false, false)
+            ("tapStopped", PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false), false, false),
+            ("paused", PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false), false, false)
         ]
 
         for language in AppLanguage.concreteCases {
             LocalizationManager.shared.language = language
-            for scenario in scenarios {
+            // Pairs, not a product: every state and every size in each language is enough.
+            for (index, scenario) in scenarios.enumerated() {
                 _ = NSApplication.shared
+                AccessibilityDisplayPreferences.textScale = textScales[index % textScales.count]
                 let controller = PermissionOnboardingController(
                     permissionSnapshotProvider: { scenario.snapshot },
                     isTapRunningProvider: { scenario.tapRunning },
+                    isEngineEnabledProvider: { scenario.name != "paused" },
                     onFinished: { _ in }
                 )
                 let window = NSWindow(contentViewController: controller)
@@ -817,7 +921,9 @@ final class PermissionOnboardingUXTests: XCTestCase {
                 let actionButtons = [
                     controller.sandboxRequestPermissionButtonForTesting,
                     controller.sandboxOpenSettingsButtonForTesting,
-                    controller.sandboxTestExpansionButtonForTesting
+                    controller.sandboxTestExpansionButtonForTesting,
+                    controller.sandboxResumeButtonForTesting,
+                    controller.sandboxPostEventsButtonForTesting
                 ].filter { !$0.isHidden }
                 for button in actionButtons {
                     let frameInRoot = button.convert(button.bounds, to: controller.view)
@@ -1252,7 +1358,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         window.setContentSize(NSSize(width: 620, height: 640))
 
         // Step 2: Open Settings records Input Monitoring attempt, keeps Request primary,
-        // and reveals Continue without Listening inside the secondary banner.
+        // and reveals Continue without Input Monitoring inside the secondary banner.
         controller.setStepForTesting(.inputMonitoring)
         XCTAssertFalse(controller.didAttemptInputMonitoringRequestForTesting)
         XCTAssertEqual(controller.primaryButtonForTesting?.title, loc.s("onboarding.request"))
@@ -1340,12 +1446,15 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertTrue(controller.limitedModeActionButtonForTesting.isHidden)
     }
 
-    func testStep2PrimaryStaysRequestAndBannerAdvancesWithoutListening() throws {
+    func testStep2LeadsWithSettingsAfterADenialAndBannerAdvancesWithoutListening() throws {
         _ = NSApplication.shared
         LocalizationManager.shared.language = .en
         let loc = LocalizationManager.shared
         let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
         var requestedKinds: [PermissionKind] = []
+        let suite = "com.devtype.tests.onboarding.bypass.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
 
         let companion = PermissionDragCompanionController(
             probe: { denied },
@@ -1356,6 +1465,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
             autoDismissDelay: 0
         )
         let controller = PermissionOnboardingController(
+            defaults: defaults,
             permissionSnapshotProvider: { denied },
             isTapRunningProvider: { false },
             settingsDeepLinker: SettingsDeepLinker(openURL: { _ in true }),
@@ -1391,7 +1501,9 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertFalse(bypassButton.isHidden)
         XCTAssertEqual(bypassButton.title, loc.s("onboarding.continueWithoutListen"))
         XCTAssertTrue(bypassButton.keyEquivalent.isEmpty)
-        XCTAssertTrue(controller.statusLabelTextForTesting.contains(loc.s("onboarding.hint.imThenAX")))
+        XCTAssertTrue(controller.statusLabelTextForTesting.contains(
+            loc.s("onboarding.hint.inputMonitoring", loc.s("onboarding.request"))
+        ))
 
         // Clicking Request (or pressing Return) after an earlier attempt still invokes
         // requestInputMonitoring() and hides the bypass banner while requestInFlight is true.
@@ -1413,7 +1525,17 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertFalse(bypassButton.isHidden)
         XCTAssertTrue(controller.statusLabelTextForTesting.contains(loc.s("onboarding.im.stillMissing")))
 
-        // Clicking Continue without Listening advances to Step 3 and clears transientHint + drag companion.
+        // macOS shows its prompt once, so System Settings now leads and Request comes second.
+        XCTAssertEqual(primaryButton.title, loc.s("onboarding.openSettings"))
+        XCTAssertEqual(secondaryButton.title, loc.s("onboarding.request"))
+        primaryButton.performClick(nil)
+        XCTAssertEqual(requestedKinds, [.inputMonitoring], "the main button must open System Settings now")
+        secondaryButton.performClick(nil)
+        XCTAssertEqual(requestedKinds, [.inputMonitoring, .inputMonitoring])
+        controller.presentationCoordinatorForTesting.cancelPendingSettle()
+        controller.renderForTesting()
+
+        // Clicking the bypass advances to Step 3 and clears transientHint + drag companion.
         bypassButton.performClick(nil)
         XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
         XCTAssertFalse(controller.statusLabelTextForTesting.contains(loc.s("onboarding.im.stillMissing")))
@@ -1423,6 +1545,25 @@ final class PermissionOnboardingUXTests: XCTestCase {
         guard case .idle = controller.presentationCoordinatorForTesting.state else {
             return XCTFail("bypassing Input Monitoring must reset the shared presentation coordinator to idle")
         }
+
+        // The choice holds for the next visit, and until Input Monitoring is granted.
+        XCTAssertTrue(ProcessIdentity.continuedWithoutInputMonitoring(defaults: defaults))
+        var snapshot = denied
+        let nextLaunch = PermissionOnboardingController(
+            defaults: defaults,
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { false },
+            bundleInstallStateProvider: { .installedAtPreferredPath },
+            siblingPathsProvider: { [] },
+            onFinished: { _ in }
+        )
+        XCTAssertEqual(nextLaunch.currentStepForTesting, .accessibilityAndPost)
+        _ = nextLaunch.view
+        nextLaunch.setStepForTesting(.inputMonitoring)
+        XCTAssertFalse(nextLaunch.limitedModeActionButtonForTesting.isHidden, "no second refusal needed")
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        nextLaunch.renderForTesting()
+        XCTAssertFalse(ProcessIdentity.continuedWithoutInputMonitoring(defaults: defaults))
     }
 
     func testFinishingOnboardingPersistsAcceptedPosture() throws {
@@ -1710,6 +1851,24 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertTrue(body.contains("isPermissionRecoveryVisible"))
     }
 
+    /// macOS quits and reopens DevType after the Input Monitoring switch is turned on, which looks
+    /// like any other quit.
+    func testQuittingWithSetupOpenBringsItBackOnTheNextLaunch() throws {
+        let terminate = try SourceTree.functionBody(
+            "public func applicationWillTerminate(_ notification: Notification)",
+            in: SourceTree.text("Sources/DevTypeAppCore/AppDelegate.swift")
+        )
+        XCTAssertTrue(terminate.contains("if isOnboardingVisible {"))
+        XCTAssertTrue(terminate.contains("ProcessIdentity.markReopenSetupOnLaunch(defaults: onboardingDefaults)"))
+        let route = try SourceTree.functionBody(
+            "func presentOnboardingOrRecoveryIfNeeded()",
+            in: SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Startup.swift")
+        )
+        let consume = try XCTUnwrap(route.range(of: "consumeReopenSetupOnLaunch(defaults: onboardingDefaults)"))
+        let decide = try XCTUnwrap(route.range(of: "PermissionLaunchRouter.decide("))
+        XCTAssertLessThan(consume.lowerBound, decide.lowerBound)
+    }
+
     func testOnboardingRequestDefersWarningBypassBannerAndTapAlertWhileInactiveAndResolvesOnReturn() throws {
         _ = NSApplication.shared
         LocalizationManager.shared.language = .en
@@ -1859,8 +2018,9 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertFalse(controller.requestInFlightForTesting)
         XCTAssertEqual(controller.presentationCoordinatorForTesting.settleState, .idle)
 
-        // Closing the window (viewDidDisappear) also cancels any pending settle.
-        primaryButton.performClick(nil)
+        // Closing the window (viewDidDisappear) also cancels any pending settle. Input Monitoring
+        // was refused above, so Request is the second button here.
+        controller.secondaryButtonForTesting?.performClick(nil)
         XCTAssertTrue(controller.requestInFlightForTesting)
         controller.viewDidDisappear()
         XCTAssertFalse(controller.requestInFlightForTesting)
@@ -1917,6 +2077,37 @@ final class PermissionOnboardingUXTests: XCTestCase {
         controller.refreshFromAppActivation()
         XCTAssertEqual(announced.count, 2)
         XCTAssertTrue(announced[1].contains(loc.s("onboarding.ax.title")))
+        XCTAssertTrue(announced[1].contains(loc.s("onboarding.ax.body")))
+
+        // A control that turns up is named once, without the step's title again.
+        controller.setDidAttemptAccessibilityRequestForTesting(true)
+        XCTAssertEqual(announced.count, 3)
+        XCTAssertTrue(announced[2].contains(loc.s("onboarding.openHomeLimitedMode")))
+        XCTAssertFalse(announced[2].contains(loc.s("onboarding.ax.title")))
+        controller.renderForTesting()
+        XCTAssertEqual(announced.count, 3)
+
+        // Opening Setup again speaks again, although nothing changed.
+        controller.prepareForPresentation()
+        XCTAssertEqual(announced.count, 4)
+        XCTAssertTrue(announced[3].contains(loc.s("onboarding.ax.title")))
+    }
+
+    func testSetupOpensAtTheTopOfTheStep() throws {
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let (controller, window) = makeControllerInWindow(snapshotProvider: { denied })
+        controller.setStepForTesting(.done)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let scrollView = try XCTUnwrap(controller.scrollViewForTesting)
+        let clip = scrollView.contentView
+        let bottom = try XCTUnwrap(scrollView.documentView).bounds.height - clip.bounds.height
+        XCTAssertGreaterThan(bottom, 0, "Done is longer than the window")
+        clip.scroll(to: NSPoint(x: 0, y: bottom))
+        XCTAssertGreaterThan(clip.bounds.minY, 0)
+        controller.renderForTesting()
+        XCTAssertGreaterThan(clip.bounds.minY, 0, "a refresh must not move the page")
+        controller.prepareForPresentation()
+        XCTAssertEqual(clip.bounds.minY, 0, accuracy: 0.5)
     }
 
     func testHomePermissionActionsOpenSetupWhenDeferredAndRecoveryWhenCompleted() throws {

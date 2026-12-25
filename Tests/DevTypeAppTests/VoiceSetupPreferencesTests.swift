@@ -246,6 +246,10 @@ final class VoiceSetupPreferencesTests: XCTestCase {
         var storedKey: String?
         var saveError: Error?
         var requested: [PermissionKind] = []
+        var isVoiceOverRunning = false
+        /// What VoiceOver was told before a test, and how long it takes to say it.
+        var spokenBeforeTest: [String] = []
+        var speech: @MainActor () async -> Void = {}
     }
 
     private func makePane(
@@ -261,6 +265,11 @@ final class VoiceSetupPreferencesTests: XCTestCase {
             openSoundSettings: { world.openedSoundSettings += 1 },
             inputDevice: { .device(name: "Desk Mic") },
             runMicrophoneTest: test,
+            isVoiceOverRunning: { world.isVoiceOverRunning },
+            announceBeforeListening: { message in
+                world.spokenBeforeTest.append(message)
+                await world.speech()
+            },
             isDictationActive: { world.isDictating },
             shortcutState: { world.shortcut },
             canDeliverText: { true },
@@ -366,6 +375,51 @@ final class VoiceSetupPreferencesTests: XCTestCase {
 
         press(pane.voiceMicrophoneRow.soundSettingsButton)
         XCTAssertEqual(world.openedSoundSettings, 1)
+    }
+
+    func testVoiceOverSaysWhenToSpeakBeforeTheMicrophoneOpens() async throws {
+        let world = World()
+        world.isVoiceOverRunning = true
+        var isSpeaking = true
+        world.speech = {
+            while isSpeaking, !Task.isCancelled { try? await Task.sleep(nanoseconds: 2_000_000) }
+        }
+        let opened = OpenCount()
+        let pane = makePane(world) { _ in
+            await opened.add()
+            return .heard
+        }
+        defer { pane.retireLiveOperations() }
+        let row = pane.voiceMicrophoneRow
+        XCTAssertEqual(row.testButton.accessibilityHelp(), loc.s("prefs.voice.mic.test.help"))
+
+        press(row.testButton)
+        try await waitUntil("the instruction must be spoken") { !world.spokenBeforeTest.isEmpty }
+        XCTAssertEqual(world.spokenBeforeTest, [loc.s("prefs.voice.mic.speakNow")])
+        XCTAssertEqual(row.state, .testing, "Stop must work during the wait")
+        var count = await opened.value
+        XCTAssertEqual(count, 0, "The microphone must stay closed while VoiceOver speaks")
+
+        isSpeaking = false
+        try await waitUntil("the test must finish") { pane.voiceMicrophoneTestTask == nil }
+        XCTAssertEqual(row.state, .finished(.heard))
+        count = await opened.value
+        XCTAssertEqual(count, 1)
+
+        // Stop during the instruction: the microphone never opens.
+        isSpeaking = true
+        press(row.testButton)
+        try await waitUntil("the instruction must be spoken again") { world.spokenBeforeTest.count == 2 }
+        press(row.testButton)
+        try await waitUntil("the test must stop") { pane.voiceMicrophoneTestTask == nil }
+        XCTAssertEqual(row.state, .finished(.stopped))
+        count = await opened.value
+        XCTAssertEqual(count, 1)
+    }
+
+    private actor OpenCount {
+        private(set) var value = 0
+        func add() { value += 1 }
     }
 
     func testDictationAndClosingBothEndAMicrophoneTest() async {

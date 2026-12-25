@@ -131,6 +131,7 @@ final class AdaptiveLayoutsAndVoiceOverTests: XCTestCase {
 
         let controller = PermissionRecoveryController(
             permissionSnapshotProvider: { missingSnapshot },
+            isApplicationActiveProvider: { true },
             refreshCoordinatorStatus: { _ in missingStatus },
             latestCoordinatorStatusProvider: { missingStatus },
             engineStateProvider: {

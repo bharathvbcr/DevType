@@ -9,8 +9,6 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 - **Reset stale permissions from inside DevType.** When a switch looks on in System Settings but macOS still blocks DevType, Permission Recovery and Setup now offer **Reset Permissions…**. It clears only DevType's own missing permissions, relaunches, and lets you grant them again. No Terminal needed.
 - **Open at Login in Setup.** The last step has an opt-in switch that shows the real state, including when macOS is waiting for your approval.
 - **Set Up Voice… in Setup.** The last step shows your dictation shortcut and leads straight to the voice options.
-- **Text size from the first screen.** Setup's Welcome step can change DevType's text size, and Setup links to all accessibility options. With VoiceOver on, Setup says where to change spoken feedback.
-- **Clearer permission wording.** Terminal & Cursor Support is described as recommended, with what stays off without it, and Welcome explains when Microphone and Speech Recognition are asked for.
 - **Updated permissions guide** covering the Permissions pane, Open at Login, Post Events, the reset button, and what to do after denying the microphone.
 - **Permissions tab.** Preferences now has one place that shows what macOS lets DevType do, what is missing, and the one step that fixes it, including voice dictation and Open at Login.
 - **Clickable status.** The status at the bottom of the Preferences sidebar opens the Permissions tab, works from the keyboard, and updates while System Settings is open.
@@ -21,6 +19,31 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 - The Hotkeys tab now shows the Voice Dictation shortcut, with a button to change it in the Voice tab.
 - Diagnostic reports include the Open at Login state.
 - `devtype://preferences?tab=permissions` and `?tab=accessibility` open the new tabs, and Command-0 selects the tenth tab.
+- Setup returns after macOS quits and reopens DevType to apply Input Monitoring, instead of leaving no window.
+- Setup's last page now says what is true: blocked without Accessibility, partly set up without Input Monitoring or while the listener is stopped, and paused with a Resume button when expansion is paused.
+- After a refused Input Monitoring request, Setup leads with Open Settings, and it remembers the choice to continue without Input Monitoring.
+- Setup offers Reset Permissions prominently only when an old entry in System Settings is a likely cause. Otherwise it is in Troubleshooting details.
+- Text size is on the first page of Setup for every install, and the other pages link to text size, contrast and speech options.
+- Setup names the other running copy of DevType, gives its location and can show it in Finder.
+- Setup uses one name for each permission in English, Korean and Japanese.
+- The Open at Login switch in Setup shows the real state, and an existing login item can be turned off from a copy outside Applications.
+- Setup's buttons and starter triggers wrap at larger text sizes, and each page opens at the top.
+- Escape on a completed Setup finishes it instead of recording it as skipped. In the try-it box, the first Escape clears the text.
+- VoiceOver reads each Setup page in full, and announces new buttons and a login item approval.
+- Permission Recovery now says when expansion is paused and offers **Resume**, instead of reporting a failure.
+- Permission Recovery explains problems in plain language. Technical details are on the Diagnostics tab and under More troubleshooting.
+- The recommended action in Permission Recovery appears at the top, above the permission list, and only one kind of button is emphasized at a time.
+- In Permission Recovery, **Reset Permissions…** and **Relaunch** are recommended only when a permission is still off after you return from System Settings, not right after a first request.
+- VoiceOver announces a permission change once DevType is in front again, instead of speaking over System Settings.
+- Home shows **Resume** and says expansion is paused in the try-it area and checklist, instead of describing a missing permission. When DevType is not listening although every permission is allowed, the button is **Open Permission Recovery**.
+- Permissions outside Setup now use the same names as System Settings: Accessibility and Input Monitoring, plus Post Events.
+- Korean: "Complete Setup…" no longer reads as if setup were already done. Japanese: the relaunch hint now says to restart DevType.
+- Preferences > Permissions now offers Relaunch DevType when a permission is still off after you return from System Settings, instead of only sending you back to a switch that may already be on.
+- Preferences > Permissions highlights only the next required permission; optional ones no longer look equally urgent.
+- Without Input Monitoring, Preferences now says that typed triggers are off while the Command Palette and hotkeys still work.
+- VoiceOver now announces permission and Open at Login changes made in System Settings when you return to Preferences > Permissions, and keyboard focus moves to the next action when a granted permission's button disappears.
+- Preferences now offers to turn on Open at Login only when DevType is in the Applications folder, matching Setup.
+- The Secrets window's sync status and setup steps wrap instead of being cut off, including at larger text sizes.
 
 ### Secrets
 
@@ -75,6 +98,11 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 - Messages and the voice HUD follow the new message duration setting.
 - DevType's spoken messages can be limited to warnings and errors, and spoken shortcut hints can be turned off. The speech choices sync with your library; display choices stay on each Mac.
 - Dictation has distinct sounds for start, finish, and failure. An option restores the macOS alert sound, which can also flash the screen.
+- Keyboard focus returns to the Request button (or another control that was only briefly disabled) when a permission request ends, instead of staying on an unrelated control. After a grant it moves to the next control.
+- Requesting Microphone or Speech Recognition from the keyboard in Setup no longer moves focus to Finish.
+- VoiceOver now says when Microphone or Speech Recognition access changes in System Settings, once DevType is active again.
+- With VoiceOver on, Test Microphone tells you to speak before it starts listening, and the button explains that it listens for 10 seconds.
+- Home keeps keyboard focus on Getting Started rows, starter triggers and snippet rows when you return to DevType or a status changes.
 
 ## [1.5.0]
 

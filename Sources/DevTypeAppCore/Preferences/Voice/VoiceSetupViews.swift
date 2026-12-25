@@ -139,6 +139,7 @@ final class VoiceMicrophoneTestRow: PreferenceRowView {
         let isTesting = state == .testing
         testButton.title = loc.s(isTesting ? "prefs.voice.mic.stop" : "prefs.voice.mic.test")
         testButton.setSymbol(isTesting ? "stop.fill" : "waveform")
+        testButton.setAccessibilityHelp(isTesting ? nil : loc.s("prefs.voice.mic.test.help"))
         meter.isHidden = !isTesting
         meter.fraction = 0
         switch state {

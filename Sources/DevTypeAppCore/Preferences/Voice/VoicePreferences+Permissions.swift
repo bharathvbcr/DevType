@@ -35,6 +35,10 @@ extension VoicePreferencesViewController {
             self.reload()
         }
 
+        voicePermissionsSection.onStatusChanged = { [weak self] change in
+            self?.statusAnnouncer.announce(change, deduplicate: false)
+        }
+
         voiceMicrophoneRow.onToggleTest = { [weak self] in self?.toggleMicrophoneTest() }
         voiceMicrophoneRow.onOpenSoundSettings = { [weak self] in self?.setupEnvironment.openSoundSettings() }
         // Dictation waits for the audio channel, so the test has to give it back first.
@@ -209,8 +213,16 @@ extension VoicePreferencesViewController {
         voiceMicrophoneTestGeneration += 1
         let generation = voiceMicrophoneTestGeneration
         let run = setupEnvironment.runMicrophoneTest
+        // The row's text is silent to VoiceOver, and speech from the speakers would count as sound.
+        // So VoiceOver says when to speak first, and the microphone opens after that.
+        let announce = setupEnvironment.isVoiceOverRunning() ? setupEnvironment.announceBeforeListening : nil
+        let instruction = loc.s("prefs.voice.mic.speakNow")
         voiceMicrophoneRow.present(.testing)
         voiceMicrophoneTestTask = Task { @MainActor [weak self] in
+            if let announce {
+                await announce(instruction)
+                guard self?.mayOpenMicrophone(generation: generation) == true else { return }
+            }
             let outcome = await run { [weak self] level in
                 Task { @MainActor [weak self] in
                     guard let self, self.voiceMicrophoneTestGeneration == generation else { return }
@@ -223,6 +235,27 @@ extension VoicePreferencesViewController {
             self.voiceMicrophoneTestTask = nil
             self.finishMicrophoneTest(outcome)
         }
+    }
+
+    /// Whether a test that waited for VoiceOver is still wanted. Stop, another tab and dictation can
+    /// all come during the wait.
+    private func mayOpenMicrophone(generation: Int) -> Bool {
+        guard voiceMicrophoneTestGeneration == generation else { return false }
+        if Task.isCancelled {
+            voiceMicrophoneTestTask = nil
+            finishMicrophoneTest(.stopped)
+            return false
+        }
+        if view.isHiddenOrHasHiddenAncestor {
+            cancelMicrophoneTest()
+            return false
+        }
+        if setupEnvironment.isDictationActive() {
+            voiceMicrophoneTestTask = nil
+            finishMicrophoneTest(.busy)
+            return false
+        }
+        return true
     }
 
     private func finishMicrophoneTest(_ outcome: MicrophoneLevelTester.Outcome) {

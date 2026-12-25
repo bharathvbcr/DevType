@@ -33,7 +33,7 @@
 "secrets.protection.title" = "보관함 보호";
 "secrets.protection.lockNow" = "지금 잠그기";
 "secrets.protection.openPreferences" = "환경설정 열기…";
-"secrets.setup.title" = "보관함 설정 완료";
+"secrets.setup.title" = "보관함 설정 마치기";
 "secrets.setup.step.biometry" = "1. %@ 보호 켜기";
 "secrets.setup.step.password" = "1. 암호 보호 켜기";
 "secrets.setup.step.unavailable" = "1. 비밀을 보호하고 백업하고 동기화하려면 Mac 로그인 암호 설정";

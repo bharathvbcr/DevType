@@ -79,8 +79,9 @@ final class PermissionRecoveryController: NSViewController {
     private let refreshCoordinatorStatus: (_ presentTapFailureAlert: Bool) -> PermissionCoordinator.Status
     private let latestCoordinatorStatusProvider: () -> PermissionCoordinator.Status?
     private let engineStateProvider: () -> EngineState
+    private let resumeHandler: () -> Void
+    private let noteStillDeniedAfterSettings: (Set<PermissionKind>) -> Void
 
-    private let livePreflightLabel = AutoWrappingLabel()
     private let duplicateWarningLabel = AutoWrappingLabel()
     private let summaryLabel = AutoWrappingLabel()
     private let guidanceLabel = AutoWrappingLabel()
@@ -88,6 +89,7 @@ final class PermissionRecoveryController: NSViewController {
     private let extendedGuidanceLabel = AutoWrappingLabel()
     private var extendedGuidanceToggle: ThemedDisclosureButton?
     private var relaunchButton: CapsuleButton?
+    private var resumeButton: CapsuleButton?
     private var actionBar: AdaptiveButtonBar?
     private let resetButton = CapsuleButton(title: "", symbol: "arrow.counterclockwise", style: .secondary)
     private var resetBar: AdaptiveButtonBar?
@@ -118,6 +120,10 @@ final class PermissionRecoveryController: NSViewController {
     private var lastLoggedIdentityChanged: Bool?
     private var lastRenderedSignature: RenderSignature?
     private var settingsFallbackTargetKind: PermissionKind?
+    /// Permissions whose System Settings list this window opened since DevType was last active.
+    private var openedSettingsKinds: Set<PermissionKind> = []
+    /// What VoiceOver was last told, while a change waits for DevType to be in front again.
+    private var unannouncedBaseline: PermissionSnapshot?
     private var renderCount = 0
     private var lastDiagnosticsEvidence: PermissionDiagnosticsController.Evidence?
 
@@ -168,6 +174,10 @@ final class PermissionRecoveryController: NSViewController {
         engineStateProvider: @escaping () -> EngineState = {
             EngineState.live()
         },
+        resumeHandler: @escaping () -> Void = { EventTapEngine.shared.isEnabled = true },
+        noteStillDeniedAfterSettings: @escaping (Set<PermissionKind>) -> Void = {
+            PermissionCoordinator.shared.noteStillDeniedAfterSettings($0)
+        },
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         relaunchHandler: (() -> Bool)? = nil,
         resetHandler: PermissionResetFlow.Handler? = PermissionResetFlow.liveHandler(),
@@ -177,7 +187,9 @@ final class PermissionRecoveryController: NSViewController {
         self.voiceStatusProvider = voiceStatusProvider
         self.voiceSection = VoicePermissionsSectionView(
             statusProvider: voiceStatusProvider,
-            requestHandler: voiceRequestHandler
+            requestHandler: voiceRequestHandler,
+            // Voice is optional, so the strong button belongs to what text expansion needs.
+            emphasizesRequests: false
         )
         self.bundlePathProvider = bundlePathProvider
         self.siblingPathsProvider = siblingPathsProvider
@@ -202,6 +214,8 @@ final class PermissionRecoveryController: NSViewController {
         self.refreshCoordinatorStatus = refreshCoordinatorStatus
         self.latestCoordinatorStatusProvider = latestCoordinatorStatusProvider
         self.engineStateProvider = engineStateProvider
+        self.resumeHandler = resumeHandler
+        self.noteStillDeniedAfterSettings = noteStillDeniedAfterSettings
         super.init(nibName: nil, bundle: nil)
         presentationCoordinator.anchorScreenProvider = { [weak self] in
             self?.view.window?.screen
@@ -355,8 +369,6 @@ final class PermissionRecoveryController: NSViewController {
 
         // MARK: Status card
 
-        livePreflightLabel.dtBindFont(style: .caption2, weight: .semibold, family: .monospaced)
-        livePreflightLabel.textColor = DevTypeTheme.accentBright
         summaryLabel.dtBindFont(style: .footnote, weight: .bold)
         guidanceLabel.dtBindFont(style: .caption2)
         guidanceLabel.textColor = DevTypeTheme.textSecondary
@@ -367,7 +379,7 @@ final class PermissionRecoveryController: NSViewController {
         settingsFallbackLabel.textColor = DevTypeTheme.statusOrange
         settingsFallbackLabel.isHidden = true
         for label in [
-            livePreflightLabel, summaryLabel, guidanceLabel,
+            summaryLabel, guidanceLabel,
             duplicateWarningLabel, settingsFallbackLabel
         ] {
             label.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -375,7 +387,7 @@ final class PermissionRecoveryController: NSViewController {
 
         let statusCard = makeCard()
         let statusStack = NSStackView(views: [
-            summaryLabel, livePreflightLabel, guidanceLabel, duplicateWarningLabel
+            summaryLabel, guidanceLabel, duplicateWarningLabel
         ])
         statusStack.orientation = .vertical
         statusStack.spacing = 6
@@ -439,6 +451,9 @@ final class PermissionRecoveryController: NSViewController {
         voiceSection.onRequestFinished = { [weak self] message in
             self?.announcementCoordinator.announceImmediate(message, priority: .high)
         }
+        voiceSection.onStatusChanged = { [weak self] message in
+            self?.announcementCoordinator.announceImmediate(message, priority: .high)
+        }
         let voiceCard = makeCard()
         voiceCard.contentView.addSubview(voiceSection)
         NSLayoutConstraint.activate([
@@ -450,6 +465,15 @@ final class PermissionRecoveryController: NSViewController {
 
         // MARK: Action row
 
+        let resumeBtn = CapsuleButton(
+            title: loc.s("home.action.resume"),
+            symbol: "play.fill",
+            style: .primary,
+            target: self,
+            action: #selector(resumeExpansion)
+        )
+        resumeBtn.isHidden = true
+        resumeButton = resumeBtn
         let relaunchBtn = CapsuleButton(
             title: loc.s("recovery.relaunch"),
             symbol: "arrow.clockwise",
@@ -473,7 +497,7 @@ final class PermissionRecoveryController: NSViewController {
             action: #selector(runTestExpansion)
         )
         let actionRow = AdaptiveButtonBar(
-            buttons: [relaunchBtn, refreshBtn, testExpandBtn],
+            buttons: [resumeBtn, relaunchBtn, refreshBtn, testExpandBtn],
             horizontalSpacing: 10,
             rowSpacing: 8
         )
@@ -510,11 +534,12 @@ final class PermissionRecoveryController: NSViewController {
 
         pane.addArrangedSubview(statusCard)
         pane.addArrangedSubview(settingsFallbackLabel)
+        // Next to the guidance that names these buttons. Below the cards they start out of view.
+        pane.addArrangedSubview(actionRow)
         pane.addArrangedSubview(accessCard)
         pane.addArrangedSubview(inputCard)
         pane.addArrangedSubview(postCard)
         pane.addArrangedSubview(voiceCard)
-        pane.addArrangedSubview(actionRow)
         pane.addArrangedSubview(toggle)
         pane.addArrangedSubview(extendedGuidanceLabel)
         pane.addArrangedSubview(resetRow)
@@ -564,14 +589,36 @@ final class PermissionRecoveryController: NSViewController {
     func refreshFromAppActivation() {
         DevTypeLog.permission.info("[Permission] UI Recovery refresh from app activation")
         let snapshot = permissionSnapshotProvider()
+        let isNewEvidence = noteSettingsVisit(snapshot: snapshot)
+        defer { announceHeldTransition() }
         if presentationCoordinator.handleApplicationDidBecomeActive(snapshot: snapshot) {
             return
         }
-        let status = latestCoordinatorStatusProvider() ?? refreshCoordinatorStatus(false)
+        let status = (isNewEvidence ? nil : latestCoordinatorStatusProvider()) ?? refreshCoordinatorStatus(false)
         applyCoordinatorStatus(status)
     }
 
-    /// A live tick only has to notice TCC changes the coordinator cannot see on its own; tap
+    /// Coming back from the Settings list of a permission that still reads as denied is what tells
+    /// an old record apart from a request the user has not answered yet.
+    private func noteSettingsVisit(snapshot: PermissionSnapshot) -> Bool {
+        var visited = openedSettingsKinds
+        openedSettingsKinds = []
+        switch presentationCoordinator.state {
+        case .presentingCompanion(let kind), .suspended(let kind):
+            visited.insert(kind)
+        case .idle, .awaitingSettings, .confirmingGrant:
+            break
+        }
+        let stillDenied = visited
+            .intersection([.accessibility, .inputMonitoring])
+            .filter { !Self.isCapabilityGranted($0, in: snapshot) }
+        guard !stillDenied.isEmpty else { return false }
+        noteStillDeniedAfterSettings(stillDenied)
+        return true
+    }
+
+    /// A live tick only has to notice TCC changes the coordinator cannot see on its own, and a pause
+    /// from the menu or a shortcut, which leaves the tap and so the coordinator's status alone; tap
     /// lifecycle, relaunch advice and inject outcomes already reach this window through
     /// `applyCoordinatorStatus` (#259's status routing).
     private func handleLiveRefreshSignatureChange() {
@@ -585,6 +632,7 @@ final class PermissionRecoveryController: NSViewController {
             String(resolvedSnapshot.canListenTap),
             String(resolvedSnapshot.canUseAX),
             String(resolvedSnapshot.canPostEvents),
+            String(engineStateProvider().isEnabled),
             voiceStatusProvider().signature,
             cdHash ?? "",
             String(ProcessIdentity.shared.cachedDevelopmentBundlePresent),
@@ -786,8 +834,8 @@ final class PermissionRecoveryController: NSViewController {
         let guidancePresentation = PermissionRecoveryGuidancePolicy.resolve(
             snapshot: snapshot,
             status: status,
-            engineLabel: engineLabel,
-            bundleID: bundleID,
+            secureInputLabel: display == .secure ? engineLabel : nil,
+            isEngineEnabled: engineState.isEnabled,
             appPath: appPath,
             executablePath: identity.executablePath,
             cdHash: resolvedCDHash,
@@ -830,11 +878,6 @@ final class PermissionRecoveryController: NSViewController {
             duplicateWarningLabel.isHidden = false
         }
 
-        livePreflightLabel.stringValue = permissionCopy.livePreflightSummary(snapshot: snapshot)
-        livePreflightLabel.textColor = snapshot.isFullyCapable
-            ? DevTypeTheme.statusGreen : DevTypeTheme.accentBright
-        // With everything granted this line only repeats the three rows below it.
-        livePreflightLabel.isHidden = snapshot.isFullyCapable
         ProcessIdentity.rememberAccessibilityGranted(
             snapshot.canUseAX,
             cdHash: resolvedCDHash
@@ -843,13 +886,19 @@ final class PermissionRecoveryController: NSViewController {
         updateStatusLabel(accessibilityStatusLabel, isGranted: snapshot.canUseAX)
         updateStatusLabel(inputMonitoringStatusLabel, isGranted: snapshot.canListenTap)
         updateStatusLabel(postEventStatusLabel, isGranted: snapshot.canPostEvents)
-        styleRequestButton(accessibilityRequestButton, in: accessibilityRow, isGranted: snapshot.canUseAX)
-        styleRequestButton(inputMonitoringRequestButton, in: inputMonitoringRow, isGranted: snapshot.canListenTap)
-        styleRequestButton(postEventRequestButton, in: postEventRow, isGranted: snapshot.canPostEvents)
-
-        if let previousSnapshot, previousSnapshot != snapshot {
-            announceCapabilityTransition(from: previousSnapshot, to: snapshot)
-        }
+        // One strong button at a time: while Relaunch is the recommended step, Request steps back.
+        let requestStyle: CapsuleButton.Style = guidancePresentation.relaunchEmphasis == .primary
+            ? .secondary
+            : .primary
+        styleRequestButton(
+            accessibilityRequestButton, in: accessibilityRow, isGranted: snapshot.canUseAX, style: requestStyle
+        )
+        styleRequestButton(
+            inputMonitoringRequestButton, in: inputMonitoringRow, isGranted: snapshot.canListenTap, style: requestStyle
+        )
+        styleRequestButton(
+            postEventRequestButton, in: postEventRow, isGranted: snapshot.canPostEvents, style: requestStyle
+        )
 
         if let relaunchButton {
             relaunchButton.title = guidancePresentation.relaunchTitle
@@ -857,8 +906,10 @@ final class PermissionRecoveryController: NSViewController {
                 ? .primary
                 : .secondary
             relaunchButton.setSymbol("arrow.clockwise")
-            actionBar?.invalidateLayout()
         }
+        resumeButton?.title = loc.s("home.action.resume")
+        resumeButton?.isHidden = guidancePresentation.state != .paused
+        actionBar?.invalidateLayout()
 
         updateSummaryAndGuidance(
             presentation: guidancePresentation,
@@ -867,8 +918,11 @@ final class PermissionRecoveryController: NSViewController {
             accessibilityReset: accessibilityReset,
             grantedHash: grantedHash
         )
-        // The policy calls any idle tap a failed one. A paused engine has no tap by design, and
-        // clearing two working grants would not help it.
+        if let previousSnapshot, previousSnapshot != snapshot {
+            announceCapabilityTransition(from: previousSnapshot, to: snapshot)
+        }
+        // The policy calls any idle tap a failed one. Before the first start attempt, clearing two
+        // working grants would be wrong.
         resetKinds = guidancePresentation.state == .tapCreateFailed && display != .tapFailed
             ? []
             : guidancePresentation.resetKinds
@@ -884,6 +938,7 @@ final class PermissionRecoveryController: NSViewController {
             injectHealth: injectHealthSummary(
                 snapshot: snapshot,
                 tapRunning: tapRunning,
+                isEngineEnabled: engineState.isEnabled,
                 lastInjectOutcome: status.lastInjectOutcome
             )
         )
@@ -1006,10 +1061,13 @@ final class PermissionRecoveryController: NSViewController {
     private func injectHealthSummary(
         snapshot: PermissionSnapshot,
         tapRunning: Bool,
+        isEngineEnabled: Bool,
         lastInjectOutcome: PermissionCoordinator.InjectOutcome?
     ) -> String {
         var parts: [String] = []
-        if !tapRunning && snapshot.canListenTap {
+        if !isEngineEnabled && !snapshot.blocksDefaultEventTap {
+            parts.append(loc.s("recovery.summary.paused"))
+        } else if !tapRunning && !snapshot.blocksDefaultEventTap {
             parts.append(loc.s("recovery.health.tapExpected"))
         }
         if snapshot.isDegradedInject {
@@ -1036,6 +1094,9 @@ final class PermissionRecoveryController: NSViewController {
             case .failedSilent:
                 health += loc.s("recovery.health.last.failed")
             }
+        }
+        if !snapshot.isFullyCapable {
+            health += "\n" + permissionCopy.livePreflightSummary(snapshot: snapshot)
         }
         return health
     }
@@ -1077,6 +1138,13 @@ final class PermissionRecoveryController: NSViewController {
         from previous: PermissionSnapshot,
         to current: PermissionSnapshot
     ) {
+        let previous = unannouncedBaseline ?? previous
+        // VoiceOver reads another app until DevType is in front again, usually System Settings.
+        guard presentationCoordinator.isApplicationActive else {
+            unannouncedBaseline = previous
+            return
+        }
+        unannouncedBaseline = nil
         var changes: [String] = []
         if previous.canUseAX != current.canUseAX {
             changes.append("\(loc.s("recovery.cap.accessibility")): \(accessibilityStatusLabel.stringValue)")
@@ -1088,11 +1156,15 @@ final class PermissionRecoveryController: NSViewController {
             changes.append("\(loc.s("recovery.cap.postEvents")): \(postEventStatusLabel.stringValue)")
         }
         guard !changes.isEmpty else { return }
-        let summary = livePreflightLabel.stringValue
-        let message = summary.isEmpty
-            ? changes.joined(separator: ", ")
-            : "\(changes.joined(separator: ", ")). \(summary)"
-        announcementCoordinator.announceImmediate(message, priority: .high)
+        announcementCoordinator.announceImmediate(
+            "\(changes.joined(separator: ", ")). \(summaryLabel.stringValue)",
+            priority: .high
+        )
+    }
+
+    private func announceHeldTransition() {
+        guard let baseline = unannouncedBaseline, let current = lastRenderedSignature?.snapshot else { return }
+        announceCapabilityTransition(from: baseline, to: current)
     }
 
     private func updateStatusLabel(_ label: NSTextField, isGranted: Bool) {
@@ -1109,7 +1181,8 @@ final class PermissionRecoveryController: NSViewController {
     private func styleRequestButton(
         _ button: CapsuleButton?,
         in row: PermissionRowView?,
-        isGranted: Bool
+        isGranted: Bool,
+        style: CapsuleButton.Style
     ) {
         guard let button else { return }
         let presentation = PermissionRequestButtonPresentation.resolve(
@@ -1123,7 +1196,7 @@ final class PermissionRecoveryController: NSViewController {
             button.setSymbol("checkmark")
         } else {
             button.title = loc.s("recovery.request")
-            button.buttonStyle = .primary
+            button.buttonStyle = style
             button.setSymbol("hand.raised")
         }
         // The row's status already says "Granted"; a disabled button repeating it is noise.
@@ -1154,7 +1227,8 @@ final class PermissionRecoveryController: NSViewController {
                     bundleID: identity.bundleIdentifier,
                     appPath: identity.bundlePath,
                     siblingPaths: siblings,
-                    binaryPath: identity.executablePath
+                    binaryPath: identity.executablePath,
+                    includesPaths: false
                 )
             settingsFallbackLabel.isHidden = false
             announcementCoordinator.announceImmediate(failureMessage, priority: .high)
@@ -1171,7 +1245,8 @@ final class PermissionRecoveryController: NSViewController {
                 bundleID: identity.bundleIdentifier,
                 appPath: identity.bundlePath,
                 siblingPaths: siblings,
-                binaryPath: identity.executablePath
+                binaryPath: identity.executablePath,
+                includesPaths: false
             )
         } else {
             settingsFallbackLabel.stringValue = permissionCopy.openSettingsWithoutRequestHint(
@@ -1179,8 +1254,8 @@ final class PermissionRecoveryController: NSViewController {
                 bundleID: identity.bundleIdentifier
             )
         }
-        settingsFallbackTargetKind = kind
         settingsFallbackLabel.isHidden = false
+        openedSettingsKinds.insert(kind)
         presentationCoordinator.openSettingsSucceeded(for: kind, anchorScreen: view.window?.screen)
         refreshPermissions(presentTapFailureAlert: false)
     }
@@ -1257,7 +1332,8 @@ final class PermissionRecoveryController: NSViewController {
             bundleID: identity.bundleIdentifier,
             appPath: identity.bundlePath,
             siblingPaths: siblingPathsProvider(),
-            binaryPath: identity.executablePath
+            binaryPath: identity.executablePath,
+            includesPaths: false
         )
         settingsFallbackLabel.isHidden = false
 
@@ -1340,6 +1416,14 @@ final class PermissionRecoveryController: NSViewController {
         )
     }
 
+    @objc private func resumeExpansion() {
+        resumeHandler()
+        refreshPermissions(presentTapFailureAlert: true)
+        // The button is gone now, so say what pressing it did.
+        announcementCoordinator.announceImmediate(summaryLabel.stringValue, priority: .high)
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
     @objc private func relaunchApp() {
         DevTypeLog.app.info("[App] relaunch from Permission Recovery")
         // A failed spawn must not become an unrequested quit — say so and stay running.
@@ -1396,11 +1480,12 @@ final class PermissionRecoveryController: NSViewController {
     var inputMonitoringRequestButtonForTesting: CapsuleButton? { inputMonitoringRequestButton }
     var postEventRequestButtonForTesting: CapsuleButton? { postEventRequestButton }
     var relaunchButtonForTesting: CapsuleButton? { relaunchButton }
+    var resumeButtonForTesting: CapsuleButton? { resumeButton }
+    var statusPaneForTesting: NSStackView { statusPane }
     var actionRowForTesting: AdaptiveButtonBar? { actionBar }
     var resetButtonForTesting: CapsuleButton { resetButton }
     var voiceSectionForTesting: VoicePermissionsSectionView { voiceSection }
     var summaryLabelForTesting: AutoWrappingLabel { summaryLabel }
-    var livePreflightLabelForTesting: AutoWrappingLabel { livePreflightLabel }
     var guidanceLabelForTesting: AutoWrappingLabel { guidanceLabel }
     var extendedGuidanceLabelForTesting: AutoWrappingLabel { extendedGuidanceLabel }
     var summaryTextForTesting: String { summaryLabel.stringValue }

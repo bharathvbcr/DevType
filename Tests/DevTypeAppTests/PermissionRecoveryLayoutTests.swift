@@ -184,11 +184,7 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
         XCTAssertEqual(controller.postEventRequestButtonForTesting?.isEnabled, false)
         XCTAssertEqual(controller.relaunchButtonForTesting?.buttonStyle, CapsuleButton.Style.secondary)
         XCTAssertEqual(controller.relaunchButtonForTesting?.title, loc.s("recovery.relaunch"))
-        XCTAssertTrue(
-            controller.summaryTextForTesting.contains(
-                EngineDisplayPresentation.statusName(for: .active, urgentInject: false, loc: loc)
-            )
-        )
+        XCTAssertEqual(controller.summaryTextForTesting, loc.s("recovery.summary.allGood"))
         XCTAssertEqual(
             controller.lastDiagnosticsEvidenceForTesting?.injectHealth,
             loc.s("recovery.health.full")
@@ -608,6 +604,197 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
             XCTAssertEqual(controller.extendedGuidanceToggleForTesting?.isHidden, false)
             XCTAssertTrue(controller.isExtendedGuidanceHiddenForTesting)
         }
+    }
+
+    @MainActor
+    private func makeStatusController(
+        snapshot: @escaping () -> PermissionSnapshot,
+        recommendsRelaunch: @escaping () -> Bool = { false },
+        isEnabled: @escaping () -> Bool = { true },
+        isApplicationActive: @escaping () -> Bool = { true },
+        announce: @escaping (String) -> Void = { _ in },
+        resume: @escaping () -> Void = {},
+        noteStillDenied: @escaping (Set<PermissionKind>) -> Void = { _ in }
+    ) -> PermissionRecoveryController {
+        let status = {
+            PermissionCoordinator.Status(
+                snapshot: snapshot(),
+                tapRunning: !snapshot().blocksDefaultEventTap && isEnabled(),
+                recommendsRelaunchForAX: recommendsRelaunch()
+            )
+        }
+        let companion = PermissionDragCompanionController(
+            probe: snapshot,
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0
+        )
+        addTeardownBlock { @MainActor in companion.dismiss() }
+        return PermissionRecoveryController(
+            permissionSnapshotProvider: snapshot,
+            bundlePathProvider: { ProcessIdentity.preferredInstalledAppPath },
+            siblingPathsProvider: { [] },
+            requestHandler: { _ in },
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter(),
+            isApplicationActiveProvider: isApplicationActive,
+            refreshCoordinatorStatus: { _ in status() },
+            latestCoordinatorStatusProvider: { status() },
+            engineStateProvider: {
+                .init(isEnabled: isEnabled(), isSecureInputActive: false, hasAttemptedTapStart: true)
+            },
+            resumeHandler: resume,
+            noteStillDeniedAfterSettings: noteStillDenied,
+            announcementCoordinator: VoiceOverAnnouncementCoordinator(
+                coalesceInterval: 0,
+                post: { message, _, _ in announce(message) },
+                schedule: { _, block in
+                    block()
+                    return {}
+                }
+            )
+        )
+    }
+
+    /// The recommended action has to be on screen without scrolling, next to the text naming it.
+    @MainActor
+    func testActionRowSitsAboveThePermissionCards() throws {
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let controller = makeStatusController(snapshot: { denied })
+        _ = controller.view
+        let views = controller.statusPaneForTesting.arrangedSubviews
+        let actionRow = try XCTUnwrap(controller.actionRowForTesting)
+        let actionIndex = try XCTUnwrap(views.firstIndex(of: actionRow))
+        let button = try XCTUnwrap(controller.accessibilityRequestButtonForTesting)
+        let cardIndex = try XCTUnwrap(views.firstIndex { button.isDescendant(of: $0) })
+        XCTAssertLessThan(actionIndex, cardIndex)
+    }
+
+    @MainActor
+    func testRequestButtonsStepBackWhileRelaunchIsRecommended() {
+        withCleanIdentityDefaults {
+            let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+            var recommendsRelaunch = false
+            let controller = makeStatusController(
+                snapshot: { denied },
+                recommendsRelaunch: { recommendsRelaunch }
+            )
+            _ = controller.view
+            XCTAssertEqual(controller.accessibilityRequestButtonForTesting?.buttonStyle, CapsuleButton.Style.primary)
+            XCTAssertEqual(controller.relaunchButtonForTesting?.buttonStyle, CapsuleButton.Style.secondary)
+
+            recommendsRelaunch = true
+            controller.refreshPermissionsForTesting()
+            XCTAssertEqual(controller.relaunchButtonForTesting?.buttonStyle, CapsuleButton.Style.primary)
+            for button in [
+                controller.accessibilityRequestButtonForTesting,
+                controller.inputMonitoringRequestButtonForTesting,
+                controller.postEventRequestButtonForTesting
+            ] {
+                XCTAssertEqual(button?.buttonStyle, CapsuleButton.Style.secondary)
+                XCTAssertEqual(button?.isEnabled, true)
+            }
+        }
+    }
+
+    /// Only a permission that is still off after a visit to its System Settings list counts as
+    /// evidence of an old record.
+    @MainActor
+    func testStillDeniedIsNotedOnlyAfterReturningFromItsSettingsList() throws {
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var noted: [Set<PermissionKind>] = []
+        let controller = makeStatusController(snapshot: { snapshot }, noteStillDenied: { noted.append($0) })
+        _ = controller.view
+
+        controller.refreshFromAppActivation()
+        XCTAssertTrue(noted.isEmpty)
+
+        let url = try XCTUnwrap(URL(string: "x-apple.systempreferences:com.apple.preference.security"))
+        let opened = SettingsDeepLinker.OpenResult(modernURL: url, legacyURL: url, usedModern: true, didOpen: true)
+        controller.presentOpenResultForTesting(opened, kind: .accessibility)
+        XCTAssertTrue(noted.isEmpty, "Opening System Settings proves nothing yet")
+        controller.refreshFromAppActivation()
+        XCTAssertEqual(noted, [[.accessibility]])
+
+        controller.presentOpenResultForTesting(opened, kind: .accessibility)
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        controller.refreshFromAppActivation()
+        XCTAssertEqual(noted, [[.accessibility]], "It was turned on")
+    }
+
+    @MainActor
+    func testSettingsHintLeavesPathsToTroubleshooting() {
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let controller = makeStatusController(snapshot: { denied })
+        _ = controller.view
+        controller.accessibilityRequestButtonForTesting?.performClick(nil)
+        let hint = controller.settingsFallbackLabelForTesting.stringValue
+        XCTAssertFalse(hint.isEmpty)
+        XCTAssertFalse(hint.contains(ProcessIdentity.shared.executablePath))
+    }
+
+    @MainActor
+    func testGrantIsAnnouncedOnceDevTypeIsInFrontAgain() throws {
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var isActive = false
+        var announced: [String] = []
+        let controller = makeStatusController(
+            snapshot: { snapshot },
+            isApplicationActive: { isActive },
+            announce: { announced.append($0) }
+        )
+        _ = controller.view
+
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        controller.refreshPermissionsForTesting()
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+        controller.refreshPermissionsForTesting()
+        XCTAssertTrue(announced.isEmpty, "System Settings is in front")
+
+        isActive = true
+        controller.refreshFromAppActivation()
+        let loc = LocalizationManager.shared
+        XCTAssertEqual(announced.count, 1)
+        let message = try XCTUnwrap(announced.first)
+        XCTAssertTrue(message.contains(loc.s("recovery.cap.accessibility")))
+        XCTAssertTrue(message.contains(loc.s("recovery.cap.inputMonitoring")))
+        XCTAssertFalse(message.contains(loc.s("recovery.cap.postEvents") + ":"))
+
+        controller.refreshFromAppActivation()
+        XCTAssertEqual(announced.count, 1)
+    }
+
+    @MainActor
+    func testPausedRecoveryOffersResumeAndReportsNoFault() throws {
+        let granted = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        var isEnabled = false
+        var announced: [String] = []
+        let controller = makeStatusController(
+            snapshot: { granted },
+            isEnabled: { isEnabled },
+            announce: { announced.append($0) },
+            resume: { isEnabled = true }
+        )
+        _ = controller.view
+        let loc = LocalizationManager.shared
+        let resume = try XCTUnwrap(controller.resumeButtonForTesting)
+        XCTAssertFalse(resume.isHidden)
+        XCTAssertEqual(controller.summaryTextForTesting, loc.s("recovery.summary.paused"))
+        let health = try XCTUnwrap(controller.lastDiagnosticsEvidenceForTesting?.injectHealth)
+        XCTAssertFalse(health.contains(loc.s("recovery.health.tapExpected")))
+
+        resume.performClick(nil)
+        XCTAssertTrue(resume.isHidden)
+        XCTAssertEqual(controller.summaryTextForTesting, loc.s("recovery.summary.allGood"))
+        XCTAssertEqual(announced, [loc.s("recovery.summary.allGood")])
+
+        // Pausing from the menu changes no permission, but an open window must still notice.
+        isEnabled = false
+        XCTAssertTrue(controller.handleLiveRefreshTickForTesting())
+        XCTAssertFalse(resume.isHidden)
+        XCTAssertEqual(controller.summaryTextForTesting, loc.s("recovery.summary.paused"))
+        XCTAssertFalse(controller.handleLiveRefreshTickForTesting())
     }
 
     @MainActor

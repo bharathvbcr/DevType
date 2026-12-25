@@ -61,7 +61,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         policyStore: AppInjectionPolicyStore? = nil,
         timingStore: InjectTimingStore = .shared,
         loginItem: LoginItemControlling = LoginItemController.shared,
-        canRegisterLoginItem: Bool = ProcessIdentity.shared.isPackaged
+        canRegisterLoginItem: Bool = ProcessIdentity.shared.isInstalledAtPreferredPath
     ) {
         self.loginItem = loginItem
         self.canRegisterLoginItem = canRegisterLoginItem
@@ -326,7 +326,8 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         guard isViewLoaded else { return }
         let state = loginItem.state
         openAtLoginSwitch.state = state.isRequested ? .on : .off
-        // An unpackaged build cannot be registered, but an item it somehow has can be turned off.
+        // A login item for a copy outside Applications would point at a path that is about to move,
+        // but one that is already on can always be turned off.
         openAtLoginSwitch.isEnabled = canRegisterLoginItem || state.isRequested
         switch state {
         case .requiresApproval:

@@ -40,6 +40,8 @@ struct PermissionOverviewModel: Equatable {
     enum Action: Equatable {
         case request(PermissionKind)
         case openSettings(PermissionKind)
+        /// macOS can keep a new grant from the process that was running when the switch was turned on.
+        case relaunch(PermissionKind)
         case turnOnLoginItem
         case openLoginItems
     }
@@ -48,8 +50,10 @@ struct PermissionOverviewModel: Equatable {
         let item: Item
         let status: Status
         let requirement: Requirement
-        /// The one action that can work in this state, or `nil` when there is nothing to do.
+        /// The action most likely to work in this state, or `nil` when there is nothing to do.
         let action: Action?
+        /// A second way out, when the state does not say which one is needed.
+        var secondaryAction: Action?
     }
 
     enum Summary: Equatable {
@@ -65,20 +69,36 @@ struct PermissionOverviewModel: Equatable {
     /// - Parameters:
     ///   - requested: permissions already asked for here. macOS shows most prompts only once, so
     ///     after one attempt System Settings is the action that works.
-    ///   - canRegisterLoginItem: false for an unpackaged build, which macOS cannot register.
+    ///   - awaitingRelaunch: permissions still missing after a trip to System Settings from here.
+    ///     The switch may already be on, so a relaunch leads and System Settings stays available.
+    ///   - canRegisterLoginItem: false for a copy outside Applications, because a login item would
+    ///     point at a path that is about to move.
     init(
         snapshot: PermissionSnapshot,
         display: EngineDisplayStatus,
         loginItem: LoginItemState,
         canRegisterLoginItem: Bool,
-        requested: Set<PermissionKind> = []
+        requested: Set<PermissionKind> = [],
+        awaitingRelaunch: Set<PermissionKind> = []
     ) {
         func core(_ item: Item, _ kind: PermissionKind, granted: Bool, _ requirement: Requirement) -> Row {
-            Row(
+            guard !granted else {
+                return Row(item: item, status: .granted, requirement: requirement, action: nil)
+            }
+            if awaitingRelaunch.contains(kind) {
+                return Row(
+                    item: item,
+                    status: .missing,
+                    requirement: requirement,
+                    action: .relaunch(kind),
+                    secondaryAction: .openSettings(kind)
+                )
+            }
+            return Row(
                 item: item,
-                status: granted ? .granted : .missing,
+                status: .missing,
                 requirement: requirement,
-                action: granted ? nil : (requested.contains(kind) ? .openSettings(kind) : .request(kind))
+                action: requested.contains(kind) ? .openSettings(kind) : .request(kind)
             )
         }
 
@@ -149,6 +169,14 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
         }
     }
 
+    private struct RowViews {
+        let view: PermissionRowView
+        let button: CapsuleButton
+        let secondaryButton: CapsuleButton
+
+        var buttons: [CapsuleButton] { [button, secondaryButton] }
+    }
+
     /// A permission changed while this tab was in front, so status shown elsewhere is stale.
     var onPermissionStateChanged: (() -> Void)?
 
@@ -161,6 +189,10 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
     /// The last answer from macOS, so that status refreshes do not wait on another process.
     private var loginItemState: LoginItemState?
     private let canRegisterLoginItem: Bool
+    private let relaunchHandler: () -> Bool
+    private let noteStillDeniedAfterSettings: (Set<PermissionKind>) -> Void
+    private let isAppActive: () -> Bool
+    private let announce: (String) -> Void
     private let openRecovery: () -> Void
     private let openSetup: () -> Void
     private let openDiagnostics: () -> Void
@@ -169,18 +201,20 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
     private let summaryLabel = AutoWrappingLabel()
     private let feedbackLabel = AutoWrappingLabel()
     private let loginFeedbackLabel = AutoWrappingLabel()
-    private var rowViews: [PermissionOverviewModel.Item: (view: PermissionRowView, button: CapsuleButton)] = [:]
+    private var rowViews: [PermissionOverviewModel.Item: RowViews] = [:]
     private var requested: Set<PermissionKind> = []
+    /// Permissions whose System Settings pane was opened from here since DevType was last active.
+    private var openedSettings: Set<PermissionKind> = []
+    private var awaitingRelaunch: Set<PermissionKind> = []
+    /// What VoiceOver was last told about each row, or what the row showed when it came into view.
+    private var spokenStatuses: [PermissionOverviewModel.Item: PermissionOverviewModel.Status] = [:]
     /// The permission `feedbackLabel` is about, so the text goes away once it is granted.
     private var feedbackKind: PermissionKind?
     private(set) var model: PermissionOverviewModel?
 
     /// Grants land while System Settings is in front, without DevType becoming active.
     private lazy var liveRefresh = PermissionLiveRefreshController(
-        isVisible: { [weak self] in
-            guard let self, self.isViewLoaded else { return false }
-            return self.view.window?.isVisible == true && !self.view.isHiddenOrHasHiddenAncestor
-        },
+        isVisible: { [weak self] in self?.isShown == true },
         signatureProvider: { [weak self] in self?.liveSignature() ?? "" },
         onSignatureChanged: { [weak self] in
             self?.refreshPermissions()
@@ -207,7 +241,13 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
             SettingsDeepLinker.shared.open(for: kind) { completion($0.didOpen) }
         },
         loginItem: LoginItemControlling = LoginItemController.shared,
-        canRegisterLoginItem: Bool = ProcessIdentity.shared.isPackaged,
+        canRegisterLoginItem: Bool = ProcessIdentity.shared.isInstalledAtPreferredPath,
+        relaunchHandler: @escaping () -> Bool = { AppRelauncher.relaunch() },
+        noteStillDeniedAfterSettings: @escaping (Set<PermissionKind>) -> Void = {
+            PermissionCoordinator.shared.noteStillDeniedAfterSettings($0)
+        },
+        isAppActive: @escaping () -> Bool = { NSApplication.shared.isActive },
+        announce: @escaping (String) -> Void = { DevTypeAccessibility.announce($0) },
         openRecovery: @escaping () -> Void = {
             (NSApp.delegate as? AppDelegate)?.openPermissionRecovery(nil)
         },
@@ -225,6 +265,10 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
         self.settingsOpener = settingsOpener
         self.loginItem = loginItem
         self.canRegisterLoginItem = canRegisterLoginItem
+        self.relaunchHandler = relaunchHandler
+        self.noteStillDeniedAfterSettings = noteStillDeniedAfterSettings
+        self.isAppActive = isAppActive
+        self.announce = announce
         self.openRecovery = openRecovery
         self.openSetup = openSetup
         self.openDiagnostics = openDiagnostics
@@ -232,6 +276,8 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
             statusProvider: voiceStatusProvider,
             requestHandler: voiceRequestHandler,
             showsHeader: false,
+            emphasizesRequests: false, // Only the first permission expansion needs stands out here.
+            isAppActive: isAppActive,
             context: {
                 VoicePermissionsSectionView.EngineContext(
                     engine: VoicePreferences.transcriptionEngine,
@@ -241,9 +287,14 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
         )
         super.init()
         voiceSection.onOpenSettings = { [weak self] kind in self?.openSettings(for: kind) }
-        voiceSection.onRequestFinished = { announcement in
-            DevTypeAccessibility.announce(announcement)
-        }
+        voiceSection.onRequestFinished = announce
+        voiceSection.onStatusChanged = announce
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appDidBecomeActive),
+            name: NSApplication.didBecomeActiveNotification,
+            object: nil
+        )
     }
 
     @available(*, unavailable)
@@ -323,15 +374,20 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
     }
 
     private func makeRow(_ item: PermissionOverviewModel.Item, symbol: String) -> PermissionRowView {
-        let button = CapsuleButton(
+        let button = makeRowButton()
+        let secondaryButton = makeRowButton()
+        let row = PermissionRowView(
+            symbol: symbol,
             title: "",
-            style: .primary,
-            target: self,
-            action: #selector(rowActionTapped(_:))
+            description: "",
+            buttons: [button, secondaryButton]
         )
-        let row = PermissionRowView(symbol: symbol, title: "", description: "", buttons: [button])
-        rowViews[item] = (row, button)
+        rowViews[item] = RowViews(view: row, button: button, secondaryButton: secondaryButton)
         return row
+    }
+
+    private func makeRowButton() -> CapsuleButton {
+        CapsuleButton(title: "", style: .secondary, target: self, action: #selector(rowActionTapped(_:)))
     }
 
     /// `stackInCard` leaves unknown view types at their own width; a permission row and a hairline
@@ -383,12 +439,22 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
             display: displayProvider(snapshot),
             loginItem: loginItemState,
             canRegisterLoginItem: canRegisterLoginItem,
-            requested: requested
+            requested: requested,
+            awaitingRelaunch: awaitingRelaunch
         )
         self.model = model
+        let granted = Set(model.rows.filter { $0.status == .granted }.compactMap(\.item.permissionKind))
+        openedSettings.subtract(granted)
+        awaitingRelaunch.subtract(granted)
+
         summaryLabel.stringValue = summaryText(model.summary)
-        for row in model.rows { render(row) }
+        let focused = focusedActionButton()
+        // One strong button at a time: the first thing text expansion still needs.
+        let firstRequired = model.rows.first { $0.requirement == .required && $0.status == .missing }?.item
+        for row in model.rows { render(row, isEmphasized: row.item == firstRequired) }
         voiceSection.refresh()
+        if let focused { moveFocus(from: focused) }
+        announceStatusChanges(in: model)
         if let feedbackKind,
            !model.rows.contains(where: { $0.item.permissionKind == feedbackKind && $0.status == .missing }) {
             showFeedback(nil, for: nil)
@@ -402,18 +468,68 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
         return "\(snapshot)/\(displayProvider(snapshot))/\(voiceStatusProvider().signature)"
     }
 
-    private func render(_ row: PermissionOverviewModel.Row) {
-        guard let (view, button) = rowViews[row.item] else { return }
+    private var isShown: Bool {
+        guard isViewLoaded else { return false }
+        return view.window?.isVisible == true && !view.isHiddenOrHasHiddenAncestor
+    }
+
+    /// Says each change once. A change made in System Settings waits until DevType is active, and a
+    /// tab nobody is looking at stays silent.
+    private func announceStatusChanges(in model: PermissionOverviewModel) {
+        let changed = model.rows.filter { row in
+            spokenStatuses[row.item].map { $0 != row.status } ?? false
+        }
+        let isFirstRender = spokenStatuses.isEmpty
+        guard isFirstRender || !isShown || isAppActive() else { return }
+        for row in model.rows { spokenStatuses[row.item] = row.status }
+        guard isShown, !changed.isEmpty else { return }
+        announce(changed.map(spokenStatus).joined(separator: ". "))
+    }
+
+    private func spokenStatus(_ row: PermissionOverviewModel.Row) -> String {
+        "\(title(for: row.item)): \(statusText(row))"
+    }
+
+    // MARK: - Focus
+
+    /// Every button that changes a permission or the login item, in reading order.
+    private var actionButtons: [CapsuleButton] {
+        func rowButtons(_ item: PermissionOverviewModel.Item) -> [CapsuleButton] { rowViews[item]?.buttons ?? [] }
+        func buttons(in view: NSView) -> [CapsuleButton] {
+            view.subviews.flatMap { ($0 as? CapsuleButton).map { [$0] } ?? buttons(in: $0) }
+        }
+        return rowButtons(.accessibility) + rowButtons(.inputMonitoring) + rowButtons(.postEvents)
+            + buttons(in: voiceSection) + rowButtons(.openAtLogin)
+    }
+
+    private func focusedActionButton() -> CapsuleButton? {
+        guard let focused = view.window?.firstResponder as? CapsuleButton else { return nil }
+        return actionButtons.first { $0 === focused }
+    }
+
+    /// Granting a permission hides the button that was just used. Focus goes to the next thing to
+    /// do on this tab; without one, the window's own repair takes over.
+    private func moveFocus(from button: CapsuleButton) {
+        guard let window = view.window, !KeyViewLoopCoordinator.isEligible(button) else { return }
+        let buttons = actionButtons
+        guard let index = buttons.firstIndex(where: { $0 === button }) else { return }
+        let next = (buttons[index...] + buttons[..<index]).first { KeyViewLoopCoordinator.isEligible($0) }
+        if let next { window.makeFirstResponder(next) }
+    }
+
+    private func render(_ row: PermissionOverviewModel.Row, isEmphasized: Bool) {
+        guard let views = rowViews[row.item] else { return }
+        let view = views.view
         view.setCopy(
             title: title(for: row.item),
             description: "\(requirementText(row.requirement)) · \(detail(for: row))"
         )
         view.setStatus(statusText(row), color: Self.color(row))
-        button.isHidden = row.action == nil
-        if let action = row.action {
-            button.title = buttonTitle(action)
-            button.style = action.isFirstStep ? .primary : .secondary
+        for (button, action) in [(views.button, row.action), (views.secondaryButton, row.secondaryAction)] {
+            button.isHidden = action == nil
+            if let action { button.title = buttonTitle(action) }
         }
+        views.button.style = isEmphasized && row.action?.isFirstStep == true ? .primary : .secondary
         view.buttonsDidChange()
     }
 
@@ -421,6 +537,9 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
         switch summary {
         case .ready:
             return loc.s("prefs.permissions.summary.ready")
+        case .missing([.inputMonitoring]):
+            // Accessibility alone still inserts snippets from the Command Palette and hotkeys.
+            return loc.s("prefs.permissions.summary.triggersOff")
         case .missing(let kinds):
             let copy = PermissionCopy.localized(using: loc)
             let names = kinds.map { copy.settingsToggleDisplayName(for: $0) }.joined(separator: ", ")
@@ -442,6 +561,7 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
     }
 
     private func detail(for row: PermissionOverviewModel.Row) -> String {
+        if case .relaunch = row.action { return loc.s("prefs.permissions.relaunch.detail") }
         switch row.item {
         case .accessibility: return loc.s("prefs.permissions.accessibility.detail")
         case .inputMonitoring: return loc.s("prefs.permissions.inputMonitoring.detail")
@@ -485,6 +605,7 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
         case .request: return loc.s("recovery.request")
         case .openSettings(let kind):
             return PermissionCopy.localized(using: loc).openSettingsButtonTitle(for: kind)
+        case .relaunch: return loc.s("recovery.relaunch")
         case .turnOnLoginItem: return loc.s("login.action.turnOn")
         case .openLoginItems: return loc.s("login.action.openSettings")
         }
@@ -493,11 +614,13 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
     // MARK: - Actions
 
     @objc private func rowActionTapped(_ sender: CapsuleButton) {
-        guard let item = rowViews.first(where: { $0.value.button === sender })?.key,
-              let action = model?.row(item)?.action else { return }
+        guard let (item, views) = rowViews.first(where: { entry in entry.value.buttons.contains { $0 === sender } }),
+              let row = model?.row(item),
+              let action = sender === views.button ? row.action : row.secondaryAction else { return }
         switch action {
         case .request(let kind): request(kind)
         case .openSettings(let kind): openSettings(for: kind)
+        case .relaunch(let kind): relaunch(for: kind)
         case .turnOnLoginItem: turnOnLoginItem()
         case .openLoginItems: loginItem.openSystemSettings()
         }
@@ -508,21 +631,56 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
         requested.insert(kind)
         refreshPermissions()
         onPermissionStateChanged?()
-        guard let row = model?.rows.first(where: { $0.item.permissionKind == kind }) else { return }
-        if row.status == .granted {
-            DevTypeAccessibility.announce("\(title(for: row.item)): \(statusText(row))")
-        } else {
-            // The system prompt may still be open; this says what to do once it is answered.
-            let message = kind == .postEvent
-                ? loc.s("prefs.permissions.requested.postEvents")
-                : loc.s("prefs.permissions.requested.stillMissing", title(for: row.item))
-            showFeedback(message, for: kind)
+        // A grant is announced by the refresh above.
+        guard let row = model?.rows.first(where: { $0.item.permissionKind == kind }),
+              row.status == .missing else { return }
+        // The system prompt may still be open; this says what to do once it is answered.
+        let message = kind == .postEvent
+            ? loc.s("prefs.permissions.requested.postEvents")
+            : loc.s("prefs.permissions.requested.stillMissing", title(for: row.item))
+        showFeedback(message, for: kind)
+    }
+
+    private func relaunch(for kind: PermissionKind) {
+        DevTypeLog.app.info("[App] relaunch from permission preferences")
+        // A failed spawn must not become an unrequested quit.
+        if !relaunchHandler() { showFeedback(loc.s("recovery.relaunchFailed"), for: kind) }
+    }
+
+    @objc private func appDidBecomeActive() { noteReturnToApp() }
+
+    /// A permission that is still denied after its System Settings pane was opened may have been
+    /// turned on there: macOS can keep the grant from this process until it starts again. The
+    /// coordinator's own recommendation comes too early for this, right after the first request.
+    func noteReturnToApp() {
+        guard isViewLoaded, !openedSettings.isEmpty else { return }
+        refreshPermissions()
+        let stillMissing = (model?.rows ?? []).filter { row in
+            row.status == .missing && (row.item.permissionKind.map { openedSettings.contains($0) } ?? false)
         }
+        openedSettings.removeAll()
+        // Permission Recovery uses the same evidence when it decides whether to lead with Relaunch.
+        let stillDenied = Set(stillMissing.compactMap(\.item.permissionKind))
+        if !stillDenied.isEmpty { noteStillDeniedAfterSettings(stillDenied) }
+        let new = stillMissing.filter { row in
+            row.item.permissionKind.map { !awaitingRelaunch.contains($0) } ?? false
+        }
+        guard !new.isEmpty else { return }
+        awaitingRelaunch.formUnion(new.compactMap(\.item.permissionKind))
+        if let feedbackKind, awaitingRelaunch.contains(feedbackKind) { showFeedback(nil, for: nil) }
+        refreshPermissions()
+        guard isShown else { return }
+        let names = new.map { title(for: $0.item) }.joined(separator: ", ")
+        announce("\(names): \(loc.s("prefs.permissions.relaunch.detail"))")
     }
 
     private func openSettings(for kind: PermissionKind) {
         settingsOpener(kind) { [weak self] didOpen in
-            guard let self, !didOpen else { return }
+            guard let self else { return }
+            guard !didOpen else {
+                self.openedSettings.insert(kind)
+                return
+            }
             let message = PermissionCopy.localized(using: self.loc).settingsOpenFailureMessage(for: kind)
             // A voice row sits in another card, out of sight of this card's feedback line.
             if self.model?.rows.contains(where: { $0.item.permissionKind == kind }) == true {
@@ -541,19 +699,16 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
             let message = loc.s("alert.openAtLogin.message", error.localizedDescription)
             loginFeedbackLabel.stringValue = message
             loginFeedbackLabel.isHidden = false
-            DevTypeAccessibility.announce(message)
+            announce(message)
         }
-        reload()
-        if let row = model?.row(.openAtLogin), row.status != .off {
-            DevTypeAccessibility.announce("\(title(for: .openAtLogin)): \(statusText(row))")
-        }
+        reload() // Also announces the new state.
     }
 
     private func showFeedback(_ message: String?, for kind: PermissionKind?) {
         feedbackKind = kind
         feedbackLabel.stringValue = message ?? ""
         feedbackLabel.isHidden = message == nil
-        if let message { DevTypeAccessibility.announce(message) }
+        if let message { announce(message) }
     }
 
     @objc private func openRecoveryTapped() { openRecovery() }
@@ -563,6 +718,10 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
     // MARK: - Testing
 
     func buttonForTesting(_ item: PermissionOverviewModel.Item) -> CapsuleButton? { rowViews[item]?.button }
+    func secondaryButtonForTesting(_ item: PermissionOverviewModel.Item) -> CapsuleButton? {
+        rowViews[item]?.secondaryButton
+    }
+
     func statusLabelForTesting(_ item: PermissionOverviewModel.Item) -> NSTextField? {
         rowViews[item]?.view.statusLabel
     }
@@ -574,10 +733,11 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
 }
 
 private extension PermissionOverviewModel.Action {
-    /// Asking inside DevType is the first step; System Settings is the fallback.
+    /// Asking inside DevType is the first step; System Settings is the fallback, and a relaunch is
+    /// what is left once the switch there is on.
     var isFirstStep: Bool {
         switch self {
-        case .request, .turnOnLoginItem: return true
+        case .request, .relaunch, .turnOnLoginItem: return true
         case .openSettings, .openLoginItems: return false
         }
     }

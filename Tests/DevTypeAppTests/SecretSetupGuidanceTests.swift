@@ -285,6 +285,43 @@ final class SecretSetupGuidanceTests: XCTestCase {
         XCTAssertEqual(opened, [SystemSettingsPane.touchID.urls[0]])
     }
 
+    func testSyncStatusAndSetupStepsWrapInsteadOfTruncating() throws {
+        let savedScale = DevTypeAccessibility.textScaleOverride
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+        defer {
+            ThemeEngine.shared.resetSimulation()
+            DevTypeAccessibility.textScaleOverride = savedScale
+        }
+        let library = try makeLibrary(synced: false)
+        // The setup steps show only until the first secret is added.
+        _ = library.store.mutateGroups { groups in
+            var document = SnippetDocument(groups: groups)
+            document.secrets = []
+            groups = document.transactionGroups
+            return true
+        }
+        let manager = makeManager(library, gate: makeGate(.unavailable))
+        XCTAssertTrue(manager.isSetupBannerVisibleForTesting)
+        let window = NSWindow(contentViewController: manager)
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 740, height: 500))
+        // The first pass gives the labels their width, the next the height that width needs.
+        for _ in 0..<3 { window.layoutIfNeeded() }
+
+        for label in manager.wrappingStatusLabelsForTesting {
+            XCTAssertFalse(label.isHiddenOrHasHiddenAncestor, label.stringValue)
+            let cell = try XCTUnwrap(label.cell)
+            XCTAssertTrue(cell.wraps, label.stringValue)
+            XCTAssertEqual(label.lineBreakMode, .byWordWrapping, label.stringValue)
+            let needed = cell.cellSize(
+                forBounds: NSRect(x: 0, y: 0, width: label.bounds.width, height: 10_000)
+            )
+            XCTAssertGreaterThanOrEqual(label.bounds.height + 1, needed.height, label.stringValue)
+        }
+        let text = try XCTUnwrap(manager.wrappingStatusLabelsForTesting.first)
+        XCTAssertGreaterThan(text.bounds.width, 400, "Only the switch may share a row with the status")
+    }
+
     func testExportAndSyncRefusalsOpenSystemSettings() throws {
         let library = try makeLibrary(synced: true)
         let before = try SecretSyncVault.readEncryptedVault(in: library.package)

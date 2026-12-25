@@ -78,7 +78,7 @@ Afterwards, everything on this page is in **Preferences** (`⌘,`) → **Permiss
 ### 2. Enable Accessibility and Post Events
 1. Click **Request** next to **Accessibility**, then turn **DevType** on in **System Settings** → **Privacy & Security** → **Accessibility**. macOS may ask for your password or Touch ID.
 2. If DevType is not listed, click the **`+`** button and select `/Applications/DevType.app`.
-3. Click **Request** next to **Post Events** (Setup calls it *Terminal & Cursor Support*). It has no list of its own in System Settings, so the request inside DevType is the only way to grant it. It is recommended, not required.
+3. Click **Request** next to **Post Events**. It has no list of its own in System Settings, so the request inside DevType is the only way to grant it. It is recommended, not required.
 
 ### 3. Enable Microphone (for Smart Dictation)
 1. Click **Request** next to **Microphone** in **Preferences** (`⌘,`) → **Permissions**, in **Preferences** → **Voice**, or on the last step of Setup. Starting Smart Dictation with `⌘⌥V` also asks.
@@ -100,7 +100,7 @@ If a voice permission is shown as restricted, an administrator or Screen Time de
 DevType never turns this on by itself. It is available only when DevType runs from the Applications folder.
 
 ### 6. Text size and spoken feedback (optional)
-Setup's Welcome step lets you change DevType's text size, and its last step links to **Accessibility options…**. Both lead to **Preferences** → **Accessibility**.
+The first step of Setup lets you change DevType's text size. Later steps link to **Text size, contrast and speech…**, which opens **Preferences** → **Accessibility**.
 
 ---
 
@@ -153,13 +153,14 @@ If text expansion or dictation stops working:
 
 1. Open **Preferences** (`⌘,`) → **Permissions**, or click the status pill in Preferences. Anything missing is shown there with the action that fixes it.
 2. For guided help, choose **Status Menu** → **Troubleshooting** → **Permission Recovery…** (`⇧⌘P`).
+   If expansion is paused, Permission Recovery says so and shows **Resume**.
 3. For detailed code identity and permission states, choose **Status Menu** → **Troubleshooting** → **Diagnostics…** (`⇧⌘D`).
 
 ### A switch is on in System Settings, but DevType says the permission is missing
 
 macOS saved the permission for an older copy of DevType. **Request** shows no prompt in this case, because macOS already has an answer. Clear the old entry:
 
-1. Open **Permission Recovery…** (`⇧⌘P`) and click **Reset Permissions…**. If you do not see the button, click **More troubleshooting** first. Setup shows the same button after a request that stayed denied.
+1. Open **Permission Recovery…** (`⇧⌘P`) and click **Reset Permissions…**. If you do not see the button, click **More troubleshooting** first. Setup shows the same button when you come back from System Settings and the permission is still off.
 2. Confirm. DevType clears only its own entries, and only for the permissions that are missing. If both core permissions look allowed but DevType cannot listen, it clears Input Monitoring and Accessibility. It never resets Microphone or Speech Recognition.
 3. DevType relaunches. Click **Request** for each permission again.
 

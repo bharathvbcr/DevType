@@ -81,12 +81,15 @@ public enum PermissionCopy {
             }
         }
 
+        /// `includesPaths` is off where the reader needs the next step only; the paths are in the
+        /// troubleshooting text and in Diagnostics.
         public func notListedInSettingsGuidance(
             for kind: PermissionKind,
             bundleID: String,
             appPath: String,
             siblingPaths: [String],
-            binaryPath: String? = nil
+            binaryPath: String? = nil,
+            includesPaths: Bool = true
         ) -> String {
             var lines: [String] = []
             switch kind {
@@ -104,8 +107,10 @@ public enum PermissionCopy {
             }
 
             let resolvedBinary = binaryPath ?? ProcessIdentity.executablePath(forAppBundlePath: appPath)
-            lines.append(loc.s("permission.notListed.appPath", appPath))
-            lines.append(loc.s("permission.notListed.binary", resolvedBinary))
+            if includesPaths {
+                lines.append(loc.s("permission.notListed.appPath", appPath))
+                lines.append(loc.s("permission.notListed.binary", resolvedBinary))
+            }
 
             // Preserve exact paths and identifiers, but render the instructions in the language
             // selected inside DevType. The parameterless ProcessIdentity variants remain the
@@ -115,7 +120,7 @@ public enum PermissionCopy {
             }
             if let duplicate = duplicateProcessWarning(siblingPaths: siblingPaths) {
                 lines.append(duplicate)
-            } else {
+            } else if includesPaths {
                 lines.append(
                     loc.s(
                         "permission.notListed.quitCopies",
@@ -311,6 +316,18 @@ public enum PermissionCopy {
                 default: return name
                 }
             }
+        }
+
+        /// The permissions that expansion cannot run without, for one sentence. Post Events is not
+        /// one of them.
+        public func missingRequiredNames(_ snapshot: PermissionSnapshot) -> String {
+            missingCapabilityNames(
+                PermissionSnapshot(
+                    canListenTap: snapshot.canListenTap,
+                    canUseAX: snapshot.canUseAX,
+                    canPostEvents: true
+                )
+            ).joined(separator: ", ")
         }
 
         public func missingCapabilitiesSummary(_ snapshot: PermissionSnapshot) -> String {
@@ -517,7 +534,7 @@ public enum PermissionCopy {
 
     public static func relaunchAfterSettingsGuidance(missingNames: [String]) -> String {
         let what = missingNames.isEmpty ? "permissions" : missingNames.joined(separator: ", ")
-        return "Settings toggles may have changed but LIVE preflight still denies \(what). Click Relaunch DevType — macOS often requires a relaunch after flipping Privacy toggles."
+        return "macOS still reports \(what) as off. If you just turned it on, click Relaunch DevType."
     }
 
     public static var staleLegacyBundleIdGuidance: String {

@@ -341,7 +341,7 @@ App filtering and per-app overrides are persisted in `app-rules.json` (and trave
 
 ### Recent Activity
 
-Choose **Recent Activity…** from the menu bar to review warnings and events that DevType recorded, across expansion, Secure Input, library, import/export, AI, dictation, and hotkey categories, such as permission problems, a stopped typing monitor, and recordings kept for review. Each entry offers the action that fits it: **Fix Permissions**, **Open Manager**, **Open Settings**, **Open Test Lab**, **Copy Diagnostics**, **Review Dictation**, or the matching AI, Voice, or Hotkey settings pane.
+Choose **Recent Activity…** from the menu bar to review warnings and events that DevType recorded, across expansion, Secure Input, library, import/export, AI, dictation, and hotkey categories, such as permission problems, DevType not listening for triggers, and recordings kept for review. Each entry offers the action that fits it: **Fix Permissions**, **Open Manager**, **Open Settings**, **Open Test Lab**, **Copy Diagnostics**, **Review Dictation**, or the matching AI, Voice, or Hotkey settings pane.
 
 - **Keyboard:** Return or double-click runs the selected entry's action; Delete removes it from history; Escape closes the window. The window can be minimized with `⌘M`.
 - **Clear History** is disabled when there is nothing to clear and asks for confirmation otherwise. It removes diagnostic records and retained voice dictations listed there; it never touches snippets, secrets, or settings.
@@ -370,7 +370,7 @@ When enabled, DevType checks that the original process and field still match bef
 
 ## 11. Troubleshooting & FAQs
 
-- **Text is not expanding**: Press **`⌘⇧P`** to open Permission Recovery and inspect **Last inject**. A permission failure and an erase refusal need different remedies; see [expansion troubleshooting](../SUPPORT.md#1-snippets-are-not-expanding-when-i-type-what-should-i-do). A **⚠** on the menu bar item is shown on **Diagnostics** (`⇧⌘D`), not on Permission Recovery.
+- **Text is not expanding**: Press **`⌘⇧P`** to open Permission Recovery and read the message at the top. **Diagnostics** shows the **Last expansion**. A permission failure and an erase refusal need different remedies; see [expansion troubleshooting](../SUPPORT.md#1-snippets-are-not-expanding-when-i-type-what-should-i-do). A **⚠** on the menu bar item is shown on **Diagnostics** (`⇧⌘D`), not on Permission Recovery.
 - **Safari / WebKit expansions**: In web pages where fields dynamically re-render (such as SPAs or complex forms), DevType tracks element identity (`ControlIdentity`) across node replacements. If you type during an expansion, typing in the same app surrenders the hold cleanly and restores your terminator without mangling text.
 - **Voice dictation stopped or reports an error**: DevType provides distinct diagnostic notices: a full buffer ring, stalled audio device, disconnected microphone, or quiet silence each report their exact cause. "No audio was captured" indicates recording stopped before audio arrived, while "No speech detected" means audio was captured but held no intelligible words.
 - **Expansion cancelled after moving the cursor**: Refocus the intended field and retype the trigger. DevType rechecks the target field, input and live permissions before delayed paste and cursor actions. Switching to a different field or app can cancel the pending operation. A fluctuating accessibility caret range in Chromium/Electron editors after the trigger is erased is not treated as a moved caret.

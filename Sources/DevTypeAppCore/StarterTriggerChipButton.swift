@@ -24,6 +24,15 @@ final class StarterTriggerChipButton: NSButton, ThemeReactive {
         }
     }
 
+    /// Widest the chip may get at 100% text size. A longer trigger ends in an ellipsis; the tooltip
+    /// and VoiceOver still give all of it.
+    var maximumWidth: CGFloat? {
+        didSet {
+            guard oldValue != maximumWidth else { return }
+            invalidateIntrinsicContentSize()
+        }
+    }
+
     private var isHovered: Bool = false {
         didSet {
             guard oldValue != isHovered else { return }
@@ -78,7 +87,11 @@ final class StarterTriggerChipButton: NSButton, ThemeReactive {
         let height = max(lastSnapshot.scaled(24), textHeight + 8)
         let horizontalPadding = lastSnapshot.scaled(20)
         let minWidth = lastSnapshot.scaled(48)
-        return NSSize(width: max(base.width + horizontalPadding, minWidth), height: height)
+        var width = max(base.width + horizontalPadding, minWidth)
+        if let maximumWidth {
+            width = min(width, lastSnapshot.scaled(maximumWidth))
+        }
+        return NSSize(width: width, height: height)
     }
 
     override func updateTrackingAreas() {
@@ -180,6 +193,7 @@ final class StarterTriggerChipButton: NSButton, ThemeReactive {
 
             let paragraph = NSMutableParagraphStyle()
             paragraph.alignment = .center
+            paragraph.lineBreakMode = .byTruncatingTail
             let chipFont = lastSnapshot.font(for: .caption, weight: .medium, family: .monospaced)
             attributedTitle = NSAttributedString(
                 string: title,

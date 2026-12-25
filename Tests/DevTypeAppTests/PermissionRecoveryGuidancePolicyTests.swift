@@ -3,11 +3,9 @@ import XCTest
 @testable import DevTypeAppCore
 
 final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
-    private let bundleID = ProcessIdentity.expectedBundleIdentifier
     private let appPath = "/Applications/DevType.app"
     private let executablePath = "/Applications/DevType.app/Contents/MacOS/DevType"
     private let cdHash = "abcdef0123456789"
-    private let engineLabel = "Needs Permissions"
 
     private func makeLocalization(_ language: AppLanguage = .en) -> LocalizationManager {
         let loc = LocalizationManager()
@@ -24,6 +22,8 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
         accessibilityReset: Bool = false,
         siblingPaths: [String] = [],
         onboardingPosture: OnboardingPosture? = nil,
+        secureInputLabel: String? = nil,
+        isEngineEnabled: Bool = true,
         refusalKindResolver: @escaping (String) -> InjectRefusalKind = {
             PermissionCoordinator.refusalKind($0, path: nil)
         },
@@ -38,8 +38,8 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
         return PermissionRecoveryGuidancePolicy.resolve(
             snapshot: snapshot,
             status: status,
-            engineLabel: engineLabel,
-            bundleID: bundleID,
+            secureInputLabel: secureInputLabel,
+            isEngineEnabled: isEngineEnabled,
             appPath: appPath,
             executablePath: executablePath,
             cdHash: cdHash,
@@ -59,7 +59,7 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
         for state in PermissionRecoveryGuidancePolicy.State.allCases {
             let kinds = PermissionRecoveryGuidancePolicy.resetKinds(for: state, snapshot: snapshot)
             switch state {
-            case .fullyCapable, .degradedInject:
+            case .fullyCapable, .degradedInject, .paused:
                 XCTAssertTrue(kinds.isEmpty, "\(state)")
             case .tapCreateFailed:
                 XCTAssertEqual(kinds, [.inputMonitoring, .accessibility], "\(state)")
@@ -89,7 +89,7 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
 
     // MARK: - Table-driven state machine coverage
 
-    func testTableDrivenStateTransitionsCoverAllSevenMutuallyExclusiveStates() {
+    func testTableDrivenStateTransitionsCoverEveryMutuallyExclusiveState() {
         struct Case {
             let name: String
             let snapshot: PermissionSnapshot
@@ -98,6 +98,7 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
             let identityChanged: Bool
             let accessibilityReset: Bool
             let onboardingPosture: OnboardingPosture?
+            var isEngineEnabled = true
             let expectedState: PermissionRecoveryGuidancePolicy.State
             let expectedRelaunch: PermissionRecoveryGuidancePolicy.RelaunchEmphasis
         }
@@ -134,6 +135,30 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
                 accessibilityReset: false,
                 onboardingPosture: .completedFull,
                 expectedState: .tapCreateFailed,
+                expectedRelaunch: .secondary
+            ),
+            Case(
+                name: "paused when Listen and AX granted but the user paused expansion",
+                snapshot: PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true),
+                tapRunning: false,
+                recommendsRelaunch: false,
+                identityChanged: false,
+                accessibilityReset: false,
+                onboardingPosture: .completedFull,
+                isEngineEnabled: false,
+                expectedState: .paused,
+                expectedRelaunch: .secondary
+            ),
+            Case(
+                name: "a missing permission outranks paused",
+                snapshot: PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: true),
+                tapRunning: false,
+                recommendsRelaunch: false,
+                identityChanged: false,
+                accessibilityReset: false,
+                onboardingPosture: .completedFull,
+                isEngineEnabled: false,
+                expectedState: .missingCapabilities,
                 expectedRelaunch: .secondary
             ),
             Case(
@@ -226,6 +251,7 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
                 identityChanged: row.identityChanged,
                 accessibilityReset: row.accessibilityReset,
                 onboardingPosture: row.onboardingPosture,
+                isEngineEnabled: row.isEngineEnabled,
                 loc: loc
             )
             coveredStates.insert(presentation.state)
@@ -255,9 +281,9 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
         )
 
         XCTAssertEqual(presentation.state, .fullyCapable)
-        XCTAssertEqual(presentation.summaryText, loc.s("recovery.summary.allGood", engineLabel))
+        XCTAssertEqual(presentation.summaryText, loc.s("recovery.summary.allGood"))
         XCTAssertEqual(presentation.summaryTone, .positive)
-        XCTAssertEqual(presentation.guidanceText, loc.s("recovery.guidance.allGood", bundleID))
+        XCTAssertEqual(presentation.guidanceText, loc.s("recovery.guidance.allGood"))
         XCTAssertEqual(presentation.guidanceTone, .positive)
         XCTAssertEqual(presentation.relaunchEmphasis, .secondary)
         XCTAssertTrue(presentation.troubleshootingBlocks.isEmpty)
@@ -270,12 +296,52 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
         let presentation = resolve(snapshot: snapshot, tapRunning: true, loc: loc)
 
         XCTAssertEqual(presentation.state, .degradedInject)
-        XCTAssertEqual(presentation.summaryText, loc.s("recovery.summary.degraded", engineLabel))
+        XCTAssertEqual(presentation.summaryText, loc.s("recovery.summary.degraded"))
         XCTAssertEqual(presentation.summaryTone, .warning)
         XCTAssertEqual(presentation.guidanceText, permissionCopy.degradedInjectTooltip(snapshot: snapshot))
         XCTAssertEqual(presentation.guidanceTone, .warning)
         XCTAssertEqual(presentation.relaunchEmphasis, .secondary)
         XCTAssertTrue(presentation.troubleshootingBlocks.isEmpty)
+    }
+
+    func testSecureInputIsNotHiddenBehindAReadySummary() {
+        let loc = makeLocalization()
+        let presentation = resolve(
+            snapshot: PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true),
+            tapRunning: true,
+            secureInputLabel: "Secure Input",
+            loc: loc
+        )
+        XCTAssertEqual(presentation.summaryText, loc.s("recovery.summary.allGood") + " · Secure Input")
+    }
+
+    func testPausedPresentationPointsAtResumeAndNeverAtPermissions() {
+        for language in AppLanguage.concreteCases {
+            let loc = makeLocalization(language)
+            let full = resolve(
+                snapshot: PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true),
+                // An old failure must not push Resume out of the guidance.
+                lastInjectOutcome: .failedSilent,
+                isEngineEnabled: false,
+                loc: loc
+            )
+            XCTAssertEqual(full.state, .paused)
+            XCTAssertEqual(full.summaryText, loc.s("recovery.summary.paused"))
+            XCTAssertEqual(full.guidanceText, loc.s("recovery.guidance.paused"))
+            XCTAssertTrue(full.guidanceText.contains(loc.s("home.action.resume")), language.rawValue)
+            XCTAssertEqual(full.summaryTone, .secondary)
+            XCTAssertEqual(full.relaunchEmphasis, .secondary)
+            XCTAssertTrue(full.resetKinds.isEmpty)
+            XCTAssertTrue(full.troubleshootingBlocks.isEmpty)
+
+            let withoutPostEvents = resolve(
+                snapshot: PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false),
+                isEngineEnabled: false,
+                loc: loc
+            )
+            XCTAssertEqual(withoutPostEvents.state, .paused)
+            XCTAssertTrue(withoutPostEvents.guidanceText.contains(loc.s("recovery.cap.postEvents")))
+        }
     }
 
     func testTapCreateFailedPresentation() {
@@ -288,7 +354,7 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
         )
 
         XCTAssertEqual(presentation.state, .tapCreateFailed)
-        XCTAssertEqual(presentation.summaryText, loc.s("recovery.summary.tapCreateFailed", engineLabel))
+        XCTAssertEqual(presentation.summaryText, loc.s("recovery.summary.tapCreateFailed"))
         XCTAssertEqual(presentation.summaryTone, .warning)
         XCTAssertEqual(presentation.guidanceText, permissionCopy.tapCreateFailedDespiteListenGuidance)
         XCTAssertEqual(presentation.guidanceTone, .warning)
@@ -309,7 +375,7 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
         XCTAssertEqual(presentation.state, .skippedInputMonitoring)
         XCTAssertEqual(
             presentation.summaryText,
-            loc.s("recovery.summary.skippedInputMonitoring", engineLabel)
+            loc.s("recovery.summary.skippedInputMonitoring")
         )
         XCTAssertEqual(presentation.summaryTone, .accent)
         XCTAssertEqual(presentation.guidanceText, loc.s("recovery.guidance.skippedInputMonitoring"))
@@ -339,7 +405,14 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
 
         XCTAssertEqual(presentation.state, .missingCapabilities)
         XCTAssertEqual(presentation.summaryTone, .accent)
-        XCTAssertTrue(presentation.summaryText.contains(loc.s("recovery.suffix.listenAXRequired")))
+        XCTAssertEqual(
+            presentation.summaryText,
+            loc.s("recovery.summary.missing", permissionCopy.missingRequiredNames(snapshot))
+        )
+        XCTAssertFalse(
+            presentation.summaryText.contains(loc.s("recovery.cap.postEvents")),
+            "Text expansion does not wait for Post Events"
+        )
         XCTAssertEqual(presentation.guidanceText, loc.s("recovery.guidance.finishGranting"))
         XCTAssertEqual(presentation.guidanceTone, .secondary)
         XCTAssertEqual(presentation.relaunchEmphasis, .secondary)
@@ -412,7 +485,7 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
         XCTAssertTrue(presentation.summaryText.contains(loc.s("recovery.suffix.identityChanged")))
         XCTAssertEqual(
             presentation.guidanceText,
-            permissionCopy.binaryChangedGuidance(appPath: appPath, cdHash: cdHash)
+            permissionCopy.binaryChangedGuidance(appPath: appPath, cdHash: nil)
         )
         XCTAssertEqual(presentation.guidanceTone, .warning)
         XCTAssertEqual(presentation.relaunchEmphasis, .primary)
@@ -464,9 +537,9 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
                 lastInjectOutcome: benign,
                 loc: loc
             )
-            XCTAssertEqual(presentation.summaryText, loc.s("recovery.summary.allGood", engineLabel))
+            XCTAssertEqual(presentation.summaryText, loc.s("recovery.summary.allGood"))
             XCTAssertEqual(presentation.summaryTone, .positive)
-            XCTAssertEqual(presentation.guidanceText, loc.s("recovery.guidance.allGood", bundleID))
+            XCTAssertEqual(presentation.guidanceText, loc.s("recovery.guidance.allGood"))
             XCTAssertEqual(presentation.guidanceTone, .positive)
         }
 
@@ -488,7 +561,7 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
             refusalKindResolver: { _ in .postEventsRequired },
             loc: loc
         )
-        XCTAssertEqual(refusedTapRunning.summaryText, loc.s("recovery.inject.refusedSummary", engineLabel))
+        XCTAssertEqual(refusedTapRunning.summaryText, loc.s("recovery.inject.refusedSummary"))
         XCTAssertEqual(refusedTapRunning.summaryTone, .accent)
         XCTAssertEqual(refusedTapRunning.guidanceText, loc.s("recovery.refuse.postEvents"))
         XCTAssertEqual(refusedTapRunning.guidanceTone, .warning)
@@ -513,7 +586,7 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
         )
         XCTAssertEqual(
             failedSilent.summaryText,
-            loc.s("recovery.inject.failedSummary", loc.s("recovery.tap.running"), engineLabel)
+            loc.s("recovery.inject.failedSummary")
         )
         XCTAssertEqual(failedSilent.summaryTone, .accent)
         XCTAssertEqual(failedSilent.guidanceText, loc.s("recovery.inject.failedGuidance"))

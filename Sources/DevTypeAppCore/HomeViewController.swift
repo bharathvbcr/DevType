@@ -72,6 +72,8 @@ final class HomeViewController: NSViewController {
     private let starterChipsStack = NSStackView()
     private let scratchField = NSTextField()
     private let scratchRecoveryBtn = CapsuleButton(title: "", style: .secondary)
+    /// Expansion is off because the user paused it, with nothing missing.
+    private var isExpansionPaused = false
     private struct StarterChipFeedback {
         let message: String
         let showsRecovery: Bool
@@ -114,6 +116,14 @@ final class HomeViewController: NSViewController {
     private var scratchTextObserver: NSObjectProtocol?
     private var readinessObserver: UUID?
     private var isRefreshingChecklist = false
+    /// What the dynamic stacks show now. Refreshes run on every activation, and rebuilding an
+    /// unchanged stack would take the keyboard focus off its rows.
+    private var renderedChecklist: RenderedList<ChecklistRowModel>?
+    private var renderedStarterChips: RenderedList<SnippetModel>?
+    private var renderedSnippetLists: [ObjectIdentifier: RenderedList<SnippetRowModel>] = [:]
+    /// The row to focus once a sheet on this window has closed.
+    private var refocusAfterSheet: (row: NSUserInterfaceItemIdentifier, stack: NSStackView)?
+    private var sheetEndObserver: NSObjectProtocol?
     private var liveStatusRefreshScheduled = false
     /// Counting seam for tests verifying live-status coalescing and hidden-view skipping.
     private(set) var refreshCount = 0
@@ -232,6 +242,7 @@ final class HomeViewController: NSViewController {
         if let liveStatusObserver { notificationCenter.removeObserver(liveStatusObserver) }
         if let readinessObserver { readinessCoordinator.removeObserver(readinessObserver) }
         if let scratchTextObserver { NotificationCenter.default.removeObserver(scratchTextObserver) }
+        if let sheetEndObserver { NotificationCenter.default.removeObserver(sheetEndObserver) }
     }
 
     func refreshHotkeyManager(_ manager: HotkeyManager?) {
@@ -1273,6 +1284,11 @@ final class HomeViewController: NSViewController {
         openSecretManagerForSetup()
     }
 
+    /// The action does the same either way; only a pause can be named as one.
+    private var scratchRecoveryTitle: String {
+        loc.s(isExpansionPaused ? "home.action.resume" : "home.try.action.enableListening")
+    }
+
     private func showStarterChipFeedback(
         _ message: String,
         showsRecovery: Bool = false
@@ -1280,7 +1296,7 @@ final class HomeViewController: NSViewController {
         starterChipFeedback = StarterChipFeedback(message: message, showsRecovery: showsRecovery)
         scratchHintLabel.stringValue = message
         scratchHintLabel.textColor = DevTypeTheme.statusOrange
-        scratchRecoveryBtn.title = loc.s("home.try.action.enableListening")
+        scratchRecoveryBtn.title = scratchRecoveryTitle
         scratchRecoveryBtn.isHidden = isLiveExpansionReady && !showsRecovery
         DevTypeAccessibility.announce(message)
     }
@@ -1499,6 +1515,7 @@ final class HomeViewController: NSViewController {
         let snapshot = permissionSnapshotProvider()
         let tapRunning = currentTapRunning
         let liveExpansionReady = snapshot.canListenTap && tapRunning && engine.isEnabled
+        isExpansionPaused = !engine.isEnabled && !snapshot.blocksDefaultEventTap
         isLiveExpansionReady = liveExpansionReady
 
         let posture = ProcessIdentity.onboardingPosture(defaults: defaults)
@@ -1532,7 +1549,8 @@ final class HomeViewController: NSViewController {
             statusActionBtn.title = loc.s("home.action.fixPermissions")
         case .tapFailed:
             statusPill.update(text: loc.s("status.tapFailed"), tint: DevTypeTheme.accent)
-            statusActionBtn.title = loc.s("home.action.fixPermissions")
+            // Every permission it needs is already allowed, so "Fix Permissions" would mislead.
+            statusActionBtn.title = loc.s("home.action.openRecovery")
         case .paused:
             statusPill.update(text: loc.s("home.status.paused"), tint: DevTypeTheme.statusOrange)
             statusActionBtn.title = loc.s("home.action.resume")
@@ -1635,137 +1653,206 @@ final class HomeViewController: NSViewController {
         )
 
         refreshVoiceSetupRow()
-        checklistRowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        if checklist.presentation == .completedSummary && !isChecklistExpandedAfterCompletion {
-            onViewHierarchyDidChange?()
-            return
-        }
+        let isCollapsed = checklist.presentation == .completedSummary && !isChecklistExpandedAfterCompletion
+        renderChecklistRows(isCollapsed ? [] : checklistRowModels(for: readiness, isExpansionActive: isActive))
+        onViewHierarchyDidChange?()
+    }
 
+    private func checklistRowModels(
+        for readiness: OnboardingReadinessSnapshot,
+        isExpansionActive: Bool
+    ) -> [ChecklistRowModel] {
+        let checklist = readiness.checklist
         let expansionDone = checklist.isLiveExpansionCompleted
-        let expansionSubtitle = (expansionDone && checklist.isLiveExpansionCompletedInSetup)
-            ? loc.s("home.checklist.completedInSetup")
-            : nil
-        let expansionRow = makeChecklistRow(
-            title: loc.s("home.checklist.step.expand"),
-            subtitle: expansionSubtitle,
-            completed: expansionDone,
-            actionBadgeTitle: expansionDone
-                ? nil
-                : (isActive
-                    ? loc.s("home.checklist.action.tryNow")
-                    : loc.s("home.try.action.enableListening")),
-            actionBadgeTint: DevTypeTheme.textSecondary,
-            actionBadgeStyle: .caption,
-            actionBadgeWeight: .medium,
-            rowAction: #selector(focusScratchpadMilestoneTapped)
-        )
-
         let snippetDone = checklist.isCustomSnippetCreated
-        let snippetRow = makeChecklistRow(
-            title: loc.s("home.checklist.step.createSnippet"),
-            subtitle: nil,
-            completed: snippetDone,
-            actionBadgeTitle: snippetDone ? nil : loc.s("home.quickActions.newSnippet"),
-            actionBadgeTint: DevTypeTheme.accent,
-            actionBadgeStyle: .caption,
-            actionBadgeWeight: .semibold,
-            rowAction: #selector(newSnippetTapped)
-        )
-
         let paletteDone = checklist.isSearchPaletteOpened
-        let shortcutText = Self.shortcutBadgeText(HotkeyPreferences.inlineSearchShortcut, loc: loc)
-
-        let paletteRow = makeChecklistRow(
-            title: loc.s("home.checklist.step.searchPalette"),
-            subtitle: nil,
-            completed: paletteDone,
-            actionBadgeTitle: paletteDone ? nil : shortcutText,
-            actionBadgeTint: DevTypeTheme.textSecondary,
-            actionBadgeStyle: .caption2,
-            actionBadgeWeight: .medium,
-            actionBadgeFamily: .monospaced,
-            rowAction: #selector(openSearchPaletteTapped)
-        )
-        paletteRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.searchPalette")
-
         // #124's AI and vault milestones use #128's single-control checklist row: the whole row
         // is the action (one Tab stop, no nested buttons), and the badge names what it does.
         let aiDone = checklist.isAITransformCompleted
         let aiLaunchesSandbox = readiness.ai.launchAction == .openSandbox
-        let aiActionBadgeTitle: String? = aiDone
-            ? nil
-            : (aiLaunchesSandbox
-                ? loc.s("home.checklist.action.tryNow")
-                : loc.s("home.checklist.action.openAIPreferences"))
-        let aiRow = makeChecklistRow(
-            title: loc.s("home.checklist.step.aiTransform"),
-            subtitle: nil,
-            detailSubtitle: readiness.ai.statusText(loc: loc),
-            completed: aiDone,
-            actionBadgeTitle: aiActionBadgeTitle,
-            actionBadgeTint: aiLaunchesSandbox ? DevTypeTheme.textSecondary : DevTypeTheme.accent,
-            actionBadgeStyle: .caption,
-            actionBadgeWeight: aiLaunchesSandbox ? .medium : .semibold,
-            rowAction: aiLaunchesSandbox
-                ? #selector(tryAISandboxTapped)
-                : #selector(openAIPreferencesTapped)
-        )
-        aiRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
-
         let vaultDone = checklist.isSecretVaultConfigured
-        let vaultRow = makeChecklistRow(
-            title: loc.s("home.checklist.step.secretVault"),
-            subtitle: nil,
-            detailSubtitle: readiness.vault.subtitle(loc: loc),
-            completed: vaultDone,
-            actionBadgeTitle: vaultDone ? nil : loc.s("home.checklist.action.setUp"),
-            actionBadgeTint: DevTypeTheme.accent,
-            actionBadgeStyle: .caption,
-            actionBadgeWeight: .semibold,
-            rowAction: #selector(openSecretVaultMilestoneTapped)
-        )
-        vaultRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.secretVault")
 
-        let rows = [expansionRow, snippetRow, paletteRow, aiRow, vaultRow]
-        for (index, row) in rows.enumerated() {
-            if index > 0 {
-                let divider = HairlineView()
-                checklistRowsStack.addArrangedSubview(divider)
-                NSLayoutConstraint.activate([
-                    divider.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor)
-                ])
-            }
-            checklistRowsStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor).isActive = true
-        }
-        onViewHierarchyDidChange?()
+        return [
+            ChecklistRowModel(
+                identifier: "home.checklist.action.expand",
+                title: loc.s("home.checklist.step.expand"),
+                subtitle: (expansionDone && checklist.isLiveExpansionCompletedInSetup)
+                    ? loc.s("home.checklist.completedInSetup")
+                    : nil,
+                completed: expansionDone,
+                badge: expansionDone ? nil : ChecklistRowModel.Badge(
+                    title: isExpansionActive
+                        ? loc.s("home.checklist.action.tryNow")
+                        : scratchRecoveryTitle
+                ),
+                action: #selector(focusScratchpadMilestoneTapped)
+            ),
+            ChecklistRowModel(
+                identifier: "home.checklist.action.createSnippet",
+                title: loc.s("home.checklist.step.createSnippet"),
+                completed: snippetDone,
+                badge: snippetDone
+                    ? nil
+                    : ChecklistRowModel.Badge(title: loc.s("home.quickActions.newSnippet"), isAccented: true),
+                action: #selector(newSnippetTapped)
+            ),
+            ChecklistRowModel(
+                identifier: "home.checklist.action.searchPalette",
+                title: loc.s("home.checklist.step.searchPalette"),
+                completed: paletteDone,
+                badge: paletteDone ? nil : ChecklistRowModel.Badge(
+                    title: Self.shortcutBadgeText(HotkeyPreferences.inlineSearchShortcut, loc: loc),
+                    isShortcut: true
+                ),
+                action: #selector(openSearchPaletteTapped)
+            ),
+            ChecklistRowModel(
+                identifier: "home.checklist.action.aiTransform",
+                title: loc.s("home.checklist.step.aiTransform"),
+                detail: readiness.ai.statusText(loc: loc),
+                completed: aiDone,
+                badge: aiDone ? nil : ChecklistRowModel.Badge(
+                    title: aiLaunchesSandbox
+                        ? loc.s("home.checklist.action.tryNow")
+                        : loc.s("home.checklist.action.openAIPreferences"),
+                    isAccented: !aiLaunchesSandbox
+                ),
+                action: aiLaunchesSandbox
+                    ? #selector(tryAISandboxTapped)
+                    : #selector(openAIPreferencesTapped)
+            ),
+            ChecklistRowModel(
+                identifier: "home.checklist.action.secretVault",
+                title: loc.s("home.checklist.step.secretVault"),
+                detail: readiness.vault.subtitle(loc: loc),
+                completed: vaultDone,
+                badge: vaultDone
+                    ? nil
+                    : ChecklistRowModel.Badge(title: loc.s("home.checklist.action.setUp"), isAccented: true),
+                action: #selector(openSecretVaultMilestoneTapped)
+            )
+        ]
     }
 
-    private func makeChecklistRow(
-        title: String,
-        subtitle: String?,
-        detailSubtitle: String? = nil,
-        completed: Bool,
-        actionBadgeTitle: String?,
-        actionBadgeTint: NSColor,
-        actionBadgeStyle: DevTypeTextStyle = .caption,
-        actionBadgeWeight: NSFont.Weight = .medium,
-        actionBadgeFamily: DevTypeFontFamily = .system,
-        rowAction: Selector
-    ) -> HomeChecklistRowButton {
-        HomeChecklistRowButton(
-            title: title,
-            subtitle: subtitle,
-            detailSubtitle: detailSubtitle,
-            completed: completed,
-            actionBadgeTitle: actionBadgeTitle,
-            actionBadgeTint: actionBadgeTint,
-            actionBadgeStyle: actionBadgeStyle,
-            actionBadgeWeight: actionBadgeWeight,
-            actionBadgeFamily: actionBadgeFamily,
+    private func renderChecklistRows(_ models: [ChecklistRowModel]) {
+        let rendered = RenderedList(rows: models, in: checklistRowsStack)
+        guard rendered != renderedChecklist else { return }
+        renderedChecklist = rendered
+
+        rebuildKeepingFocus(in: checklistRowsStack) {
+            for (index, model) in models.enumerated() {
+                if index > 0 {
+                    let divider = HairlineView()
+                    checklistRowsStack.addArrangedSubview(divider)
+                    divider.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor).isActive = true
+                }
+                let row = makeChecklistRow(model)
+                checklistRowsStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor).isActive = true
+            }
+        }
+    }
+
+    private func makeChecklistRow(_ model: ChecklistRowModel) -> HomeChecklistRowButton {
+        let badge = model.badge
+        let row = HomeChecklistRowButton(
+            title: model.title,
+            subtitle: model.subtitle,
+            detailSubtitle: model.detail,
+            completed: model.completed,
+            actionBadgeTitle: badge?.title,
+            actionBadgeTint: badge?.isAccented == true ? DevTypeTheme.accent : DevTypeTheme.textSecondary,
+            actionBadgeStyle: badge?.isShortcut == true ? .caption2 : .caption,
+            actionBadgeWeight: badge?.isAccented == true ? .semibold : .medium,
+            actionBadgeFamily: badge?.isShortcut == true ? .monospaced : .system,
             target: self,
-            action: rowAction
+            action: model.action
         )
+        row.identifier = NSUserInterfaceItemIdentifier(model.identifier)
+        return row
+    }
+
+    // MARK: - Dynamic stacks
+
+    /// Everything one checklist row shows, so an unchanged checklist can be recognised.
+    private struct ChecklistRowModel: Equatable {
+        struct Badge: Equatable {
+            var title: String
+            var isAccented = false
+            var isShortcut = false
+        }
+
+        var identifier: String
+        var title: String
+        var subtitle: String?
+        var detail: String?
+        var completed: Bool
+        var badge: Badge?
+        var action: Selector
+    }
+
+    private struct SnippetRowModel: Equatable {
+        var id: UUID
+        var trigger: String
+        var displayTitle: String
+    }
+
+    /// The rows of a stack together with the display settings and language they were drawn for.
+    private struct RenderedList<Row: Equatable>: Equatable {
+        var rows: [Row]
+        var language: AppLanguage
+        var theme: ThemeSnapshot
+        var appearance: NSAppearance.Name
+
+        @MainActor
+        init(rows: [Row], in stack: NSStackView) {
+            self.rows = rows
+            language = LocalizationManager.shared.language
+            theme = ThemeEngine.shared.snapshot
+            appearance = stack.effectiveAppearance.name
+        }
+    }
+
+    /// Replaces every row of `stack` and hands keyboard focus to the new row for the same thing.
+    /// It has to happen here: once the old row has left the window, nothing knows which it was.
+    private func rebuildKeepingFocus(in stack: NSStackView, addRows: () -> Void) {
+        let focused = stack.window.flatMap { KeyViewLoopCoordinator.resolvedFocusedView(in: $0) }
+        let focusedRow = focused?.isDescendant(of: stack) == true ? focused?.identifier : nil
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        addRows()
+        guard let focusedRow, let window = stack.window else { return }
+        if window.attachedSheet == nil {
+            focusRow(focusedRow, in: stack)
+        } else {
+            refocusAfterSheet = (focusedRow, stack)
+            observeSheetEnd(of: window)
+        }
+    }
+
+    private func focusRow(_ identifier: NSUserInterfaceItemIdentifier, in stack: NSStackView) {
+        guard let row = stack.arrangedSubviews.first(where: { $0.identifier == identifier }),
+              KeyViewLoopCoordinator.isEligible(row) else { return }
+        stack.window?.makeFirstResponder(row)
+    }
+
+    /// While a sheet is up the user cannot move this window's focus, so whatever holds it when the
+    /// sheet closes is a stand-in for the row that was replaced.
+    private func observeSheetEnd(of window: NSWindow) {
+        guard sheetEndObserver == nil else { return }
+        sheetEndObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didEndSheetNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            if let sheetEndObserver = self.sheetEndObserver {
+                NotificationCenter.default.removeObserver(sheetEndObserver)
+                self.sheetEndObserver = nil
+            }
+            guard let pending = self.refocusAfterSheet else { return }
+            self.refocusAfterSheet = nil
+            self.focusRow(pending.row, in: pending.stack)
+        }
     }
 
     private func refreshStarterTriggerChips(liveListeningActive: Bool) {
@@ -1779,22 +1866,32 @@ final class HomeViewController: NSViewController {
         lastScratchLiveListeningActive = liveListeningActive
 
         let starters = StarterTriggers.select(from: store.loadSnippets(), limit: 4)
-        starterChipsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
         if let selected = selectedStarterTrigger,
            !starters.contains(where: { $0.triggerKeyword == selected }) {
             selectedStarterTrigger = nil
         }
 
-        for snippet in starters {
-            let chip = StarterTriggerChipButton(
-                snippet: snippet,
-                target: self,
-                action: #selector(starterChipTapped(_:))
-            )
+        // The whole snippet, because a chip expands the copy it was made with.
+        let renderedChips = RenderedList(rows: starters, in: starterChipsStack)
+        if renderedChips != renderedStarterChips {
+            renderedStarterChips = renderedChips
+            rebuildKeepingFocus(in: starterChipsStack) {
+                for snippet in starters {
+                    let chip = StarterTriggerChipButton(
+                        snippet: snippet,
+                        target: self,
+                        action: #selector(starterChipTapped(_:))
+                    )
+                    chip.identifier = NSUserInterfaceItemIdentifier("home.starterChip.\(snippet.triggerKeyword)")
+                    chip.isEnabled = liveListeningActive
+                    starterChipsStack.addArrangedSubview(chip)
+                }
+            }
+        }
+        for case let chip as StarterTriggerChipButton in starterChipsStack.arrangedSubviews {
             chip.isEnabled = liveListeningActive
-            chip.isChipSelected = liveListeningActive && (snippet.triggerKeyword == selectedStarterTrigger)
-            starterChipsStack.addArrangedSubview(chip)
+            chip.isChipSelected = liveListeningActive && (chip.snippet.triggerKeyword == selectedStarterTrigger)
         }
 
         starterChipsStack.isHidden = starters.isEmpty
@@ -1804,13 +1901,15 @@ final class HomeViewController: NSViewController {
         let scratchTitle = loc.s("home.try.title")
         scratchTitleLabel?.stringValue = scratchTitle
         scratchField.setAccessibilityLabel(scratchTitle)
-        scratchRecoveryBtn.title = loc.s("home.try.action.enableListening")
+        scratchRecoveryBtn.title = scratchRecoveryTitle
         scratchRecoveryBtn.isHidden = liveListeningActive && (starterChipFeedback?.showsRecovery != true)
 
         if !liveListeningActive {
-            scratchHintLabel.stringValue = loc.s("home.try.hint.inactive")
+            scratchHintLabel.stringValue = loc.s(isExpansionPaused ? "home.try.hint.paused" : "home.try.hint.inactive")
             scratchHintLabel.textColor = DevTypeTheme.statusOrange
-            scratchField.placeholderString = loc.s("home.try.placeholder.inactive")
+            scratchField.placeholderString = loc.s(
+                isExpansionPaused ? "home.try.placeholder.paused" : "home.try.placeholder.inactive"
+            )
         } else if let feedback = starterChipFeedback {
             scratchHintLabel.stringValue = feedback.message
             scratchHintLabel.textColor = DevTypeTheme.statusOrange
@@ -1873,33 +1972,43 @@ final class HomeViewController: NSViewController {
         snippets: [SnippetModel],
         emptyMessage: String
     ) {
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        if snippets.isEmpty {
-            let empty = DevTypeTheme.makeLabel(
-                emptyMessage,
-                style: .caption,
-                color: DevTypeTheme.textTertiary,
-                wrapping: true
-            )
-            empty.translatesAutoresizingMaskIntoConstraints = false
-            stack.addArrangedSubview(empty)
-            empty.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            onViewHierarchyDidChange?()
-            return
-        }
+        defer { onViewHierarchyDidChange?() }
+        let rendered = RenderedList(
+            rows: snippets.map {
+                SnippetRowModel(id: $0.id, trigger: $0.triggerKeyword, displayTitle: $0.displayTitle)
+            },
+            in: stack
+        )
+        guard rendered != renderedSnippetLists[ObjectIdentifier(stack)] else { return }
+        renderedSnippetLists[ObjectIdentifier(stack)] = rendered
 
-        let tooltip = loc.s("home.snippetRow.tooltip")
-        for snippet in snippets {
-            let row = HomeSnippetRowButton(
-                snippet: snippet,
-                tooltip: tooltip,
-                target: self,
-                action: #selector(snippetRowTapped(_:))
-            )
-            stack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        rebuildKeepingFocus(in: stack) {
+            guard !snippets.isEmpty else {
+                let empty = DevTypeTheme.makeLabel(
+                    emptyMessage,
+                    style: .caption,
+                    color: DevTypeTheme.textTertiary,
+                    wrapping: true
+                )
+                empty.translatesAutoresizingMaskIntoConstraints = false
+                stack.addArrangedSubview(empty)
+                empty.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+                return
+            }
+
+            let tooltip = loc.s("home.snippetRow.tooltip")
+            for snippet in snippets {
+                let row = HomeSnippetRowButton(
+                    snippet: snippet,
+                    tooltip: tooltip,
+                    target: self,
+                    action: #selector(snippetRowTapped(_:))
+                )
+                row.identifier = NSUserInterfaceItemIdentifier("home.snippet.\(snippet.id.uuidString)")
+                stack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            }
         }
-        onViewHierarchyDidChange?()
     }
 }
 

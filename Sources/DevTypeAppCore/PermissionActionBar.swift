@@ -1,8 +1,8 @@
 import AppKit
 import ExpanderEngine
 
-/// Shared inline recovery action bar rendering Request and Open Settings buttons
-/// for a target `PermissionKind` using `CapsuleButton` and `DevTypeTheme` primitives.
+/// Inline recovery actions for a target `PermissionKind`: Request, Open Settings and whatever else
+/// the host wants on the same line. The buttons wrap when the text size or language needs it.
 final class PermissionActionBar: NSView {
     let requestButton: CapsuleButton
     let openSettingsButton: CapsuleButton
@@ -11,7 +11,7 @@ final class PermissionActionBar: NSView {
     var onRequest: ((PermissionKind) -> Void)?
     var onOpenSettings: ((PermissionKind) -> Void)?
 
-    private let stackView = NSStackView()
+    private let buttonBar: AdaptiveButtonBar
 
     /// Resolves which permission should be recovered inline on Step 4.
     /// Accessibility takes priority because it is required to expand or finish setup;
@@ -26,9 +26,11 @@ final class PermissionActionBar: NSView {
         return nil
     }
 
-    init(controlSize: NSControl.ControlSize = .small) {
+    /// The host titles `extraButtons` and shows or hides them, then calls `configure`.
+    init(controlSize: NSControl.ControlSize = .small, extraButtons: [NSView] = []) {
         requestButton = CapsuleButton(title: "", style: .secondary)
         openSettingsButton = CapsuleButton(title: "", style: .secondary)
+        buttonBar = AdaptiveButtonBar(buttons: [requestButton, openSettingsButton] + extraButtons)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
@@ -42,20 +44,12 @@ final class PermissionActionBar: NSView {
         openSettingsButton.controlSize = controlSize
         openSettingsButton.keyEquivalent = ""
 
-        stackView.orientation = .horizontal
-        stackView.alignment = .centerY
-        stackView.spacing = 8
-        stackView.detachesHiddenViews = true
-        stackView.translatesAutoresizingMaskIntoConstraints = false
-        stackView.addArrangedSubview(requestButton)
-        stackView.addArrangedSubview(openSettingsButton)
-
-        addSubview(stackView)
+        addSubview(buttonBar)
         NSLayoutConstraint.activate([
-            stackView.topAnchor.constraint(equalTo: topAnchor),
-            stackView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stackView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stackView.bottomAnchor.constraint(equalTo: bottomAnchor)
+            buttonBar.topAnchor.constraint(equalTo: topAnchor),
+            buttonBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            buttonBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            buttonBar.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
 
         isHidden = true
@@ -66,21 +60,27 @@ final class PermissionActionBar: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// Shows the actions for `kind`. With no kind only the extra buttons are left, and the bar
+    /// hides once none of those is visible either.
     func configure(
         for kind: PermissionKind?,
         isRequestInFlight: Bool = false,
         localization: LocalizationManager = .shared
     ) {
         targetKind = kind
+        defer {
+            isHidden = buttonBar.arrangedButtons.allSatisfy(\.isHidden)
+            buttonBar.invalidateLayout()
+        }
         guard let kind else {
-            isHidden = true
             requestButton.isHidden = true
             openSettingsButton.isHidden = true
             return
         }
 
-        isHidden = false
         requestButton.isHidden = false
+        // Text expansion needs both of these, so asking for one is the thing to do here.
+        requestButton.style = kind == .accessibility || kind == .inputMonitoring ? .primary : .secondary
         requestButton.isEnabled = !isRequestInFlight
         openSettingsButton.isHidden = false
         openSettingsButton.isEnabled = true
@@ -110,4 +110,6 @@ final class PermissionActionBar: NSView {
         guard let targetKind else { return }
         onOpenSettings?(targetKind)
     }
+
+    var rowCountForTesting: Int { buttonBar.rowCountForTesting }
 }

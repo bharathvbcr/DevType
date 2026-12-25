@@ -500,7 +500,7 @@
 "prefs.voice.triggerKey" = "Trigger Key";
 "prefs.voice.hotkey.escHint" = "Press Esc at any time while recording or transcribing to cancel without inserting text.";
 "prefs.voice.hotkey.fnTip" = "Tip: If macOS opens Emoji or Dictation on Fn, set System Settings → Keyboard → Press 🌐 key to Do Nothing.";
-"prefs.voice.hotkey.eventTapInactive" = "Keyboard monitoring is not running, so a single modifier key cannot start dictation. It needs the Input Monitoring and Accessibility permissions. A shortcut with a regular key still works.";
+"prefs.voice.hotkey.eventTapInactive" = "DevType is not listening for keys, so a single modifier key cannot start dictation. It needs the Input Monitoring and Accessibility permissions. A shortcut with a regular key still works.";
 "prefs.voice.dict.card" = "Custom Vocabulary & Jargon";
 "prefs.voice.dict.hint" = "Map spoken phrases to exact custom spelling, brand names, or code symbols.";
 "prefs.voice.dict.spokenPlaceholder" = "Spoken phrase (e.g. dev type)";
@@ -579,7 +579,7 @@
 "prefs.hotkeys.editLastExpandedSnippet" = "Edit Last Expanded Snippet";
 "prefs.hotkeys.editLastExpandedSnippet.hint" = "Open the editor for the snippet you most recently expanded so you can tweak it immediately. Leave unset if you prefer the Command Palette.";
 "prefs.hotkeys.cancelActiveTask" = "Cancel Active Task";
-"prefs.hotkeys.cancelActiveTask.hint" = "Cancel the topmost active task in the floating activity HUD from any app, even when keyboard listening is paused (default: ⌃⌥⌘X). Escape only cancels when DevType or the focused Activity HUD is frontmost. Clear this shortcut if you prefer the menu bar or Focus Activity HUD.";
+"prefs.hotkeys.cancelActiveTask.hint" = "Cancel the topmost active task in the floating activity HUD from any app, even when expansion is paused (default: ⌃⌥⌘X). Escape only cancels when DevType or the focused Activity HUD is frontmost. Clear this shortcut if you prefer the menu bar or Focus Activity HUD.";
 "prefs.hotkeys.focusActivityHUD" = "Focus Activity HUD";
 "prefs.hotkeys.focusActivityHUD.hint" = "Move keyboard focus into the floating Activity HUD without switching apps so you can Tab across Cancel buttons or press Escape. Leave unset if you prefer the menu bar.";
 "ax.hotkeys.reset" = "Reset %@ shortcut to default";
@@ -823,7 +823,7 @@
 "prefs.permissions.summary.missing" = "Text expansion is off until you allow: %@.";
 "prefs.permissions.summary.limited" = "Text expansion works. Terminal paste and cursor placement stay off until you allow Post Events.";
 "prefs.permissions.summary.tapFailed" = "The permissions are allowed, but DevType could not start listening for triggers. Open Permission Recovery to fix it.";
-"prefs.permissions.requested.stillMissing" = "%@ is still off. Turn on DevType in System Settings, then come back here.";
+"prefs.permissions.requested.stillMissing" = "%@ is still off. Turn on DevType in System Settings, then come back here. If it is already on, relaunch DevType.";
 "prefs.permissions.requested.postEvents" = "Post Events is still off. If DevType is listed under Accessibility in System Settings, turn it on there, then relaunch DevType.";
 "login.state.on" = "✓ On";
 "login.state.off" = "Off";
@@ -988,3 +988,6 @@
 "secrets.syncVault.forgotPassphrase" = "Forgot it? On a Mac that still has your secrets, turn Encrypted Secret Sync off and on again to set a new passphrase.";
 "secrets.syncVault.locked.banner" = "Some secrets have no value on this Mac. Their values may be in your library's encrypted sync vault, which is locked here.";
 "secrets.syncVault.disable.message.changed" = "The sync vault changed since this Mac last read it, probably on another Mac. Turning sync off deletes the vault for every Mac that uses this library, so newer values in it may be lost. Sync first to bring them here.";
+"prefs.permissions.summary.triggersOff" = "Typed triggers are off until you allow Input Monitoring. The Command Palette and hotkeys still work.";
+"prefs.permissions.relaunch.detail" = "If DevType is already on in System Settings, relaunch DevType.";
+"prefs.voice.mic.test.help" = "Listens for 10 seconds. Speak after you press it. Nothing is recorded or saved.";

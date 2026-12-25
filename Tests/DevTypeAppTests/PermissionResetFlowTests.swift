@@ -176,11 +176,18 @@ final class PermissionResetFlowTests: XCTestCase {
 
     // MARK: - Setup
 
-    func testSetupOffersResetOnlyAfterARequestStayedDenied() throws {
+    /// A new user's first refusal is not a stale record. One that outlasts a trip to System
+    /// Settings may be.
+    func testSetupOffersResetOnlyWithSignsOfAStaleRecord() throws {
+        let suite = "com.devtype.tests.reset.setup.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
         let controller = PermissionOnboardingController(
+            defaults: defaults,
             permissionSnapshotProvider: { snapshot },
             isTapRunningProvider: { false },
+            openSettingsHandler: { _ in },
             requestPermissionHandler: { _ in },
             bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app", isDirectory: true) },
             bundleInstallStateProvider: { .installedAtPreferredPath },
@@ -204,7 +211,14 @@ final class PermissionResetFlowTests: XCTestCase {
         let settled = expectation(description: "request settled")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { settled.fulfill() }
         wait(for: [settled], timeout: 10)
+        XCTAssertTrue(controller.resetButtonForTesting.isHidden, "a first refusal is no evidence")
+        XCTAssertFalse(controller.troubleshootingResetButtonForTesting.isHidden)
+
+        controller.permissionActionBarForTesting.onOpenSettings?(.inputMonitoring)
+        XCTAssertTrue(controller.resetButtonForTesting.isHidden, "still in System Settings")
+        controller.refreshFromAppActivation()
         XCTAssertFalse(controller.resetButtonForTesting.isHidden)
+        XCTAssertTrue(controller.troubleshootingResetButtonForTesting.isHidden)
 
         controller.resetButtonForTesting.performClick(nil)
         try XCTUnwrap(alerts.last?.answer)(0)
@@ -213,5 +227,39 @@ final class PermissionResetFlowTests: XCTestCase {
         snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
         controller.renderForTesting()
         XCTAssertTrue(controller.resetButtonForTesting.isHidden)
+        XCTAssertTrue(controller.troubleshootingResetButtonForTesting.isHidden)
+    }
+
+    func testARelaunchThatChangedNothingCountsAsASign() throws {
+        let suite = "com.devtype.tests.reset.relaunched.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        ProcessIdentity.markRelaunchedToApply([.inputMonitoring], defaults: defaults)
+        let controller = PermissionOnboardingController(
+            defaults: defaults,
+            permissionSnapshotProvider: {
+                PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+            },
+            isTapRunningProvider: { false },
+            openSettingsHandler: { _ in },
+            bundleInstallStateProvider: { .installedAtPreferredPath },
+            siblingPathsProvider: { [] },
+            refreshCoordinator: { _ in },
+            resetHandler: handler,
+            stopEventTap: {},
+            onFinished: { _ in }
+        )
+        _ = controller.view
+        controller.setStepForTesting(.inputMonitoring)
+        XCTAssertFalse(controller.resetButtonForTesting.isHidden)
+        controller.setStepForTesting(.accessibilityAndPost)
+        XCTAssertTrue(controller.resetButtonForTesting.isHidden, "Accessibility was not part of it")
+
+        // macOS quits and reopens DevType itself while the user is in System Settings.
+        controller.noteTermination()
+        XCTAssertEqual(ProcessIdentity.consumeRelaunchedToApply(defaults: defaults), [], "nobody went there")
+        controller.permissionActionBarForTesting.onOpenSettings?(.accessibility)
+        controller.noteTermination()
+        XCTAssertEqual(ProcessIdentity.consumeRelaunchedToApply(defaults: defaults), [.accessibility])
     }
 }

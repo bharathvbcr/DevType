@@ -539,6 +539,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
+        // macOS quits and reopens DevType after its Input Monitoring switch is turned on, and that
+        // looks like any other quit. Return to Setup instead of leaving the user with no window.
+        if isOnboardingVisible {
+            ProcessIdentity.markReopenSetupOnLaunch(defaults: onboardingDefaults)
+            (onboardingWindowController?.contentViewController as? PermissionOnboardingController)?.noteTermination()
+        }
         RecentSecretFingerprintLedger.shared.clear()
         stopResourceGovernance()
         voiceLifecycleObserver?.invalidate()

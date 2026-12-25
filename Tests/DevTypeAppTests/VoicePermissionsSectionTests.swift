@@ -147,6 +147,173 @@ final class VoicePermissionsSectionTests: XCTestCase {
         XCTAssertEqual(announced, ["Microphone: \(LocalizationManager.shared.s("recovery.status.granted"))"])
     }
 
+    func testRequestsAreQuietWhereARequiredPermissionMayBeMissing() throws {
+        let strong = makeSection()
+        let quiet = VoicePermissionsSectionView(
+            statusProvider: statusProvider,
+            requestHandler: { _ in },
+            emphasizesRequests: false
+        )
+        for kind in [PermissionKind.microphone, .speechRecognition] {
+            XCTAssertEqual(try XCTUnwrap(strong.requestButtonForTesting(kind)).buttonStyle, .primary)
+            XCTAssertEqual(try XCTUnwrap(quiet.requestButtonForTesting(kind)).buttonStyle, .secondary)
+        }
+    }
+
+    // MARK: Changes made in System Settings
+
+    func testChangesMadeElsewhereAreSpokenOnceAndOnlyWhileDevTypeIsActive() {
+        let center = NotificationCenter()
+        let activity = Activity()
+        let section = VoicePermissionsSectionView(
+            statusProvider: statusProvider,
+            requestHandler: { _ in },
+            isAppActive: { activity.isActive },
+            notificationCenter: center
+        )
+        var spoken: [String] = []
+        section.onStatusChanged = { spoken.append($0) }
+        let loc = LocalizationManager.shared
+
+        status.speechRecognition = .denied
+        section.refresh()
+        XCTAssertEqual(spoken, [], "A section nobody can see stays silent")
+
+        let window = makeWindow(containing: [section])
+        defer { window.close() }
+        window.orderFrontRegardless()
+        section.refresh()
+        XCTAssertEqual(spoken, [], "Opening the window is not a change")
+
+        activity.isActive = false
+        status.microphone = .denied
+        section.refresh()
+        status.microphone = .authorized
+        section.refresh()
+        XCTAssertEqual(spoken, [], "VoiceOver is speaking for System Settings")
+
+        activity.isActive = true
+        center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        section.refresh()
+        XCTAssertEqual(spoken, ["Microphone: \(loc.s("recovery.status.granted"))"])
+    }
+
+    private final class Activity {
+        var isActive = true
+    }
+
+    // MARK: Keyboard focus
+
+    private func makeWindow(containing views: [NSView]) -> NSWindow {
+        let stack = NSStackView(views: views)
+        stack.orientation = .vertical
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 400),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = stack
+        return window
+    }
+
+    /// Setup's Done step in small: the section, Back, then Finish, which is where the window
+    /// would send lost focus and where Space closes Setup.
+    private func requestFromTheKeyboard(
+        answer: Access,
+        meanwhile: (NSWindow, _ back: NSButton, _ finish: NSButton) -> Void = { _, _, _ in }
+    ) async throws -> (section: VoicePermissionsSectionView, window: NSWindow, manager: WindowFocusManager, back: NSButton) {
+        var release: CheckedContinuation<Void, Never>?
+        let started = expectation(description: "macOS was asked")
+        let finished = expectation(description: "answered")
+        let section = makeSection { _ in
+            await withCheckedContinuation { continuation in
+                Task { @MainActor in
+                    release = continuation
+                    started.fulfill()
+                }
+            }
+        }
+        section.onRequestFinished = { _ in finished.fulfill() }
+        let back = NSButton(title: "Back", target: nil, action: nil)
+        let finish = NSButton(title: "Finish", target: nil, action: nil)
+        finish.keyEquivalent = "\r"
+        let window = makeWindow(containing: [section, finish, back])
+        let manager = WindowFocusManager()
+        manager.attach(to: window, preferredInitialFirstResponder: { finish })
+
+        let request = try XCTUnwrap(section.requestButtonForTesting(.microphone))
+        XCTAssertTrue(window.makeFirstResponder(request))
+        request.performClick(nil)
+        await fulfillment(of: [started], timeout: 5)
+        manager.rebuildNow()
+        XCTAssertTrue(window.firstResponder === back, "Space must not finish Setup while macOS asks")
+
+        meanwhile(window, back, finish)
+        status.microphone = answer
+        try XCTUnwrap(release).resume()
+        await fulfillment(of: [finished], timeout: 5)
+        manager.rebuildNow()
+        return (section, window, manager, back)
+    }
+
+    func testFocusReturnsToTheRowThatAsked() async throws {
+        let denied = try await requestFromTheKeyboard(answer: .denied)
+        XCTAssertTrue(denied.window.firstResponder === denied.section.settingsButtonForTesting(.microphone))
+        denied.window.close()
+
+        status = VoicePermissionStatus(microphone: .notDetermined, speechRecognition: .notDetermined)
+        let granted = try await requestFromTheKeyboard(answer: .authorized)
+        XCTAssertTrue(granted.window.firstResponder === granted.section.requestButtonForTesting(.speechRecognition))
+        granted.window.close()
+
+        status = VoicePermissionStatus(microphone: .notDetermined, speechRecognition: .notDetermined)
+        let unanswered = try await requestFromTheKeyboard(answer: .notDetermined)
+        XCTAssertTrue(unanswered.window.firstResponder === unanswered.section.requestButtonForTesting(.microphone))
+        unanswered.window.close()
+    }
+
+    /// The real windows: after a grant the keyboard is on the next permission, not on Finish in
+    /// Setup or on the tabs in Recovery.
+    func testAGrantMovesFocusToTheNextPermissionInSetupAndRecovery() async throws {
+        let setup = makeSetup()
+        _ = setup.view
+        setup.setStepForTesting(.done)
+        let recovery = makeRecovery()
+        _ = recovery.view
+        recovery.refreshPermissionsForTesting()
+        let hosts = [
+            (name: "Setup", view: setup.view, section: setup.voiceSectionForTesting),
+            (name: "Recovery", view: recovery.view, section: recovery.voiceSectionForTesting)
+        ]
+        for host in hosts {
+            status = VoicePermissionStatus(microphone: .notDetermined, speechRecognition: .notDetermined)
+            host.section.refresh()
+            let window = makeWindow(containing: [host.view])
+            defer { window.close() }
+            let request = try XCTUnwrap(host.section.requestButtonForTesting(.microphone))
+            let next = try XCTUnwrap(host.section.requestButtonForTesting(.speechRecognition))
+            XCTAssertTrue(window.makeFirstResponder(request), host.name)
+            request.performClick(nil)
+            status.microphone = .authorized
+            for _ in 0..<1_000 where window.firstResponder !== next {
+                try await Task.sleep(nanoseconds: 2_000_000)
+            }
+            XCTAssertTrue(window.firstResponder === next, host.name)
+        }
+    }
+
+    func testFocusStaysWhereTheUserMovedItDuringTheRequest() async throws {
+        var chosen: NSButton?
+        let moved = try await requestFromTheKeyboard(answer: .authorized) { window, _, finish in
+            window.makeFirstResponder(finish)
+            chosen = finish
+        }
+        defer { moved.window.close() }
+        XCTAssertTrue(moved.window.firstResponder === chosen)
+    }
+
     func testRecoveryShowsVoicePermissionsAndPicksUpChangesMadeInSettings() throws {
         let controller = makeRecovery()
         _ = controller.view

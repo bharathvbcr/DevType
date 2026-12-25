@@ -495,7 +495,7 @@
 "prefs.voice.triggerKey" = "トリガーキー";
 "prefs.voice.hotkey.escHint" = "録音中や文字起こし中に Esc キーを押すと、テキストを挿入せずにキャンセルできます。";
 "prefs.voice.hotkey.fnTip" = "ヒント: Fn キーで絵文字や標準の音声入力が開く場合は、システム設定 → キーボード → 🌐 キーを押して の動作を「何もしない」に設定してください。";
-"prefs.voice.hotkey.eventTapInactive" = "キーボード監視が動作していないため、修飾キーだけでは音声入力を開始できません。入力監視とアクセシビリティの権限が必要です。通常のキーを含むショートカットは引き続き使えます。";
+"prefs.voice.hotkey.eventTapInactive" = "DevType がキー入力を検知していないため、修飾キーだけでは音声入力を開始できません。入力監視とアクセシビリティの権限が必要です。通常のキーを含むショートカットは引き続き使えます。";
 "prefs.voice.dict.card" = "カスタム語彙・専門用語辞書";
 "prefs.voice.dict.hint" = "音声認識フレーズを固有の表記やブランド名に変換します。";
 "prefs.voice.dict.spokenPlaceholder" = "発話フレーズ (例: デブタイプ)";
@@ -574,7 +574,7 @@
 "prefs.hotkeys.editLastExpandedSnippet" = "最後に展開したスニペットを編集";
 "prefs.hotkeys.editLastExpandedSnippet.hint" = "直前に展開したスニペットのエディタを開いてすぐに修正できます。コマンドパレットを使う場合は未設定のままにしてください。";
 "prefs.hotkeys.cancelActiveTask" = "実行中のタスクをキャンセル";
-"prefs.hotkeys.cancelActiveTask.hint" = "キーボード監視が一時停止中でも、どのアプリからでもフローティング HUD の最上位タスクをキャンセルします（デフォルト: ⌃⌥⌘X）。Escape キーは DevType またはフォーカスされたアクティビティ HUD が最前面のときのみ機能します。メニューバーやアクティビティ HUD へのフォーカスを使う場合はこのショートカットをクリアしてください。";
+"prefs.hotkeys.cancelActiveTask.hint" = "展開が一時停止中でも、どのアプリからでもフローティング HUD の最上位タスクをキャンセルします（デフォルト: ⌃⌥⌘X）。Escape キーは DevType またはフォーカスされたアクティビティ HUD が最前面のときのみ機能します。メニューバーやアクティビティ HUD へのフォーカスを使う場合はこのショートカットをクリアしてください。";
 "prefs.hotkeys.focusActivityHUD" = "アクティビティ HUD にフォーカス";
 "prefs.hotkeys.focusActivityHUD.hint" = "アプリを切り替えずにフローティングアクティビティ HUD にキーボードフォーカスを移動し、Tab キーでキャンセルボタンを移動したり Escape キーを押したりできます。メニューバーを使う場合は未設定のままにしてください。";
 "ax.hotkeys.reset" = "%@のショートカットをデフォルトに戻す";
@@ -818,7 +818,7 @@
 "prefs.permissions.summary.missing" = "次の権限を許可するまでテキスト展開はオフです: %@";
 "prefs.permissions.summary.limited" = "テキスト展開は動作しています。イベント送信を許可するまで、ターミナルへのペーストとカーソル配置はオフです。";
 "prefs.permissions.summary.tapFailed" = "権限は許可されていますが、トリガーの検知を開始できませんでした。「権限の復旧」を開いて解決してください。";
-"prefs.permissions.requested.stillMissing" = "「%@」はまだオフです。システム設定で DevType をオンにしてから、ここに戻ってください。";
+"prefs.permissions.requested.stillMissing" = "「%@」はまだオフです。システム設定で DevType をオンにしてから、ここに戻ってください。すでにオンの場合は、DevType を再起動してください。";
 "prefs.permissions.requested.postEvents" = "イベント送信はまだオフです。システム設定の「アクセシビリティ」に DevType が表示されている場合はオンにし、DevType を再起動してください。";
 "login.state.on" = "✓ オン";
 "login.state.off" = "オフ";
@@ -944,7 +944,7 @@
 "prefs.voice.setup.action.chooseEngine" = "別のエンジンを選択";
 "prefs.voice.setup.action.chooseShortcut" = "ショートカットを選択";
 "prefs.voice.setup.action.turnOnShortcuts" = "キーボードショートカットをオンにする";
-"prefs.voice.setup.action.fixPermissions" = "権限を修正…";
+"prefs.voice.setup.action.fixPermissions" = "権限の問題を解決…";
 "prefs.voice.mic.input" = "使用中のマイク: %@";
 "prefs.voice.mic.inputUnnamed" = "DevTypeはMacのデフォルト入力を使用します。";
 "prefs.voice.mic.noInput" = "マイクが見つかりません。マイクを接続するか、サウンド設定で入力を選択してください。";
@@ -983,3 +983,6 @@
 "secrets.syncVault.forgotPassphrase" = "忘れた場合は、シークレットが残っている Mac で「暗号化シークレット同期」をオフにしてからもう一度オンにし、新しいパスフレーズを設定してください。";
 "secrets.syncVault.locked.banner" = "一部のシークレットはこの Mac に値がありません。値はライブラリの暗号化同期ボールトにある可能性がありますが、この Mac ではロックされています。";
 "secrets.syncVault.disable.message.changed" = "この Mac が最後に読み取ったあとに同期ボールトが変更されました。別の Mac での変更の可能性があります。同期をオフにすると、このライブラリを使うすべての Mac からボールトが削除され、新しい値が失われるおそれがあります。先に同期して取り込んでください。";
+"prefs.permissions.summary.triggersOff" = "入力監視を許可するまで、トリガーを入力しても展開されません。コマンドパレットとホットキーは引き続き使えます。";
+"prefs.permissions.relaunch.detail" = "システム設定で DevType がすでにオンになっている場合は、DevType を再起動してください。";
+"prefs.voice.mic.test.help" = "10秒間、音を確認します。押してから話してください。録音も保存もされません。";

@@ -89,9 +89,9 @@ final class VoicePermissionsSectionView: NSView {
         let settings: CapsuleButton
         let view: PermissionRowView
 
-        init(kind: PermissionKind, symbol: String) {
+        init(kind: PermissionKind, symbol: String, requestStyle: CapsuleButton.Style) {
             self.kind = kind
-            request = CapsuleButton(title: "", symbol: "hand.raised", style: .primary, target: nil, action: nil)
+            request = CapsuleButton(title: "", symbol: "hand.raised", style: requestStyle, target: nil, action: nil)
             settings = CapsuleButton(title: "", symbol: "gearshape", style: .secondary, target: nil, action: nil)
             view = PermissionRowView(symbol: symbol, title: "", description: "", buttons: [settings, request])
         }
@@ -100,6 +100,10 @@ final class VoicePermissionsSectionView: NSView {
     var onOpenSettings: ((PermissionKind) -> Void)?
     /// Called once macOS has answered a request, with text for VoiceOver.
     var onRequestFinished: ((String) -> Void)?
+    /// Called with "name: status" when a permission changed without a request from this section,
+    /// for example in System Settings. Only for a section on screen, and only while DevType is
+    /// active, because VoiceOver is speaking for another app until then.
+    var onStatusChanged: (String) -> Void = { DevTypeAccessibility.announce($0) }
 
     private let statusProvider: () -> VoicePermissionStatus
     private let requestHandler: RequestHandler
@@ -107,19 +111,36 @@ final class VoicePermissionsSectionView: NSView {
     private let loc = LocalizationManager.shared
     private let titleLabel = AutoWrappingLabel()
     private let hintLabel = AutoWrappingLabel()
-    private let microphone = Row(kind: .microphone, symbol: "mic.fill")
-    private let speech = Row(kind: .speechRecognition, symbol: "waveform")
+    private let microphone: Row
+    private let speech: Row
+    private let isAppActive: () -> Bool
+    private let notificationCenter: NotificationCenter
+    private var activationObserver: NSObjectProtocol?
     private var pendingRequest: PermissionKind?
+    /// Where focus waits while macOS answers the request it came from.
+    private var parkedFocus: ParkedFocus?
+    /// The state the user has already been told about, or could read when the section appeared.
+    private var knownStatus: VoicePermissionStatus?
 
     init(
         statusProvider: @escaping () -> VoicePermissionStatus,
         requestHandler: @escaping RequestHandler,
         showsHeader: Bool = true,
+        emphasizesRequests: Bool = true,
+        isAppActive: @escaping () -> Bool = { NSApplication.shared.isActive },
+        notificationCenter: NotificationCenter = .default,
         context: (() -> EngineContext)? = nil
     ) {
         self.statusProvider = statusProvider
         self.requestHandler = requestHandler
+        self.isAppActive = isAppActive
+        self.notificationCenter = notificationCenter
         self.context = context
+        // Voice is optional. Where a required permission may be missing on the same screen, that
+        // one gets the strong button instead.
+        let requestStyle: CapsuleButton.Style = emphasizesRequests ? .primary : .secondary
+        microphone = Row(kind: .microphone, symbol: "mic.fill", requestStyle: requestStyle)
+        speech = Row(kind: .speechRecognition, symbol: "waveform", requestStyle: requestStyle)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
@@ -151,7 +172,23 @@ final class VoicePermissionsSectionView: NSView {
             previousBottom = view.bottomAnchor
         }
         previousBottom.constraint(equalTo: bottomAnchor).isActive = true
+        activationObserver = notificationCenter.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.window?.isVisible == true else { return }
+                self.refresh()
+            }
+        }
         refresh()
+    }
+
+    deinit {
+        if let activationObserver {
+            notificationCenter.removeObserver(activationObserver)
+        }
     }
 
     @available(*, unavailable)
@@ -164,6 +201,38 @@ final class VoicePermissionsSectionView: NSView {
         let status = statusProvider()
         render(microphone, access: status.microphone)
         render(speech, access: status.speechRecognition)
+        announceChanges(in: status)
+    }
+
+    // MARK: - Changes made elsewhere
+
+    private func announceChanges(in status: VoicePermissionStatus) {
+        guard let known = knownStatus, window?.isVisible == true, !isHiddenOrHasHiddenAncestor else {
+            knownStatus = status
+            return
+        }
+        // Both waits end in another refresh: the answer to the request, or activation.
+        guard pendingRequest == nil, isAppActive(), known != status else { return }
+        knownStatus = status
+        var changes: [String] = []
+        if known.microphone != status.microphone { changes.append(announcement(for: microphone)) }
+        if known.speechRecognition != status.speechRecognition { changes.append(announcement(for: speech)) }
+        onStatusChanged(changes.joined(separator: ". "))
+    }
+
+    private func announcement(for row: Row) -> String {
+        let name = PermissionCopy.localized(using: loc).settingsToggleDisplayName(for: row.kind)
+        return "\(name): \(row.view.statusLabel.stringValue)"
+    }
+
+    /// `onRequestFinished` reports this one.
+    private func markKnown(_ kind: PermissionKind) {
+        let status = statusProvider()
+        if kind == .microphone {
+            knownStatus?.microphone = status.microphone
+        } else {
+            knownStatus?.speechRecognition = status.speechRecognition
+        }
     }
 
     private func render(_ row: Row, access: VoicePermissionStatus.Access) {
@@ -224,7 +293,12 @@ final class VoicePermissionsSectionView: NSView {
     private func request(_ row: Row) {
         guard pendingRequest == nil else { return }
         pendingRequest = row.kind
+        // Read before the refresh: a disabled button leaves the key-view loop.
+        let following = viewsFollowingIfFocused(row.request)
         refresh()
+        if let following {
+            parkFocus(from: row.request, following: following)
+        }
         DevTypeLog.permission.info(
             "[Permission] UI voice request kind=\(DevTypeLog.kindName(row.kind), privacy: .public)"
         )
@@ -232,9 +306,48 @@ final class VoicePermissionsSectionView: NSView {
             await requestHandler(row.kind)
             guard let self else { return }
             self.pendingRequest = nil
+            self.markKnown(row.kind)
             self.refresh()
-            let name = PermissionCopy.localized(using: self.loc).settingsToggleDisplayName(for: row.kind)
-            self.onRequestFinished?("\(name): \(row.view.statusLabel.stringValue)")
+            self.returnFocus(to: row)
+            self.onRequestFinished?(self.announcement(for: row))
+        }
+    }
+
+    // MARK: - Focus
+
+    /// The rest of the Tab order after `button`, or nil when it does not have the focus.
+    private func viewsFollowingIfFocused(_ button: NSView) -> [NSView]? {
+        guard let window, window.firstResponder === button else { return nil }
+        var views: [NSView] = []
+        var next = button.nextKeyView
+        while let view = next, view !== button, views.count < 256, !views.contains(where: { $0 === view }) {
+            views.append(view)
+            next = view.nextKeyView
+        }
+        return views
+    }
+
+    /// Both Request buttons are off until macOS answers. Focus waits on the nearest other control
+    /// rather than on the window's preferred one: in Setup that is Finish, where the next press of
+    /// Space would close the window.
+    private func parkFocus(from button: NSView, following: [NSView]) {
+        guard let window, window.attachedSheet == nil else { return }
+        guard let standIn = following.first(where: { ParkedFocus.canWait(on: $0, in: window) }),
+              window.makeFirstResponder(standIn) else { return }
+        parkedFocus = ParkedFocus(origin: button, standIn: standIn, following: following, in: window)
+    }
+
+    /// Back to the row that asked, or to the next thing this section still offers. With nothing
+    /// left to do here, focus stays where it waited.
+    private func returnFocus(to row: Row) {
+        defer { parkedFocus = nil }
+        guard let window, let parkedFocus, parkedFocus.isUnmoved, window.attachedSheet == nil else { return }
+        let other = row === microphone ? speech : microphone
+        let destination = [row.request, row.settings, other.request, other.settings].first {
+            KeyViewLoopCoordinator.isEligible($0)
+        }
+        if let destination {
+            window.makeFirstResponder(destination)
         }
     }
 

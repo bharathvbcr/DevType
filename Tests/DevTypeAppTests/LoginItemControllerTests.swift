@@ -181,4 +181,15 @@ final class GeneralLoginItemTests: XCTestCase {
         XCTAssertTrue(packaged.openAtLoginSwitchForTesting.isEnabled)
         XCTAssertTrue(packaged.loginItemNoteForTesting.isHidden)
     }
+
+    func testAnItemThatIsAlreadyOnCanBeTurnedOffOutsideApplications() {
+        let item = FakeLoginItem(.enabled)
+        let pane = makePane(item, packaged: false)
+        XCTAssertEqual(pane.openAtLoginSwitchForTesting.state, .on)
+        XCTAssertTrue(pane.openAtLoginSwitchForTesting.isEnabled)
+
+        pane.openAtLoginSwitchForTesting.performClick(nil)
+        XCTAssertEqual(item.requests, [false])
+        XCTAssertFalse(pane.openAtLoginSwitchForTesting.isEnabled)
+    }
 }

@@ -222,7 +222,14 @@ final class PermissionsSecurityRegressionTests: XCTestCase {
         let denied = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
         let granted = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
 
+        // A look at the list before the first request is not evidence for later.
+        state.noteStillDeniedAfterSettings([.inputMonitoring])
         state.noteRequestResult(for: .inputMonitoring, preflightGranted: false)
+        XCTAssertFalse(
+            state.recommendsRelaunch(for: denied),
+            "A first request reads denied until the user turns on the switch."
+        )
+        state.noteStillDeniedAfterSettings([.inputMonitoring])
         XCTAssertTrue(state.recommendsRelaunch(for: denied))
 
         state.observe(granted)
@@ -233,6 +240,7 @@ final class PermissionsSecurityRegressionTests: XCTestCase {
         let state = PermissionRelaunchState()
         state.noteRequestResult(for: .accessibility, preflightGranted: false)
         state.noteRequestResult(for: .inputMonitoring, preflightGranted: false)
+        state.noteStillDeniedAfterSettings([.accessibility, .inputMonitoring])
 
         let inputOnly = PermissionSnapshot(
             canListenTap: true,
@@ -277,9 +285,11 @@ final class PermissionsSecurityRegressionTests: XCTestCase {
         DispatchQueue.concurrentPerform(iterations: 1_000) { iteration in
             if iteration.isMultiple(of: 2) {
                 state.noteRequestResult(for: .accessibility, preflightGranted: false)
+                state.noteStillDeniedAfterSettings([.accessibility])
                 _ = state.recommendsRelaunch(for: accessibilityDenied)
             } else {
                 state.noteRequestResult(for: .inputMonitoring, preflightGranted: false)
+                state.noteStillDeniedAfterSettings([.inputMonitoring])
                 _ = state.recommendsRelaunch(for: inputMonitoringDenied)
             }
         }
@@ -304,6 +314,7 @@ final class PermissionsSecurityRegressionTests: XCTestCase {
         // The state remains usable after contention and the two capabilities still clear
         // independently; synchronization must not collapse them into one global latch.
         state.noteRequestResult(for: .accessibility, preflightGranted: false)
+        state.noteStillDeniedAfterSettings([.accessibility])
         XCTAssertTrue(state.recommendsRelaunch(for: accessibilityDenied))
         XCTAssertFalse(state.recommendsRelaunch(for: inputMonitoringDenied))
         state.noteRequestResult(for: .accessibility, preflightGranted: true)

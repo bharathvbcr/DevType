@@ -495,7 +495,7 @@
 "prefs.voice.triggerKey" = "트리거 키";
 "prefs.voice.hotkey.escHint" = "녹음 또는 변환 중에 Esc 키를 누르면 텍스트를 입력하지 않고 즉시 취소됩니다.";
 "prefs.voice.hotkey.fnTip" = "팁: Fn 키에서 macOS 이모티콘이나 받아쓰기가 열리면 시스템 설정 → 키보드 → 🌐 키 누르기 동작을 '동작 안 함'으로 설정하세요.";
-"prefs.voice.hotkey.eventTapInactive" = "키보드 모니터링이 실행되고 있지 않아 보조 키 하나로는 받아쓰기를 시작할 수 없습니다. 입력 모니터링과 손쉬운 사용 권한이 필요합니다. 일반 키가 포함된 단축키는 계속 작동합니다.";
+"prefs.voice.hotkey.eventTapInactive" = "DevType이 키 입력을 감지하지 않고 있어 보조 키 하나로는 받아쓰기를 시작할 수 없습니다. 입력 모니터링과 손쉬운 사용 권한이 필요합니다. 일반 키가 포함된 단축키는 계속 작동합니다.";
 "prefs.voice.dict.card" = "사용자 맞춤 단어 사전";
 "prefs.voice.dict.hint" = "음성 발음을 특정 단어, 브랜드명 또는 기호로 자동 변환합니다.";
 "prefs.voice.dict.spokenPlaceholder" = "발음할 문구 (예: 데브타입)";
@@ -574,7 +574,7 @@
 "prefs.hotkeys.editLastExpandedSnippet" = "마지막으로 확장한 스니펫 편집";
 "prefs.hotkeys.editLastExpandedSnippet.hint" = "가장 최근에 확장한 스니펫 편집기를 열어 바로 수정합니다. 명령 팔레트를 사용하려면 설정하지 않고 두세요.";
 "prefs.hotkeys.cancelActiveTask" = "실행 중인 작업 취소";
-"prefs.hotkeys.cancelActiveTask.hint" = "키보드 감지가 일시 중지된 상태에서도 다른 앱에서 플로팅 HUD의 최상위 작업을 취소합니다(기본값: ⌃⌥⌘X). Escape 키는 DevType이나 포커스된 활동 HUD가 최상위일 때만 작동합니다. 메뉴 막대나 활동 HUD 포커스를 사용하려면 이 단축키를 지우세요.";
+"prefs.hotkeys.cancelActiveTask.hint" = "확장이 일시 정지된 상태에서도 다른 앱에서 플로팅 HUD의 최상위 작업을 취소합니다(기본값: ⌃⌥⌘X). Escape 키는 DevType이나 포커스된 활동 HUD가 최상위일 때만 작동합니다. 메뉴 막대나 활동 HUD 포커스를 사용하려면 이 단축키를 지우세요.";
 "prefs.hotkeys.focusActivityHUD" = "활동 HUD에 포커스";
 "prefs.hotkeys.focusActivityHUD.hint" = "앱을 전환하지 않고 플로팅 활동 HUD로 키보드 포커스를 이동하여 Tab 키로 취소 버튼을 이동하거나 Escape 키를 누를 수 있습니다. 메뉴 막대를 사용하려면 설정하지 않고 두세요.";
 "ax.hotkeys.reset" = "%@ 단축키를 기본값으로 재설정";
@@ -818,7 +818,7 @@
 "prefs.permissions.summary.missing" = "다음 권한을 허용하기 전까지 텍스트 확장이 꺼져 있습니다: %@.";
 "prefs.permissions.summary.limited" = "텍스트 확장은 작동합니다. 이벤트 전송을 허용하기 전까지 터미널 붙여넣기와 커서 배치는 꺼져 있습니다.";
 "prefs.permissions.summary.tapFailed" = "권한은 허용되었지만 DevType이 트리거 감지를 시작하지 못했습니다. 권한 복구를 열어 해결하세요.";
-"prefs.permissions.requested.stillMissing" = "%@ 권한이 아직 꺼져 있습니다. 시스템 설정에서 DevType을 켠 다음 여기로 돌아오세요.";
+"prefs.permissions.requested.stillMissing" = "%@ 권한이 아직 꺼져 있습니다. 시스템 설정에서 DevType을 켠 다음 여기로 돌아오세요. 이미 켜져 있다면 DevType을 다시 실행하세요.";
 "prefs.permissions.requested.postEvents" = "이벤트 전송이 아직 꺼져 있습니다. 시스템 설정의 손쉬운 사용 목록에 DevType이 있으면 켠 다음 DevType을 다시 실행하세요.";
 "login.state.on" = "✓ 켬";
 "login.state.off" = "끔";
@@ -944,7 +944,7 @@
 "prefs.voice.setup.action.chooseEngine" = "다른 엔진 선택";
 "prefs.voice.setup.action.chooseShortcut" = "단축키 선택";
 "prefs.voice.setup.action.turnOnShortcuts" = "키보드 단축키 켜기";
-"prefs.voice.setup.action.fixPermissions" = "권한 해결…";
+"prefs.voice.setup.action.fixPermissions" = "권한 문제 해결…";
 "prefs.voice.mic.input" = "사용 중인 마이크: %@";
 "prefs.voice.mic.inputUnnamed" = "DevType은 Mac의 기본 입력을 사용합니다.";
 "prefs.voice.mic.noInput" = "마이크를 찾을 수 없습니다. 마이크를 연결하거나 사운드 설정에서 입력을 선택하세요.";
@@ -983,3 +983,6 @@
 "secrets.syncVault.forgotPassphrase" = "잊으셨나요? 비밀이 아직 남아 있는 Mac에서 암호화된 비밀 동기화를 껐다가 다시 켜서 새 암호구문을 설정하세요.";
 "secrets.syncVault.locked.banner" = "일부 비밀은 이 Mac에 값이 없습니다. 값은 라이브러리의 암호화된 동기화 보관함에 있을 수 있으며, 이 보관함은 이 Mac에서 잠겨 있습니다.";
 "secrets.syncVault.disable.message.changed" = "이 Mac이 마지막으로 읽은 뒤 동기화 보관함이 변경되었습니다. 다른 Mac에서 변경했을 수 있습니다. 동기화를 끄면 이 라이브러리를 쓰는 모든 Mac에서 보관함이 삭제되어 더 새로운 값을 잃을 수 있습니다. 먼저 동기화하여 값을 가져오세요.";
+"prefs.permissions.summary.triggersOff" = "입력 모니터링을 허용하기 전까지는 트리거를 입력해도 작동하지 않습니다. 명령 팔레트와 단축키는 계속 사용할 수 있습니다.";
+"prefs.permissions.relaunch.detail" = "시스템 설정에서 DevType이 이미 켜져 있다면 DevType을 다시 실행하세요.";
+"prefs.voice.mic.test.help" = "10초 동안 듣습니다. 버튼을 누른 다음 말해 보세요. 녹음되거나 저장되지 않습니다.";

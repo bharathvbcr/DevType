@@ -389,4 +389,33 @@ final class PermissionLaunchRouterTests: XCTestCase {
         )
         XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .completedFull)
     }
+
+    // MARK: - What Setup remembers between launches
+
+    func testSetupMemoryIsReadOnceOrUntilCleared() throws {
+        let suite = "com.devtype.tests.setupMemory.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertFalse(ProcessIdentity.consumeReopenSetupOnLaunch(defaults: defaults))
+        ProcessIdentity.markReopenSetupOnLaunch(defaults: defaults)
+        XCTAssertTrue(ProcessIdentity.consumeReopenSetupOnLaunch(defaults: defaults))
+        XCTAssertFalse(ProcessIdentity.consumeReopenSetupOnLaunch(defaults: defaults), "Setup returns once")
+
+        ProcessIdentity.markRelaunchedToApply([.accessibility, .inputMonitoring], defaults: defaults)
+        XCTAssertEqual(
+            ProcessIdentity.consumeRelaunchedToApply(defaults: defaults),
+            [.accessibility, .inputMonitoring]
+        )
+        XCTAssertEqual(ProcessIdentity.consumeRelaunchedToApply(defaults: defaults), [])
+        ProcessIdentity.markRelaunchedToApply([.postEvent], defaults: defaults)
+        ProcessIdentity.markRelaunchedToApply([], defaults: defaults)
+        XCTAssertEqual(ProcessIdentity.consumeRelaunchedToApply(defaults: defaults), [])
+
+        XCTAssertFalse(ProcessIdentity.continuedWithoutInputMonitoring(defaults: defaults))
+        ProcessIdentity.setContinuedWithoutInputMonitoring(true, defaults: defaults)
+        XCTAssertTrue(ProcessIdentity.continuedWithoutInputMonitoring(defaults: defaults))
+        ProcessIdentity.setContinuedWithoutInputMonitoring(false, defaults: defaults)
+        XCTAssertFalse(ProcessIdentity.continuedWithoutInputMonitoring(defaults: defaults))
+    }
 }
