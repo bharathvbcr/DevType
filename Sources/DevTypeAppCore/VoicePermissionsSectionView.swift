@@ -158,8 +158,9 @@ final class VoicePermissionsSectionView: NSView {
         speech.settings.target = self
         speech.settings.action = #selector(openSpeechSettings)
 
-        let header: [(view: NSView, spacing: CGFloat)] = showsHeader ? [(titleLabel, 0), (hintLabel, 2)] : []
-        let gaps = header + [(microphone.view, showsHeader ? 12 : 0), (speech.view, 14)]
+        var gaps: [(view: NSView, spacing: CGFloat)] = showsHeader ? [(titleLabel, 0), (hintLabel, 2)] : []
+        gaps.append((microphone.view, showsHeader ? 12 : 0))
+        gaps.append((speech.view, 14))
         var previousBottom = topAnchor
         for (view, spacing) in gaps {
             view.translatesAutoresizingMaskIntoConstraints = false
