@@ -1,88 +1,251 @@
 {
-  "publishedVersion": "1.2.0",
-  "nextVersion": "1.5.0",
+  "publishedVersion": "1.5.0",
+  "nextVersion": null,
   "preferencesTabs": {
     "count": 10,
     "cases": [
-      { "id": "home", "title": "Home" },
-      { "id": "general", "title": "General" },
-      { "id": "permissions", "title": "Permissions" },
-      { "id": "snippets", "title": "Snippets" },
-      { "id": "stats", "title": "Stats" },
-      { "id": "hotkeys", "title": "Hotkeys" },
-      { "id": "voice", "title": "Voice" },
-      { "id": "ai", "title": "AI" },
-      { "id": "advanced", "title": "Advanced" },
-      { "id": "accessibility", "title": "Accessibility" }
+      {
+        "id": "home",
+        "title": "Home"
+      },
+      {
+        "id": "general",
+        "title": "General"
+      },
+      {
+        "id": "permissions",
+        "title": "Permissions"
+      },
+      {
+        "id": "snippets",
+        "title": "Snippets"
+      },
+      {
+        "id": "stats",
+        "title": "Stats"
+      },
+      {
+        "id": "hotkeys",
+        "title": "Hotkeys"
+      },
+      {
+        "id": "voice",
+        "title": "Voice"
+      },
+      {
+        "id": "ai",
+        "title": "AI"
+      },
+      {
+        "id": "advanced",
+        "title": "Advanced"
+      },
+      {
+        "id": "accessibility",
+        "title": "Accessibility"
+      }
     ]
   },
   "globalHotkeys": {
     "count": 12,
     "items": [
-      { "id": "inlineSearch", "title": "Command Palette", "defaultShortcut": "⌘/" },
-      { "id": "aiPalette", "title": "AI Action Palette", "defaultShortcut": "⌘⌥A" },
-      { "id": "voiceDictation", "title": "Voice Dictation", "defaultShortcut": "⌘⌥V" },
-      { "id": "speakSelection", "title": "Speak Selection", "defaultShortcut": "⌘⌥S" },
-      { "id": "pauseResumeSpeech", "title": "Pause or Resume Speech", "defaultShortcut": null },
-      { "id": "toggleExpansion", "title": "Pause or Resume Expansion", "defaultShortcut": null },
-      { "id": "toggleMuteFrontmostApp", "title": "Mute or Unmute Frontmost App", "defaultShortcut": null },
-      { "id": "newSnippetFromSelection", "title": "New Snippet from Selection", "defaultShortcut": null },
-      { "id": "newSnippetFromClipboard", "title": "New Snippet from Clipboard", "defaultShortcut": null },
-      { "id": "editLastExpandedSnippet", "title": "Edit Last Expanded Snippet", "defaultShortcut": null },
-      { "id": "cancelActiveTask", "title": "Cancel Active Task", "defaultShortcut": "⌃⌥⌘X" },
-      { "id": "focusActivityHUD", "title": "Focus Activity HUD", "defaultShortcut": null }
+      {
+        "id": "inlineSearch",
+        "title": "Command Palette",
+        "defaultShortcut": "⌘/"
+      },
+      {
+        "id": "aiPalette",
+        "title": "AI Action Palette",
+        "defaultShortcut": "⌘⌥A"
+      },
+      {
+        "id": "voiceDictation",
+        "title": "Voice Dictation",
+        "defaultShortcut": "⌘⌥V"
+      },
+      {
+        "id": "speakSelection",
+        "title": "Speak Selection",
+        "defaultShortcut": "⌘⌥S"
+      },
+      {
+        "id": "pauseResumeSpeech",
+        "title": "Pause or Resume Speech",
+        "defaultShortcut": null
+      },
+      {
+        "id": "toggleExpansion",
+        "title": "Pause or Resume Expansion",
+        "defaultShortcut": null
+      },
+      {
+        "id": "toggleMuteFrontmostApp",
+        "title": "Mute or Unmute Frontmost App",
+        "defaultShortcut": null
+      },
+      {
+        "id": "newSnippetFromSelection",
+        "title": "New Snippet from Selection",
+        "defaultShortcut": null
+      },
+      {
+        "id": "newSnippetFromClipboard",
+        "title": "New Snippet from Clipboard",
+        "defaultShortcut": null
+      },
+      {
+        "id": "editLastExpandedSnippet",
+        "title": "Edit Last Expanded Snippet",
+        "defaultShortcut": null
+      },
+      {
+        "id": "cancelActiveTask",
+        "title": "Cancel Active Task",
+        "defaultShortcut": "⌃⌥⌘X"
+      },
+      {
+        "id": "focusActivityHUD",
+        "title": "Focus Activity HUD",
+        "defaultShortcut": null
+      }
     ]
   },
   "importers": {
     "count": 12,
     "formats": [
-      { "id": "textExpander", "name": "TextExpander" },
-      { "id": "espanso", "name": "Espanso" },
-      { "id": "typinator", "name": "Typinator" },
-      { "id": "aText", "name": "aText" },
-      { "id": "devTypePackage", "name": "DevType Package" },
-      { "id": "devTypeArchive", "name": "DevType Archive" },
-      { "id": "devTypeJSON", "name": "DevType JSON" },
-      { "id": "raycastJSON", "name": "Raycast JSON" },
-      { "id": "csv", "name": "CSV" },
-      { "id": "alfred", "name": "Alfred" },
-      { "id": "macOSTextReplacement", "name": "macOS Text Replacements" },
-      { "id": "batch", "name": "Multiple Sources" }
+      {
+        "id": "textExpander",
+        "name": "TextExpander"
+      },
+      {
+        "id": "espanso",
+        "name": "Espanso"
+      },
+      {
+        "id": "typinator",
+        "name": "Typinator"
+      },
+      {
+        "id": "aText",
+        "name": "aText"
+      },
+      {
+        "id": "devTypePackage",
+        "name": "DevType Package"
+      },
+      {
+        "id": "devTypeArchive",
+        "name": "DevType Archive"
+      },
+      {
+        "id": "devTypeJSON",
+        "name": "DevType JSON"
+      },
+      {
+        "id": "raycastJSON",
+        "name": "Raycast JSON"
+      },
+      {
+        "id": "csv",
+        "name": "CSV"
+      },
+      {
+        "id": "alfred",
+        "name": "Alfred"
+      },
+      {
+        "id": "macOSTextReplacement",
+        "name": "macOS Text Replacements"
+      },
+      {
+        "id": "batch",
+        "name": "Multiple Sources"
+      }
     ]
   },
   "exporters": {
     "count": 8,
     "formats": [
-      { "id": "devTypePackage", "name": "DevType Package" },
-      { "id": "devTypePackageZip", "name": "DevType Package Archive" },
-      { "id": "devTypeArchive", "name": "DevType Archive" },
-      { "id": "json", "name": "DevType JSON" },
-      { "id": "espansoYAML", "name": "Espanso YAML" },
-      { "id": "espansoDirectory", "name": "Espanso Folder" },
-      { "id": "csv", "name": "CSV" },
-      { "id": "macOSTextReplacement", "name": "macOS Text Replacements" }
+      {
+        "id": "devTypePackage",
+        "name": "DevType Package"
+      },
+      {
+        "id": "devTypePackageZip",
+        "name": "DevType Package Archive"
+      },
+      {
+        "id": "devTypeArchive",
+        "name": "DevType Archive"
+      },
+      {
+        "id": "json",
+        "name": "DevType JSON"
+      },
+      {
+        "id": "espansoYAML",
+        "name": "Espanso YAML"
+      },
+      {
+        "id": "espansoDirectory",
+        "name": "Espanso Folder"
+      },
+      {
+        "id": "csv",
+        "name": "CSV"
+      },
+      {
+        "id": "macOSTextReplacement",
+        "name": "macOS Text Replacements"
+      }
     ]
   },
   "onboardingSteps": {
     "count": 4,
     "steps": [
-      { "id": "welcome", "title": "Welcome" },
-      { "id": "inputMonitoring", "title": "Input Monitoring" },
-      { "id": "accessibilityAndPost", "title": "Accessibility + Post Events" },
-      { "id": "done", "title": "Done" }
+      {
+        "id": "welcome",
+        "title": "Welcome"
+      },
+      {
+        "id": "inputMonitoring",
+        "title": "Input Monitoring"
+      },
+      {
+        "id": "accessibilityAndPost",
+        "title": "Accessibility + Post Events"
+      },
+      {
+        "id": "done",
+        "title": "Done"
+      }
     ]
   },
   "parameterizedTriggers": {
     "maxCompiled": 128,
     "maxSlots": 2,
     "minPrefixLength": 2,
-    "slotKinds": ["digits", "word", "alnum", "any"]
+    "slotKinds": [
+      "digits",
+      "word",
+      "alnum",
+      "any"
+    ]
   },
   "appFilterModes": {
     "count": 2,
     "modes": [
-      { "id": "denylist", "ruleStoreId": "allExcept", "title": "Muted Apps (Denylist)" },
-      { "id": "allowlist", "ruleStoreId": "onlyListed", "title": "Allowlist" }
+      {
+        "id": "denylist",
+        "ruleStoreId": "allExcept",
+        "title": "Muted Apps (Denylist)"
+      },
+      {
+        "id": "allowlist",
+        "ruleStoreId": "onlyListed",
+        "title": "Allowlist"
+      }
     ]
   },
   "perAppRules": {
@@ -95,8 +258,14 @@
   "invocationModes": {
     "count": 2,
     "modes": [
-      { "id": "typedAndSearch", "title": "Typed & Search" },
-      { "id": "searchOnly", "title": "Search-Only" }
+      {
+        "id": "typedAndSearch",
+        "title": "Typed & Search"
+      },
+      {
+        "id": "searchOnly",
+        "title": "Search-Only"
+      }
     ]
   },
   "secretSync": {
