@@ -107,9 +107,14 @@ final class SetupOptionRowsTests: XCTestCase {
     func testDoneStepShowsTheLiveLoginStateWithoutChangingIt() {
         let login = FakeLoginItem(.enabled)
         let (controller, _) = makeController(loginItem: login)
-        XCTAssertEqual(login.reads, 0)
+        // Setup opens on Done when nothing is missing, so leave it to see the other steps.
+        controller.setStepForTesting(.accessibilityAndPost)
+        let readsBefore = login.reads
+        controller.renderForTesting()
+        XCTAssertEqual(login.reads, readsBefore, "only Done needs the login item")
 
         controller.setStepForTesting(.done)
+        XCTAssertEqual(login.reads, readsBefore + 1)
         XCTAssertFalse(controller.loginItemRowForTesting.isHiddenOrHasHiddenAncestor)
         XCTAssertEqual(controller.loginItemRowForTesting.switchForTesting.state, .on)
         let reads = login.reads

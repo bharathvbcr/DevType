@@ -459,7 +459,7 @@ public enum CommandPaletteCatalog {
             PaletteCommand(
                 id: "nav.createSecret",
                 section: .commands,
-                trigger: "newsecret",
+                trigger: "storesecret",
                 titleKey: "palette.command.createSecret",
                 subtitleKey: "palette.command.createSecret.detail",
                 aliases: [

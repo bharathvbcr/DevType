@@ -513,6 +513,11 @@ final class SecretVaultOperationCoordinator {
         return true
     }
 
+    /// Whether the library holds a sync vault that this session has not unlocked.
+    func isSyncVaultLocked(in packageURL: URL?) -> Bool {
+        SecretSyncVault.isLocked(in: packageURL)
+    }
+
     @discardableResult
     func beginSyncEnableOrUnlock(
         in packageURL: URL,

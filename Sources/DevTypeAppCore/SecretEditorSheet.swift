@@ -457,7 +457,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
             recoveryButton.setSymbol("arrow.triangle.2.circlepath")
             recoveryButton.isHidden = false
             rebuildKeyViewLoop()
-        case .secretUnavailable where SecretSyncVault.isLocked(in: store.activePackageURL):
+        case .secretUnavailable where vaultCoordinator.isSyncVaultLocked(in: store.activePackageURL):
             pendingRecoveryFailure = failure
             recoveryButton.title = loc.s("secrets.syncVault.unlockButton")
             recoveryButton.setSymbol("lock.open")
@@ -479,7 +479,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
             }
             self.authenticateThenReveal()
         }
-        guard let packageURL = store.activePackageURL, SecretSyncVault.isLocked(in: packageURL) else {
+        guard let packageURL = store.activePackageURL, vaultCoordinator.isSyncVaultLocked(in: packageURL) else {
             reveal()
             return
         }

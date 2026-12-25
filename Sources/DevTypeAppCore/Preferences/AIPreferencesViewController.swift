@@ -1869,6 +1869,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             rowSpacing: 8
         )
         cloudKeyActionsRow = keyActionsRow
+        refreshCloudCredentialPresentation(for: selectedProvider)
 
         let cloudHint = DevTypeTheme.makeLabel(
             loc.s("prefs.ai.cloud.hint"),

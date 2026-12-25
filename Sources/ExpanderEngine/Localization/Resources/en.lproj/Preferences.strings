@@ -909,7 +909,7 @@
 "prefs.accessibility.undoWindow.hint" = "How long after an expansion Backspace still restores what you typed.";
 "prefs.accessibility.undoWindow.disabled" = "Undo expansion with Backspace is off. Turn it on in General to change this time.";
 "prefs.accessibility.shorterTriggerWait" = "Wait before a shorter trigger expands";
-"prefs.accessibility.shorterTriggerWait.hint" = "Affects only a trigger that is also the start of a longer one, such as ;sig and ;signature. A longer wait gives you more time to finish the longer trigger.";
+"prefs.accessibility.shorterTriggerWait.hint" = "Affects only a trigger that is also the start of a longer one, such as ;addr and ;address. A longer wait gives you more time to finish the longer trigger.";
 "prefs.accessibility.timing.reset" = "Reset Timing";
 "prefs.accessibility.timing.reset.done" = "Timing reset to standard.";
 "prefs.accessibility.seconds" = "%.1f seconds";

@@ -904,7 +904,7 @@
 "prefs.accessibility.undoWindow.hint" = "확장 후 백스페이스로 입력한 내용을 되돌릴 수 있는 시간입니다.";
 "prefs.accessibility.undoWindow.disabled" = "백스페이스로 확장 실행 취소가 꺼져 있습니다. 이 시간을 바꾸려면 일반 탭에서 켜세요.";
 "prefs.accessibility.shorterTriggerWait" = "짧은 트리거 확장 전 대기 시간";
-"prefs.accessibility.shorterTriggerWait.hint" = ";sig와 ;signature처럼 더 긴 트리거의 앞부분이기도 한 트리거에만 적용됩니다. 대기 시간이 길수록 긴 트리거를 끝까지 입력할 여유가 생깁니다.";
+"prefs.accessibility.shorterTriggerWait.hint" = ";addr와 ;address처럼 더 긴 트리거의 앞부분이기도 한 트리거에만 적용됩니다. 대기 시간이 길수록 긴 트리거를 끝까지 입력할 여유가 생깁니다.";
 "prefs.accessibility.timing.reset" = "시간 재설정";
 "prefs.accessibility.timing.reset.done" = "시간 설정을 표준으로 되돌렸습니다.";
 "prefs.accessibility.seconds" = "%.1f초";

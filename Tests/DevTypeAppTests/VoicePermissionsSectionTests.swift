@@ -283,6 +283,10 @@ final class VoicePermissionsSectionTests: XCTestCase {
         let recovery = makeRecovery()
         _ = recovery.view
         recovery.refreshPermissionsForTesting()
+        // Arriving on Done queues focus for the try-it field, long before anyone can press a button.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
         let hosts = [
             (name: "Setup", view: setup.view, section: setup.voiceSectionForTesting),
             (name: "Recovery", view: recovery.view, section: recovery.voiceSectionForTesting)

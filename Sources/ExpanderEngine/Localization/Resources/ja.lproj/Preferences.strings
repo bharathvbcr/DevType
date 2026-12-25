@@ -904,7 +904,7 @@
 "prefs.accessibility.undoWindow.hint" = "展開後、Backspace で元の入力に戻せる時間です。";
 "prefs.accessibility.undoWindow.disabled" = "「Backspace で展開を取り消す」がオフです。この時間を変えるには「一般」タブでオンにしてください。";
 "prefs.accessibility.shorterTriggerWait" = "短いトリガーを展開するまでの待ち時間";
-"prefs.accessibility.shorterTriggerWait.hint" = ";sig と ;signature のように、より長いトリガーの先頭でもあるトリガーにだけ影響します。長くすると、長いほうのトリガーを入力し終える余裕ができます。";
+"prefs.accessibility.shorterTriggerWait.hint" = ";addr と ;address のように、より長いトリガーの先頭でもあるトリガーにだけ影響します。長くすると、長いほうのトリガーを入力し終える余裕ができます。";
 "prefs.accessibility.timing.reset" = "タイミングをリセット";
 "prefs.accessibility.timing.reset.done" = "タイミングを標準に戻しました。";
 "prefs.accessibility.seconds" = "%.1f 秒";
