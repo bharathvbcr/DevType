@@ -366,7 +366,9 @@ jobs:
     environment: release
     permissions:
       contents: read
-    if: github.ref_type == 'tag' && needs.release.result == 'success'
+    # always(): without it GitHub also requires every job behind `release` to have run, so the
+    # skipped self-hosted jobs skipped this one after v1.5.0 was already published.
+    if: always() && github.ref_type == 'tag' && needs.release.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -271,6 +271,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
         promote_job = workflow.split("\n  promote-release:\n", 1)[1].split("\n  sync-portfolio-contracts:\n", 1)[0]
         self.assertIn("needs: [release]", promote_job)
+        # The optional self-hosted jobs behind `release` are normally skipped, and a plain
+        # condition inherits that skip.
+        self.assertIn(
+            "if: always() && github.ref_type == 'tag' && needs.release.result == 'success'", promote_job
+        )
         self.assertIn("environment: release", promote_job)
         self.assertIn("contents: read", promote_job)
         self.assertNotIn("continue-on-error: true", promote_job)
